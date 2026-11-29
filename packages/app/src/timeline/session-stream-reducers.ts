@@ -11,9 +11,11 @@ import {
   hydrateStreamState,
   isAgentToolCallItem,
   mergeAgentToolCallItem,
-  replaceWithCanonicalStream,
   reduceStreamUpdate,
+  removeSubmittedUserMessage,
+  replaceWithCanonicalStream,
   upsertUserMessageAcrossStream,
+  type ApplyStreamEventResult,
 } from "@/types/stream";
 
 const AGENT_STREAM_REDUCER_FLUSH_DELAY_MS = 16 * 3;
@@ -1359,12 +1361,49 @@ function getTerminalTimelineResponse(
   return null;
 }
 
+function reconcileUserMessageRevision(input: {
+  tail: StreamItem[];
+  head: StreamItem[];
+  event: Extract<AgentStreamEventPayload, { type: "timeline" }>;
+  timestamp: Date;
+  cursor: TimelineCursor;
+  seq: number;
+}): ApplyStreamEventResult {
+  const { tail, head, event, timestamp, cursor, seq } = input;
+  const isUnloadedOlderPrompt =
+    seq < cursor.startSeq &&
+    !cursor.retainedRanges?.some((range) => range.startSeq <= seq && seq <= range.endSeq);
+  if (isUnloadedOlderPrompt && event.item.type === "user_message") {
+    // A revision can confirm a submission without loading its history page.
+    // Retire the temporary row instead of giving it a historical position at the bottom.
+    const clientMessageId = event.item.clientMessageId;
+    const next = clientMessageId
+      ? removeSubmittedUserMessage({ tail, head, clientMessageId })
+      : { tail, head };
+    return {
+      ...next,
+      changedTail: next.tail !== tail,
+      changedHead: next.head !== head,
+      acknowledgedClientMessageIds: clientMessageId ? [clientMessageId] : [],
+    };
+  }
+  return applyStreamEvent({
+    tail,
+    head,
+    event,
+    timestamp,
+    timelineCursor: { epoch: cursor.epoch, seq },
+    unmatchedUserMessageInsert: "none",
+  });
+}
+
 function reconcileMaterializedTimelineMetadata(
   timelineResult: TimelinePathResult,
   timelineUnits: TimelineUnit[],
   epoch: string,
 ): void {
-  if (timelineResult.cursor?.epoch !== epoch) return;
+  const cursor = timelineResult.cursor;
+  if (cursor?.epoch !== epoch) return;
   // Identity/status and materialized tools can change without advancing the seq.
   // Reconcile retained rows even when this response's window is already known.
   for (const unit of timelineUnits) {
@@ -1373,14 +1412,13 @@ function reconcileMaterializedTimelineMetadata(
       unit.event.item.type === "user_message" &&
       unit.event.item.rewindStatus !== undefined
     ) {
-      const revised = applyStreamEvent({
+      const revised = reconcileUserMessageRevision({
         tail: timelineResult.tail,
         head: timelineResult.head,
         event: unit.event,
         timestamp: unit.timestamp,
-        source: "canonical",
-        timelineCursor: { epoch, seq: unit.seqEnd },
-        unmatchedUserMessageInsert: "none",
+        cursor,
+        seq: unit.seqEnd,
       });
       timelineResult.tail = revised.tail;
       timelineResult.head = revised.head;
@@ -1886,7 +1924,7 @@ export function processAgentStreamEvent(
   // ------------------------------------------------------------------
   // Apply stream event to tail/head
   // ------------------------------------------------------------------
-  let streamResult: ReturnType<typeof applyStreamEvent>;
+  let streamResult: ApplyStreamEventResult;
   if (
     !sequencing.shouldApplyStreamEvent &&
     event.type === "timeline" &&
@@ -1898,13 +1936,13 @@ export function processAgentStreamEvent(
   ) {
     // Native identity can arrive after the prompt's seq was already committed.
     // Update only a retained prompt; never append history or flush the live head.
-    streamResult = applyStreamEvent({
+    streamResult = reconcileUserMessageRevision({
       tail: currentTail,
       head: currentHead,
       event,
       timestamp,
-      timelineCursor,
-      unmatchedUserMessageInsert: "none",
+      cursor: currentCursor,
+      seq,
     });
   } else if (!sequencing.shouldApplyStreamEvent) {
     streamResult = {

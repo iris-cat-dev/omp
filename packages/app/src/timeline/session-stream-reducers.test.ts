@@ -497,6 +497,79 @@ describe("processTimelineResponse", () => {
     expect(result.head).toEqual([newerLive]);
   });
 
+  it("keeps an earlier confirmed prompt out of the latest page until older history is loaded", () => {
+    const clientMessageId = "earlier-prompt";
+    const submitted = makeSubmittedUserMessage("write the guide", clientMessageId);
+    const resumeWindow = { minSeq: 1, maxSeq: 240, nextSeq: 241 };
+    const confirmed = {
+      ...makeTimelineEntry(41, "write the guide", "user_message"),
+      item: {
+        type: "user_message",
+        text: "write the guide",
+        clientMessageId,
+        messageId: "native-earlier-prompt",
+        rewindStatus: "ready",
+      },
+    };
+    const resume = processTimelineResponse({
+      ...baseTimelineInput,
+      currentTail: [submitted],
+      currentCursor: { epoch: "epoch-1", startSeq: 1, endSeq: 40 },
+      sendingClientMessageIds: [clientMessageId],
+      payload: {
+        ...baseTimelineInput.payload,
+        reset: true,
+        hasNewer: true,
+        hasOlder: true,
+        window: resumeWindow,
+        startCursor: { seq: 200 },
+        endCursor: { seq: 240 },
+        entries: [
+          makeTimelineEntry(200, "newer question", "user_message"),
+          makeTimelineEntry(240, "newer answer"),
+        ],
+      },
+    });
+    const caughtUp = processTimelineResponse({
+      ...baseTimelineInput,
+      currentTail: resume.tail,
+      currentHead: resume.head,
+      currentCursor: resume.cursor ?? undefined,
+      sendingClientMessageIds: [clientMessageId],
+      payload: {
+        ...baseTimelineInput.payload,
+        window: resumeWindow,
+        revisedEntries: [confirmed],
+      },
+    });
+    expect([...caughtUp.tail, ...caughtUp.head]).toEqual([
+      expect.objectContaining({ kind: "user_message", text: "newer question" }),
+      expect.objectContaining({ kind: "assistant_message", text: "newer answer" }),
+    ]);
+    expect(caughtUp.acknowledgedClientMessageIds).toEqual([clientMessageId]);
+
+    const withOlderHistory = processTimelineResponse({
+      ...baseTimelineInput,
+      currentTail: caughtUp.tail,
+      currentHead: caughtUp.head,
+      currentCursor: caughtUp.cursor ?? undefined,
+      payload: {
+        ...baseTimelineInput.payload,
+        direction: "before",
+        window: resumeWindow,
+        startCursor: { seq: 41 },
+        endCursor: { seq: 199 },
+        entries: [confirmed, makeTimelineEntry(199, "guide is ready")],
+      },
+    });
+    expect([...withOlderHistory.tail, ...withOlderHistory.head]).toEqual([
+      expect.objectContaining({ kind: "user_message", messageId: "native-earlier-prompt" }),
+      expect.objectContaining({ kind: "assistant_message", text: "guide is ready" }),
+      expect.objectContaining({ kind: "user_message", text: "newer question" }),
+      expect.objectContaining({ kind: "assistant_message", text: "newer answer" }),
+    ]);
+  });
+
   it("replaces destructively when a resume tail has a new epoch", () => {
     const acknowledged: StreamItem = {
       ...makeSubmittedUserMessage("acknowledged old prompt", "client-acknowledged"),
@@ -3931,11 +4004,12 @@ describe("processAgentStreamEvent", () => {
     },
   );
 
-  it("acknowledges an omitted prompt from a same-epoch metadata update without resurrecting it", () => {
+  it("retires a temporary prompt when a late live event confirms it belongs to older history", () => {
+    const submitted = makeSubmittedUserMessage("old prompt", "pending-prompt");
     const currentHead = [makeAssistantItem("live reply")];
     const result = processAgentStreamEvent({
       ...baseStreamInput,
-      currentTail: [],
+      currentTail: [submitted],
       currentHead,
       currentCursor: { epoch: "epoch-1", startSeq: 6, endSeq: 8 },
       seq: 5,
@@ -3954,7 +4028,7 @@ describe("processAgentStreamEvent", () => {
     });
     expect(result.tail).toEqual([]);
     expect(result.head).toBe(currentHead);
-    expect(result.changedTail).toBe(false);
+    expect(result.changedTail).toBe(true);
     expect(result.changedHead).toBe(false);
     expect(result.acknowledgedClientMessageIds).toEqual(["pending-prompt"]);
   });
