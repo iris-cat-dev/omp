@@ -187,7 +187,7 @@ try {
   }
   const deploymentPackage = {
     name: "omp-desktop-remote-backend",
-    version: "0.7.4",
+    version: "0.7.5",
     private: true,
     dependencies,
   };
