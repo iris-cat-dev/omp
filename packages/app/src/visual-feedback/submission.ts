@@ -1,6 +1,7 @@
+import { Buffer } from "buffer";
 import type { VisualFeedbackSubmission } from "@omp-desktop/protocol/visual-feedback";
 import type { AttachmentMetadata, VisualFeedbackComposerAttachment } from "@/attachments/types";
-import { deleteAttachments, persistAttachmentFromDataUrl } from "@/attachments/service";
+import { deleteAttachments, persistAttachmentFromBytes } from "@/attachments/service";
 import { retainAttachmentForGarbageCollection } from "@/attachments/gc-retention";
 import { generateAttachmentId } from "@/attachments/utils";
 import { VisualFeedbackSubmitError } from "./submit-diagnostics";
@@ -26,8 +27,8 @@ export async function prepareVisualFeedbackAttachment(
       if (!image) continue;
       stage = key === "image" ? "save-original" : "save-preview";
       const extension = image.mimeType === "image/jpeg" ? "jpg" : image.mimeType.split("/")[1];
-      const metadata = await persistAttachmentFromDataUrl({
-        dataUrl: `data:${image.mimeType};base64,${image.data}`,
+      const metadata = await persistAttachmentFromBytes({
+        bytes: Buffer.from(image.data, "base64"),
         mimeType: image.mimeType,
         fileName: `visual-feedback-${name}.${extension}`,
       });

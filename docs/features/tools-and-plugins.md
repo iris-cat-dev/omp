@@ -95,6 +95,8 @@ The editor fits images to the canvas when they open. Zoom in and scroll to inspe
 
 The editor supports points, rectangles, arrows, freehand strokes, editable numbered notes, annotation movement, rectangle resizing, and undo/redo. Replacing or removing an image clears incompatible annotations and history after confirmation. Failed submissions preserve edits in the open editor; in-progress editor drafts are not persisted across a renderer reload. Completed manual feedback cards are saved with the composer draft, including their body, requested changes, notes, and local references to both images.
 
+The original and annotated preview are saved as separate binary image attachments. The imported original keeps its exact file bytes; the preview is generated separately.
+
 For a failed submission, search the desktop application log (`main.log`) or the web browser console for `[visual-feedback] Submit failed`. The entry identifies the failed step and includes image dimensions and byte counts, annotation count, and recognized error names, codes, or validation fields. It does not include feedback text, annotation notes, image contents, or local paths.
 
 Annotations use the submitted original image's pixel coordinates, with a top-left origin, independent of display scaling or zoom. AI receives coordinate metadata and separate original/annotated image content, not base64 embedded in feedback text. The preview may be scaled to a 4096-pixel longest edge; coordinates always refer to the original. Each image is limited to 8 MiB, 32 × 1024 × 1024 pixels, and 32768 pixels per side.
