@@ -5,20 +5,20 @@ export interface DroppedFileItem {
   kind: "web-file";
   file: File;
 }
-export interface DroppedPathItem {
-  kind: "desktop-path";
+export interface DroppedFilePathItem {
+  kind: "file-path";
   path: string;
 }
 export interface DroppedDirectoryItem {
   kind: "directory-path";
   path: string;
 }
-export type DroppedItem = DroppedFileItem | DroppedPathItem | DroppedDirectoryItem;
+export type DroppedItem = DroppedFileItem | DroppedFilePathItem | DroppedDirectoryItem;
 
 /**
  * What a consumer (e.g. a composer) registers to receive files dropped onto the
- * surrounding FileDropZone. Raster images arrive already persisted via `onFiles`;
- * everything else arrives raw via `onGenericFiles`.
+ * surrounding FileDropZone. Images that can be attached arrive persisted via `onFiles`;
+ * other files and path references arrive via `onGenericFiles`.
  */
 export interface FileDropSink {
   onFiles: (images: ImageAttachment[]) => void;

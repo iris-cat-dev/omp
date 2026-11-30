@@ -1,3 +1,4 @@
+import { MAX_FILE_ATTACHMENT_SIZE_BYTES } from "@/attachments/file-types";
 import type { DroppedItem } from "./types";
 
 interface DroppedFileSystemEntry {
@@ -20,12 +21,11 @@ export function createDroppedItems({
   getPathForFile,
 }: CreateDroppedItemsInput): DroppedItem[] {
   return files.map((file, index) => {
-    const transferItem = transferItems[index];
-    const entry = transferItem?.webkitGetAsEntry?.();
-    if (entry?.isDirectory === true && getPathForFile) {
+    const isDirectory = transferItems[index]?.webkitGetAsEntry?.()?.isDirectory === true;
+    if (getPathForFile && (isDirectory || file.size > MAX_FILE_ATTACHMENT_SIZE_BYTES)) {
       const path = getPathForFile(file);
       if (path.length > 0) {
-        return { kind: "directory-path" as const, path };
+        return { kind: isDirectory ? "directory-path" : "file-path", path };
       }
     }
     return { kind: "web-file" as const, file };

@@ -24,6 +24,30 @@ describe("desktop dropped items", () => {
     expect(getPathForFile).toHaveBeenCalledWith(directory);
   });
 
+  it("uses native paths only above the attachment limit, for both files and images", () => {
+    const atLimit = new File([], "fits.zip");
+    const oversized = new File([], "large archive.zip");
+    const oversizedImage = new File([], "large.png", { type: "image/png" });
+    const noPath = new File([], "browser.zip");
+    Object.defineProperty(atLimit, "size", { value: 50 * 1024 * 1024 });
+    for (const file of [oversized, oversizedImage, noPath]) {
+      Object.defineProperty(file, "size", { value: atLimit.size + 1 });
+    }
+
+    expect(
+      createDroppedItems({
+        files: [atLimit, oversized, oversizedImage, noPath],
+        transferItems: [],
+        getPathForFile: (file) => (file === noPath ? "" : `/Users/alice/${file.name}`),
+      }),
+    ).toEqual([
+      { kind: "web-file", file: atLimit },
+      { kind: "file-path", path: "/Users/alice/large archive.zip" },
+      { kind: "file-path", path: "/Users/alice/large.png" },
+      { kind: "web-file", file: noPath },
+    ]);
+  });
+
   it("falls back to a web file when no desktop path bridge is available", () => {
     const directory = new File([], "project");
 

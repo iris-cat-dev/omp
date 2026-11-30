@@ -6,7 +6,7 @@ import { getDesktopHost } from "@/desktop/host";
 import { persistAttachmentFromBlob } from "@/attachments/service";
 import { isRasterImageFile, resolveRasterImageMimeType } from "@/attachments/file-types";
 import { isWeb } from "@/constants/platform";
-import type { FileDropSink } from "./types";
+import type { DroppedItem, FileDropSink } from "./types";
 import {
   parseWorkspaceFileDragPayload,
   WORKSPACE_FILE_DRAG_MIME,
@@ -141,17 +141,25 @@ export function useDropListeners({
         const transferItems = Array.from(e.dataTransfer?.items ?? []).filter(
           (item) => item.kind === "file",
         );
-        const genericItems = createDroppedItems({
+        const droppedItems = createDroppedItems({
           files,
           transferItems,
           getPathForFile: getDesktopHost()?.webUtils?.getPathForFile,
         });
 
+        const genericItems: DroppedItem[] = [];
+        const imageFiles: File[] = [];
+        for (const item of droppedItems) {
+          if (item.kind === "web-file" && isRasterImageFile(item.file)) {
+            imageFiles.push(item.file);
+          } else {
+            genericItems.push(item);
+          }
+        }
+
         if (sink.onGenericFiles && genericItems.length > 0) {
           sink.onGenericFiles(genericItems);
         }
-
-        const imageFiles = files.filter(isRasterImageFile);
 
         if (imageFiles.length === 0) return;
 

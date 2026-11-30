@@ -1,3 +1,5 @@
+export const MAX_FILE_ATTACHMENT_SIZE_BYTES = 50 * 1024 * 1024;
+
 const RASTER_IMAGE_MIME_TYPE_BY_EXTENSION: Record<string, string> = {
   ".png": "image/png",
   ".jpg": "image/jpeg",

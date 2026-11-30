@@ -140,8 +140,8 @@ import type { PickedFile } from "@/attachments/picked-file";
 import { resolveComposerAttachmentSubmitFormat } from "@/composer/attachments/submit";
 import { composerWorkspaceAttachment } from "@/composer/attachments/workspace";
 import { useWorkspaceAttachmentsForScopes } from "@/attachments/workspace-attachments-store";
-import { droppedItemsToPickedFiles } from "@/composer/attachments/drop";
-import { getFileTypeLabel } from "@/attachments/file-types";
+import { readDroppedFileAttachments } from "@/composer/attachments/drop";
+import { getFileTypeLabel, MAX_FILE_ATTACHMENT_SIZE_BYTES } from "@/attachments/file-types";
 import { Combobox, ComboboxItem, type ComboboxOption } from "@/components/ui/combobox";
 import { AttachmentLabel, AttachmentPill, AttachmentThumbnail } from "@/components/attachment-pill";
 import { AttachmentLightbox } from "@/components/attachment-lightbox";
@@ -938,7 +938,6 @@ interface ComposerProps {
   placeholder?: string;
 }
 
-const MAX_FILE_SIZE_BYTES = 50 * 1024 * 1024;
 const OMP_BROWSER_USE_COMMAND = "/browser visible";
 const OMP_COMPUTER_USE_COMMAND = "/computer on";
 type OmpToolUseCommand = typeof OMP_BROWSER_USE_COMMAND | typeof OMP_COMPUTER_USE_COMMAND;
@@ -1743,7 +1742,7 @@ function ComposerContentImpl({
         return;
       }
 
-      const oversized = files.find((f) => f.bytes.byteLength > MAX_FILE_SIZE_BYTES);
+      const oversized = files.find((f) => f.bytes.byteLength > MAX_FILE_ATTACHMENT_SIZE_BYTES);
       if (oversized) {
         toastErrorRef.current(
           t("composer.errors.fileTooLarge", { size: "50MB", fileName: oversized.fileName }),
@@ -1806,21 +1805,34 @@ function ComposerContentImpl({
   const handleGenericFileItems = useCallback(
     async (items: DroppedItem[]) => {
       try {
-        const directoryPaths = items
-          .filter((item) => item.kind === "directory-path")
-          .map((item) => item.path);
-        if (directoryPaths.length > 0) {
-          if (!canPickDirectory) {
-            toastErrorRef.current(t("composer.errors.directoryRequiresLocalDaemon"));
-          } else {
-            for (const path of directoryPaths) {
-              addDirectory(path);
-            }
-            focusInput();
+        const filePaths: string[] = [];
+        let droppedDirectory = false;
+        for (const item of items) {
+          if (item.kind === "file-path") {
+            filePaths.push(item.path);
+          } else if (item.kind === "directory-path") {
+            droppedDirectory = true;
+            if (canPickDirectory) addDirectory(item.path);
           }
         }
+        if (droppedDirectory && !canPickDirectory) {
+          toastErrorRef.current(t("composer.errors.directoryRequiresLocalDaemon"));
+        }
+        if (filePaths.length > 0) {
+          const text = messageInputRef.current?.getText() ?? draftContentRef.current.text;
+          const separator = text && !text.endsWith("\n") ? "\n" : "";
+          replaceUserInput(`${text}${separator}${filePaths.join("\n")}`);
+        }
+        if (filePaths.length > 0 || (droppedDirectory && canPickDirectory)) {
+          focusInput();
+        }
 
-        const files = await droppedItemsToPickedFiles(items);
+        const { files, oversizedFileName } = await readDroppedFileAttachments(items);
+        if (oversizedFileName !== undefined) {
+          toastErrorRef.current(
+            t("composer.errors.fileTooLarge", { size: "50MB", fileName: oversizedFileName }),
+          );
+        }
         if (files.length === 0) return;
         if (!client || !isConnected) {
           toastErrorRef.current(t("composer.errors.daemonClientDisconnected"));
@@ -1834,7 +1846,16 @@ function ComposerContentImpl({
         );
       }
     },
-    [addDirectory, canPickDirectory, client, focusInput, isConnected, t, uploadPickedFiles],
+    [
+      addDirectory,
+      canPickDirectory,
+      client,
+      focusInput,
+      isConnected,
+      replaceUserInput,
+      t,
+      uploadPickedFiles,
+    ],
   );
   const handleFilesPasted = useCallback(
     (files: readonly File[]) => {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { droppedItemsToPickedFiles } from "./drop";
+import { readDroppedFileAttachments } from "./drop";
 
 describe("composer dropped attachments", () => {
   it("turns non-image browser files into picked files and leaves raster images for image handling", async () => {
@@ -8,7 +8,7 @@ describe("composer dropped attachments", () => {
     });
     const imageFile = new File([new Uint8Array([0])], "screen.png", { type: "image/png" });
 
-    const files = await droppedItemsToPickedFiles([
+    const { files } = await readDroppedFileAttachments([
       { kind: "web-file", file: jsonFile },
       { kind: "web-file", file: imageFile },
     ]);
@@ -22,47 +22,30 @@ describe("composer dropped attachments", () => {
     ]);
   });
 
-  it("turns non-image desktop paths into picked files and leaves raster images for image handling", async () => {
-    const windowsPath = "C:\\Users\\alice\\config.json";
-    const posixPath = "/Users/alice/notes/readme.txt";
-    const imagePath = "C:\\Users\\alice\\screen.png";
-    const bytesByPath = new Map([
-      [windowsPath, new Uint8Array([1, 2, 3])],
-      [posixPath, new Uint8Array([4, 5])],
-    ]);
-    const readPaths: string[] = [];
+  it("does not read an oversized file without a path or discard its smaller siblings", async () => {
+    const oversized = new File([], "large.zip");
+    Object.defineProperty(oversized, "size", { value: 50 * 1024 * 1024 + 1 });
+    oversized.arrayBuffer = async () => {
+      throw new Error("Oversized file must not be read");
+    };
+    const small = new File(["notes"], "notes.txt", { type: "text/plain" });
 
-    const files = await droppedItemsToPickedFiles(
-      [
-        { kind: "desktop-path", path: windowsPath },
-        { kind: "desktop-path", path: imagePath },
-        { kind: "directory-path", path: "C:\\Users\\alice\\project" },
-        { kind: "desktop-path", path: posixPath },
-      ],
-      {
-        readDesktopFileBytes: async (path) => {
-          readPaths.push(path);
-          const bytes = bytesByPath.get(path);
-          if (!bytes) {
-            throw new Error(`Unexpected desktop read: ${path}`);
-          }
-          return bytes;
+    const result = await readDroppedFileAttachments([
+      { kind: "web-file", file: oversized },
+      { kind: "file-path", path: "/Users/alice/large archive.zip" },
+      { kind: "directory-path", path: "/Users/alice/project" },
+      { kind: "web-file", file: small },
+    ]);
+
+    expect(result).toEqual({
+      oversizedFileName: "large.zip",
+      files: [
+        {
+          fileName: "notes.txt",
+          mimeType: "text/plain",
+          bytes: new TextEncoder().encode("notes"),
         },
-      },
-    );
-
-    expect(readPaths).toEqual([windowsPath, posixPath]);
-    expect(files).toEqual([
-      {
-        fileName: "config.json",
-        mimeType: "application/octet-stream",
-        bytes: new Uint8Array([1, 2, 3]),
-      },
-      {
-        fileName: "readme.txt",
-        mimeType: "application/octet-stream",
-        bytes: new Uint8Array([4, 5]),
-      },
-    ]);
+      ],
+    });
   });
 });
