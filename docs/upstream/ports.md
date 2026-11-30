@@ -2,6 +2,12 @@
 
 本文件按时间倒序记录从 [`can1357/oh-my-pi`](https://github.com/can1357/oh-my-pi) 选择性合入到 `iris-cat-dev/omp-sdk` 与 `omp-desktop` 的变更。迁移前须遵守 [必须保留的 fork 合同](README.md#必须保留的-fork-合同)。
 
+## 2026-11-30 — 模型额度、缓存与目录兼容
+
+- **SDK 提交**：`e86de6ad73`（`fix(sdk): port upstream model and provider reliability fixes`）。本记录与 Desktop 固定引用一同提交。
+- **覆盖范围**：35 条上游提交，涵盖跨账号额度恢复、Auto-learn 缓存前缀、上下文压缩与保温、供应商工具回放、模型发现和 Codex 响应通知。逐条清单、排除理由和验证见[本批移植记录](2026-11-30-model-quota-cache-discovery.md)。
+- **保留边界**：不重复移植 GPT-6.2 第 3 次请求的推理前缀；保留 Node 代理与 TLS 传输、内置模型目录及 SSH 远程 `core.3` 发布固定。
+
 ## 2026-11-30 — 模型历史回放、网关与压缩
 
 - **SDK 提交**：`97d436f352`（`fix(sdk): port upstream replay, gateway, and compaction fixes`）。本记录与 Desktop 固定引用一同提交。
