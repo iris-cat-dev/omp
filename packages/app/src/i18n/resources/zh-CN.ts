@@ -1847,6 +1847,7 @@ export const zhCN: TranslationResources = {
     frequentlyUsed: "常用",
     deleteUsageRecord: "删除 {{model}} 的使用记录",
     usageCount: "{{count}} 次",
+    intelligenceScore: "模型能力评分：{{score}}",
     thinkingUnsupported: "不支持思考强度",
     speedUnsupported: "不支持速度设置",
     historyUnavailable: "此组合的思考强度或速度已不可用，请重新选择设置。",

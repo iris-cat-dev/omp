@@ -114,6 +114,7 @@ export interface AgentModelDefinition {
   isDefault?: boolean;
   metadata?: AgentMetadata;
   contextWindowMaxTokens?: number;
+  intelligenceScore?: number;
   thinkingOptions?: AgentSelectOption[];
   defaultThinkingOptionId?: string;
 }

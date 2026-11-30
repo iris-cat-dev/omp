@@ -1697,6 +1697,7 @@ export const ar: TranslationResources = {
     frequentlyUsed: "الأكثر استخدامًا",
     deleteUsageRecord: "حذف سجل استخدام {{model}}",
     usageCount: "{{count}}×",
+    intelligenceScore: "درجة الذكاء: {{score}}",
     thinkingUnsupported: "مستوى التفكير غير مدعوم",
     speedUnsupported: "إعداد السرعة غير مدعوم",
     historyUnavailable: "مستوى التفكير أو السرعة لم يعد متاحًا. اختر إعدادات جديدة.",

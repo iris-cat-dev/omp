@@ -93,6 +93,8 @@ Each menu visit with a model selection or changed settings records its final con
 
 The **×** on the right deletes only that combination's record and count; it leaves the current model and settings unchanged. Deleted records stay deleted until the combination is selected or changed again. Search filters both frequently used combinations and the full catalog. Models no longer in the current catalog are hidden from the frequently used section.
 
+The selected combination has the same highlighted background and leading accent bar as the selected model in the full list. The marker does not move the usage count or delete button.
+
 Restoring a draft waits for the target model's confirmed speed capabilities. An unavailable Thinking level, unsupported speed tier, or rejected update reports a failure without counting it as successful usage or silently downgrading Ultrafast.
 
 ## Thinking and Fast settings
@@ -101,7 +103,9 @@ Desktop model pickers open above or below their selector according to available 
 
 The conversation's model picker contains model selection and model settings only, on desktop and compact interfaces. Proxy routing is configured separately in **Host Settings → Proxy** and never occupies the model list or its footer.
 
-Model rows and the composer’s model selector show native model names without provider-name prefixes, repeated provider icons, or empty icon slots. Within a provider group, rows omit redundant provider/model-ID descriptions; cross-provider search retains provider context in secondary text. Provider browsing and provider headers keep their names and identifying icons. Model IDs and provider metadata remain unchanged, including model names or IDs containing slashes. Model rows use compact, equal outer insets; only the selected row adds a trailing checkmark. No empty action column is reserved.
+Model rows and the composer’s model selector show native model names without provider-name prefixes, repeated provider icons, or empty icon slots. Within a provider group, rows omit redundant provider/model-ID descriptions; cross-provider search retains provider context in secondary text. Provider browsing and provider headers keep their names and identifying icons. Model IDs and provider metadata remain unchanged, including model names or IDs containing slashes. The selected model has a highlighted background and a slim accent bar at the leading edge. Selecting a different model leaves the text and number columns in place.
+
+The conversation's full model list and search results show a brain icon and a model intelligence score beside the context window when the host's OMP catalog provides a score. Desktop rounds it to a whole number and omits both the icon and the number when no score is available. Scores do not affect model ordering, and Thinking and Speed settings do not change the catalog score.
 
 Host-wide Agent launch presets have been removed from model pickers, Host settings, daemon configuration, and Desktop MCP tools. Loading an older configuration ignores `daemon.agentProfiles` while preserving unrelated settings; retired device-local model favorites are ignored without replacing ordinary model, thinking, or feature preferences. OMP's native profiles and terminal profiles are unchanged.
 

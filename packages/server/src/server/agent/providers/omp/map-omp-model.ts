@@ -61,6 +61,7 @@ export function mapOmpModel(
     model.contextWindow > 0
       ? { contextWindowMaxTokens: model.contextWindow }
       : {}),
+    ...(model.int != null ? { intelligenceScore: model.int } : {}),
     thinkingOptions,
     defaultThinkingOptionId,
   };

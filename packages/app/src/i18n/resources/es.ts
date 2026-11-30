@@ -1746,6 +1746,7 @@ export const es: TranslationResources = {
     frequentlyUsed: "Más usados",
     deleteUsageRecord: "Eliminar registro de uso de {{model}}",
     usageCount: "{{count}}×",
+    intelligenceScore: "Puntuación de inteligencia: {{score}}",
     thinkingUnsupported: "Razonamiento no compatible",
     speedUnsupported: "Velocidad no compatible",
     historyUnavailable:

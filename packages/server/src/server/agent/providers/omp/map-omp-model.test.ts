@@ -1,7 +1,7 @@
 import { describe, expect, test } from "vitest";
 
 import { mapOmpModel } from "./map-omp-model.js";
-import type { OmpModel } from "./rpc-types.js";
+import { OmpModelSchema, type OmpModel } from "./rpc-types.js";
 
 function baseModel(overrides: Partial<OmpModel> = {}): OmpModel {
   return {
@@ -16,6 +16,16 @@ test("reports whether OMP will forward images to this model", () => {
   expect(mapOmpModel(baseModel({ input: ["text", "image"] }), "omp").metadata?.supportsImages).toBe(true);
   expect(mapOmpModel(baseModel({ input: ["text"] }), "omp").metadata?.supportsImages).toBe(false);
   expect(mapOmpModel(baseModel(), "omp").metadata?.supportsImages).toBe(false);
+});
+
+test("does not drop models with unknown scores or treat them as zero", () => {
+  for (const int of [undefined, null, "57.3", Infinity]) {
+    const model = OmpModelSchema.parse({ ...baseModel(), int });
+    expect(mapOmpModel(model, "omp")).not.toHaveProperty("intelligenceScore");
+  }
+
+  const scored = OmpModelSchema.parse({ ...baseModel(), int: 0 });
+  expect(mapOmpModel(scored, "omp").intelligenceScore).toBe(0);
 });
 
 describe("mapOmpModel thinking options", () => {

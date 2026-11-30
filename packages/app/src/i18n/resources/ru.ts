@@ -1739,6 +1739,7 @@ export const ru: TranslationResources = {
     frequentlyUsed: "Часто используемые",
     deleteUsageRecord: "Удалить запись использования {{model}}",
     usageCount: "{{count}}×",
+    intelligenceScore: "Оценка интеллекта: {{score}}",
     thinkingUnsupported: "Уровень размышления не поддерживается",
     speedUnsupported: "Настройка скорости не поддерживается",
     historyUnavailable:

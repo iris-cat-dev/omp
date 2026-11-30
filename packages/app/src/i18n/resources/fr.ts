@@ -1747,6 +1747,7 @@ export const fr: TranslationResources = {
     frequentlyUsed: "Fréquemment utilisés",
     deleteUsageRecord: "Supprimer l’enregistrement d’utilisation de {{model}}",
     usageCount: "{{count}}×",
+    intelligenceScore: "Score d’intelligence : {{score}}",
     thinkingUnsupported: "Raisonnement non pris en charge",
     speedUnsupported: "Vitesse non prise en charge",
     historyUnavailable:

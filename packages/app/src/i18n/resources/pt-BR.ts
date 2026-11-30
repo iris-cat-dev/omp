@@ -1739,6 +1739,7 @@ export const ptBR: TranslationResources = {
     frequentlyUsed: "Mais usados",
     deleteUsageRecord: "Excluir registro de uso de {{model}}",
     usageCount: "{{count}}×",
+    intelligenceScore: "Pontuação de inteligência: {{score}}",
     thinkingUnsupported: "Raciocínio não compatível",
     speedUnsupported: "Velocidade não compatível",
     historyUnavailable:

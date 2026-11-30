@@ -11,7 +11,7 @@ import {
 import { BottomSheetFlatList, BottomSheetScrollView } from "@gorhom/bottom-sheet";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { AlertTriangle, Check, ChevronRight, Search } from "lucide-react-native";
+import { AlertTriangle, Brain, ChevronRight, Search } from "lucide-react-native";
 import type { AgentProvider } from "@omp-desktop/protocol/agent-types";
 import type { SheetHeader } from "@/components/adaptive-modal-sheet";
 import { Button } from "@/components/ui/button";
@@ -50,11 +50,10 @@ const DESKTOP_PROVIDER_VIEW_BASE_HEIGHT = 188;
 const DESKTOP_MODEL_ROW_HEIGHT = 34;
 
 const ThemedAlertTriangle = withUnistyles(AlertTriangle);
-const ThemedCheck = withUnistyles(Check);
+const ThemedBrain = withUnistyles(Brain);
 const ThemedChevronRight = withUnistyles(ChevronRight);
 const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
 const ThemedSearch = withUnistyles(Search);
-const accentMapping = (theme: Theme) => ({ color: theme.colors.accent });
 
 const foregroundMutedMapping = (theme: Theme) => ({
   color: theme.colors.foregroundMuted,
@@ -353,15 +352,28 @@ function ModelRow({
   onPress: () => void;
   disabled?: boolean;
 }) {
+  const { t } = useTranslation();
   const description = showProviderLabel ? buildProviderQualifiedDescription(row) : undefined;
   const contextWindowLabel =
     row.contextWindowMaxTokens !== undefined ? formatTokenCount(row.contextWindowMaxTokens) : null;
+  const score = row.intelligenceScore === undefined ? undefined : Math.round(row.intelligenceScore);
+  const accessibilityLabel =
+    score === undefined
+      ? undefined
+      : [
+          row.modelLabel,
+          description,
+          t("modelSelector.intelligenceScore", { score }),
+          contextWindowLabel,
+        ]
+          .filter(Boolean)
+          .join(" · ");
   const pressableStyle = useCallback(
     ({ hovered, pressed }: PressableStateCallbackType & { hovered?: boolean }) => [
       styles.browserRow,
-      isSelected && styles.browserRowSelected,
       Boolean(hovered) && styles.browserRowHovered,
-      pressed && styles.browserRowPressed,
+      pressed && styles.browserRowPressedElevated,
+      isSelected && styles.browserRowSelected,
     ],
     [isSelected],
   );
@@ -370,13 +382,14 @@ function ModelRow({
     <ModelBrowserPressable
       onPress={onPress}
       style={pressableStyle}
+      accessibilityLabel={accessibilityLabel}
       accessibilitySelected={isSelected}
       accessibilityDisabled={disabled}
       testID={`model-row-${row.provider}-${row.modelId}`}
     >
       <View style={styles.browserRowContent}>
         <View style={[styles.browserRowText, description && styles.browserRowTextInline]}>
-          <Text numberOfLines={1} style={styles.browserRowLabel}>
+          <Text numberOfLines={1} style={[styles.browserRowLabel, styles.modelRowLabel]}>
             {row.modelLabel}
           </Text>
           {description ? (
@@ -385,11 +398,18 @@ function ModelRow({
             </Text>
           ) : null}
         </View>
-        <View style={styles.browserRowTrailing}>
-          {contextWindowLabel ? (
-            <Text style={styles.modelContextWindow}>{contextWindowLabel}</Text>
+        <View style={[styles.browserRowTrailing, styles.modelMetrics]}>
+          {score !== undefined ? (
+            <View style={styles.modelScore} aria-hidden>
+              <ThemedBrain size={ICON_SIZE.sm} uniProps={foregroundMutedMapping} />
+              <Text style={styles.modelMetric}>{score}</Text>
+            </View>
           ) : null}
-          {isSelected ? <ThemedCheck size={ICON_SIZE.sm} uniProps={accentMapping} /> : null}
+          {contextWindowLabel !== null || score !== undefined ? (
+            <Text numberOfLines={1} style={[styles.modelMetric, styles.modelContextWindow]}>
+              {contextWindowLabel}
+            </Text>
+          ) : null}
         </View>
       </View>
     </ModelBrowserPressable>
@@ -1020,14 +1040,11 @@ const styles = StyleSheet.create((theme) => ({
   browserRowHovered: {
     backgroundColor: theme.colors.surface1,
   },
-  browserRowPressed: {
-    backgroundColor: theme.colors.surface1,
-  },
   browserRowPressedElevated: {
     backgroundColor: theme.colors.surface2,
   },
   browserRowSelected: {
-    backgroundColor: theme.colors.surface1,
+    backgroundColor: theme.colors.surface2,
   },
   browserRowContent: {
     flex: 1,
@@ -1055,6 +1072,9 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.foreground,
     flexShrink: 0,
   },
+  modelRowLabel: {
+    flexShrink: 1,
+  },
   browserRowDescription: {
     fontSize: 11,
     color: theme.colors.foregroundMuted,
@@ -1066,10 +1086,23 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[1],
     marginLeft: "auto",
   },
-  modelContextWindow: {
+  modelMetrics: {
+    flexShrink: 0,
+    gap: theme.spacing[2],
+  },
+  modelScore: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+  },
+  modelMetric: {
     fontSize: 11,
     color: theme.colors.foregroundMuted,
     fontVariant: ["tabular-nums"],
+  },
+  modelContextWindow: {
+    width: 40,
+    textAlign: "right",
   },
   drillDownTrailing: {
     flexDirection: "row",

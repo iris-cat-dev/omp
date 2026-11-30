@@ -29,6 +29,7 @@ export interface ProviderSelectionModelRow {
   description?: string;
   isDefault?: boolean;
   contextWindowMaxTokens?: number;
+  intelligenceScore?: number;
 }
 
 function buildModelRowKey(provider: string, modelId: string): string {
@@ -87,6 +88,9 @@ function buildModelRows(
       isDefault: model.isDefault,
       ...(model.contextWindowMaxTokens !== undefined
         ? { contextWindowMaxTokens: model.contextWindowMaxTokens }
+        : {}),
+      ...(model.intelligenceScore !== undefined
+        ? { intelligenceScore: model.intelligenceScore }
         : {}),
     };
   });

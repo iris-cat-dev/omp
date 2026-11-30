@@ -140,6 +140,7 @@ export const OmpModelSchema = z
     reasoning: z.boolean().optional(),
     thinking: OmpModelThinkingSchema.optional(),
     contextWindow: z.number().nullable().optional(),
+    int: z.number().nullable().optional().catch(undefined),
     maxTokens: z.number().nullable().optional(),
     api: z.string().optional(),
     baseUrl: z.string().optional(),

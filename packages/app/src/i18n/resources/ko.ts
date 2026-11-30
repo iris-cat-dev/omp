@@ -1712,6 +1712,7 @@ export const ko: TranslationResources = {
     frequentlyUsed: "자주 사용하는 조합",
     deleteUsageRecord: "{{model}} 사용 기록 삭제",
     usageCount: "{{count}}회",
+    intelligenceScore: "지능 점수: {{score}}",
     thinkingUnsupported: "사고 수준 미지원",
     speedUnsupported: "속도 설정 미지원",
     historyUnavailable:

@@ -1883,6 +1883,7 @@ export const en = {
     frequentlyUsed: "Frequently used",
     deleteUsageRecord: "Delete usage record for {{model}}",
     usageCount: "{{count}}×",
+    intelligenceScore: "Intelligence score: {{score}}",
     thinkingUnsupported: "Thinking unavailable",
     speedUnsupported: "Speed unavailable",
     historyUnavailable: "This thinking level or speed is no longer available. Choose new settings.",

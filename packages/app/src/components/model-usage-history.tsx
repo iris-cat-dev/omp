@@ -11,7 +11,7 @@ import {
 } from "react-native";
 import { useTranslation } from "react-i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { Check, X } from "lucide-react-native";
+import { X } from "lucide-react-native";
 import { formatAgentFeatureOptionLabel, formatThinkingOptionLabel } from "@/agent-controls/labels";
 import { FAST_MODE_FEATURE_ID } from "@/agent-controls/policy";
 import { Gesture, GestureDetector, type NativeGesture } from "react-native-gesture-handler";
@@ -28,7 +28,7 @@ import { ICON_SIZE, type Theme } from "@/styles/theme";
 export const IndependentScrollGestureContext = createContext<NativeGesture | null>(null);
 
 interface ModelBrowserPressableProps {
-  children: React.ReactNode | ((state: PressableStateCallbackType) => React.ReactNode);
+  children: React.ReactNode;
   style?:
     | StyleProp<ViewStyle>
     | ((state: PressableStateCallbackType & { hovered?: boolean }) => StyleProp<ViewStyle>);
@@ -90,6 +90,9 @@ export function ModelBrowserPressable({
     () => ({ selected: accessibilitySelected, disabled: accessibilityDisabled }),
     [accessibilityDisabled, accessibilitySelected],
   );
+  const selectionMark = accessibilitySelected ? (
+    <View aria-hidden pointerEvents="none" style={styles.selectionMark} />
+  ) : null;
 
   if (!independentScrollGesture) {
     return (
@@ -105,13 +108,12 @@ export function ModelBrowserPressable({
         testID={testID}
       >
         {children}
+        {selectionMark}
       </Pressable>
     );
   }
 
-  const state = { pressed };
-  const resolvedStyle = typeof style === "function" ? style(state) : style;
-  const resolvedChildren = typeof children === "function" ? children(state) : children;
+  const resolvedStyle = typeof style === "function" ? style({ pressed }) : style;
   return (
     <GestureDetector gesture={tapGesture}>
       <View
@@ -125,7 +127,8 @@ export function ModelBrowserPressable({
         style={resolvedStyle}
         testID={testID}
       >
-        {resolvedChildren}
+        {children}
+        {selectionMark}
       </View>
     </GestureDetector>
   );
@@ -139,9 +142,7 @@ export interface ModelUsageHistoryProps {
   disabled?: boolean;
 }
 
-const ThemedCheck = withUnistyles(Check);
 const ThemedX = withUnistyles(X);
-const accentMapping = (theme: Theme) => ({ color: theme.colors.accent });
 const mutedMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 
 export function ModelUsageHistory({
@@ -236,10 +237,10 @@ function HistoryRow({
   const selectStyle = useCallback(
     ({ hovered, pressed }: PressableStateCallbackType & { hovered?: boolean }) => [
       styles.select,
-      (hovered || pressed) && styles.hovered,
+      !selected && (hovered || pressed) && styles.hovered,
       disabled && styles.disabled,
     ],
-    [disabled],
+    [disabled, selected],
   );
   const removeStyle = useCallback(
     ({ hovered, pressed }: PressableStateCallbackType & { hovered?: boolean }) => [
@@ -266,7 +267,6 @@ function HistoryRow({
           </Text>
         </View>
         <Text style={styles.count}>{t("modelSelector.usageCount", { count: entry.useCount })}</Text>
-        {selected ? <ThemedCheck size={ICON_SIZE.sm} uniProps={accentMapping} /> : null}
       </ModelBrowserPressable>
       <Tooltip delayDuration={250} enabledOnDesktop enabledOnMobile={false}>
         <TooltipTrigger asChild>
@@ -306,7 +306,16 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "center",
     paddingRight: isWeb ? theme.spacing[2] : theme.spacing[4],
   },
-  selected: { backgroundColor: theme.colors.surface1 },
+  selected: { backgroundColor: theme.colors.surface2 },
+  selectionMark: {
+    position: "absolute",
+    start: 3,
+    top: 7,
+    bottom: 7,
+    width: 2,
+    borderRadius: 1,
+    backgroundColor: theme.colors.accent,
+  },
   select: {
     flex: 1,
     minWidth: 0,
