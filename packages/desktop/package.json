@@ -29,7 +29,6 @@
     "zod": "^4.4.3"
   },
   "devDependencies": {
-    "@iriscat/mini-electron": "0.1.12",
     "@types/node": "24.6.0",
     "@types/ws": "^8.5.14",
     "electron": "^41.2.0",

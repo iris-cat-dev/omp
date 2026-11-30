@@ -10,8 +10,8 @@ if (process.env.MINI_ELECTRON_DIST_PATH) {
   console.log(path.resolve(process.env.MINI_ELECTRON_DIST_PATH));
 } else {
   const name = "@iriscat/mini-electron";
-  const desktop = readJson(path.join(repository, "packages/desktop/package.json"));
-  const version = desktop.devDependencies[name];
+  const workspace = readJson(path.join(repository, "package.json"));
+  const version = workspace.optionalDependencies?.[name];
   if (!/^\d+\.\d+\.\d+(?:-[\w.-]+)?$/.test(version ?? "")) {
     throw new Error(
       "Windows runtime preparation requires a pinned mini-electron installer version.",

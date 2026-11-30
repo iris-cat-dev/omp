@@ -155,10 +155,18 @@ jobs:
         run: |
           node -e 'if (`${process.platform}-${process.arch}` !== process.env.SDK_TARGET) throw new Error("SDK runner target mismatch")'
           echo "commit=$(git -C omp-sdk rev-parse HEAD)" >> "$GITHUB_OUTPUT"
-      - name: Install workspace build dependencies
+      - name: Install SSH runtime build dependencies
         run: |
           npm install -g npm@11.17.0
-          npm ci --ignore-scripts
+          # Keep the root build tools, but leave out the GUI workspace and its platform-specific runtime.
+          npm ci --ignore-scripts --include-workspace-root \
+            --workspace=@omp-desktop/highlight \
+            --workspace=@omp-desktop/protocol \
+            --workspace=@omp-desktop/relay \
+            --workspace=@omp-desktop/client \
+            --workspace=@omp-desktop/plugin \
+            --workspace=@omp-desktop/server \
+            --workspace=@omp-desktop/cli
       - name: Cache the complete release SDK
         id: stage-cache
         uses: actions/cache@v4
