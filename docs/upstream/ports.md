@@ -2,6 +2,18 @@
 
 本文件按时间倒序记录从 [`can1357/oh-my-pi`](https://github.com/can1357/oh-my-pi) 选择性合入到 `iris-cat-dev/omp-sdk` 与 `omp-desktop` 的变更。迁移前须遵守 [必须保留的 fork 合同](README.md#必须保留的-fork-合同)。
 
+## 2026-11-30 — 模型历史回放、网关与压缩
+
+- **SDK 提交**：`97d436f352`（`fix(sdk): port upstream replay, gateway, and compaction fixes`）。本记录与 Desktop 固定引用一同提交。
+- **覆盖范围**：10 条上游修复，覆盖 Responses 回放与缺图、原生网关请求和固定模型路由、压缩动态认证头、Cursor 上下文用量及 `/clear` 边界。逐条提交、验证及生效步骤见[第二批移植记录](2026-11-30-model-replay-gateway-compaction.md)。
+- **保留边界**：不改变 Desktop 的 Node 传输、代理和会话日志合同；远程 `core.3` 发布固定不变。
+
+## 2026-11-30 — 模型请求、缓存与供应商可靠性
+
+- **SDK 提交**：`ad116beff4`（`fix(sdk): port model request, cache, and provider reliability fixes`）。
+- **覆盖范围**：20 条上游修复，涉及 Codex 请求前缀和会话路由、OpenAI 显式缓存、Anthropic 流式恢复、目录缓存、切模／重试和 OAuth。逐条提交、验证及生效步骤见 [本批移植记录](2026-11-30-model-request-cache-providers.md)。
+- **保留边界**：不重复移植 `instructions` 缓存，不启用 Anthropic Message Threads；因此两条仅修补该协议续接的提交未合入。远程 `core.3` 发布固定不变。
+
 ## 2026-11-22 — Codex / GPT-6.2 `instructions` Prompt Caching 与客户端版本动态解析
 
 - **上游提交**：

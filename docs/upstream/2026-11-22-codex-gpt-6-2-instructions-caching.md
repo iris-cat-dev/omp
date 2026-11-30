@@ -82,3 +82,5 @@ GPT-6.2 每轮多出约 8k–9k 未命中 tokens，与系统提示词体积高�
   - [`0da37d35a1`](https://github.com/can1357/oh-my-pi/commit/0da37d35a1a08b606720ca3209338b120a24e2e4)（PR `#19988`，`fix(catalog): bind GPT-6.2 thinking to its prompt prefix`）：涉及 thinking-prefix 绑定策略与缓存键设计，需单独评估。
   - [`6c57f9091e`](https://github.com/can1357/oh-my-pi/commit/6c57f9091e8007c8b0ad0969b8545a82f358350d)（`feat(ai,agent): serialized Codex routing fields ahead of the request input`）：JSON 字段序列化排序优化，与本次缓存命中根因无关，可单独评估。
   - [`ad383b54c7`](https://github.com/can1357/oh-my-pi/commit/ad383b54c7ea46fe8d92007ffd034cdc86bcb8f9)（`fix(ai): sent codex session as session-id instead of underscore headers`）：Codex 请求头命名变更，独立于 `instructions` 缓存修复，需结合现网 header 契约单独评估。
+
+后续批次已移植 `0da37d35a1` 和 `ad383b54c7`，详见 [模型请求、缓存与供应商修复](2026-11-30-model-request-cache-providers.md)。`6c57f9091e` 未纳入该批。
