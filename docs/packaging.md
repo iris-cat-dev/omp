@@ -61,7 +61,7 @@ The macOS arm64 application is written to:
 packages/desktop/release/unbundled/mac-arm64/OMP Desktop.app
 ```
 
-For local testing, copy the `.app` to Downloads or another directory outside the checkout before launching it. The checkout's `node_modules` can shadow the bundled native addon when the App runs from the build directory.
+For local testing, launch the `.app` directly or copy it to Downloads. The staged Desktop SDK loads its own native addon even when the checkout has a separate platform addon installed.
 
 For local installer builds, pass `--publish never` to avoid uploading release artifacts.
 
