@@ -2690,21 +2690,45 @@ export const fr: TranslationResources = {
             "Accès à privilèges élevés : les agents peuvent créer d’autres agents, modifier des worktrees et démarrer des terminaux. Le mode de session, l’approbation des autorisations, les limites du répertoire de travail et la configuration de l’hôte restent applicables. Désactiver une capacité retire uniquement ce groupe d’outils OMP Desktop ; désactiver l’interrupteur principal retire tous les outils d’orchestration OMP Desktop. Aucune de ces actions ne désactive les outils de fichiers ou de commandes intégrés à l’agent.",
         },
         proxy: {
-          title: "Proxy",
-          hint: "S’applique immédiatement aux requêtes de modèles, connexion et quotas du SDK. Le trafic shell, git, navigateur et MCP reste inchangé.",
+          connection: "Connexion aux services de modèles",
+          enabled: "Activer le proxy réseau",
+          hint: "S’applique aux requêtes des modèles, à l’authentification et au suivi de l’utilisation. Le terminal, Git, le navigateur et MCP ne sont pas affectés.",
+          offHint:
+            "Les services de modèles se connectent directement quand le proxy est désactivé. Les réglages enregistrés sont conservés.",
+          defaultRoute: "Connexion par défaut",
+          defaultHint:
+            "Les fournisseurs de modèles utilisent cette connexion, sauf réglage individuel ci-dessous.",
+          direct: "Connexion directe",
+          proxy: "Utiliser un proxy",
+          accessibilityLabel: "Adresse du proxy",
           placeholder: "http://127.0.0.1:7890",
-          accessibilityLabel: "URL du proxy",
-          save: "Enregistrer",
-          saving: "Enregistrement...",
-          saveError: "Impossible d’enregistrer le proxy",
-          enabled: "Activer le routage proxy",
-          defaultRoute: "Route par défaut",
-          inherit: "Hériter du défaut (direct si non défini)",
-          direct: "Direct",
-          proxy: "Proxy",
-          noProxy: "Hôtes sans proxy",
+          addressHint:
+            "Collez l’adresse HTTP ou HTTPS fournie par votre application ou service de proxy.",
+          invalidAddress: "Saisissez une adresse HTTP ou HTTPS sans chemin, requête ni fragment.",
+          showAddress: "Afficher",
+          hideAddress: "Masquer",
+          advanced: "Réglages avancés",
+          advancedHint:
+            "Modifiez la connexion de fournisseurs précis ou indiquez les domaines à joindre directement.",
+          advancedSummary:
+            "Fournisseurs configurés : {{providers}} · Règles de connexion directe : {{hosts}}",
+          providerRoutes: "Connexion par fournisseur",
+          providersUnavailable:
+            "Impossible de charger la liste des fournisseurs. Les réglages individuels enregistrés restent modifiables.",
+          inherit: "Utiliser le défaut",
+          noProxy: "Domaines en connexion directe",
           noProxyHint:
-            "Hôtes ou domaines séparés par des virgules. Les réseaux locaux et privés contournent toujours le proxy.",
+            "Séparez les domaines par des virgules. Les réseaux locaux et privés restent toujours en connexion directe.",
+          loadError: "Impossible de charger les réglages de proxy de cet hôte.",
+          save: "Enregistrer les modifications",
+          saving: "Enregistrement…",
+          saved: "Réglages de proxy enregistrés.",
+          saveHint: "Les modifications s’appliquent aux nouvelles requêtes après enregistrement.",
+          discard: "Abandonner les modifications",
+          saveError:
+            "Impossible d’enregistrer les réglages de proxy. Vérifiez la connexion à l’hôte et réessayez.",
+          needsAddress: "Saisissez une adresse de proxy valide pour enregistrer.",
+          invalidAdvanced: "Ouvrez les réglages avancés pour corriger l’adresse de proxy invalide.",
         },
         systemPrompt: {
           title: "Invite système",

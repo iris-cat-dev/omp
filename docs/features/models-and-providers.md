@@ -184,7 +184,11 @@ Choosing inheritance clears the agent's model and speed overrides. Disabling the
 
 ## Proxy routing
 
-**Host Settings → Proxy** configures the host's default proxy policy, including direct connections, an HTTP(S) proxy, and exact model-provider overrides. Existing per-conversation policies remain persisted and are restored automatically; removing proxy controls from the model picker does not change those policies.
+In **Host Settings → Proxy**, turn on **Enable network proxy**, choose **Use a proxy** under **Default connection**, paste your HTTP(S) proxy address, and select **Save changes**. Addresses are hidden by default because they can contain credentials. Use **Show** to check the address before saving.
+
+Only one provider needs a proxy? Leave the default on **Connect directly**, then set that provider to **Use a proxy** under **Advanced settings**. Choose **Use default** to remove a provider override. Use **Always connect directly to** to list hosts that should bypass the proxy, separated by commas.
+
+Existing per-conversation policies remain persisted and are restored automatically. Host settings do not replace those policies.
 
 Saving a policy updates subsequent requests without restarting the conversation or daemon. In-flight requests finish on their existing connection; a reused Codex WebSocket reconnects for its next response when routing changes. Turning the policy off preserves configured addresses but sends requests directly. An omitted provider route uses the policy's default; an omitted default means direct.
 

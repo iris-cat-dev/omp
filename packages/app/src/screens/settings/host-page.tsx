@@ -6,6 +6,7 @@ import {
   Trash2,
 } from "lucide-react-native";
 import type { TFunction } from "i18next";
+import type { ProxyPolicy } from "@omp-desktop/protocol/provider-config";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Alert, Text, View } from "react-native";
@@ -19,7 +20,6 @@ import { SettingsTextAreaCard } from "@/components/settings-textarea";
 import { Alert as InlineAlert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { StatusBadge, type StatusBadgeVariant } from "@/components/ui/status-badge";
-import { Switch } from "@/components/ui/switch";
 import { getIsElectron } from "@/constants/platform";
 import {
   getDesktopDaemonStatus,
@@ -227,7 +227,7 @@ export function HostProxyPage({ serverId }: { serverId: string }) {
   }
 
   return (
-    <SettingsSection title={t("settings.hostSections.proxy")}>
+    <SettingsSection title={t("settings.host.orchestration.proxy.connection")}>
       <OmpProxyCard serverId={serverId} />
     </SettingsSection>
   );
@@ -920,20 +920,32 @@ function UpdateDaemonCard({ host }: { host: HostProfile }) {
 }
 
 function OmpProxyCard({ serverId }: { serverId: string }) {
-  const isConnected = useHostRuntimeIsConnected(serverId);
-  const { config, patchConfig } = useDaemonConfig(serverId);
-  if (!isConnected) return null;
+  const { t } = useTranslation();
+  const { config, isLoading, patchConfig } = useDaemonConfig(serverId);
+  const saveProxyPolicy = useCallback(
+    async (policy: ProxyPolicy) => {
+      const updated = await patchConfig({ providers: { omp: { proxyPolicy: policy } } });
+      if (!updated) throw new Error(t("workspace.terminal.hostDisconnected"));
+    },
+    [patchConfig, t],
+  );
+  if (!config) {
+    return (
+      <View style={[settingsStyles.card, styles.emptyCard]}>
+        <Text style={styles.emptyText}>
+          {t(isLoading ? "settings.loading" : "settings.host.orchestration.proxy.loadError")}
+        </Text>
+      </View>
+    );
+  }
   return (
-    <View style={settingsStyles.card}>
-      <ProxyPolicyEditor
-        serverId={serverId}
-        policy={config?.providers.omp?.proxyPolicy}
-        onSave={async (policy) => {
-          await patchConfig({ providers: { omp: { proxyPolicy: policy } } });
-        }}
-        testID="host-page-omp-proxy"
-      />
-    </View>
+    <ProxyPolicyEditor
+      key={serverId}
+      serverId={serverId}
+      policy={config.providers.omp?.proxyPolicy}
+      onSave={saveProxyPolicy}
+      testID="host-page-omp-proxy"
+    />
   );
 }
 

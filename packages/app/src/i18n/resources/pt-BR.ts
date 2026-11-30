@@ -2676,21 +2676,46 @@ export const ptBR: TranslationResources = {
             "Acesso de alto privilégio: agentes podem criar outros agentes, modificar worktrees e iniciar terminais. Modo da sessão, aprovação de permissões, limites do diretório de trabalho e configuração do host ainda se aplicam. Desativar uma capacidade remove apenas esse grupo de ferramentas do OMP Desktop; desativar o interruptor principal remove todas as ferramentas de orquestração do OMP Desktop. Nenhuma das ações desativa as ferramentas internas de arquivo ou comando do agente.",
         },
         proxy: {
-          title: "Proxy",
-          hint: "Aplica-se imediatamente às solicitações de modelos, login e cotas do SDK. O tráfego de shell, git, navegador e MCP não muda.",
+          connection: "Conexão aos serviços de modelos",
+          enabled: "Ativar o proxy de rede",
+          hint: "Aplica-se às solicitações de modelos, ao login e às consultas de uso. Não afeta o terminal, o Git, o navegador nem o MCP.",
+          offHint:
+            "Com o proxy desativado, os serviços de modelos se conectam diretamente. As configurações salvas são mantidas.",
+          defaultRoute: "Conexão padrão",
+          defaultHint:
+            "Os provedores de modelos usam esta conexão, a menos que você configure outra abaixo.",
+          direct: "Conexão direta",
+          proxy: "Usar um proxy",
+          accessibilityLabel: "Endereço do proxy",
           placeholder: "http://127.0.0.1:7890",
-          accessibilityLabel: "URL do proxy",
-          save: "Salvar",
-          saving: "Salvando...",
-          saveError: "Não foi possível salvar o proxy",
-          enabled: "Ativar roteamento por proxy",
-          defaultRoute: "Rota padrão",
-          inherit: "Herdar padrão (direto se não definido)",
-          direct: "Direto",
-          proxy: "Proxy",
-          noProxy: "Hosts sem proxy",
+          addressHint:
+            "Cole o endereço HTTP ou HTTPS fornecido pelo seu aplicativo ou serviço de proxy.",
+          invalidAddress: "Informe um endereço HTTP ou HTTPS sem caminho, consulta ou fragmento.",
+          showAddress: "Mostrar",
+          hideAddress: "Ocultar",
+          advanced: "Configurações avançadas",
+          advancedHint:
+            "Altere a conexão de provedores específicos ou indique os domínios que sempre se conectam diretamente.",
+          advancedSummary:
+            "Provedores configurados: {{providers}} · Regras de conexão direta: {{hosts}}",
+          providerRoutes: "Conexão por provedor",
+          providersUnavailable:
+            "Não foi possível carregar a lista de provedores. As configurações individuais salvas continuam editáveis.",
+          inherit: "Usar a padrão",
+          noProxy: "Domínios com conexão direta",
           noProxyHint:
-            "Hosts ou domínios separados por vírgulas. Redes locais e privadas sempre ignoram o proxy.",
+            "Separe os domínios por vírgulas. Redes locais e privadas sempre se conectam diretamente.",
+          loadError: "Não foi possível carregar as configurações de proxy deste host.",
+          save: "Salvar alterações",
+          saving: "Salvando…",
+          saved: "Configurações de proxy salvas.",
+          saveHint: "As alterações se aplicam a novas solicitações depois de salvar.",
+          discard: "Descartar alterações",
+          saveError:
+            "Não foi possível salvar as configurações de proxy. Verifique a conexão com o host e tente novamente.",
+          needsAddress: "Informe um endereço de proxy válido para salvar.",
+          invalidAdvanced:
+            "Abra as configurações avançadas para corrigir o endereço de proxy inválido.",
         },
         systemPrompt: {
           title: "Prompt do sistema",
