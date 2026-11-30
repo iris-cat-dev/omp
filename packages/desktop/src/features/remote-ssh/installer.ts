@@ -9,10 +9,9 @@ import {
   loadRemoteBackendManifest,
   selectRemoteBackendBundle,
   type RemoteBackendBundle,
-  type RemoteBackendFile,
 } from "./bundle.js";
 import { SshPtySession, type SshPtySessionOptions } from "./pty-session.js";
-import { downloadRemoteSdk } from "./sdk-download.js";
+import { downloadVerifiedAsset } from "./runtime-download.js";
 import { parseRemoteTargetInfo, type RemoteTargetInfo } from "./target.js";
 import type { RemoteSshDeployResult, RemoteSshEvent, RemoteSshStartInput } from "./types.js";
 const INSTALL_TIMEOUT_MS = 15 * 60_000;
@@ -32,6 +31,13 @@ export interface RemoteSshDeploymentOptions {
   cacheDirectory?: string;
   fetch?: typeof globalThis.fetch;
   createSession?: (options: SshPtySessionOptions) => RemoteSshSession;
+}
+
+interface RemoteUploadFile {
+  name: "node.tar.gz" | "runtime.tar.gz" | "install.sh";
+  source: Buffer | string;
+  size: number;
+  sha256: string;
 }
 
 function resolveBundleDirectory(): string {
@@ -55,8 +61,10 @@ function parseRemotePairingResult(
   encodedResult: string,
   expectedServerId?: string,
 ): { offerUrl: string; hostname: string } {
-  const [encodedPair, encodedHostname] = encodedResult.trim().split("|");
-  if (!encodedPair || !encodedHostname) throw new Error("Remote pairing result was incomplete");
+  const [encodedPair, encodedHostname, extra] = encodedResult.trim().split("|");
+  if (!encodedPair || !encodedHostname || extra !== undefined) {
+    throw new Error("Remote pairing result was incomplete");
+  }
   const pairing = JSON.parse(decodeBase64(encodedPair)) as { url?: unknown };
   if (typeof pairing.url !== "string") throw new Error("Remote pairing result has no URL");
   const offer = parseConnectionOfferFromUrl(pairing.url);
@@ -105,14 +113,15 @@ export class RemoteSshDeployment {
       );
       this.assertNotCancelled();
       const createSession = this.options.createSession ?? ((options) => new SshPtySession(options));
-      this.session = createSession({
+      const session = createSession({
         target: this.input.target,
         remoteCommand: bootstrapCommand,
         onTerminal: (data) => this.emit({ operationId, type: "terminal", data }),
       });
-      const ready = this.session.waitForLine(readyMarker, 120_000);
+      this.session = session;
+      const ready = session.waitForLine(readyMarker, 120_000);
       const target = parseRemoteTargetInfo(await ready);
-      this.session.finishAuthentication();
+      session.finishAuthentication();
       this.emit({ operationId, type: "interactive", enabled: false });
       this.emit({
         operationId,
@@ -120,32 +129,52 @@ export class RemoteSshDeployment {
         phase: "inspecting",
         message: `Remote host: ${target.platform}-${target.arch}`,
       });
-      const bundle = await selectRemoteBackendBundle(manifest, `${target.platform}-${target.arch}`);
+      const bundle = selectRemoteBackendBundle(manifest, `${target.platform}-${target.arch}`);
       this.assertNotCancelled();
 
       const reused = await this.tryReuseDeployment(bundle, target);
       if (reused) return reused;
 
-      this.emit({
-        operationId,
-        type: "phase",
-        phase: "downloading",
-        message: `Downloading the pinned remote SDK for ${bundle.target}`,
-      });
-      const sdkPath = await downloadRemoteSdk(bundle.sdk, {
-        cacheDirectory:
-          this.options.cacheDirectory ?? path.join(app.getPath("userData"), "remote-sdk-cache"),
-        fetch: this.options.fetch ?? net.fetch.bind(net),
-        signal: this.abortController.signal,
-        onProgress: (progress) =>
-          this.emit({
-            operationId,
-            type: "phase",
-            phase: "downloading",
-            message: `Downloading the pinned remote SDK (${progress}%)`,
-            progress,
-          }),
-      });
+      const installNode = !(await this.hasHealthyRemoteNode(target, bundle.nodeVersion));
+      const cacheRoot = this.options.cacheDirectory ?? path.join(app.getPath("userData"), "remote-runtime-cache");
+      const overrideRoot = process.env.PASEO_REMOTE_RUNTIME_ARCHIVE_DIR?.trim();
+      const fetch = this.options.fetch ?? net.fetch.bind(net);
+      const downloads = [
+        ...(installNode ? [{ name: "node.tar.gz", directory: "node", label: "Node.js", asset: bundle.node } as const] : []),
+        { name: "runtime.tar.gz", directory: "runtimes", label: "remote runtime", asset: bundle.runtime } as const,
+      ];
+      const totalDownloadBytes = downloads.reduce((total, { asset }) => total + asset.size, 0);
+      let downloadedBytes = 0;
+      let lastDownloadProgress = -1;
+      const reportDownload = (bytes: number): void => {
+        const progress = Math.floor((bytes / totalDownloadBytes) * 100);
+        if (progress <= lastDownloadProgress) return;
+        lastDownloadProgress = progress;
+        this.emit({
+          operationId,
+          type: "phase",
+          phase: "downloading",
+          message: `Downloading the remote runtime (${progress}%)`,
+          progress,
+        });
+      };
+      reportDownload(0);
+      const uploadFiles: RemoteUploadFile[] = [];
+      for (const download of downloads) {
+        const { asset, name, directory, label } = download;
+        const source = await downloadVerifiedAsset(asset, {
+          cacheDirectory: path.join(cacheRoot, directory),
+          localOverridePath: overrideRoot
+            ? path.join(overrideRoot, path.posix.basename(new URL(asset.url).pathname))
+            : undefined,
+          label,
+          fetch,
+          signal: this.abortController.signal,
+          onProgress: (progress) => reportDownload(downloadedBytes + (asset.size * progress) / 100),
+        });
+        downloadedBytes += asset.size;
+        uploadFiles.push({ name, source, size: asset.size, sha256: asset.sha256 });
+      }
       this.assertNotCancelled();
 
       const installScript = Buffer.from(
@@ -154,25 +183,18 @@ export class RemoteSshDeployment {
           backendVersion: bundle.backendVersion,
           nodeVersion: bundle.nodeVersion,
           bundleHash: bundle.bundleHash,
+          installNode,
+          expectedServerId: this.input.expectedServerId,
           relayAddress: this.input.relayAddress,
         }),
         "utf8",
       );
-      const uploadFiles: RemoteBackendFile[] = [
-        ...bundle.files,
-        {
-          relativePath: "packages/omp-sdk.tgz",
-          source: sdkPath,
-          size: bundle.sdk.size,
-          sha256: bundle.sdk.sha256,
-        },
-        {
-          relativePath: "install.sh",
-          source: installScript,
-          size: installScript.byteLength,
-          sha256: createHash("sha256").update(installScript).digest("hex"),
-        },
-      ];
+      uploadFiles.push({
+        name: "install.sh",
+        source: installScript,
+        size: installScript.byteLength,
+        sha256: createHash("sha256").update(installScript).digest("hex"),
+      });
       const totalBytes = uploadFiles.reduce((total, file) => total + file.size, 0);
       let completedBytes = 0;
       let lastProgress = -5;
@@ -202,36 +224,47 @@ export class RemoteSshDeployment {
         await this.uploadFile(file, uploadRoot, reportProgress);
       }
 
-      this.emit({
-        operationId,
-        type: "phase",
-        phase: "preparing-runtime",
-        message: `Preparing managed Node.js ${bundle.nodeVersion}`,
-      });
+      if (installNode) {
+        this.emit({
+          operationId,
+          type: "phase",
+          phase: "preparing-runtime",
+          message: `Preparing managed Node.js ${bundle.nodeVersion}`,
+        });
+      }
       const installingMarker = `__OMP_PHASE_${token}__installing`;
       const startingMarker = `__OMP_PHASE_${token}__starting`;
       const pairingMarker = `__OMP_PHASE_${token}__pairing`;
       const resultMarker = `__OMP_RESULT_${token}__`;
       const errorMarker = `__OMP_ERROR_${token}__`;
-      const errorResult = this.session
-        .waitForLine(errorMarker, INSTALL_TIMEOUT_MS)
-        .then((encoded) => {
-          throw new Error(decodeBase64(encoded));
-        });
-      const waitForPhase = async (
+      const waitForPhase = (
         marker: string,
         phase: "installing" | "starting" | "pairing",
         message: string,
-      ): Promise<void> => {
-        await Promise.race([this.session!.waitForLine(marker, INSTALL_TIMEOUT_MS), errorResult]);
+      ): Promise<void> => session.waitForLine(marker, INSTALL_TIMEOUT_MS).then(() => {
         this.emit({ operationId, type: "phase", phase, message });
-      };
-      const result = this.session.waitForLine(resultMarker, INSTALL_TIMEOUT_MS);
-      this.session.writeCommand(`sh "$OMP_UPLOAD/install.sh"`);
-      await waitForPhase(installingMarker, "installing", "Installing backend dependencies");
-      await waitForPhase(startingMarker, "starting", "Starting the remote daemon");
-      await waitForPhase(pairingMarker, "pairing", "Generating the encrypted pairing offer");
-      const encodedResult = await Promise.race([result, errorResult]);
+      });
+      // Register markers in wire order: PTY chunks can contain several at once.
+      const phases = [
+        waitForPhase(installingMarker, "installing", "Extracting and verifying the remote runtime"),
+        waitForPhase(startingMarker, "starting", "Starting the remote daemon"),
+        waitForPhase(pairingMarker, "pairing", "Generating the encrypted pairing offer"),
+      ];
+      const result = session.waitForLine(resultMarker, INSTALL_TIMEOUT_MS);
+      const errorResult = session.waitForLine(errorMarker, INSTALL_TIMEOUT_MS).then((encoded) => {
+        throw new Error(decodeBase64(encoded));
+      });
+      const installation = Promise.race([
+        Promise.all([result, ...phases]).then(([encoded]) => encoded),
+        errorResult,
+      ]);
+      try {
+        session.writeCommand(`sh "$OMP_UPLOAD/install.sh"`);
+      } catch (error) {
+        void installation.catch(() => undefined);
+        throw error;
+      }
+      const encodedResult = await installation;
       const paired = parseRemotePairingResult(encodedResult, this.input.expectedServerId);
       this.emit({ operationId, type: "phase", phase: "complete", message: "Remote daemon ready" });
       return this.buildResult(bundle, target, paired);
@@ -248,6 +281,24 @@ export class RemoteSshDeployment {
     }
   }
 
+  private async hasHealthyRemoteNode(target: RemoteTargetInfo, nodeVersion: string): Promise<boolean> {
+    const session = this.session;
+    if (!session) throw new Error("SSH session is unavailable");
+    const node = path.posix.join(target.home, ".omp-desktop", "remote-runtime", "node", `v${nodeVersion}`, "bin", "node");
+    const command = [
+      `NODE=${shellQuote(node)}`,
+      `[ -x "$NODE" ] && actual=$("$NODE" -p 'process.versions.node + ":" + process.platform + "-" + process.arch' 2>/dev/null) && [ "$actual" = ${shellQuote(`${nodeVersion}:${target.platform}-${target.arch}`)} ] && printf 'ok\\n'`,
+    ].join("; ");
+    try {
+      const output = await session.executeCommand(command);
+      this.assertNotCancelled();
+      return output.trim() === "ok";
+    } catch {
+      this.assertNotCancelled();
+      return false;
+    }
+  }
+
   private async tryReuseDeployment(
     bundle: RemoteBackendBundle,
     target: RemoteTargetInfo,
@@ -260,12 +311,30 @@ export class RemoteSshDeployment {
       ? `--relay-address ${shellQuote(this.input.relayAddress)}`
       : "";
     const metadataCheck =
-      "const fs=require('fs');const x=JSON.parse(fs.readFileSync(process.argv[1],'utf8'));process.exit(x.bundleHash===process.argv[2]&&x.nodeVersion===process.argv[3]?0:1)";
+      "const fs=require('node:fs');const x=JSON.parse(fs.readFileSync(process.argv[1],'utf8'));process.exit(x.bundleHash===process.argv[2]&&x.nodeVersion===process.argv[3]&&process.versions.node===x.nodeVersion&&process.platform+'-'+process.arch===process.argv[4]?0:1)";
     const compactPairing =
       "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const x=JSON.parse(s);process.stdout.write(JSON.stringify({url:x.url}))})";
-    const command = `RUNTIME_ROOT=${shellQuote(runtimeRoot)}; CURRENT="$RUNTIME_ROOT/current"; MANAGED="$RUNTIME_ROOT/managed.json"; NODE="$RUNTIME_ROOT/node/v${bundle.nodeVersion}/bin/node"; CLI="$CURRENT/node_modules/@omp-desktop/cli/bin/omp-desktop"; [ -f "$MANAGED" ] && [ -x "$NODE" ] && [ -f "$CLI" ] || exit 20; "$NODE" -e ${shellQuote(metadataCheck)} "$MANAGED" ${shellQuote(bundle.bundleHash)} ${shellQuote(bundle.nodeVersion)} || exit 21; running_pid=$("$NODE" -e "try{const x=JSON.parse(require('fs').readFileSync(process.argv[1],'utf8'));if(Number.isInteger(x.pid))process.stdout.write(String(x.pid))}catch{}" ${shellQuote(path.posix.join(paseoHome, "omp-desktop.pid"))}); [ -n "$running_pid" ] && kill -0 "$running_pid" 2>/dev/null || exit 22; pair_json=$(PATH="$RUNTIME_ROOT/node/v${bundle.nodeVersion}/bin:$PATH" "$NODE" "$CLI" daemon pair --home ${shellQuote(paseoHome)} --relay ${relayArguments} --json 2>/dev/null) || exit 23; pair_json=$(printf '%s' "$pair_json" | "$NODE" -e ${shellQuote(compactPairing)}) || exit 24; encoded_pair=$(printf '%s' "$pair_json" | base64 | tr -d '\\n'); hostname_value=$(hostname 2>/dev/null || uname -n); encoded_hostname=$(printf '%s' "$hostname_value" | base64 | tr -d '\\n'); printf '%s|%s\\n' "$encoded_pair" "$encoded_hostname"`;
+    const pidFile = path.posix.join(paseoHome, "omp-desktop.pid");
+    const command = [
+      `RUNTIME_ROOT=${shellQuote(runtimeRoot)}`,
+      'CURRENT="$RUNTIME_ROOT/current"; MANAGED="$RUNTIME_ROOT/managed.json"; LOCK="$RUNTIME_ROOT/.deployment-lock"',
+      `NODE="$RUNTIME_ROOT/node/v${bundle.nodeVersion}/bin/node"; CLI="$CURRENT/node_modules/@omp-desktop/cli/bin/omp-desktop"`,
+      '[ ! -L "$RUNTIME_ROOT" ] && [ -f "$MANAGED" ] && [ -x "$NODE" ] && [ -f "$CLI" ] || exit 20',
+      'mkdir "$LOCK" 2>/dev/null || exit 25',
+      `trap 'rmdir "$LOCK"' 0; trap 'exit 1' HUP INT TERM`,
+      `"$NODE" -e ${shellQuote(metadataCheck)} "$MANAGED" ${shellQuote(bundle.bundleHash)} ${shellQuote(bundle.nodeVersion)} ${shellQuote(bundle.target)} || exit 21`,
+      `running_pid=$("$NODE" -e "try{const x=JSON.parse(require('fs').readFileSync(process.argv[1],'utf8'));if(Number.isSafeInteger(x.pid)&&x.pid>1)process.stdout.write(String(x.pid))}catch{}" ${shellQuote(pidFile)})`,
+      '[ -n "$running_pid" ] && kill -0 "$running_pid" 2>/dev/null || exit 22',
+      `pair_json=$(PATH="\${NODE%/*}:$PATH" "$NODE" "$CLI" daemon pair --home ${shellQuote(paseoHome)} --relay ${relayArguments} --json 2>/dev/null) || exit 23`,
+      `pair_json=$(printf '%s' "$pair_json" | "$NODE" -e ${shellQuote(compactPairing)}) || exit 24`,
+      `encoded_pair=$(printf '%s' "$pair_json" | base64 | tr -d '\\n')`,
+      'hostname_value=$(hostname 2>/dev/null || uname -n)',
+      `encoded_hostname=$(printf '%s' "$hostname_value" | base64 | tr -d '\\n')`,
+      `printf '%s|%s\\n' "$encoded_pair" "$encoded_hostname"`,
+    ].join("; ");
     try {
       const encodedResult = await session.executeCommand(command);
+      this.assertNotCancelled();
       const paired = parseRemotePairingResult(encodedResult, this.input.expectedServerId);
       this.emit({
         operationId: this.input.operationId,
@@ -308,17 +377,13 @@ export class RemoteSshDeployment {
   }
 
   private async uploadFile(
-    file: RemoteBackendFile,
+    file: RemoteUploadFile,
     uploadRoot: string,
     onProgress: (chunkBytes: number) => void,
   ): Promise<void> {
     const session = this.session;
     if (!session) throw new Error("SSH session is unavailable");
-    const relativePath = file.relativePath.replaceAll("\\", "/");
-    if (relativePath.startsWith("/") || relativePath.split("/").includes("..")) {
-      throw new Error(`Unsafe deployment path: ${relativePath}`);
-    }
-    const remotePath = path.posix.join(uploadRoot, relativePath);
+    const remotePath = path.posix.join(uploadRoot, file.name);
     const source =
       typeof file.source === "string"
         ? createReadStream(file.source, { signal: this.abortController.signal })

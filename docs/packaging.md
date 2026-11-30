@@ -21,6 +21,7 @@ Explicit targets remain available:
 
 ```bash
 npm run build:mac           # Run on macOS; DMG + ZIP, arm64
+npm run build:mac:app       # Signed local .app only; no DMG or ZIP
 npm run build:mac:arm64     # Same explicit architecture
 npm run build:windows      # NSIS installer + ZIP, x64
 npm run build:package -- --help
@@ -49,10 +50,10 @@ Packaging orchestration is centralized in [`scripts/packaging/`](../scripts/pack
 
 General-purpose scripts remain directly under `scripts/`: [`build-omp-sdk.mjs`](../scripts/build-omp-sdk.mjs), [`build-remote-backend.mjs`](../scripts/build-remote-backend.mjs), [`build-daemon-web-ui.mjs`](../scripts/build-daemon-web-ui.mjs), [`deploy-webui.sh`](../scripts/deploy-webui.sh), and [`clean-package-dist.mjs`](../scripts/clean-package-dist.mjs). SDK staging is shared with release construction through the submodule's [`stage-node-sdk.mjs`](../omp-sdk/scripts/stage-node-sdk.mjs).
 
-For an unpacked application without creating installers, use the lower-level build:
+For a signed unpacked application without creating installers, run:
 
 ```bash
-npm run build:desktop -- --dir
+npm run build:mac:app
 ```
 
 The macOS arm64 application is written to:
@@ -62,6 +63,8 @@ packages/desktop/release/unbundled/mac-arm64/OMP Desktop.app
 ```
 
 For local testing, launch the `.app` directly or copy it to Downloads. The staged Desktop SDK loads its own native addon even when the checkout has a separate platform addon installed.
+
+This command uses the `OMP Desktop Local` signing identity. It reuses a matching staged SSH manifest when available, skips the implicit release download, and can build before a release exists. Use the explicit local runtime override below to test SSH provisioning from an unpublished build.
 
 For local installer builds, pass `--publish never` to avoid uploading release artifacts.
 
@@ -82,12 +85,14 @@ These checks cover SDK artifact validation, relocated Sharp dependency confineme
 
 The [`Package release`](../.github/workflows/release.yml) workflow builds **Windows x64 packages** by default: a Windows runner builds and smoke-tests the native SDK, then a Mac runner imports that artifact and produces the Windows NSIS installer, ZIP, blockmaps, and update YAML. A second Windows runner extracts that exact ZIP and runs the full packaged-application smoke in isolated profiles; missing interactive-desktop access or a failed native check blocks Release uploads. The `OMP-Windows-Acceptance` Actions artifact retains its evidence. The workflow runs on **Release publication** (`release.published`, including pre-releases) or through **Actions → Package release → Run workflow**. Saving a draft or pushing a tag alone does not start packaging.
 
+Four matching native runners build and qualify the SSH backend archives for macOS x64/arm64 and glibc Linux x64/arm64. All four must pass offline smoke before the workflow builds installers. The manifest and archives ship on the same Release; only the manifest goes inside the installers. The macOS app build reuses the SDK already qualified on the arm64 runner.
+
 - The root and desktop package versions must match. A tag build also requires the exact tag `<packages/desktop/package.json version>` without a `v` prefix; the workflow does not bump versions.
 - Each successful build uploads an Actions artifact named `OMP-Desktop-Setup-<version>-x64` or optional `OMP-Desktop-<version>-arm64`, retained for 14 days. Its outer ZIP contains original installers, package ZIPs, blockmaps, and update YAML, not unpacked apps or builder diagnostics. Publish those files, not the Actions wrapper; installer names and update references are unchanged.
 - The SDK job separately uploads `OMP-SDK-win32-x64`, retained for 14 days. It contains `manifest.json`, `omp-sdk.tgz`, and `provenance.json`, and is available as soon as the SDK job succeeds, even if later packaging fails. It is an Actions artifact, not a public Release asset, and can also be used for local Mac-to-Windows builds.
-- Once all selected platforms and Windows native acceptance succeed, a publication-triggered build uploads the generated assets to that **published GitHub Release**, preserving its notes and unrelated attachments. Installer payloads upload before update YAML metadata. An existing complete set of generated filenames is left unchanged; a partially overlapping set fails before upload rather than mixing builds or replacing public assets.
-- A manual run on a branch only creates Actions artifacts. A manual run with a tag selected creates or updates its release draft, replacing same-named draft assets only; it refuses to modify an already published release.
-- Review the notes and perform native packaged-application checks before publishing; building installers does not verify native behavior. Publication-triggered packaging leaves the release publicly visible while builds run. If installers must be available at publication, run a manual build and attach its complete payloads and matching metadata to the draft first. Failed or interrupted public uploads need review before retrying; public assets are never automatically replaced.
+- After acceptance, the workflow uploads the four runtime archives and installer payloads, then the remote runtime manifest and update YAML. A complete public asset set is preserved; a partial overlap fails rather than mixing builds.
+- A manual branch run creates Actions artifacts only. A manual tag run creates or updates its draft. **skip_desktop** builds only the four remote runtimes and their manifest. To sign a local installer, use the manifest from that run and attach installers to the same draft without rebuilding or replacing the remote archives.
+- Review the complete set before publishing a draft. A publication-triggered run leaves the release visible while building. Never publish a draft containing only the remote runtime archives if that tag also needs Desktop installers.
 
 For example, after committing matching package versions and the workflow for `0.7.0`, open **Releases → Draft a new release**, choose tag `0.7.0` and a target commit containing the workflow, and save the release notes. **Publish release** starts the automatic packaging run; saving the draft does not. Follow the run under **Actions → Package release** until all selected builds and the asset upload finish.
 
@@ -101,11 +106,11 @@ The workflow invokes `build:desktop` directly with `mac.identity=null`, `mac.not
 
 These CI packages do not satisfy Gatekeeper's signed and notarized distribution requirements and may be blocked on other Macs. Artifact creation alone does not establish launchability or native application acceptance.
 
-CI checks out recursive submodules, pins Node.js to 24.14.0, and installs Desktop dependencies with `npm ci`. Only native SDK builds install Bun and the SDK's pinned Rust toolchain: Windows SDK compilation runs on Windows, while optional macOS SDK compilation runs on its native Mac runner. Windows installer construction runs on Mac with the prebuilt Windows SDK. The lockfile pins the mini-electron installer, which selects its current target runtime; rebuilding a tag later may select a different runtime.
+CI checks out recursive submodules, uses Node.js 24.14.0, and installs locked workspace dependencies. The target-specific SDK cache reuses a validated full artifact for an unchanged SDK commit. On a miss, the native addon cache can reuse the Rust build when native inputs match. Desktop packagers import the qualified Windows x64 and macOS arm64 SDK artifacts rather than compiling Rust again.
 
 Commit the root `package-lock.json` together with dependency changes. Both the setup-node npm cache and `npm ci` require it in a fresh checkout; a lockfile present only on the developer's machine is insufficient. Nested/generated lockfiles remain ignored. After fixing a workflow dependency, start a new run on the updated commit: rerunning an older failed run still uses its original commit.
 
-CI sets `ELECTRON_SKIP_BINARY_DOWNLOAD="0"`: stock Electron skips downloads for any nonempty value, while mini-electron treats `"0"` as false. Fresh Mac runners must allow mini-electron to install their host runtime; setting `MINI_ELECTRON_SKIP_BINARY_DOWNLOAD=1` fails when no valid runtime is already installed. Mac-to-Windows packaging separately runs the pinned installer with Windows x64 selected and both skip flags reset to `"0"`, preserving the installed Mac runtime. Recheck both installer behaviors when upgrading these dependencies.
+Native Desktop packaging uses `ELECTRON_SKIP_BINARY_DOWNLOAD="0"`: stock Electron skips downloads for any nonempty value, while mini-electron treats `"0"` as false. The SSH runtime matrix skips npm lifecycle scripts when installing workspace build dependencies because it does not need a GUI runtime. Mac-to-Windows packaging installs the Windows GUI runtime separately and preserves the Mac runtime.
 
 ## Native runtime selection
 
@@ -265,8 +270,8 @@ Write-Output ("Packaging: {0:N2}s" -f $watch.Elapsed.TotalSeconds)
 The current pipeline runs these stages in order:
 
 1. Clean/build frontend workspace dependencies, then export the Electron web UI through Expo.
-2. Prepare the release `desktop/core` SDK, reusing content-validated native, bundle, or complete-stage caches where possible.
-3. Clean/build server dependencies, server and CLI; generate the remote-backend payload for all four supported remote targets.
+2. Stage the verified four-target SSH manifest for this Desktop version and SDK commit.
+3. Prepare the release `desktop/core` SDK and clean/build server dependencies, server and CLI.
 4. Compile the desktop main process and stage Windows native dependencies.
 5. Validate the mini-electron distribution and release SDK, assemble `win-unpacked`, run after-pack checks/pruning, and build NSIS, ZIP and blockmap artifacts.
 6. Merge the Windows update metadata after the requested architecture finishes.
@@ -480,13 +485,30 @@ The Node SDK runtime does not ship `@ts-morph/common` or transpile TypeScript/JS
 
 The old `download:omp`, `build:windows:no-omp`, executable-preservation installer hook, and CLI-bound private distribution are removed. Standard installer and updater asset names remain unchanged.
 
-### Release-backed remote SDK
+### Remote runtime archives
 
-Before building Desktop, publish the complete SDK-only Release pinned in [`omp-sdk/sdk/node-release.json`](../omp-sdk/sdk/node-release.json). The submodule's **Node SDK release (draft only)** workflow builds and installed-smokes macOS x64/arm64 and glibc Linux x64/arm64 on matching native runners; all four SDK archives and `omp-sdk-release.json` must be present and verified before publication. This is separate from Desktop installers and upstream npm/CLI releases. See [the SDK release procedure](../omp-sdk/docs/sdk.md#platform-specific-desktop-core-releases).
+The **Package release** workflow builds `omp-remote-runtime-<version>-<target>.tar.gz` for four native targets, using `desktop/core` SDK binaries built from the recorded `omp-sdk` submodule commit. The offline smoke runs the installed command, daemon, pairing RPC, SDK and native modules with IP egress blocked. The workflow publishes `remote-runtime-manifest.json` next to those archives and the Desktop installers. No separate SDK release or `sdk/node-release.json` change is needed for Desktop.
 
-`npm run build:remote-backend` fetches and validates only the pinned SDK release index, not the target SDK archives. Each platform's npm lockfile covers the Desktop backend dependencies independently of the SDK. `resources/remote-backend` contains only the compiled workspace archives, four target package/lock pairs and the schema-2 manifest. Unavailable or mismatched release metadata fails packaging; SDK archive availability and integrity are checked during SSH deployment.
+Full installer builds require a four-target manifest for the same Desktop version and SDK commit. Use an absolute `OMP_REMOTE_BACKEND_MANIFEST` path for an Actions artifact, or set `OMP_REMOTE_RUNTIME_RELEASE_TAG` to an exact matching published tag. Without either, the packager looks for the current version's manifest and can reuse a matching staged one if that release is unavailable. Asset downloads happen on demand in Desktop, not during installer packaging.
 
-At deployment, Desktop selects the SSH host's target, streams its pinned SDK through SHA-256/size verification into a checksum-keyed cache, then uploads the verified file. Download progress and cancellation are part of the existing SSH dialog. No GitHub token is embedded; first-time deployment requires GitHub access from Desktop, while the remote account still needs Node.js/npm HTTPS access.
+On a matching macOS or glibc Linux build host, create a single-target runtime and manifest:
+
+```bash
+runtime_dir="$(mktemp -d)"
+node scripts/build-remote-runtime.mjs build \
+  --out "$runtime_dir" --local-manifest "$runtime_dir/manifest.json"
+```
+
+On Apple Silicon, build the local app and launch it with that runtime. If the runtime was built on another host, copy the archive and manifest to one local directory and set `runtime_dir` to that directory first.
+
+```bash
+npm run build:mac:app
+PASEO_REMOTE_BACKEND_DIR="$runtime_dir" \
+PASEO_REMOTE_RUNTIME_ARCHIVE_DIR="$runtime_dir" \
+  "packages/desktop/release/unbundled/mac-arm64/OMP Desktop.app/Contents/MacOS/OMP Desktop"
+```
+
+The local manifest covers only the built target. Desktop checks the archive's size and SHA-256 before upload. The build smoke uses macOS Seatbelt or a Linux network namespace; on a regular Linux user account, unprivileged user namespaces must be enabled. The runner also needs access to the pinned Node archive before entering network isolation.
 
 ## Bundled skills
 

@@ -8,20 +8,34 @@ if [[ "$(uname -s)" != Darwin ]]; then
   exit 1
 fi
 
+app_only=false
+if [[ "${1:-}" == --app-only ]]; then
+  app_only=true
+  shift
+  export OMP_SKIP_REMOTE_BACKEND_MISSING=1
+  set -- --dir "$@"
+fi
+
 has_notarization_credentials=false
-if [[ -n "${APPLE_ID:-}" &&
-      -n "${APPLE_APP_SPECIFIC_PASSWORD:-}" &&
-      -n "${APPLE_TEAM_ID:-}" ]]; then
-  has_notarization_credentials=true
-elif [[ -n "${APPLE_API_KEY:-}" &&
-        -n "${APPLE_API_KEY_ID:-}" &&
-        -n "${APPLE_API_ISSUER:-}" ]]; then
-  has_notarization_credentials=true
-elif [[ -n "${APPLE_KEYCHAIN_PROFILE:-}" ]]; then
-  has_notarization_credentials=true
+if [[ "$app_only" != true ]]; then
+  if [[ -n "${APPLE_ID:-}" &&
+        -n "${APPLE_APP_SPECIFIC_PASSWORD:-}" &&
+        -n "${APPLE_TEAM_ID:-}" ]]; then
+    has_notarization_credentials=true
+  elif [[ -n "${APPLE_API_KEY:-}" &&
+          -n "${APPLE_API_KEY_ID:-}" &&
+          -n "${APPLE_API_ISSUER:-}" ]]; then
+    has_notarization_credentials=true
+  elif [[ -n "${APPLE_KEYCHAIN_PROFILE:-}" ]]; then
+    has_notarization_credentials=true
+  fi
 fi
 
 if [[ "$has_notarization_credentials" != true ]]; then
+  if [[ "$app_only" == true ]]; then
+    # A distribution identity supplied by the shell must not override local signing.
+    unset CSC_LINK CSC_KEY_PASSWORD
+  fi
   cat >&2 <<'EOF'
 No macOS notarization credentials found; signing the local test package with OMP Desktop Local.
 This signature is not notarized; Gatekeeper may reject the package on other Macs.

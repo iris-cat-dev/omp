@@ -29,6 +29,7 @@ function pruneNodePty(nodeModules, platform, arch) {
 
   rmSafe(path.join(nodeModules, "node-pty", "third_party"));
 }
+exports.pruneNodePty = pruneNodePty;
 
 function pruneSharpLibvips(nodeModules, platform, arch) {
   const prefix = `sharp-libvips-${platform}-${arch}`;
@@ -45,6 +46,7 @@ function pruneSharpLibvips(nodeModules, platform, arch) {
     }
   }
 }
+exports.pruneSharpLibvips = pruneSharpLibvips;
 function pruneKeyring(nodeModules, platform, arch) {
   const napiDir = path.join(nodeModules, "@napi-rs");
   if (!fs.existsSync(napiDir)) return;
@@ -61,6 +63,7 @@ function pruneKeyring(nodeModules, platform, arch) {
     }
   }
 }
+exports.pruneKeyring = pruneKeyring;
 
 function pruneKoffi(nodeModules, platform, arch) {
   const nativeDir = path.join(nodeModules, "@koromix");
@@ -173,22 +176,32 @@ function assertOmpExtensions(resourcesDir) {
   }
 }
 
+class SharpMismatchError extends Error {}
+
 function deduplicateSdkSharp(resourcesDir, platform, arch) {
-  const resources = fs.realpathSync(resourcesDir);
-  const sdk = path.join(resources, "omp-sdk");
-  const sdkMetadata = path.join(
-    sdk,
-    "node_modules",
-    "@oh-my-pi",
-    "pi-coding-agent",
-    "package.json",
-  );
+  const sdk = path.join(resourcesDir, "omp-sdk");
+  const sdkMetadata = path.join(sdk, "node_modules", "@oh-my-pi", "pi-coding-agent", "package.json");
   if (!fs.existsSync(sdkMetadata)) {
     throw new Error(
       `Required packaged SDK is missing: ${sdkMetadata}. Run npm run build:omp-sdk before packaging.`,
     );
   }
-  const desktop = path.join(resources, "app");
+  const desktop = path.join(resourcesDir, "app");
+  shareSharpDependencies({
+    root: resourcesDir,
+    sdk,
+    sdkMetadata,
+    app: desktop,
+    appMetadata: path.join(desktop, "package.json"),
+    platform,
+    arch,
+  });
+}
+
+function shareSharpDependencies({ root, sdk, sdkMetadata, app, appMetadata, platform, arch }) {
+  const resources = fs.realpathSync(root);
+  sdk = fs.realpathSync(sdk);
+  app = fs.realpathSync(app);
   const inside = (parent, file) => {
     const relative = path.relative(parent, file);
     return (
@@ -198,13 +211,13 @@ function deduplicateSdkSharp(resourcesDir, platform, arch) {
   };
   const confined = (owner, file) => {
     const real = fs.realpathSync(file);
-    if (!inside(resources, real) || !inside(owner, real)) {
+    if (!inside(resources, real) || !inside(owner, real) || (owner !== sdk && inside(sdk, real))) {
       throw new Error(`Sharp dependency escapes its packaged runtime: ${file} → ${real}`);
     }
     return real;
   };
-  confined(resources, sdk);
-  confined(resources, desktop);
+  confined(sdk, sdk);
+  confined(resources, app);
 
   function resolvePackage(from, name, owner, subpath = "") {
     const load = createRequire(from);
@@ -222,7 +235,7 @@ function deduplicateSdkSharp(resourcesDir, platform, arch) {
   }
 
   const sdkSharp = resolvePackage(sdkMetadata, "sharp", sdk);
-  const desktopSharp = resolvePackage(path.join(desktop, "package.json"), "sharp", desktop);
+  const desktopSharp = resolvePackage(appMetadata, "sharp", app);
   const compared = new Set();
   function matchPackages(left, right) {
     const key = `${left.root}\0${right.root}`;
@@ -233,7 +246,7 @@ function deduplicateSdkSharp(resourcesDir, platform, arch) {
       left.data.name !== right.data.name ||
       left.data.version !== right.data.version
     ) {
-      throw new Error(
+      throw new SharpMismatchError(
         `Cannot share Sharp dependency ${left.data.name}: SDK ${left.data.version}, Desktop ${right.data.version}`,
       );
     }
@@ -248,11 +261,11 @@ function deduplicateSdkSharp(resourcesDir, platform, arch) {
         !Object.hasOwn(left.data.dependencies || {}, name) ||
         !Object.hasOwn(right.data.dependencies || {}, name)
       ) {
-        throw new Error(`Sharp dependency closure differs for ${left.data.name}: ${name}`);
+        throw new SharpMismatchError(`Sharp dependency closure differs for ${left.data.name}: ${name}`);
       }
       matchPackages(
         resolvePackage(left.metadata, name, sdk),
-        resolvePackage(right.metadata, name, desktop),
+        resolvePackage(right.metadata, name, app),
       );
     }
   }
@@ -278,10 +291,10 @@ function deduplicateSdkSharp(resourcesDir, platform, arch) {
       // Windows packages carry libvips alongside the addon instead of a separate package.
       if (name === libvipsName && !sdkVersion && !desktopVersion && platform === "win32") continue;
       if (!sdkVersion || sdkVersion !== desktopVersion) {
-        throw new Error(`Sharp native target declarations do not match for ${name}`);
+        throw new SharpMismatchError(`Sharp native target declarations do not match for ${name}`);
       }
       const left = resolvePackage(sdkSharp.metadata, name, sdk, "/package");
-      const right = resolvePackage(desktopSharp.metadata, name, desktop, "/package");
+      const right = resolvePackage(desktopSharp.metadata, name, app, "/package");
       matchPackages(left, right);
       for (const pkg of [left, right]) assertNativeTarget(pkg, sdkVersion);
       replacements.push([left, right]);
@@ -294,7 +307,7 @@ function deduplicateSdkSharp(resourcesDir, platform, arch) {
       (replacements[2] &&
         sdkNative.data.optionalDependencies?.[libvipsName] !== replacements[2][0].data.version)
     ) {
-      throw new Error(`Sharp addon/libvips closure does not match ${target}`);
+      throw new SharpMismatchError(`Sharp addon/libvips closure does not match ${target}`);
     }
     return { replacements, sdkNative };
   }
@@ -322,14 +335,14 @@ function deduplicateSdkSharp(resourcesDir, platform, arch) {
   // Validate the actual target payload before deleting any release-copy directory.
   for (const [left, right] of replacements) {
     const sdkFiles = nativeFiles(left, sdk);
-    const desktopFiles = nativeFiles(right, desktop);
+    const desktopFiles = nativeFiles(right, app);
     if (
       (left !== sdkSharp && sdkFiles.size === 0) ||
       (left === sdkNative && ![...sdkFiles.keys()].some((file) => file.endsWith(".node"))) ||
       sdkFiles.size !== desktopFiles.size ||
       [...sdkFiles].some(([file, digest]) => desktopFiles.get(file) !== digest)
     ) {
-      throw new Error(`Sharp native payloads do not match for ${left.data.name}`);
+      throw new SharpMismatchError(`Sharp native payloads do not match for ${left.data.name}`);
     }
   }
   if (platform === "win32") {
@@ -353,6 +366,22 @@ function deduplicateSdkSharp(resourcesDir, platform, arch) {
   );
 }
 exports.deduplicateSdkSharp = deduplicateSdkSharp;
+exports.shareRuntimeSharp = function shareRuntimeSharp(runtime, sdk, platform, arch) {
+  try {
+    shareSharpDependencies({
+      root: runtime,
+      sdk,
+      sdkMetadata: path.join(sdk, "package.json"),
+      app: runtime,
+      appMetadata: path.join(runtime, "package.json"),
+      platform,
+      arch,
+    });
+  } catch (error) {
+    if (!(error instanceof SharpMismatchError)) throw error;
+    console.log(`Keeping independent Sharp runtimes: ${error.message}`);
+  }
+};
 
 function stripCoreSdkAddon(resourcesDir, platform, arch) {
   if (platform !== "darwin") return;
@@ -377,6 +406,10 @@ function stripCoreSdkAddon(resourcesDir, platform, arch) {
   if (relative.startsWith("..") || path.isAbsolute(relative)) {
     throw new Error(`Refusing to strip a native addon outside the packaged app: ${addon}`);
   }
+  stripNativeSdkAddon(addon);
+}
+
+function stripNativeSdkAddon(addon) {
   const before = fs.statSync(addon).size;
   const temporary = `${addon}.strip-${process.pid}`;
   try {
@@ -395,6 +428,7 @@ function stripCoreSdkAddon(resourcesDir, platform, arch) {
   console.log(`Core SDK native addon: ${fmtMB(before)} → ${fmtMB(fs.statSync(addon).size)}`);
 }
 exports.stripCoreSdkAddon = stripCoreSdkAddon;
+exports.stripNativeSdkAddon = stripNativeSdkAddon;
 
 function dirSizeSync(dir) {
   let total = 0;

@@ -49,8 +49,6 @@ files:
 extraResources:
   - from: ../app/dist
     to: app-dist
-  - from: remote-backend-dist
-    to: remote-backend
 mac:
   artifactName: "OMP-Desktop-${version}-${arch}.${ext}"
   category: public.app-category.developer-tools

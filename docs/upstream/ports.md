@@ -76,7 +76,7 @@
 
 ## 发布与生效约定
 
-- SDK npm 包版本继续保持 `18.14.0`，由发布标签（例如 `sdk-v18.14.0-desktop-core.3`，固定于 [`omp-sdk/sdk/node-release.json`](../../omp-sdk/sdk/node-release.json)）标识实际构建产物。
-- 更新远程 SDK pin 后，需要重新构建 Desktop 的 `remote-backend` 产物，执行常规主机更新流程，并重建已加载的 SDK 会话才能生效；仅发布 SDK 或 Desktop 版本不会重启现有会话宿主。
+- Desktop 的 GitHub Actions 从当前固定的 `omp-sdk` submodule 提交构建 SSH 运行包，与 Desktop 安装包发到同一个 Release。上文记录的独立 SDK 标签保留为当时的发布记录。
+- 新版对已有 SSH 主机生效需要执行 **通过 SSH 更新**。随后重建已加载的 SDK 会话；发布不会重启现有会话宿主。
 - 更新模型目录后，需要在仓库根目录运行 `node packages/app/scripts/project-omp-provider-catalog.mjs`，将重新生成的 `omp-provider-model-index.json` 一并提交。
 - submodule 同步命令与提交顺序见 [打包指南 — 同步源码与 submodule](../packaging.md#2-synchronize-source-without-discarding-local-changes) 与 [开发与验证指南](../development.md#start-development)。

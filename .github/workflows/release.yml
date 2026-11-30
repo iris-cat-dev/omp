@@ -9,6 +9,10 @@ on:
         description: Build unsigned macOS arm64 packages (no Apple credentials required)
         type: boolean
         default: false
+      skip_desktop:
+        description: Build only the four SSH runtime archives and their manifest
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -30,6 +34,8 @@ jobs:
     outputs:
       matrix: ${{ steps.targets.outputs.matrix }}
       windows_artifact: ${{ steps.targets.outputs.windows_artifact }}
+      release_tag: ${{ steps.targets.outputs.release_tag }}
+      run_desktop: ${{ steps.targets.outputs.run_desktop }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -39,6 +45,7 @@ jobs:
         uses: actions/github-script@v7
         env:
           BUILD_MACOS: ${{ inputs.macos || vars.MACOS_RELEASE_ENABLED == 'true' }}
+          SKIP_DESKTOP: ${{ inputs.skip_desktop == true }}
         with:
           script: |
             const fs = require('node:fs');
@@ -51,17 +58,20 @@ jobs:
               throw new Error(`Release tag must be ${desktop.version}`);
             }
             const include = [
-              { os: 'macos-14', target: 'windows-x64', artifact: `OMP-Desktop-Setup-${desktop.version}-x64` }
+              { os: 'macos-15', target: 'windows-x64', sdk: 'win32-x64', artifact: `OMP-Desktop-Setup-${desktop.version}-x64` }
             ];
             if (process.env.BUILD_MACOS === 'true') {
-              include.push({ os: 'macos-15', target: 'darwin-arm64', artifact: `OMP-Desktop-${desktop.version}-arm64` });
+              include.push({ os: 'macos-15', target: 'darwin-arm64', sdk: 'darwin-arm64', artifact: `OMP-Desktop-${desktop.version}-arm64` });
             }
             core.setOutput('matrix', JSON.stringify({ include }));
             core.setOutput('windows_artifact', include[0].artifact);
+            core.setOutput('release_tag', desktop.version);
+            core.setOutput('run_desktop', process.env.SKIP_DESKTOP !== 'true');
 
   sdk:
     name: Build reusable SDK (win32-x64)
     needs: prepare
+    if: needs.prepare.outputs.run_desktop == 'true'
     runs-on: windows-2022
     timeout-minutes: 90
     steps:
@@ -73,20 +83,35 @@ jobs:
         with:
           node-version: "24.14.0"
           cache: npm
-      - uses: oven-sh/setup-bun@v2
+      - name: Identify the SDK checkout
+        id: sdk-key
+        shell: bash
+        run: echo "commit=$(git -C omp-sdk rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Cache Windows release SDK
+        id: stage-cache
+        uses: actions/cache@v4
         with:
-          bun-version: latest
+          path: sdk-artifacts
+          key: omp-sdk-stage-v1-windows-2022-win32-x64-node24.14.0-bun1.4.4-${{ steps.sdk-key.outputs.commit }}-${{ hashFiles('scripts/build-omp-sdk.mjs', 'scripts/omp-sdk-build-config.mjs', 'scripts/packaging/sdk-artifact.mjs', '.github/workflows/release.yml') }}
+      - uses: oven-sh/setup-bun@v2
+        if: steps.stage-cache.outputs.cache-hit != 'true'
+        with:
+          bun-version: '1.4.4'
       - uses: dtolnay/rust-toolchain@master
+        if: steps.stage-cache.outputs.cache-hit != 'true'
         with:
           toolchain: nightly-2026-10-06
       - uses: Swatinem/rust-cache@v2
+        if: steps.stage-cache.outputs.cache-hit != 'true'
         with:
           workspaces: omp-sdk -> target/desktop
       - name: Install dependencies
         run: npm ci
       - name: Build native Windows SDK
+        if: steps.stage-cache.outputs.cache-hit != 'true'
         run: npm run build:omp-sdk
       - name: Create portable SDK artifact
+        if: steps.stage-cache.outputs.cache-hit != 'true'
         run: node scripts/packaging/sdk-artifact.mjs create sdk-artifacts
       - name: Exercise SDK native modules and worker
         run: node scripts/packaging/smoke-sdk-artifact.mjs sdk-artifacts
@@ -98,13 +123,156 @@ jobs:
           compression-level: 0
           retention-days: 14
 
+  remote-runtime:
+    name: Build and qualify SSH runtime (${{ matrix.target }})
+    needs: prepare
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-15-intel, target: darwin-x64, rustflags: '-C target-cpu=x86-64-v2' }
+          - { os: macos-15, target: darwin-arm64, rustflags: '' }
+          - { os: ubuntu-22.04, target: linux-x64, rustflags: '-C target-cpu=x86-64-v2' }
+          - { os: ubuntu-24.04-arm, target: linux-arm64, rustflags: '' }
+    env:
+      RUSTFLAGS: ${{ matrix.rustflags }}
+      PCRE2_SYS_STATIC: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.14.0'
+          cache: npm
+      - name: Verify native runner and identify the SDK
+        id: sdk-key
+        env:
+          SDK_TARGET: ${{ matrix.target }}
+        run: |
+          node -e 'if (`${process.platform}-${process.arch}` !== process.env.SDK_TARGET) throw new Error("SDK runner target mismatch")'
+          echo "commit=$(git -C omp-sdk rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Install workspace build dependencies
+        run: |
+          npm install -g npm@11.17.0
+          npm ci --ignore-scripts
+      - name: Cache the complete release SDK
+        id: stage-cache
+        uses: actions/cache@v4
+        with:
+          path: sdk-artifacts
+          key: omp-sdk-stage-v1-${{ matrix.os }}-${{ matrix.target }}-node24.14.0-bun1.4.4-npm11.17.0-${{ steps.sdk-key.outputs.commit }}-${{ hashFiles('scripts/build-omp-sdk.mjs', 'scripts/omp-sdk-build-config.mjs', 'scripts/packaging/sdk-artifact.mjs', '.github/workflows/release.yml') }}
+      - name: Install Linux native build dependencies
+        if: runner.os == 'Linux' && steps.stage-cache.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libssl-dev clang libclang-dev cmake ninja-build
+      - name: Install macOS native build dependencies
+        if: runner.os == 'macOS' && steps.stage-cache.outputs.cache-hit != 'true'
+        run: brew install pkg-config cmake ninja
+      - uses: oven-sh/setup-bun@v2
+        if: steps.stage-cache.outputs.cache-hit != 'true'
+        with:
+          bun-version: '1.4.4'
+      - uses: dtolnay/rust-toolchain@master
+        if: steps.stage-cache.outputs.cache-hit != 'true'
+        with:
+          toolchain: nightly-2026-10-06
+      - uses: Swatinem/rust-cache@v2
+        if: steps.stage-cache.outputs.cache-hit != 'true'
+        with:
+          workspaces: omp-sdk -> target/desktop
+      - name: Cache the native addon and its content-validation receipt
+        if: steps.stage-cache.outputs.cache-hit != 'true'
+        uses: actions/cache@v4
+        with:
+          path: |
+            omp-sdk/packages/natives/native/desktop
+            .dev/omp-sdk-build-cache/*/native-release.json
+          key: omp-sdk-native-v1-${{ matrix.os }}-${{ matrix.target }}-node24.14.0-bun1.4.4-npm11.17.0-${{ hashFiles('omp-sdk/crates/**', 'omp-sdk/.cargo/**', 'omp-sdk/Cargo.toml', 'omp-sdk/Cargo.lock', 'omp-sdk/rust-toolchain.toml', 'omp-sdk/bun.lock', 'omp-sdk/bun.lockb', 'omp-sdk/packages/natives/package.json', 'omp-sdk/packages/natives/scripts/**', 'omp-sdk/scripts/host-detect.ts', 'omp-sdk/scripts/stamp-native-version.ts', 'scripts/build-omp-sdk.mjs', '.github/workflows/release.yml') }}
+      - name: Build and export target SDK on cache miss
+        if: steps.stage-cache.outputs.cache-hit != 'true'
+        run: |
+          npm run build:omp-sdk:release
+          node scripts/packaging/sdk-artifact.mjs create sdk-artifacts
+      - name: Exercise the exported SDK, including restored cache entries
+        run: node scripts/packaging/smoke-sdk-artifact.mjs sdk-artifacts
+      - uses: actions/upload-artifact@v4
+        if: matrix.target == 'darwin-arm64'
+        with:
+          name: OMP-SDK-darwin-arm64
+          path: sdk-artifacts/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+      - name: Build and smoke the archive with networking blocked
+        env:
+          OMP_DESKTOP_SDK_ARTIFACT: ${{ github.workspace }}/sdk-artifacts
+        run: node scripts/build-remote-runtime.mjs build --out remote-runtime-dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OMP-Remote-Runtime-${{ matrix.target }}
+          path: remote-runtime-dist/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+  remote-runtime-manifest:
+    name: Index the four qualified SSH runtimes
+    needs: [prepare, remote-runtime]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.14.0'
+          cache: npm
+      - run: npm ci --workspace=@omp-desktop/protocol --omit=dev --ignore-scripts
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: OMP-Remote-Runtime-*
+          path: remote-runtime-release
+          merge-multiple: true
+      - name: Require four exact archives and their smoke receipts
+        env:
+          RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
+        run: |
+          node scripts/build-remote-runtime.mjs index --in remote-runtime-release \
+            --out remote-runtime-release/remote-runtime-manifest.json \
+            --tag "$RELEASE_TAG" --repository "$GITHUB_REPOSITORY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OMP-Remote-Runtime-Manifest
+          path: remote-runtime-release/remote-runtime-manifest.json
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OMP-Remote-Runtime-Release
+          path: |
+            remote-runtime-release/*.tar.gz
+            remote-runtime-release/remote-runtime-manifest.json
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
   build:
-    needs: [prepare, sdk]
+    needs: [prepare, sdk, remote-runtime-manifest]
+    if: needs.prepare.outputs.run_desktop == 'true'
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
+    env:
+      OMP_DESKTOP_SDK_ARTIFACT: ${{ github.workspace }}/sdk-artifacts
+      OMP_REMOTE_BACKEND_MANIFEST: ${{ github.workspace }}/remote-runtime-manifest/remote-runtime-manifest.json
     steps:
       - uses: actions/checkout@v4
         with:
@@ -114,32 +282,23 @@ jobs:
         with:
           node-version: "24.14.0"
           cache: npm
-      - uses: oven-sh/setup-bun@v2
-        if: matrix.target == 'darwin-arm64'
-        with:
-          bun-version: latest
-      - uses: dtolnay/rust-toolchain@master
-        if: matrix.target == 'darwin-arm64'
-        with:
-          toolchain: nightly-2026-10-06
-      - uses: Swatinem/rust-cache@v2
-        if: matrix.target == 'darwin-arm64'
-        with:
-          workspaces: omp-sdk -> target/desktop
       - name: Install dependencies
         run: npm ci
-      - name: Download native Windows SDK
-        if: matrix.target == 'windows-x64'
+      - name: Download the target-native Desktop SDK
         uses: actions/download-artifact@v4
         with:
-          name: OMP-SDK-win32-x64
+          name: OMP-SDK-${{ matrix.sdk }}
           path: sdk-artifacts
+      - name: Download the verified SSH runtime manifest
+        uses: actions/download-artifact@v4
+        with:
+          name: OMP-Remote-Runtime-Manifest
+          path: remote-runtime-manifest
       - name: Package Windows
         if: matrix.target == 'windows-x64'
         run: npm run build:windows
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
-          OMP_DESKTOP_SDK_ARTIFACT: ${{ github.workspace }}/sdk-artifacts
       - name: Package unsigned macOS
         if: matrix.target == 'darwin-arm64'
         run: >-
@@ -182,6 +341,7 @@ jobs:
   windows-acceptance:
     name: Qualify packaged Windows application
     needs: [prepare, build]
+    if: needs.prepare.outputs.run_desktop == 'true'
     runs-on: windows-2022
     timeout-minutes: 30
     steps:
@@ -231,13 +391,22 @@ jobs:
           retention-days: 14
 
   release:
-    if: startsWith(github.ref, 'refs/tags/')
-    needs: [build, windows-acceptance]
+    if: >-
+      !cancelled() && startsWith(github.ref, 'refs/tags/') &&
+      needs.prepare.result == 'success' && needs.remote-runtime-manifest.result == 'success' &&
+      (needs.prepare.outputs.run_desktop == 'false' ||
+        (needs.build.result == 'success' && needs.windows-acceptance.result == 'success'))
+    needs: [prepare, remote-runtime-manifest, build, windows-acceptance]
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/download-artifact@v4
+        with:
+          name: OMP-Remote-Runtime-Release
+          path: release-assets
+      - uses: actions/download-artifact@v4
+        if: needs.prepare.outputs.run_desktop == 'true'
         with:
           pattern: OMP-Desktop-*
           path: release-assets
@@ -266,8 +435,9 @@ jobs:
             const existing = await github.paginate(github.rest.repos.listReleaseAssets, {
               ...repo, release_id: release.id, per_page: 100
             });
+            const isMetadata = name => name.endsWith('.yml') || name === 'remote-runtime-manifest.json';
             const names = fs.readdirSync('release-assets').sort((a, b) =>
-              Number(a.endsWith('.yml')) - Number(b.endsWith('.yml')) || a.localeCompare(b));
+              Number(isMetadata(a)) - Number(isMetadata(b)) || a.localeCompare(b));
             if (!release.draft) {
               const collisions = names.filter(name => existing.some(asset => asset.name === name));
               if (collisions.length > 0) {
@@ -278,8 +448,19 @@ jobs:
                 throw new Error(`Release ${tag} already has part of this asset set; refusing to mix builds or replace public assets`);
               }
             }
+            if (release.draft) {
+              const retainedInstallers = existing.filter(asset =>
+                /^OMP-Desktop-.*\.(dmg|zip|exe)$/.test(asset.name) && !names.includes(asset.name));
+              if (retainedInstallers.length > 0) {
+                throw new Error(`Draft ${tag} contains installers outside this build. Assemble and attach assets from one manifest instead of replacing their runtime pins.`);
+              }
+              // Invalidate previous metadata before replacing the files it references.
+              for (const asset of existing.filter(asset => names.includes(asset.name) && isMetadata(asset.name))) {
+                await github.rest.repos.deleteReleaseAsset({ ...repo, asset_id: asset.id });
+              }
+            }
             for (const name of names) {
-              const previous = existing.find(asset => asset.name === name);
+              const previous = existing.find(asset => asset.name === name && !isMetadata(name));
               if (previous) await github.rest.repos.deleteReleaseAsset({ ...repo, asset_id: previous.id });
               await github.rest.repos.uploadReleaseAsset({
                 ...repo, release_id: release.id, name,

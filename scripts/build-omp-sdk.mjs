@@ -46,6 +46,7 @@ function nativeInput(relative) {
     relative.startsWith("crates/") ||
     relative.startsWith(".cargo/") ||
     /^(?:Cargo\.(?:toml|lock)|rust-toolchain\.toml)$/u.test(relative) ||
+    /^bun\.lockb?$/u.test(relative) ||
     relative === "packages/natives/package.json" ||
     relative.startsWith("packages/natives/scripts/") ||
     /^scripts\/(?:host-detect|stamp-native-version)\.ts$/u.test(relative)
@@ -245,8 +246,10 @@ export async function buildOmpSdk({
     files = sourceFiles(sdkRepo);
     sourceKey = await fingerprintPaths(files.map((file) => path.join(sdkRepo, file)));
     const buildSourceKey = sourceKey;
+    // Desktop's npm lock affects staging, not the Rust addon built in the SDK checkout.
     const nativeKey = key({
-      context,
+      identity, tools, buildEnvironment, dotenvKey,
+      builder: await fingerprintPaths([fileURLToPath(import.meta.url)]),
       files: await fingerprintPaths(
         files.filter(nativeInput).map((file) => path.join(sdkRepo, file)),
       ),

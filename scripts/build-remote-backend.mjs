@@ -1,250 +1,135 @@
-import { createHash } from "node:crypto";
-import { createReadStream } from "node:fs";
-import { cp, link, mkdir, mkdtemp, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { spawnSync } from "node:child_process";
-import { resolveOmpSdkBuildConfig } from "./omp-sdk-build-config.mjs";
+import { REMOTE_RELEASE_REPOSITORY } from "./remote-runtime-config.mjs";
+import { parseRemoteRuntimeManifest, requireReleaseTargets } from "./remote-runtime-manifest.mjs";
 
-const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const outputDir = path.join(rootDir, "packages", "desktop", "remote-backend-dist");
-const sdkName = "@oh-my-pi/pi-coding-agent";
-const releaseConfigFile = path.join(rootDir, "omp-sdk", "sdk", "node-release.json");
-const workspacePackages = [
-  ["@omp-desktop/highlight", "packages/highlight"],
-  ["@omp-desktop/protocol", "packages/protocol"],
-  ["@omp-desktop/relay", "packages/relay"],
-  ["@omp-desktop/client", "packages/client"],
-  ["@omp-desktop/plugin", "packages/plugin"],
-  ["@omp-desktop/server", "packages/server"],
-  ["@omp-desktop/cli", "packages/cli"],
-];
+const root = fileURLToPath(new URL("../", import.meta.url));
+const desktop = path.join(root, "packages", "desktop");
+const output = path.join(desktop, "remote-backend-dist", "manifest.json");
+const sdkSource = path.join(root, "omp-sdk");
+const help = "Set OMP_REMOTE_BACKEND_MANIFEST to the matching Actions manifest, set OMP_REMOTE_RUNTIME_RELEASE_TAG to an exact release tag, or use npm run build:mac:app for local testing.";
 
-function runNpm(args, cwd) {
-  const cli = process.env.npm_execpath;
-  const result = spawnSync(
-    cli ? process.execPath : process.platform === "win32" ? "npm.cmd" : "npm",
-    cli ? [cli, ...args] : args,
-    {
-      cwd,
+async function readJson(file) {
+  return JSON.parse(await readFile(file, "utf8"));
+}
+
+async function readOptional(file) {
+  try {
+    return await readFile(file, "utf8");
+  } catch (error) {
+    if (error.code === "ENOENT") return undefined;
+    throw error;
+  }
+}
+
+export async function validateRemoteBackendManifest(value, { version, unpacked = false, allowMismatch = false } = {}) {
+  const manifest = parseRemoteRuntimeManifest(value);
+  if (!unpacked) requireReleaseTargets(manifest);
+  if (!unpacked || !allowMismatch) {
+    const sdkCommit = execFileSync("git", ["rev-parse", "--verify", "HEAD^{commit}"], {
+      cwd: sdkSource,
       encoding: "utf8",
-      stdio: ["ignore", "pipe", "pipe"],
-      maxBuffer: 32 * 1024 * 1024,
-      shell: !cli && process.platform === "win32",
-      env: {
-        ...process.env,
-        npm_config_audit: "false",
-        npm_config_fund: "false",
-        npm_config_ignore_scripts: "true",
-      },
-    },
-  );
-  if (result.error) throw result.error;
-  if (result.status !== 0) {
-    throw new Error(`npm ${args.join(" ")} failed\n${result.stdout ?? ""}${result.stderr ?? ""}`);
-  }
-  return result.stdout.trim();
-}
-
-async function sha256(filePath) {
-  const hash = createHash("sha256");
-  for await (const chunk of createReadStream(filePath)) hash.update(chunk);
-  return hash.digest("hex");
-}
-
-function validateRelease(config, index, version) {
-  const supported = new Set(["darwin-x64", "darwin-arm64", "linux-x64", "linux-arm64"]);
-  if (
-    config.schemaVersion !== 1 ||
-    config.repository !== "iris-cat-dev/omp-sdk" ||
-    !/^[A-Za-z0-9._-]+$/u.test(config.tag ?? "") ||
-    !["desktop", "generic"].includes(config.buildTarget) ||
-    !["core", "full"].includes(config.profile) ||
-    !Array.isArray(config.targets) ||
-    config.targets.length !== supported.size ||
-    new Set(config.targets).size !== supported.size ||
-    config.targets.some((target) => !supported.has(target)) ||
-    index.schemaVersion !== 1 ||
-    index.packageName !== sdkName ||
-    index.version !== version ||
-    index.buildTarget !== config.buildTarget ||
-    index.profile !== config.profile ||
-    !/^\d+\.\d+\.\d+$/u.test(index.minimumNodeVersion ?? "")
-  ) {
-    throw new Error("The SDK Release does not match the configured version, profile or targets.");
-  }
-  for (const target of config.targets) {
-    const asset = index.targets?.[target];
-    if (
-      asset?.asset !== `omp-sdk-${config.buildTarget}-${config.profile}-${target}.tgz` ||
-      !/^[a-f0-9]{64}$/u.test(asset.sha256 ?? "") ||
-      !Number.isSafeInteger(asset.size) ||
-      asset.size <= 0 ||
-      !/^sha512-[A-Za-z0-9+/]+={0,2}$/u.test(asset.integrity ?? "")
-    ) {
-      throw new Error(`SDK Release lacks a valid ${target} asset.`);
+      windowsHide: true,
+    }).trim();
+    const sdk = await readJson(path.join(sdkSource, "packages", "coding-agent", "package.json"));
+    if (manifest.backendVersion !== version || manifest.sdk.commit !== sdkCommit || manifest.sdk.version !== sdk.version) {
+      throw new Error(`Remote runtime manifest must match Desktop ${version} and SDK ${sdk.version} (${sdkCommit}).`);
     }
   }
+  return manifest;
 }
 
-async function collectSourceFiles(directory, relativeRoot, files) {
-  const entries = await readdir(directory, { withFileTypes: true });
-  for (const entry of entries) {
-    if (
-      entry.name === "dist" ||
-      entry.name === "node_modules" ||
-      entry.name === "coverage" ||
-      entry.name === ".DS_Store"
-    ) {
-      continue;
+async function fetchReleaseManifest(tag, { optional }) {
+  if (!/^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?(?:\+[A-Za-z0-9.-]+)?$/u.test(tag)) {
+    throw new Error(`Remote runtime release tag must be an exact Desktop version: ${tag}`);
+  }
+  const url = `https://github.com/${REMOTE_RELEASE_REPOSITORY}/releases/download/${encodeURIComponent(tag)}/remote-runtime-manifest.json`;
+  let response;
+  try {
+    response = await fetch(url, { signal: AbortSignal.timeout(15_000) });
+  } catch (error) {
+    if (optional) {
+      console.warn(`Could not reach the remote runtime Release ${tag}: ${error.message}`);
+      return undefined;
     }
-    const absolutePath = path.join(directory, entry.name);
-    const relativePath = path.posix.join(relativeRoot, entry.name);
-    if (entry.isDirectory()) {
-      await collectSourceFiles(absolutePath, relativePath, files);
-    } else if (entry.isFile()) {
-      files.push({ absolutePath, relativePath });
+    throw new Error(`Cannot read remote runtime Release ${tag}`, { cause: error });
+  }
+  if (optional && response.status === 404) {
+    await response.body?.cancel();
+    return undefined;
+  }
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw new Error(`Cannot read remote runtime Release ${tag}: HTTP ${response.status}`);
+  }
+  const manifest = parseRemoteRuntimeManifest(await response.json());
+  if (manifest.release.tag !== tag || manifest.release.repository !== REMOTE_RELEASE_REPOSITORY) {
+    throw new Error(`Remote runtime manifest does not belong to ${REMOTE_RELEASE_REPOSITORY}@${tag}`);
+  }
+  return manifest;
+}
+
+async function stageManifest(manifest) {
+  const directory = path.dirname(output);
+  await mkdir(directory, { recursive: true });
+  const temporary = `${output}.${randomUUID()}.tmp`;
+  try {
+    await writeFile(temporary, `${JSON.stringify(manifest, null, 2)}\n`, { flag: "wx" });
+    await rename(temporary, output);
+  } finally {
+    await rm(temporary, { force: true });
+  }
+  // Generated by schema v2; the v3 consumer uses only the manifest.
+  await Promise.all(["packages", "targets"].map((name) => rm(path.join(directory, name), { recursive: true, force: true })));
+}
+
+async function main() {
+  const { version } = await readJson(path.join(root, "package.json"));
+  if (version !== (await readJson(path.join(desktop, "package.json"))).version) {
+    throw new Error("Root and Desktop package versions must match.");
+  }
+  const unpacked = process.env.OMP_SKIP_REMOTE_BACKEND_MISSING === "1";
+  const allowMismatch = process.env.OMP_REMOTE_BACKEND_ALLOW_MISMATCH === "1";
+  const explicit = process.env.OMP_REMOTE_BACKEND_MANIFEST?.trim();
+  const tag = process.env.OMP_REMOTE_RUNTIME_RELEASE_TAG?.trim();
+  const validate = (value) => validateRemoteBackendManifest(value, { version, unpacked, allowMismatch });
+  try {
+    let manifest;
+    if (explicit) {
+      if (!path.isAbsolute(explicit)) throw new Error("OMP_REMOTE_BACKEND_MANIFEST must be an absolute file path.");
+      manifest = await validate(await readJson(explicit));
+    } else if (tag || !unpacked) {
+      const downloaded = await fetchReleaseManifest(tag ?? version, { optional: !tag });
+      if (downloaded) manifest = await validate(downloaded);
     }
+    if (!manifest) {
+      const cached = await readOptional(output);
+      if (cached !== undefined) {
+        try {
+          manifest = await validate(JSON.parse(cached));
+          console.log(`Reusing remote runtime manifest for ${manifest.release.repository}@${manifest.release.tag}.`);
+        } catch (error) {
+          if (!unpacked) throw error;
+          console.warn(`Ignoring the cached remote runtime manifest: ${error.message}`);
+        }
+      }
+    }
+    if (manifest) {
+      await stageManifest(manifest);
+    } else if (unpacked) {
+      await rm(output, { force: true });
+      console.log("No matching remote runtime manifest; local .app can use PASEO_REMOTE_BACKEND_DIR for SSH testing.");
+    } else {
+      throw new Error(`No remote runtime manifest for Desktop ${version}.`);
+    }
+  } catch (error) {
+    throw new Error(`${error.message} ${help}`, { cause: error });
   }
 }
 
-async function calculateBundleHash(releaseConfig, releaseIndex) {
-  const files = [
-    { absolutePath: path.join(rootDir, "package-lock.json"), relativePath: "package-lock.json" },
-  ];
-  for (const [, directoryName] of workspacePackages) {
-    await collectSourceFiles(
-      path.join(rootDir, directoryName),
-      directoryName,
-      files,
-    );
-  }
-  await collectSourceFiles(path.join(rootDir, "skills"), "skills", files);
-  const hash = createHash("sha256");
-  hash.update(JSON.stringify({ releaseConfig, releaseIndex })).update("\n");
-  for (const file of files.sort((left, right) => left.relativePath.localeCompare(right.relativePath))) {
-    hash.update(file.relativePath).update("\0");
-    hash.update(await readFile(file.absolutePath)).update("\n");
-  }
-  return hash.digest("hex");
-}
-
-async function stageUnbundledPackage(source, destination) {
-  const metadata = JSON.parse(await readFile(path.join(source, "package.json"), "utf8"));
-  await mkdir(destination, { recursive: true });
-  for (const entry of metadata.files ?? ["dist", "bin"]) {
-    if (entry.startsWith("!") || entry.includes("*") || entry === ".env") continue;
-    try {
-      await cp(path.join(source, entry), path.join(destination, entry), {
-        recursive: true,
-        filter: (file) => !/(?:^|[\\/])(?:hatch-pet|test-fixtures)(?:[\\/]|$)/u.test(path.relative(source, file)),
-      });
-    } catch (error) {
-      if (error.code !== "ENOENT") throw error;
-    }
-  }
-  delete metadata.devDependencies;
-  await writeFile(path.join(destination, "package.json"), `${JSON.stringify(metadata, null, 2)}\n`);
-}
-
-
-const releaseConfig = JSON.parse(await readFile(releaseConfigFile, "utf8"));
-const releaseBase = `https://github.com/${releaseConfig.repository}/releases/download/${releaseConfig.tag}`;
-const indexResponse = await fetch(`${releaseBase}/omp-sdk-release.json`);
-if (!indexResponse.ok) {
-  throw new Error(
-    `SDK Release ${releaseConfig.tag} is unavailable (${indexResponse.status}). Publish its complete target assets before building Desktop.`,
-  );
-}
-const releaseIndex = await indexResponse.json();
-const sourcePackage = JSON.parse(
-  await readFile(path.join(resolveOmpSdkBuildConfig().source, "package.json"), "utf8"),
-);
-validateRelease(releaseConfig, releaseIndex, sourcePackage.version);
-
-// Commit with rename on the output's filesystem, not the system TEMP drive.
-const temporary = await mkdtemp(path.join(path.dirname(outputDir), ".omp-remote-backend-"));
-try {
-  const built = path.join(temporary, "output");
-  const packageDir = path.join(built, "packages");
-  await mkdir(packageDir, { recursive: true });
-  const dependencies = {};
-  const commonFiles = {};
-  for (const [packageName, directoryName] of workspacePackages) {
-    const staged = path.join(temporary, "workspaces", path.basename(directoryName));
-    await stageUnbundledPackage(path.join(rootDir, directoryName), staged);
-    const packed = JSON.parse(
-      runNpm(
-        ["pack", staged, "--ignore-scripts", "--json", "--pack-destination", packageDir],
-        rootDir,
-      ),
-    );
-    if (packed.length !== 1) throw new Error(`Expected one npm archive for ${packageName}`);
-    const archiveName = `${path.basename(directoryName)}.tgz`;
-    await rename(path.join(packageDir, packed[0].filename), path.join(packageDir, archiveName));
-    dependencies[packageName] = `file:packages/${archiveName}`;
-    commonFiles[`packages/${archiveName}`] = await sha256(path.join(packageDir, archiveName));
-  }
-  const deploymentPackage = {
-    name: "omp-desktop-remote-backend",
-    version: "0.7.5",
-    private: true,
-    dependencies,
-  };
-  const packageContents = `${JSON.stringify(deploymentPackage, null, 2)}\n`;
-  const sourceHash = await calculateBundleHash(releaseConfig, releaseIndex);
-  const targets = {};
-  for (const target of releaseConfig.targets) {
-    const [platform, arch] = target.split("-");
-    const asset = releaseIndex.targets[target];
-    const url = `${releaseBase}/${asset.asset}`;
-    const work = path.join(temporary, target);
-    const archives = path.join(work, "packages");
-    await mkdir(archives, { recursive: true });
-    for (const relativePath of Object.keys(commonFiles)) {
-      await link(path.join(built, relativePath), path.join(work, relativePath));
-    }
-    console.log(`Preparing remote backend dependencies for ${target}`);
-    await writeFile(path.join(work, "package.json"), packageContents);
-    runNpm(
-      ["install", "--package-lock-only", "--ignore-scripts", "--omit=dev", "--include=optional", `--os=${platform}`, `--cpu=${arch}`, ...(platform === "linux" ? ["--libc=glibc"] : [])],
-      work,
-    );
-    const targetDirectory = path.join(built, "targets", target);
-    await mkdir(targetDirectory, { recursive: true });
-    const targetFiles = {};
-    for (const name of ["package.json", "package-lock.json"]) {
-      await rename(path.join(work, name), path.join(targetDirectory, name));
-      targetFiles[name] = await sha256(path.join(targetDirectory, name));
-    }
-    const sdk = { url, sha256: asset.sha256, size: asset.size };
-    const bundleHash = createHash("sha256")
-      .update(JSON.stringify({ sourceHash, target, sdk, files: targetFiles, commonFiles }))
-      .digest("hex");
-    targets[target] = { bundleHash, sdk, files: targetFiles };
-  }
-  const rootPackage = JSON.parse(await readFile(path.join(rootDir, "package.json"), "utf8"));
-  await writeFile(
-    path.join(built, "manifest.json"),
-    `${JSON.stringify({
-      schemaVersion: 2,
-      backendVersion: rootPackage.version,
-      nodeVersion: releaseIndex.minimumNodeVersion,
-      sdk: {
-        packageName: sdkName,
-        version: releaseIndex.version,
-        repository: releaseConfig.repository,
-        releaseTag: releaseConfig.tag,
-        buildTarget: releaseIndex.buildTarget,
-        profile: releaseIndex.profile,
-      },
-      files: commonFiles,
-      targets,
-    }, null, 2)}\n`,
-  );
-  await rm(outputDir, { recursive: true, force: true });
-  await rename(built, outputDir);
-  console.log(`Built remote backend ${rootPackage.version} for ${Object.keys(targets).join(", ")} in ${outputDir}`);
-} finally {
-  await rm(temporary, { recursive: true, force: true });
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  await main();
 }

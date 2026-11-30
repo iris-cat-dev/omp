@@ -22,6 +22,10 @@ import { createQualifiedPackager } from "./run-electron-builder.mjs";
 import { windowsBuildOutput } from "./windows-build-output.mjs";
 import { stageNodeSdk } from "../../../omp-sdk/scripts/stage-node-sdk.mjs";
 import { resolveOmpSdkBuildConfig } from "../../../scripts/omp-sdk-build-config.mjs";
+import {
+  bundleHashFor, REMOTE_NODE_ASSETS, REMOTE_NODE_VERSION, REMOTE_RELEASE_REPOSITORY,
+  REMOTE_TARGETS, remoteRuntimeAssetUrl,
+} from "../../../scripts/remote-runtime-config.mjs";
 
 const require = createRequire(import.meta.url);
 const { WinPackager } = require("app-builder-lib/out/winPackager");
@@ -217,6 +221,37 @@ describe("packaging runtime compatibility", () => {
   });
 });
 
+const backendVersion = "1.0.0";
+const sdkRepo = fileURLToPath(new URL("../../../omp-sdk/", import.meta.url));
+const sdkCommit = spawnSync("git", ["rev-parse", "--verify", "HEAD^{commit}"], {
+  cwd: sdkRepo, encoding: "utf8", windowsHide: true,
+});
+if (sdkCommit.status !== 0) throw new Error(`Cannot determine fixture SDK commit: ${sdkCommit.stderr}`);
+const sdkVersion = JSON.parse(readFileSync(path.join(sdkRepo, "packages/coding-agent/package.json"), "utf8")).version;
+
+function writeRemoteManifestFixture(directory, targets = REMOTE_TARGETS) {
+  const sdk = {
+    packageName: "@oh-my-pi/pi-coding-agent",
+    version: sdkVersion, commit: sdkCommit.stdout.trim(), buildTarget: "desktop", profile: "core",
+  };
+  const nodeVersion = REMOTE_NODE_VERSION;
+  const release = { repository: REMOTE_RELEASE_REPOSITORY, tag: backendVersion };
+  const manifest = {
+    schemaVersion: 3, backendVersion, nodeVersion, release, sdk,
+    targets: Object.fromEntries(targets.map((target) => {
+      const sha256 = createHash("sha256").update(target).digest("hex");
+      return [target, {
+        bundleHash: bundleHashFor({ backendVersion, nodeVersion, target, sdkCommit: sdk.commit, runtimeSha256: sha256 }),
+        runtime: { url: remoteRuntimeAssetUrl(release.repository, release.tag, backendVersion, target), sha256, size: 1 },
+        node: REMOTE_NODE_ASSETS[target],
+      }];
+    })),
+  };
+  const stage = path.join(directory, "remote-backend-dist");
+  mkdirSync(stage, { recursive: true });
+  writeFileSync(path.join(stage, "manifest.json"), JSON.stringify(manifest));
+}
+
 function createPackagingFixture(
   platform = "win32",
   runtimeVersion = platform === "win32" ? "0.1.18" : "0.1.17",
@@ -248,7 +283,7 @@ function createPackagingFixture(
     path.join(directory, "package.json"),
     JSON.stringify({
       name: "packaging-fixture",
-      version: "1.0.0",
+      version: backendVersion,
       description: "Owned packaging fixture",
       author: "OMP Desktop",
     }),
@@ -297,6 +332,7 @@ function createPackagingFixture(
   );
   for (const file of ["sdk.mjs", "rpc.mjs", "host.mjs", "plugins.mjs", "modules.json"])
     writeFileSync(path.join(stage, packageRoot, "dist/node", file), "owned SDK artifact");
+  writeRemoteManifestFixture(directory);
   return {
     directory,
     runtimeDist,
@@ -305,6 +341,38 @@ function createPackagingFixture(
     dispose: () => rmSync(directory, { recursive: true, force: true }),
   };
 }
+
+test("only an actual directory build may omit the SSH runtime manifest", async () => {
+  const fixture = createPackagingFixture("darwin");
+  try {
+    rmSync(path.join(fixture.directory, "remote-backend-dist/manifest.json"));
+    vi.stubEnv("OMP_SKIP_REMOTE_BACKEND_MISSING", "1");
+    const qualify = (args) => createQualifiedPackager(
+      fixture.runtimeDist, fixture.runtime, args, fixture.directory,
+    );
+    await expect(qualify(fixture.args)).rejects.toThrow("Required remote runtime manifest is missing");
+    await expect(qualify(["--mac", "dmg", "--arm64", "--dir"])).rejects.toThrow(
+      "Required remote runtime manifest is missing",
+    );
+    const packager = await qualify([...fixture.args, "--dir"]);
+    expect(packager.config.extraResources.some(({ to }) => to?.startsWith("remote-backend/"))).toBe(false);
+  } finally {
+    vi.unstubAllEnvs();
+    fixture.dispose();
+  }
+});
+
+test("requires a four-target SSH manifest for full installers", async () => {
+  const fixture = createPackagingFixture();
+  try {
+    writeRemoteManifestFixture(fixture.directory, ["linux-x64"]);
+    await expect(createQualifiedPackager(
+      fixture.runtimeDist, fixture.runtime, fixture.args, fixture.directory,
+    )).rejects.toThrow("missing release targets");
+  } finally {
+    fixture.dispose();
+  }
+});
 
 test.each([
   { requested: "generic", staged: undefined },
@@ -1215,6 +1283,7 @@ test.each([
     try {
       mkdirSync(path.join(fixture.directory, "public-resources"));
       writeFileSync(path.join(fixture.directory, "public-resources/value.txt"), "public resource");
+      writeFileSync(path.join(fixture.directory, "remote-backend-dist/stale-v2.tgz"), "not shippable");
       writeFileSync(
         path.join(fixture.directory, "electron-builder.yml"),
         JSON.stringify({
@@ -1254,6 +1323,7 @@ test.each([
             assert.equal(fs.existsSync(path.join(destination, "bin/omp.exe")), false);
             assert.equal(fs.readFileSync(path.join(destination, "omp-sdk/node_modules/@oh-my-pi/pi-coding-agent/dist/node/sdk.mjs"), "utf8"), "owned SDK artifact");
             assert.equal(fs.existsSync(path.join(destination, "omp-sdk/source.json")), false);
+            assert.deepEqual(fs.readdirSync(path.join(destination, "remote-backend")), ["manifest.json"]);
           `,
         ],
         {

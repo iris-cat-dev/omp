@@ -11,20 +11,21 @@ const target =
     : { darwin: "mac", win32: "windows" }[process.platform];
 
 if (args.includes("--help") || args.includes("-h")) {
-  console.log(`Usage: npm run build:package -- [mac|windows] [electron-builder options]
+  console.log(`Usage: npm run build:package -- [mac|mac-app|windows] [electron-builder options]
 
 With no target, package for the current OS.
 mac:     macOS arm64, requires a Mac; produces DMG and ZIP.
+mac-app: macOS arm64, signed local .app only; does not require a release manifest.
 windows: Windows x64; macOS cross-builds require OMP_DESKTOP_SDK_ARTIFACT. Produces NSIS, ZIP and update metadata.
 Output:  packages/desktop/release/unbundled/
 Plugins are installed from user-selected folders; no plugins are bundled. Local builds default to --publish never.`);
   process.exit(0);
 }
 
-if (target !== "mac" && target !== "windows") {
-  throw new Error("Choose a supported packaging target: mac or windows.");
+if (target !== "mac" && target !== "mac-app" && target !== "windows") {
+  throw new Error("Choose a supported packaging target: mac, mac-app or windows.");
 }
-if (target === "mac" && process.platform !== "darwin") {
+if (target !== "windows" && process.platform !== "darwin") {
   throw new Error(
     "macOS packages must be built on macOS (Apple signing and DMG tools are required).",
   );
@@ -49,7 +50,7 @@ if (target === "windows") {
 const nativeWindows = target === "windows" && process.platform === "win32";
 const scriptPath = fileURLToPath(
   new URL(
-    target === "mac"
+    target !== "windows"
       ? "./build-mac.sh"
       : nativeWindows
         ? "./build-windows.ps1"
@@ -62,6 +63,7 @@ const result = spawnSync(
   [
     ...(nativeWindows ? ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"] : []),
     scriptPath,
+    ...(target === "mac-app" ? ["--app-only"] : []),
     ...args,
   ],
   { stdio: "inherit" },

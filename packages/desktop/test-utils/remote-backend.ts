@@ -1,63 +1,67 @@
 import { createHash } from "node:crypto";
 import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
+import {
+  REMOTE_NODE_VERSION,
+  REMOTE_RELEASE_REPOSITORY,
+  REMOTE_TARGETS,
+  bundleHashFor,
+  remoteNodeAssetUrl,
+  remoteRuntimeAssetUrl,
+} from "../src/features/remote-ssh/manifest.js";
 import type { RemoteBackendManifest, RemoteBackendTarget } from "../src/features/remote-ssh/bundle.js";
 
-export const targets: RemoteBackendTarget[] = ["darwin-x64", "darwin-arm64", "linux-x64", "linux-arm64"];
 export const sha256 = (bytes: Buffer | string) => createHash("sha256").update(bytes).digest("hex");
 
-
 export interface RemoteBackendFixture {
-  manifest: Omit<RemoteBackendManifest, "directory">;
-  sdkByTarget: Record<RemoteBackendTarget, Buffer>;
+  manifest: RemoteBackendManifest;
+  runtimeByTarget: Partial<Record<RemoteBackendTarget, Buffer>>;
+  nodeByTarget: Partial<Record<RemoteBackendTarget, Buffer>>;
 }
 
-export async function writeRemoteBackendFixture(directory: string): Promise<RemoteBackendFixture> {
-  await mkdir(path.join(directory, "packages"), { recursive: true });
-  const commonFiles: Record<string, string> = {};
-  const dependencies: Record<string, string> = {};
-  for (const name of ["highlight", "protocol", "relay", "client", "server", "cli"]) {
-    const relativePath = `packages/${name}.tgz`;
-    const archive = Buffer.from(`Workspace package: ${name}`);
-    await writeFile(path.join(directory, relativePath), archive);
-    commonFiles[relativePath] = sha256(archive);
-    dependencies[`@omp-desktop/${name}`] = `file:${relativePath}`;
-  }
+export async function writeRemoteBackendFixture(
+  directory: string,
+  { targets = REMOTE_TARGETS }: { targets?: readonly RemoteBackendTarget[] } = {},
+): Promise<RemoteBackendFixture> {
+  await mkdir(directory, { recursive: true });
   const manifest: RemoteBackendFixture["manifest"] = {
-    schemaVersion: 2,
-    backendVersion: "0.5.3",
-    nodeVersion: "24.14.0",
+    schemaVersion: 3,
+    backendVersion: "0.7.5",
+    nodeVersion: REMOTE_NODE_VERSION,
+    release: { repository: REMOTE_RELEASE_REPOSITORY, tag: "0.7.5" },
     sdk: {
       packageName: "@oh-my-pi/pi-coding-agent",
       version: "18.14.0",
-      repository: "iris-cat-dev/omp-sdk",
-      releaseTag: "sdk-v18.14.0-desktop-core.1",
+      commit: "a".repeat(40),
       buildTarget: "desktop",
       profile: "core",
     },
-    files: commonFiles as RemoteBackendManifest["files"],
-    targets: {} as RemoteBackendManifest["targets"],
+    targets: {},
   };
-  const sdkByTarget = {} as Record<RemoteBackendTarget, Buffer>;
+  const runtimeByTarget: RemoteBackendFixture["runtimeByTarget"] = {};
+  const nodeByTarget: RemoteBackendFixture["nodeByTarget"] = {};
   for (const target of targets) {
-    const sdk = Buffer.from(`SDK payload for ${target}`);
-    sdkByTarget[target] = sdk;
-    const targetDirectory = path.join(directory, "targets", target);
-    await mkdir(targetDirectory, { recursive: true });
-    const packageJson = JSON.stringify({ name: "omp-desktop-remote-backend", version: "0.0.0", private: true, dependencies });
-    const lockJson = JSON.stringify({ lockfileVersion: 3, target });
-    await writeFile(path.join(targetDirectory, "package.json"), packageJson);
-    await writeFile(path.join(targetDirectory, "package-lock.json"), lockJson);
+    const runtime = Buffer.from(`Full runtime archive payload for ${target}`);
+    const node = Buffer.from(`Node.js archive payload for ${target}`);
+    runtimeByTarget[target] = runtime;
+    nodeByTarget[target] = node;
+    const runtimeSha256 = sha256(runtime);
     manifest.targets[target] = {
-      bundleHash: sha256(target),
-      sdk: {
-        url: `https://github.com/iris-cat-dev/omp-sdk/releases/download/sdk-v18.14.0-desktop-core.1/omp-sdk-desktop-core-${target}.tgz`,
-        sha256: sha256(sdk),
-        size: sdk.length,
+      bundleHash: bundleHashFor({
+        backendVersion: manifest.backendVersion,
+        nodeVersion: manifest.nodeVersion,
+        target,
+        sdkCommit: manifest.sdk.commit,
+        runtimeSha256,
+      }),
+      runtime: {
+        url: remoteRuntimeAssetUrl(manifest.release.repository, manifest.release.tag, manifest.backendVersion, target),
+        sha256: runtimeSha256,
+        size: runtime.length,
       },
-      files: { "package.json": sha256(packageJson), "package-lock.json": sha256(lockJson) },
+      node: { url: remoteNodeAssetUrl(manifest.nodeVersion, target), sha256: sha256(node), size: node.length },
     };
   }
   await writeFile(path.join(directory, "manifest.json"), JSON.stringify(manifest));
-  return { manifest, sdkByTarget };
+  return { manifest, runtimeByTarget, nodeByTarget };
 }

@@ -10,7 +10,7 @@
 | Desktop SDK fork     | [`iris-cat-dev/omp-sdk`](https://github.com/iris-cat-dev/omp-sdk)（以 `omp-sdk/` submodule 固定在 Desktop 中）                                        |
 | 导入源码的上游基线   | [`338d2ce6658dfdbfba19efe0f006f0d5a8edd66d`](https://github.com/can1357/oh-my-pi/commit/338d2ce6658dfdbfba19efe0f006f0d5a8edd66d)（2026-10-29）       |
 | 对应的 fork 导入提交 | `ceee044fa076149e26cfc4a4be1fb1301f917230`（源码树与上述上游基线完全一致）                                                                            |
-| 当前固定 SDK 发布    | [`omp-sdk/sdk/node-release.json`](../../omp-sdk/sdk/node-release.json)（`sdk-v18.14.0-desktop-core.3`，包版本保持 `18.14.0`，由发布标签标识实际构建） |
+| SSH 运行包 SDK 来源 | Desktop Release 对应的 `omp-sdk` submodule 提交，见[打包指南](../packaging.md#remote-runtime-archives) |
 
 fork 与上游提交历史不相通，不能通过普通 `git merge-base` 判断某项能力是否已接入，也不能仅凭版本号推断缺口。所有上游同步均按功能选择性吸收，保留 fork 合同，不整包覆盖。
 

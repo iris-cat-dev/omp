@@ -66,24 +66,21 @@ An empty Changes panel displaying **No uncommitted changes** means the selected 
 
 ## Supported hosts and prerequisites
 
-SSH provisioning supports macOS x64/arm64 and glibc Linux x64/arm64, independently of the Desktop machine's platform. The app selects the remote host's native SDK from the pinned public [OMP SDK Release](https://github.com/iris-cat-dev/omp-sdk/releases), verifies its SHA-256 and size, then uploads it over SSH. Remote Windows and musl-based Linux distributions such as Alpine remain unsupported.
+SSH provisioning supports macOS x64/arm64 and glibc Linux x64/arm64, independently of the Desktop machine's platform. Remote Windows and musl Linux (such as Alpine) are unsupported. Desktop reads the exact release and archive checksums from its embedded manifest and downloads only the archive for the detected host.
 
-The Desktop machine needs HTTPS access to GitHub for the first download of each pinned SDK. Downloads are cached by checksum and reverified before reuse; interrupted or corrupt downloads are not installed. A running managed backend with the same bundle hash is reused without downloading or reinstalling. The app never selects `latest` or falls back to another platform's SDK.
-
-The SSH dialog shows SDK download progress. **Cancel** stops an active download and removes partial files.
+The Desktop machine needs HTTPS access to GitHub on a runtime cache miss. If the remote host lacks a working managed Node.js 24.14.0, Desktop also downloads the pinned Node.js archive from `nodejs.org`. Desktop verifies size and SHA-256 before uploading, rechecks locally cached files, and never looks up `latest`. The SSH dialog shows download progress; **Cancel** removes an interrupted partial download.
 
 The remote account needs:
 
-- a POSIX shell, `tar`, and either `curl` or `wget`;
-- outbound HTTPS access to `nodejs.org` and the npm registry;
+- a POSIX shell, standard shell utilities, `tar`, `base64`, and `sha256sum` or `shasum`;
 - write access to its home directory.
 
-No root access is required. Managed runtime files, including the SDK and Node 24.14.0, are installed under `~/.omp-desktop/remote-runtime`; daemon identity and state remain under `~/.omp-desktop`. No separate OMP installation is required.
+Installation needs no root access, package registry, remote HTTPS downloads, npm, or preinstalled OMP. The host must still be able to reach the configured Relay to connect to Desktop after installation. The application keeps managed files under `~/.omp-desktop/remote-runtime` and preserves daemon identity and data in `~/.omp-desktop`.
 
 ## Managed releases and updates
 
-Remote releases are staged and checksum-verified before an atomic switch. The installer runs `npm ci` for Desktop backend dependencies, then extracts the verified SDK archive with its bundled dependencies into the same staging directory. Both steps finish before stopping the current daemon or switching releases. Failed starts roll back to the previous managed release.
+Desktop reuses a live managed daemon when its deployment fingerprint and Node version match. Otherwise, it uploads `runtime.tar.gz` and the installer script, adding a Node archive only for a first install or repair. SSH verifies the transfer; the installer extracts compiled dependencies and exercises the SDK's structured file search before stopping the old daemon.
 
-Hosts provisioned this way update through **Host Settings → Update daemon → Update via SSH** because the workspace packages are bundled with the Desktop application rather than installed from the public npm registry. See [development](development.md#workspace-packages) for the package map and [packaging](packaging.md) for Desktop release construction.
+The installer switches the `current` symlink atomically. Failed starts or pairing checks restore the previous release using its recorded Node version. A successful upgrade keeps the active and previous releases. Use **Host Settings → Update daemon → Update via SSH** to apply a later Desktop runtime release.
 
 Removing a Host from the app forgets its local SSH management profile but **does not stop or delete the remote daemon**.

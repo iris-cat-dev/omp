@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { sha256 } from "../../../test-utils/remote-backend.js";
-import { downloadRemoteSdk } from "./sdk-download.js";
+import { downloadVerifiedAsset } from "./runtime-download.js";
 
 let directory: string;
 let server: Server;
@@ -15,7 +15,7 @@ let requests: number;
 const bytes = randomBytes(256 * 1024);
 
 beforeEach(async () => {
-  directory = await mkdtemp(path.join(os.tmpdir(), "omp-sdk-download-"));
+  directory = await mkdtemp(path.join(os.tmpdir(), "omp-runtime-download-"));
   requests = 0;
   server = createServer((request, response) => {
     requests += 1;
@@ -27,6 +27,9 @@ beforeEach(async () => {
       response.writeHead(200, { "content-length": bytes.length }).end(Buffer.alloc(bytes.length));
     } else if (request.url === "/short") {
       response.writeHead(200).end(bytes.subarray(0, 1024));
+    } else if (request.url === "/overlong") {
+      response.writeHead(200).write(bytes);
+      response.end("extra");
     } else if (request.url === "/wrong-length") {
       response.writeHead(200, { "content-length": 1024 }).end(bytes.subarray(0, 1024));
     } else if (request.url === "/slow") {
@@ -58,38 +61,45 @@ function asset(route: string) {
 }
 
 function options(controller = new AbortController(), onProgress = (_percent: number) => {}) {
-  return { cacheDirectory: directory, fetch: globalThis.fetch, signal: controller.signal, onProgress };
+  return {
+    cacheDirectory: directory,
+    label: "remote runtime",
+    fetch: globalThis.fetch,
+    signal: controller.signal,
+    onProgress,
+  };
 }
 
-describe("downloadRemoteSdk", () => {
+describe("downloadVerifiedAsset", () => {
   it("follows Release redirects, streams verified bytes, and revalidates cached assets before reuse", async () => {
     const progress: number[] = [];
-    const sdkPath = await downloadRemoteSdk(asset("redirect"), options(undefined, (value) => progress.push(value)));
-    expect(await readFile(sdkPath)).toEqual(bytes);
-    expect(path.basename(sdkPath)).toBe(`${sha256(bytes)}.tgz`);
+    const archive = await downloadVerifiedAsset(asset("redirect"), options(undefined, (value) => progress.push(value)));
+    expect(await readFile(archive)).toEqual(bytes);
+    expect(path.basename(archive)).toBe(`${sha256(bytes)}.tar.gz`);
     expect(progress[0]).toBe(0);
     expect(progress.at(-1)).toBe(100);
     expect(progress).toEqual([...progress].sort((left, right) => left - right));
     expect(requests).toBe(2);
-    expect(await downloadRemoteSdk(asset("missing"), options())).toBe(sdkPath);
+    expect(await downloadVerifiedAsset(asset("missing"), options())).toBe(archive);
     expect(requests).toBe(2);
 
     // Same-length corruption must not be accepted merely because the cache file exists.
-    await writeFile(sdkPath, Buffer.alloc(bytes.length));
-    await downloadRemoteSdk(asset("asset"), options());
+    await writeFile(archive, Buffer.alloc(bytes.length));
+    await downloadVerifiedAsset(asset("asset"), options());
     expect(requests).toBe(3);
-    expect(await readFile(sdkPath)).toEqual(bytes);
-    expect(await readdir(directory)).toEqual([path.basename(sdkPath)]);
+    expect(await readFile(archive)).toEqual(bytes);
+    expect(await readdir(directory)).toEqual([path.basename(archive)]);
   });
 
   it.each([
     ["corrupt", "checksum mismatch"],
     ["short", "size mismatch"],
+    ["overlong", "size mismatch"],
     ["wrong-length", "size mismatch"],
     ["missing", "unavailable (HTTP 404)"],
   ])("rejects %s without promoting or leaving partial bytes", async (route, error) => {
     const progress: number[] = [];
-    await expect(downloadRemoteSdk(asset(route), options(undefined, (value) => progress.push(value)))).rejects.toThrow(error);
+    await expect(downloadVerifiedAsset(asset(route), options(undefined, (value) => progress.push(value)))).rejects.toThrow(error);
     expect(await readdir(directory)).toEqual([]);
     expect(progress).not.toContain(100);
   });
@@ -97,7 +107,7 @@ describe("downloadRemoteSdk", () => {
   it("aborts an active HTTP stream and removes its partial file before rejecting", async () => {
     const controller = new AbortController();
     const progress: number[] = [];
-    await expect(downloadRemoteSdk(asset("slow"), options(controller, (percent) => {
+    await expect(downloadVerifiedAsset(asset("slow"), options(controller, (percent) => {
       progress.push(percent);
       if (percent > 0) controller.abort();
     }))).rejects.toMatchObject({ name: "AbortError" });
@@ -110,8 +120,45 @@ describe("downloadRemoteSdk", () => {
   it("does not start a request or mutate the cache when already cancelled", async () => {
     const controller = new AbortController();
     controller.abort();
-    await expect(downloadRemoteSdk(asset("asset"), options(controller))).rejects.toMatchObject({ name: "AbortError" });
+    await expect(downloadVerifiedAsset(asset("asset"), options(controller))).rejects.toMatchObject({ name: "AbortError" });
     expect(requests).toBe(0);
     expect(await readdir(directory)).toEqual([]);
+  });
+
+  it("accepts a verified local override without a cache write or HTTP request", async () => {
+    const localOverridePath = path.join(directory, "local.tar.gz");
+    await writeFile(localOverridePath, bytes);
+    const progress: number[] = [];
+    expect(await downloadVerifiedAsset(asset("missing"), {
+      ...options(undefined, (value) => progress.push(value)),
+      cacheDirectory: path.join(directory, "cache"),
+      localOverridePath,
+    })).toBe(localOverridePath);
+    expect(progress).toEqual([100]);
+    expect(requests).toBe(0);
+    expect(await readdir(directory)).toEqual(["local.tar.gz"]);
+  });
+
+  it.each([Buffer.alloc(bytes.length), bytes.subarray(0, 1024)])(
+    "rejects a corrupt local override without falling back to HTTP",
+    async (invalidBytes) => {
+      const localOverridePath = path.join(directory, "local.tar.gz");
+      await writeFile(localOverridePath, invalidBytes);
+      await expect(downloadVerifiedAsset(asset("asset"), { ...options(), localOverridePath }))
+        .rejects.toThrow(`Local remote runtime override checksum mismatch: ${localOverridePath}`);
+      expect(requests).toBe(0);
+      expect(await readdir(directory)).toEqual(["local.tar.gz"]);
+    },
+  );
+
+  it("downloads into the configured cache format when the local override does not exist", async () => {
+    const result = await downloadVerifiedAsset(asset("asset"), {
+      ...options(),
+      cacheExtension: ".tgz",
+      localOverridePath: path.join(directory, "absent.tar.gz"),
+    });
+    expect(path.basename(result)).toBe(`${sha256(bytes)}.tgz`);
+    expect(await readFile(result)).toEqual(bytes);
+    expect(requests).toBe(1);
   });
 });

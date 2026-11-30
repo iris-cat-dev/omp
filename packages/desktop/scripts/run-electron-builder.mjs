@@ -4,6 +4,7 @@ import { createReadStream, existsSync, readFileSync, readdirSync, realpathSync }
 import path from "node:path";
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
+import { validateRemoteBackendManifest } from "../../../scripts/build-remote-backend.mjs";
 import { resolveOmpSdkBuildConfig } from "../../../scripts/omp-sdk-build-config.mjs";
 
 const require = createRequire(import.meta.url);
@@ -13,7 +14,7 @@ const {
   configureBuildCommand,
   normalizeOptions,
 } = require("electron-builder/out/builder");
-const { Packager, build } = require("app-builder-lib");
+const { DIR_TARGET, Packager, build } = require("app-builder-lib");
 const { validateConfiguration } = require("app-builder-lib/out/util/config/config");
 const { Arch } = require("builder-util");
 const desktopRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -135,6 +136,35 @@ function configureSdk(config, projectDir, runtime) {
     },
     { from: manifestFile, to: "omp-sdk/manifest.json" },
   ];
+}
+
+async function configureRemoteBackend(config, projectDir, version, targets) {
+  const stage = path.join(projectDir, "remote-backend-dist");
+  const unpacked = process.env.OMP_SKIP_REMOTE_BACKEND_MISSING === "1" &&
+    [...targets.values()].every((arches) => [...arches.values()].every(
+      (types) => types.length === 1 && types[0] === DIR_TARGET,
+    ));
+  const appDir = path.resolve(projectDir, config.directories?.app ?? ".");
+  const relativeStage = path.relative(appDir, stage).replaceAll("\\", "/");
+  if (!relativeStage.startsWith("../") && !path.isAbsolute(relativeStage)) {
+    const exclusion = `!${relativeStage}{,/**/*}`;
+    for (const matcher of config.files.filter((entry) => entry.from == null)) {
+      if (matcher.filter?.length === 0) continue;
+      matcher.filter = [...(matcher.filter ?? ["**/*"]), exclusion];
+    }
+  }
+  const file = path.join(stage, "manifest.json");
+  if (!existsSync(file)) {
+    if (unpacked) {
+      console.log("Local unpacked build does not embed an SSH runtime manifest.");
+      return;
+    }
+    throw new Error("Required remote runtime manifest is missing. Run npm run build:remote-backend:manifest or set OMP_REMOTE_BACKEND_MANIFEST to the matching Actions manifest.");
+  }
+  await validateRemoteBackendManifest(JSON.parse(readFileSync(file, "utf8")), {
+    version, unpacked, allowMismatch: process.env.OMP_REMOTE_BACKEND_ALLOW_MISMATCH === "1",
+  });
+  config.extraResources.push({ from: file, to: "remote-backend/manifest.json" });
 }
 
 async function qualifyRuntime(runtimeDist, runtime, normalized) {
@@ -263,6 +293,7 @@ export async function createQualifiedPackager(
       if (runtime.platform === "win32" && config.win?.signAndEditExecutable === false) {
         throw new Error("Windows packaging requires real executable resource editing and signing.");
       }
+      await configureRemoteBackend(config, projectDir, qualifiedPackager.metadata.version, normalized.targets);
     },
   );
   await packager.validateConfig();

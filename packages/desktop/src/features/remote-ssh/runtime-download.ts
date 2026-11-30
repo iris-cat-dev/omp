@@ -5,47 +5,74 @@ import path from "node:path";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
-import type { RemoteSdkAsset } from "./bundle.js";
+import type { RemoteDownloadAsset } from "./bundle.js";
 
-export interface RemoteSdkDownloadOptions {
+export interface RemoteAssetDownloadOptions {
   cacheDirectory: string;
+  cacheExtension?: ".tar.gz" | ".tgz";
+  localOverridePath?: string;
+  label: string;
   fetch: (url: string, init?: RequestInit) => Promise<Response>;
   signal: AbortSignal;
   onProgress: (percent: number) => void;
 }
 
-async function isVerifiedCache(
+async function verifyFile(
   filePath: string,
-  asset: RemoteSdkAsset,
+  asset: RemoteDownloadAsset,
   signal: AbortSignal,
-): Promise<boolean> {
+): Promise<"verified" | "invalid" | "missing"> {
   try {
     const info = await stat(filePath);
-    if (!info.isFile() || info.size !== asset.size) return false;
+    if (!info.isFile() || info.size !== asset.size) return "invalid";
     const hash = createHash("sha256");
-    for await (const chunk of createReadStream(filePath, { signal })) hash.update(chunk);
+    let size = 0;
+    for await (const chunk of createReadStream(filePath, { signal })) {
+      size += chunk.byteLength;
+      if (size > asset.size) return "invalid";
+      hash.update(chunk);
+    }
     signal.throwIfAborted();
-    return hash.digest("hex") === asset.sha256;
+    return size === asset.size && hash.digest("hex") === asset.sha256 ? "verified" : "invalid";
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    signal.throwIfAborted();
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return "missing";
     throw error;
   }
 }
 
-export async function downloadRemoteSdk(
-  asset: RemoteSdkAsset,
-  options: RemoteSdkDownloadOptions,
+export async function downloadVerifiedAsset(
+  asset: RemoteDownloadAsset,
+  options: RemoteAssetDownloadOptions,
 ): Promise<string> {
-  const { cacheDirectory, signal, onProgress } = options;
+  const {
+    cacheDirectory,
+    cacheExtension = ".tar.gz",
+    localOverridePath,
+    label,
+    signal,
+    onProgress,
+  } = options;
   signal.throwIfAborted();
+  if (localOverridePath) {
+    const result = await verifyFile(localOverridePath, asset, signal);
+    signal.throwIfAborted();
+    if (result === "verified") {
+      onProgress(100);
+      return localOverridePath;
+    }
+    if (result === "invalid") {
+      throw new Error(`Local ${label} override checksum mismatch: ${localOverridePath}`);
+    }
+  }
   await mkdir(cacheDirectory, { recursive: true, mode: 0o700 });
-  const cachePath = path.join(cacheDirectory, `${asset.sha256}.tgz`);
-  if (await isVerifiedCache(cachePath, asset, signal)) {
+  const cachePath = path.join(cacheDirectory, `${asset.sha256}${cacheExtension}`);
+  const cached = await verifyFile(cachePath, asset, signal);
+  signal.throwIfAborted();
+  if (cached === "verified") {
     onProgress(100);
     return cachePath;
   }
-  signal.throwIfAborted();
-  await rm(cachePath, { force: true });
   const partialPath = path.join(cacheDirectory, `.${asset.sha256}.${randomUUID()}.partial`);
   let response: Response | undefined;
   let streaming = false;
@@ -55,15 +82,15 @@ export async function downloadRemoteSdk(
       response = await options.fetch(asset.url, { signal, redirect: "follow" });
     } catch (error) {
       signal.throwIfAborted();
-      throw new Error(`The pinned remote SDK Release asset is unavailable: ${asset.url}`, { cause: error });
+      throw new Error(`The pinned ${label} asset is unavailable: ${asset.url}`, { cause: error });
     }
     if (!response.ok) {
-      throw new Error(`The pinned remote SDK Release asset is unavailable (HTTP ${response.status}): ${asset.url}`);
+      throw new Error(`The pinned ${label} asset is unavailable (HTTP ${response.status}): ${asset.url}`);
     }
-    if (!response.body) throw new Error("The remote SDK Release asset has no download body");
+    if (!response.body) throw new Error(`The ${label} asset has no download body`);
     const length = response.headers.get("content-length");
     if (length !== null && Number(length) !== asset.size) {
-      throw new Error(`Remote SDK download size mismatch: expected ${asset.size}, received ${length}`);
+      throw new Error(`${label} download size mismatch: expected ${asset.size}, received ${length}`);
     }
     const hash = createHash("sha256");
     let size = 0;
@@ -72,7 +99,7 @@ export async function downloadRemoteSdk(
       transform(chunk: Buffer, _encoding, callback) {
         size += chunk.byteLength;
         if (size > asset.size) {
-          callback(new Error(`Remote SDK download size mismatch: expected ${asset.size}, received at least ${size}`));
+          callback(new Error(`${label} download size mismatch: expected ${asset.size}, received at least ${size}`));
           return;
         }
         hash.update(chunk);
@@ -93,10 +120,10 @@ export async function downloadRemoteSdk(
     );
     signal.throwIfAborted();
     if (size !== asset.size) {
-      throw new Error(`Remote SDK download size mismatch: expected ${asset.size}, received ${size}`);
+      throw new Error(`${label} download size mismatch: expected ${asset.size}, received ${size}`);
     }
     if (hash.digest("hex") !== asset.sha256) {
-      throw new Error("Remote SDK download checksum mismatch");
+      throw new Error(`${label} download checksum mismatch`);
     }
     await rename(partialPath, cachePath);
     signal.throwIfAborted();
