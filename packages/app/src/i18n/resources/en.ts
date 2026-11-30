@@ -272,6 +272,7 @@ export const en = {
       sendAndInterrupt: "Send and interrupt",
       sendAndSteer: "Send and steer",
       sendMessage: "Send message",
+      restoringConversation: "Restoring conversation…",
       waitingForMessageConfirmation: "Waiting for message confirmation…",
       queue: "Queue",
       send: "Send",

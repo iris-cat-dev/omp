@@ -162,6 +162,7 @@ export const es: TranslationResources = {
       sendAndInterrupt: "Enviar e interrumpir",
       sendAndSteer: "Enviar y orientar",
       sendMessage: "enviar mensaje",
+      restoringConversation: "Restaurando la conversación…",
       waitingForMessageConfirmation: "Esperando la confirmación del mensaje…",
       queue: "Cola",
       send: "Enviar",

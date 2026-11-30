@@ -42,7 +42,7 @@ interface ComposerAcceptanceFixtureProps {
   serverId: string;
   draftKey: string;
   cwd: string;
-  onSubmitMessage: (payload: MessagePayload) => Promise<void>;
+  onSubmitMessage?: (payload: MessagePayload) => Promise<void>;
   onDraft: (draft: AgentInputDraft) => void;
 }
 

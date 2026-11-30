@@ -3267,6 +3267,24 @@ export class DaemonClient {
     return payload;
   }
 
+  async prepareAgentRuntime(agentId: string): Promise<void> {
+    const requestId = this.createRequestId();
+    const payload = await this.sendRequest({
+      requestId,
+      message: SessionInboundMessageSchema.parse({
+        type: "prepare_agent_runtime_request",
+        requestId,
+        agentId,
+      }),
+      options: { skipQueue: true },
+      select: (msg) =>
+        msg.type === "prepare_agent_runtime_response" && msg.payload.requestId === requestId
+          ? msg.payload
+          : null,
+    });
+    if (payload.error) throw new Error(payload.error);
+  }
+
   async unloadAgentRuntime(agentId: string): Promise<UnloadAgentRuntimePayload> {
     const requestId = this.createRequestId();
     const payload = await this.sendRequest({

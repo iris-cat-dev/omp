@@ -2574,6 +2574,8 @@ export class Session {
         return this.handleDeleteAgentRequest(msg.agentId, msg.requestId);
       case "archive_agent_request":
         return this.handleArchiveAgentRequest(msg.agentId, msg.requestId);
+      case "prepare_agent_runtime_request":
+        return this.handlePrepareAgentRuntimeRequest(msg.agentId, msg.requestId);
       case "unload_agent_runtime_request":
         return this.handleUnloadAgentRuntimeRequest(msg.agentId, msg.requestId);
       case "close_items_request":
@@ -3187,6 +3189,32 @@ export class Session {
     } catch (error) {
       this.sessionLogger.error({ err: error, intent }, "Lifecycle intent handler failed");
     }
+  }
+
+  private async handlePrepareAgentRuntimeRequest(agentId: string, requestId: string): Promise<void> {
+    let error: string | null = null;
+    try {
+      if (this.serviceOrigin) throw new Error("Runtime preparation requires an interactive session");
+      const record = await this.agentStorage.get(agentId);
+      if (
+        !record ||
+        record.internal ||
+        record.archivedAt ||
+        record.provider !== "omp" ||
+        !record.persistence?.nativeHandle
+      ) {
+        throw new Error("Runtime preparation requires an unarchived, resumable OMP conversation");
+      }
+      await ensureUnarchivedAgentLoaded(agentId, {
+        agentManager: this.agentManager,
+        agentStorage: this.agentStorage,
+        logger: this.sessionLogger,
+      });
+    } catch (cause) {
+      error = errorToFriendlyMessage(cause);
+      this.sessionLogger.debug({ err: cause, agentId }, "agent.runtime.prepare.failed");
+    }
+    this.emit({ type: "prepare_agent_runtime_response", payload: { requestId, error } });
   }
 
   private async handleUnloadAgentRuntimeRequest(agentId: string, requestId: string): Promise<void> {
@@ -8678,6 +8706,7 @@ export class Session {
   private async handleSendAgentMessageRequest(
     msg: Extract<SessionInboundMessage, { type: "send_agent_message_request" }>,
   ): Promise<void> {
+    const receivedAt = performance.now();
     const resolved = await this.resolveAgentIdentifier(msg.agentId);
     if (!resolved.ok) {
       this.emit({
@@ -8696,6 +8725,7 @@ export class Session {
       const agentId = resolved.agentId;
 
       let dispatchResult: { disposition: "out_of_band" | "steered" | "turn_started" };
+      const dispatchStartedAt = performance.now();
       try {
         dispatchResult = await this.dispatchAgentMessage(msg, agentId);
       } catch (error) {
@@ -8727,6 +8757,7 @@ export class Session {
         return;
       }
 
+      const confirmationStartedAt = performance.now();
       try {
         await waitForAgentRunStartWithTimeout(this.agentManager, agentId);
       } catch (error) {
@@ -8742,6 +8773,17 @@ export class Session {
         return;
       }
 
+      const confirmedAt = performance.now();
+      this.sessionLogger.debug(
+        {
+          agentId,
+          requestId: msg.requestId,
+          resolveMs: dispatchStartedAt - receivedAt,
+          dispatchMs: confirmationStartedAt - dispatchStartedAt,
+          confirmationMs: confirmedAt - confirmationStartedAt,
+        },
+        "agent.message.confirmed",
+      );
       this.emit({
         type: "send_agent_message_response",
         payload: {

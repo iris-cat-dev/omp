@@ -92,6 +92,8 @@ import {
   useHostRuntimeClient,
   useHostRuntimeIsConnected,
 } from "@/runtime/host-runtime";
+import { useHostFeature } from "@/runtime/host-features";
+import { assertLocalModelBridgeReady } from "@/runtime/local-model-bridge-runtime";
 import {
   deleteAttachments,
   persistAttachmentFromBlob,
@@ -264,6 +266,11 @@ function buildAgentStateSelector(serverId: string, agentId: string) {
       usage,
       model: agent?.model ?? null,
       provider: agent?.provider ?? null,
+      canPrepareRuntime:
+        agent?.provider === "omp" &&
+        !agent.archivedAt &&
+        agent.runtimeRetention?.state === "unloaded" &&
+        agent.runtimeRetention.recoverable,
       accountFeature: agent?.features?.find(
         (feature) => feature.id === "oauth_account_credential" && feature.type === "select",
       ),
@@ -1066,6 +1073,7 @@ function ComposerContentImpl({
   const { settings: appSettings } = useAppSettings();
 
   const agentState = useSessionStore(useShallow(buildAgentStateSelector(serverId, agentId)));
+  const supportsRuntimePreparation = useHostFeature(serverId, "agentRuntimePreparation");
 
   const queuedMessagesRaw = useSessionStore((state) =>
     state.sessions[serverId]?.queuedMessages?.get(agentId),
@@ -1139,6 +1147,65 @@ function ComposerContentImpl({
       }
     },
     [composerTarget],
+  );
+  interface RuntimePreparation {
+    target: typeof composerTarget;
+    client: NonNullable<typeof client>;
+  }
+  const attemptedRuntimePreparation = useRef<RuntimePreparation | null>(null);
+  const [preparingRuntime, setPreparingRuntime] = useState<RuntimePreparation | null>(null);
+  useEffect(() => {
+    if (!agentState.canPrepareRuntime) attemptedRuntimePreparation.current = null;
+  }, [agentState.canPrepareRuntime]);
+  const handleUserInputChange = useCallback(
+    (text: string) => {
+      setUserInput(text);
+      if (
+        !client ||
+        !isConnected ||
+        !supportsRuntimePreparation ||
+        !agentState.canPrepareRuntime ||
+        onSubmitMessage ||
+        readOnly ||
+        inputMode !== "chat" ||
+        processingTargetRef.current === composerTarget ||
+        !text.trim()
+      ) {
+        return;
+      }
+      const attempted = attemptedRuntimePreparation.current;
+      if (attempted?.target === composerTarget && attempted.client === client) return;
+      try {
+        assertLocalModelBridgeReady(client);
+      } catch {
+        // Draft editing remains available while the model bridge is starting.
+        return;
+      }
+      const preparation = { target: composerTarget, client };
+      attemptedRuntimePreparation.current = preparation;
+      setPreparingRuntime(preparation);
+      void client
+        .prepareAgentRuntime(agentId)
+        .catch((error: unknown) => {
+          // Preparation is speculative; the normal send path surfaces actual failures.
+          console.debug("[Composer] Could not prepare conversation runtime", error);
+        })
+        .finally(() => {
+          setPreparingRuntime((current) => (current === preparation ? null : current));
+        });
+    },
+    [
+      agentId,
+      agentState.canPrepareRuntime,
+      client,
+      composerTarget,
+      inputMode,
+      isConnected,
+      onSubmitMessage,
+      readOnly,
+      setUserInput,
+      supportsRuntimePreparation,
+    ],
   );
   const [isUploadingFile, setIsUploadingFile] = useState(false);
   const [pendingNativeImagePastes, setPendingNativeImagePastes] = useState(0);
@@ -1408,6 +1475,11 @@ function ComposerContentImpl({
         .get(agentId)
         ?.some((submission) => !submission.providerAcknowledged) ?? false,
   );
+  const isRestoringForSend =
+    isProcessing &&
+    !onSubmitMessage &&
+    (agentState.canPrepareRuntime ||
+      (preparingRuntime?.target === composerTarget && preparingRuntime.client === client));
   // Queueing behind a permission prompt would strand the message: the turn is
   // parked until the request is answered.
   const hasPendingPermission = useSessionStore((state) => {
@@ -2473,9 +2545,15 @@ function ComposerContentImpl({
                 {t("composer.cancel.runtimeRecovered")}
               </Text>
             ) : null}
-            {!isAgentRunning && !isCancellingAgent && hasUnconfirmedMessage ? (
+            {!isAgentRunning &&
+            !isCancellingAgent &&
+            (isRestoringForSend || hasUnconfirmedMessage) ? (
               <Text role="status" accessibilityLiveRegion="polite" style={styles.sendStatusText}>
-                {t("composer.input.waitingForMessageConfirmation")}
+                {t(
+                  isRestoringForSend
+                    ? "composer.input.restoringConversation"
+                    : "composer.input.waitingForMessageConfirmation",
+                )}
               </Text>
             ) : null}
 
@@ -2497,7 +2575,7 @@ function ComposerContentImpl({
                 <StableMessageInput
                   ref={messageInputRef}
                   value={userInput}
-                  onChangeText={setUserInput}
+                  onChangeText={handleUserInputChange}
                   onSubmit={handleSubmit}
                   hasExternalContent={hasExternalContent}
                   allowEmptySubmit={allowEmptySubmit}

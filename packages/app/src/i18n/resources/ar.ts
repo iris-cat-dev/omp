@@ -162,6 +162,7 @@ export const ar: TranslationResources = {
       sendAndInterrupt: "إرسال ومقاطعة",
       sendAndSteer: "إرسال وتوجيه",
       sendMessage: "أرسل رسالة",
+      restoringConversation: "جارٍ استعادة المحادثة…",
       waitingForMessageConfirmation: "في انتظار تأكيد استلام الرسالة…",
       queue: "طابور",
       send: "يرسل",

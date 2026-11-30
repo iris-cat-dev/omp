@@ -6442,13 +6442,20 @@ export class OmpAgentClient implements AgentClient {
       OMP_DESKTOP_SERVICE_OWNER: backgroundOwnerId ?? "",
     };
     const runtimeSession = await this.startConversationRuntimeSession(
-      buildResumeStartInput({
-        resumeConfig,
-        sessionFile,
-        launchContext: { ...launchContext, env: launchEnv },
-        launchMode,
-        purpose: options?.purpose,
-      }),
+      {
+        ...buildResumeStartInput({
+          resumeConfig,
+          sessionFile,
+          launchContext: { ...launchContext, env: launchEnv },
+          launchMode,
+          purpose: options?.purpose,
+        }),
+        onActivity: (phase, durationMs) =>
+          this.logger.debug(
+            { agentId: launchContext?.agentId, phase, durationMs },
+            "agent.omp.runtime.startup",
+          ),
+      },
     );
     try {
       if (!resumeConfig.config.sandbox)

@@ -163,6 +163,7 @@ export const fr: TranslationResources = {
       sendAndInterrupt: "Envoyer et interrompre",
       sendAndSteer: "Envoyer et guider",
       sendMessage: "Envoyer un message",
+      restoringConversation: "Restauration de la conversation…",
       waitingForMessageConfirmation: "En attente de confirmation du message…",
       queue: "File d'attente",
       send: "Envoyer",

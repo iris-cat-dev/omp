@@ -37,6 +37,8 @@ import {
   AgentRuntimeResourcesResponseSchema,
   AgentRuntimeResourceReleaseRequestSchema,
   AgentRuntimeResourceReleaseResponseSchema,
+  PrepareAgentRuntimeRequestSchema,
+  PrepareAgentRuntimeResponseSchema,
   UnloadAgentRuntimeRequestSchema,
   UnloadAgentRuntimeResponseSchema,
 } from "./runtime-resources.js";
@@ -4060,6 +4062,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   AgentRuntimeResourcesRequestSchema,
   AgentPromptContextRequestSchema,
   AgentRuntimeResourceReleaseRequestSchema,
+  PrepareAgentRuntimeRequestSchema,
   UnloadAgentRuntimeRequestSchema,
   AgentTimelineListPromptsRequestMessageSchema,
   BackgroundProcessListRequestSchema,
@@ -4294,6 +4297,7 @@ export const ServerInfoStatusPayloadSchema = z
         forgeCheckDetails: z.boolean().optional(),
         // COMPAT(forgeSearch): added in v0.1.106, remove github_search fallback after 2026-12-28.
         forgeSearch: z.boolean().optional(),
+        agentRuntimePreparation: z.boolean().optional(),
         // COMPAT(workspaceTextSearch): added 2026-09-08, remove gate after 2027-03-08.
         workspaceTextSearch: z.boolean().optional(),
         // COMPAT(daemonStatusRpc): added in v0.1.76, remove gate after 2026-11-18.
@@ -8102,6 +8106,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   AgentRuntimeResourcesResponseSchema,
   AgentPromptContextResponseSchema,
   AgentRuntimeResourceReleaseResponseSchema,
+  PrepareAgentRuntimeResponseSchema,
   UnloadAgentRuntimeResponseSchema,
   AgentTimelineListPromptsResponseMessageSchema,
   BackgroundProcessListResponseSchema,

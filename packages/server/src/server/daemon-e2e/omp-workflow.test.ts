@@ -95,6 +95,18 @@ test.each(cases)(
           (feature) => feature.id === "workflow_mode",
         )?.value,
       ).toBe(mode);
+      await client.fetchAgentTimeline(id, { direction: "tail", limit: 10 });
+      expect((await client.fetchAgent(id))?.agent.runtimeRetention?.state).toBe("unloaded");
+      expect(runtime.recordedLaunches.filter((launch) => launch.session === sessionFile)).toEqual(
+        [],
+      );
+
+      // Chat exercises concurrent speculative requests; Plan keeps the direct cold-send path.
+      if (mode === "chat") {
+        await Promise.all([client.prepareAgentRuntime(id), observer.prepareAgentRuntime(id)]);
+        expect((await client.fetchAgent(id))?.agent.runtimeRetention?.state).toBe("resident");
+        expect(runtime.latestSession().prompts).toEqual([]);
+      }
 
       const send = client.sendAgentMessage(id, "Continue the conversation");
       void send.catch(() => undefined);
@@ -128,6 +140,15 @@ test.each(cases)(
       expect(
         runtime.recordedLaunches.filter((launch) => launch.session === sessionFile),
       ).toHaveLength(1);
+
+      if (mode === "chat") {
+        const { archivedAt } = await client.archiveAgent(id);
+        await expect(client.prepareAgentRuntime(id)).rejects.toThrow("unarchived");
+        expect((await client.fetchAgent(id))?.agent).toMatchObject({
+          archivedAt,
+          runtimeRetention: { state: "unloaded" },
+        });
+      }
     } finally {
       messages.unsubscribe();
       await Promise.all([client.close(), observer.close()]);

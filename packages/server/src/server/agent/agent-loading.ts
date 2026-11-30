@@ -157,6 +157,7 @@ export async function ensureAgentLoaded(
 
     const handle = toAgentPersistenceHandle(validProviders, record.persistence);
 
+    const resumeStartedAt = performance.now();
     let snapshot: ManagedAgent;
     if (handle) {
       snapshot = await deps.agentManager.resumeAgentFromPersistence(
@@ -186,9 +187,19 @@ export async function ensureAgentLoaded(
       deps.logger.info({ agentId, provider: record.provider }, "Agent created from stored config");
     }
 
+    const historyStartedAt = performance.now();
     await deps.agentManager.hydrateTimelineFromProvider(agentId, {
       broadcast: () => pendingOptions.broadcastTimeline,
     });
+    deps.logger.debug(
+      {
+        agentId,
+        provider: record.provider,
+        resumeMs: historyStartedAt - resumeStartedAt,
+        historyMs: performance.now() - historyStartedAt,
+      },
+      "agent.runtime.loaded",
+    );
     return deps.agentManager.getAgent(agentId) ?? snapshot;
   })();
 

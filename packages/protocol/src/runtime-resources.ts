@@ -58,6 +58,19 @@ export const AgentRuntimeResourceReleaseResponseSchema = z.object({
     error: z.string().nullable(),
   }),
 });
+export const PrepareAgentRuntimeRequestSchema = z.object({
+  type: z.literal("prepare_agent_runtime_request"),
+  requestId: z.string(),
+  agentId: z.string(),
+});
+export const PrepareAgentRuntimeResponseSchema = z.object({
+  type: z.literal("prepare_agent_runtime_response"),
+  payload: z.object({
+    requestId: z.string(),
+    error: z.string().nullable(),
+  }),
+});
+
 export const UnloadAgentRuntimeRequestSchema = z.object({
   type: z.literal("unload_agent_runtime_request"),
   requestId: z.string(),

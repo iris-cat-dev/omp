@@ -162,6 +162,7 @@ export const ru: TranslationResources = {
       sendAndInterrupt: "Отправить и прервать",
       sendAndSteer: "Отправить и направить",
       sendMessage: "Отправить сообщение",
+      restoringConversation: "Восстанавливаем беседу…",
       waitingForMessageConfirmation: "Ожидание подтверждения сообщения…",
       queue: "Очередь",
       send: "Отправить",

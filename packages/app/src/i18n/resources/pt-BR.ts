@@ -162,6 +162,7 @@ export const ptBR: TranslationResources = {
       sendAndInterrupt: "Enviar e interromper",
       sendAndSteer: "Enviar e orientar",
       sendMessage: "Enviar mensagem",
+      restoringConversation: "Restaurando a conversa…",
       waitingForMessageConfirmation: "Aguardando confirmação da mensagem…",
       queue: "Fila",
       send: "Enviar",

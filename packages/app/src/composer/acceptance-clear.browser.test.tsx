@@ -14,15 +14,16 @@ import type { MessagePayload } from "./types";
 import type { UserComposerAttachment } from "@/attachments/types";
 import { __setAttachmentStoreForTests } from "@/attachments/store";
 import { useDraftStore } from "@/stores/draft-store";
-import { useSessionStore } from "@/stores/session-store";
+import { useSessionStore, type Agent } from "@/stores/session-store";
 import { i18n } from "@/i18n/i18next";
 import { createUserMessage } from "@/types/stream";
 import type { DaemonClient } from "@omp-desktop/client/internal/daemon-client";
 
-const { storage, reevaluateQueue, sendSettings } = vi.hoisted(() => ({
+const { storage, reevaluateQueue, sendSettings, host } = vi.hoisted(() => ({
   storage: new Map<string, string>(),
   reevaluateQueue: vi.fn(),
   sendSettings: { sendBehavior: "interrupt" as "interrupt" | "steer" },
+  host: { client: null as DaemonClient | null },
 }));
 
 // Only platform/configuration boundaries are controlled. Composer, MessageInput,
@@ -55,9 +56,8 @@ vi.mock("react-native-reanimated", async (importOriginal) => {
   return { ...actual, default: { ...actual.default, View } };
 });
 vi.mock("@/runtime/host-runtime", () => ({
-  // A parent-managed submit must work without a daemon/model connection.
-  useHostRuntimeClient: () => null,
-  useHostRuntimeIsConnected: () => false,
+  useHostRuntimeClient: () => host.client,
+  useHostRuntimeIsConnected: () => host.client !== null,
   getHostRuntimeStore: () => ({ reevaluateQueuedAgentMessages: reevaluateQueue }),
 }));
 vi.mock("@/hooks/use-is-local-daemon", () => ({ useIsLocalDaemon: () => false }));
@@ -145,7 +145,7 @@ function submitMessage(payload: MessagePayload): Promise<void> {
   return promise;
 }
 
-function Harness({ agentId }: { agentId: string }) {
+function Harness({ agentId, directSend }: { agentId: string; directSend?: boolean }) {
   return (
     <ComposerAcceptanceFixture
       agentId={agentId}
@@ -153,7 +153,7 @@ function Harness({ agentId }: { agentId: string }) {
       draftKey={draftKey(agentId)}
       cwd="/isolated"
       onDraft={recordDraft}
-      onSubmitMessage={submitMessage}
+      onSubmitMessage={directSend ? undefined : submitMessage}
     />
   );
 }
@@ -228,6 +228,7 @@ beforeEach(async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   storage.clear();
   sendSettings.sendBehavior = "interrupt";
+  host.client = null;
   submissions = [];
   afterPaint = new Set();
   // Keep the actual AfterPaintPublication; control only when the browser paints.
@@ -319,6 +320,102 @@ it("switches from Stop to normal Enter while the last message is still unconfirm
     store.setAgentStreamState(serverId, agentId, {
       acknowledgedClientMessageIds: [clientMessageId],
     });
+  });
+  await expect.element(waiting).not.toBeInTheDocument();
+});
+
+it("prepares an unloaded conversation only when edited and shows restoration while sending", async () => {
+  const agentId = "agent-a";
+  const preparation = Promise.withResolvers<void>();
+  const send = Promise.withResolvers<void>();
+  const prepareAgentRuntime = vi.fn(() => preparation.promise);
+  const sendAgentMessage = vi.fn(() => send.promise);
+  host.client = {
+    prepareAgentRuntime,
+    sendAgentMessage,
+    directoryExists: async () => true,
+    setAgentFeature: async () => {
+      await preparation.promise;
+    },
+  } as unknown as DaemonClient;
+  const store = useSessionStore.getState();
+  const now = new Date();
+  const cold = {
+    serverId,
+    id: agentId,
+    provider: "omp",
+    status: "closed",
+    activeTurn: null,
+    createdAt: now,
+    updatedAt: now,
+    lastActivityAt: now,
+    lastUserMessageAt: null,
+    capabilities: {
+      supportsStreaming: true,
+      supportsReasoningStream: true,
+      supportsSessionPersistence: true,
+      supportsDynamicModes: false,
+      supportsMcpServers: false,
+      supportsToolInvocations: true,
+    },
+    currentModeId: null,
+    availableModes: [],
+    pendingPermissions: [],
+    persistence: null,
+    title: "Old conversation",
+    cwd: "/isolated",
+    model: null,
+    parentAgentId: null,
+    labels: {},
+    runtimeRetention: {
+      state: "unloaded",
+      reasons: [],
+      recoverable: true,
+      canUnload: false,
+      idleSince: null,
+    },
+  } satisfies Agent;
+  store.initializeSession(serverId, host.client);
+  store.updateSessionServerInfo(serverId, {
+    serverId,
+    hostname: null,
+    version: null,
+    features: { agentRuntimePreparation: true, canonicalSubmittedPrompts: true },
+  });
+  store.setAgents(serverId, new Map([[agentId, cold]]));
+  seed(agentId, [], "Saved draft");
+  await act(async () => root.render(<Harness agentId={agentId} directSend />));
+
+  const restoring = page.getByText(i18n.t("composer.input.restoringConversation"));
+  expect(textarea().value).toBe("Saved draft");
+  expect(prepareAgentRuntime).not.toHaveBeenCalled();
+  await act(async () => userEvent.click(textarea()));
+  expect(prepareAgentRuntime).not.toHaveBeenCalled();
+  act(() => edit("Continue"));
+  act(() => edit("Continue this conversation"));
+  expect(prepareAgentRuntime.mock.calls).toHaveLength(1);
+  await expect.element(restoring).not.toBeInTheDocument();
+
+  act(() => enter());
+  await expect.element(restoring).toBeVisible();
+  expect(sendAgentMessage).not.toHaveBeenCalled();
+  await act(async () => {
+    store.setAgents(
+      serverId,
+      new Map([[agentId, { ...cold, status: "idle", runtimeRetention: undefined }]]),
+    );
+    preparation.resolve();
+  });
+  await expect.element(restoring).not.toBeInTheDocument();
+  const waiting = page.getByText(i18n.t("composer.input.waitingForMessageConfirmation"));
+  await expect.element(waiting).toBeVisible();
+  await act(async () => {
+    const submission = useSessionStore.getState().sessions[serverId]!.messageSubmissions
+      .get(agentId)![0]!;
+    store.setAgentStreamState(serverId, agentId, {
+      acknowledgedClientMessageIds: [submission.clientMessageId],
+    });
+    send.resolve();
   });
   await expect.element(waiting).not.toBeInTheDocument();
 });
