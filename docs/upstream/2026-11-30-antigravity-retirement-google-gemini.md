@@ -34,3 +34,5 @@
 ## 4. 验证
 
 SDK 定向回归 1,108 项通过、236 项跳过、0 项失败，覆盖旧凭据、旧目录缓存、Gemini CLI、`.gemini` 配置发现、工具回放、流续传、区域及搜索路径。四个 SDK 包类型检查通过。macOS arm64 Desktop Node SDK 产物以本地模拟响应验证了旧供应商零请求拒绝、Gemini 两段流合为一轮，以及 Vertex 项目和 Express 两条实际请求 URL。没有调用真实 Google 账号。
+
+**macOS App 验收**：工作区的同版本原生插件曾抢先于 App 自带插件加载，导致首次签名包无法列出模型。SDK `cb5bf95be9` 将 Desktop 包锁定到随附的原生插件；重打的 macOS arm64 `0.7.5` 通过签名验证、真实界面启动和模型列表、CLI、终端、插件安装/启用验收。用 App 内置 Node 又验证了旧直连零请求拒绝、Gemini 两段流与 Vertex 两条路由。DMG 和 ZIP 完整性均通过；本地签名，未做 Apple 公证。
