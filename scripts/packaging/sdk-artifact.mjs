@@ -18,12 +18,9 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
+import * as tar from "tar";
 import { resolveOmpSdkBuildConfig } from "../omp-sdk-build-config.mjs";
 
-// Resolve the packaging stack's existing tar dependency, including non-hoisted installs.
-const require = createRequire(import.meta.url);
-const packagingRequire = createRequire(require.resolve("app-builder-lib"));
-const tar = packagingRequire("tar");
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const stageDir = path.join(rootDir, "packages", "desktop", "sdk-dist");
 const packageName = "@oh-my-pi/pi-coding-agent";
