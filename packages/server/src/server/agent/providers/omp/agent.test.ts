@@ -2433,6 +2433,42 @@ describe("OMP agent client and session", () => {
     ]);
   });
 
+  test("publishes Cursor session cache as soon as a model response ends while the turn is active", async () => {
+    const scheduler = new ManualUsagePollScheduler();
+    const omp = new OmpHarness({
+      usagePollScheduler: scheduler,
+      initialStats: { tokens: { input: 100, cacheRead: 0, cacheWrite: 20 } },
+    });
+    await omp.start();
+    try {
+      await omp.requireStartTurn("check the files");
+      const runtime = omp.runtime();
+      runtime.beginTurn();
+      runtime.acceptPrompt("check the files", "cursor-user");
+      scheduler.poll();
+      await waitForImmediate();
+      const message: Extract<OmpAgentMessage, { role: "assistant" }> = {
+        role: "assistant",
+        provider: "cursor",
+        api: "cursor-agent",
+        model: "cursor-composer-2.5",
+        content: [{ type: "text", text: "Checking the files." }],
+        usage: { input: 30, output: 12, cacheRead: 210, cacheWrite: 10 },
+      };
+      runtime.stats = { tokens: { input: 130, output: 12, cacheRead: 210, cacheWrite: 30 } };
+      runtime.emit({ type: "message_end", message });
+      await waitForImmediate();
+
+      expect(omp.completedTurnCount()).toBe(0);
+      expect(omp.usageUpdates().filter((usage) => usage.scope === "session")).toMatchObject([
+        { inputTokens: 100, cachedInputTokens: 0, cacheWriteTokens: 20 },
+        { inputTokens: 130, cachedInputTokens: 210, cacheWriteTokens: 30 },
+      ]);
+    } finally {
+      await omp.close();
+    }
+  });
+
   test("starts and stops context usage polling with the active turn", async () => {
     const scheduler = new ManualUsagePollScheduler();
     const omp = new OmpHarness({ usagePollScheduler: scheduler });

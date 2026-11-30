@@ -69,6 +69,8 @@ export class OmpUsagePoller {
   private closed = false;
   private generation = 0;
   private cancelScheduledPoll: (() => void) | null = null;
+  private polling = false;
+  private refreshQueued = false;
   private lastUsage: AgentUsage | null = null;
 
   constructor(private readonly options: OmpUsagePollerOptions) {
@@ -82,6 +84,18 @@ export class OmpUsagePoller {
     this.active = true;
     this.generation += 1;
     this.schedule(this.generation);
+  }
+
+  refreshActiveTurn(): void {
+    if (!this.active) return;
+    if (this.polling) {
+      // The outstanding read may have captured stats before the response ended.
+      this.refreshQueued = true;
+      return;
+    }
+    this.cancelScheduledPoll?.();
+    this.cancelScheduledPoll = null;
+    void this.poll(this.generation);
   }
 
   stopTurn(): void {
@@ -134,6 +148,8 @@ export class OmpUsagePoller {
     this.generation += 1;
     this.cancelScheduledPoll?.();
     this.cancelScheduledPoll = null;
+    this.polling = false;
+    this.refreshQueued = false;
     return this.generation;
   }
 
@@ -145,28 +161,29 @@ export class OmpUsagePoller {
   }
 
   private async poll(generation: number): Promise<void> {
-    let usage: AgentUsage | undefined;
+    this.polling = true;
     try {
-      usage = toAgentUsage(await this.options.readStats());
-    } catch (error) {
+      let usage: AgentUsage | undefined;
       try {
-        if (this.active && !this.closed && this.generation === generation) {
+        usage = toAgentUsage(await this.options.readStats());
+      } catch (error) {
+        if (this.active && this.generation === generation) {
           this.options.onPollError(error);
         }
-      } finally {
-        if (this.active && !this.closed && this.generation === generation) {
-          this.schedule(generation);
-        }
+        return;
       }
-      return;
-    }
-    try {
-      if (this.active && !this.closed && this.generation === generation) {
+      if (this.active && this.generation === generation) {
         this.publishUsage(usage);
       }
     } finally {
-      if (this.active && !this.closed && this.generation === generation) {
-        this.schedule(generation);
+      if (this.active && this.generation === generation) {
+        this.polling = false;
+        if (this.refreshQueued) {
+          this.refreshQueued = false;
+          void this.poll(generation);
+        } else {
+          this.schedule(generation);
+        }
       }
     }
   }

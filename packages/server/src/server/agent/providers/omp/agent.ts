@@ -5379,6 +5379,15 @@ export class OmpAgentSession implements AgentSession {
     this.activeAssistantMessageId = null;
     if (turnId) {
       this.activeTurnTerminalAssistantMessage = message;
+      const usage = message.usage;
+      if (
+        message.provider === "cursor" &&
+        usage &&
+        ((usage.input ?? 0) > 0 || (usage.cacheRead ?? 0) > 0 || (usage.cacheWrite ?? 0) > 0)
+      ) {
+        // Cursor reports its prompt/cache counts at response end, even if the Desktop turn continues.
+        this.usagePoller.refreshActiveTurn();
+      }
     }
   }
 

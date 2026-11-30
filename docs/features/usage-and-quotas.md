@@ -21,6 +21,8 @@ Open the percentage ring in the composer to see three things at a glance: how fu
 
 For example, 250 tokens read from cache, 50 written, and 100 uncached input tokens give a hit rate of **62.5%** (`250 / 400`). Output tokens do not enter the calculation. A reported zero is shown as zero; a missing counter or a rate with no input is shown as `—`. If the host reports neither cache counter, the cache breakdown is omitted. The figures follow the SDK's restored session state, so switching branches or compacting can change them. They do not come from the last turn or the host-wide Usage page.
 
+Cursor publishes prompt and cache counts when a model response ends, not while its text is streaming. Desktop refreshes **Session cache** as soon as that response is recorded, even if the conversation turn is still running tools or making another request. No need to close the popover or wait for the next poll.
+
 Cache writes require the updated backend and renderer; restart previously loaded session hosts to pick up the backend. No new SDK build is required for cache reporting.
 
 The session's **compaction rounds** count persisted compaction records on the current native branch, including older compacted history, and restore on resume. Automatic and manual compactions count equally; loading, canceled, failed, and skipped attempts do not add a round. A new session reports zero, while hosts that do not provide the counter omit it. Rebuild the SDK, backend, and renderer, then restart the backend and session hosts to enable compaction reporting. Reloading only the renderer does not recover a counter omitted from an older backend's session snapshot.

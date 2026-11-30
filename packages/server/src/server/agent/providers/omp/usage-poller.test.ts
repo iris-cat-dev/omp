@@ -137,6 +137,33 @@ describe("OMP usage poller", () => {
     }
   });
 
+  test("refreshes without waiting for another timer tick when a response ends during a read", async () => {
+    const scheduler = new ManualPollScheduler();
+    const inFlightStats = deferred<OmpSessionStats>();
+    const cacheReads: (number | undefined)[] = [];
+    let stats: OmpSessionStats | Promise<OmpSessionStats> = inFlightStats.promise;
+    const poller = new OmpUsagePoller({
+      scheduler,
+      readStats: async () => stats,
+      onUsage: (usage) => cacheReads.push(usage.cachedInputTokens),
+      onPollError: (error) => {
+        throw error;
+      },
+    });
+    try {
+      poller.startTurn();
+      scheduler.poll();
+      stats = { tokens: { cacheRead: 210 } };
+      poller.refreshActiveTurn();
+      inFlightStats.resolve({ tokens: { cacheRead: 0 } });
+      await waitForImmediate();
+
+      expect(cacheReads).toEqual([0, 210]);
+    } finally {
+      poller.close();
+    }
+  });
+
   test("drops an in-flight poll without hiding the final refresh", async () => {
     const scheduler = new ManualPollScheduler();
     const inFlightStats = deferred<OmpSessionStats>();
