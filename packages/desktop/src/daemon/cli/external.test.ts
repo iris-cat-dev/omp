@@ -19,6 +19,8 @@ vi.mock("@omp-desktop/server/utils/spawn", () => ({
   spawnProcess: mocks.spawnProcess,
 }));
 
+vi.mock("electron", () => ({ app: { isPackaged: false } }));
+
 vi.mock("electron-log/main", () => ({
   default: { warn: vi.fn() },
 }));

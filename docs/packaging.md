@@ -13,6 +13,8 @@ npm run build:package
 The Node.js launcher selects macOS on a Mac and Windows on Windows. It keeps native Windows builds independent of Git Bash. Published mini-electron runtimes support **macOS arm64 (Apple Silicon)** and **Windows x64**; Intel Mac and Windows arm64 packages are not currently supported.
 Application builds stage the `desktop` SDK target with the `core` profile by default. Native builds compile `omp-sdk/` and require Node.js 24+, Bun, Rustup, and a native compiler toolchain. With `OMP_DESKTOP_SDK_ARTIFACT`, builds import the matching Actions artifact instead, without compiling or reinstalling its native dependencies. Applications include the SDK and embedded Node, not a standalone OMP executable. See [SDK build overrides](development.md#omp-sdk-backend) and [Mac-to-Windows packaging](#mac-to-windows-packaging).
 
+The packaged App and its CLI use the bundled SDK, including for daemon status checks before the daemon starts. A separate OMP installation is unnecessary.
+
 Standard packages and remote-backend payloads contain no specific plugin packages, pet assets or `hatch-pet` skill. The generic `@omp-desktop/plugin` SDK, compiler, worker and native overlay/media host remain available for folder-installed plugins. New profiles have empty plugin registries. Historical Desktop `source.type: "builtin"` and daemon `bundled: true` records remain saved but are hidden and never activated by the new host. Explicit folder reinstallation converts the same ID to a normal installation while preserving its configuration and data; Desktop installations start disabled. Normal settings saves retain legacy pet configuration and user resources.
 
 Explicit targets remain available:
@@ -58,6 +60,8 @@ The macOS arm64 application is written to:
 ```text
 packages/desktop/release/unbundled/mac-arm64/OMP Desktop.app
 ```
+
+For local testing, copy the `.app` to Downloads or another directory outside the checkout before launching it. The checkout's `node_modules` can shadow the bundled native addon when the App runs from the build directory.
 
 For local installer builds, pass `--publish never` to avoid uploading release artifacts.
 

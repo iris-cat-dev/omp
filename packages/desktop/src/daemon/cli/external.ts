@@ -1,4 +1,5 @@
 import { spawnProcess } from "@omp-desktop/server/utils/spawn";
+import { app } from "electron";
 import log from "electron-log/main";
 import type { NodeEntrypointInvocation } from "../node-entrypoint-launcher.js";
 import { createNodeEntrypointInvocation } from "../runtime-paths.js";
@@ -9,7 +10,8 @@ function createExternalCliInvocation(args: string[]): NodeEntrypointInvocation {
     entrypoint: resolveExternalCliEntrypoint(),
     argvMode: "node-script",
     args,
-    baseEnv: process.env,
+    // Use the same bundled SDK as the installed CLI shim, even before the daemon starts.
+    baseEnv: app.isPackaged ? { ...process.env, PASEO_DESKTOP_MANAGED: "1" } : process.env,
   });
 }
 
