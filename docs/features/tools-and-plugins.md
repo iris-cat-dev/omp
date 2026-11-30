@@ -174,6 +174,8 @@ Desktop uses native OMP `generate_image`, with no separate service or `image_gen
 
 Choose an OpenAI-compatible API with image model, Base URL, and key, or a ChatGPT subscription account already signed into OMP. Subscription generation uses the selected account without changing chat account; OpenAI chooses the hosted image model. Sources never automatically fall back to each other.
 
+In agent conversations, subscription image requests use the effective `openai-codex` proxy rule, even when image generation and chat use different accounts. A provider-specific Codex proxy is enough; no default proxy is required.
+
 Calls describe subject, scene, style, and requested changes. `input` accepts ordered local reference paths, absolute or relative to the agent workspace. Identify differing roles by list position, such as subject/composition/style. API reference requests use image-edit; subscription requests use OMP's hosted path. With OMP device tools enabled, the same tool is exposed through `xd://generate_image`.
 
 Settings apply on the next agent input, including existing/resumed conversations. Missing/removed image credentials disable image access without blocking chat. See [Messages and media](messages-and-media.md#images-and-previews) for previews and saving, and the [Desktop pet plugin](https://github.com/iris-cat-dev/omp-plugins/blob/main/desktop-pet/README.md#create-and-import-pets) for image-based pet creation.

@@ -237,7 +237,7 @@ async function generateInSdkHost(
       }
       // Keep the same credential restriction and retry resolver used by Desktop’s native image tool.
       apiKey = registry.resolver(selected, sessionId);
-      model = { ...selected, provider: "openai-codex" };
+      model = selected;
       carrier = model;
     } else {
       apiKey = config.apiKey;

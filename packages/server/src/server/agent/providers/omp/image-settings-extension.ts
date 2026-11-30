@@ -105,12 +105,12 @@ export class NativeImagePreferences {
       const provider = this.modelProviders.get(model) ?? model.provider;
       const route = this.registrations.get(provider);
       if (!route) return this.originalGetApiKey.call(registry, model, sessionId, options);
-      if (route.carrier)
-        return this.originalGetApiKey.call(registry, route.carrier, route.imageSessionId, options);
-      const key = this.originalGetApiKey.call(registry, { ...model, provider }, sessionId, options);
-      // Native OpenAI chooses standard multipart edits by provider identity.
-      // Auth has already been scoped to the isolated image-only provider.
-      model.provider = "openai";
+      const key = route.carrier
+        ? this.originalGetApiKey.call(registry, route.carrier, route.imageSessionId, options)
+        : this.originalGetApiKey.call(registry, { ...model, provider }, sessionId, options);
+      // The SDK uses this identity for provider proxy rules and OpenAI multipart edits.
+      // The WeakMap keeps subsequent auth lookups tied to the isolated registration.
+      model.provider = route.carrier?.provider ?? "openai";
       return key;
     };
     registry.resolver = (model, sessionId) => {

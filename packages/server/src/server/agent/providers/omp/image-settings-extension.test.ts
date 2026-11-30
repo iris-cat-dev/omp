@@ -224,7 +224,7 @@ describe("Desktop preferences for native generate_image", () => {
     expect(process.env[keyEnv]).toBeUndefined();
   });
 
-  it("keeps selected image account credentials separate from the chat account", async () => {
+  it("uses Codex transport while keeping the selected image account separate from chat", async () => {
     const h = createHarness();
     await h.preference.apply(
       { ...apiConfig, backend: "chatgpt-subscription", subscriptionCredentialId: 7 },
@@ -232,6 +232,7 @@ describe("Desktop preferences for native generate_image", () => {
     );
     const { selected } = h.call();
     expect(await h.registry.getApiKey(selected, "chat-session")).toBe("oauth-seven");
+    expect(selected.provider).toBe("openai-codex");
     expect(await h.registry.resolver(selected, "chat-session")).toBe("oauth-seven");
     expect(await h.registry.getApiKey(h.carrier, "chat-session")).toBe("oauth-eight");
     await h.preference.apply(
@@ -240,6 +241,7 @@ describe("Desktop preferences for native generate_image", () => {
     );
     expect(await h.registry.getApiKey(h.call("next").selected, "chat-session")).toBe("oauth-eight");
     expect(await h.registry.getApiKey(selected, "chat-session")).toBe("oauth-seven");
+    expect(await h.registry.resolver(selected, "chat-session")).toBe("oauth-seven");
   });
 
   it("fails closed on selected subscription removal instead of using another account or API key", async () => {
