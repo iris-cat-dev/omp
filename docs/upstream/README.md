@@ -26,11 +26,12 @@ fork 与上游提交历史不相通，不能通过普通 `git merge-base` 判断
 
 | 文档                                                                 | 日期       | 范围与状态                                                                                                                         |
 | -------------------------------------------------------------------- | ---------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| [旧 Antigravity 直连退役与 Google 独立修复](2026-11-30-antigravity-retirement-google-gemini.md) | 2026-11-30 | 退役旧直连；合入 Vertex 和 Gemini 修复；保留 Gemini CLI、`.gemini` 与远程固定版本 |
 | [模型额度、缓存与目录兼容修复](2026-11-30-model-quota-cache-discovery.md) | 2026-11-30 | 35 条上游提交的适用修复一次性移植到 SDK 源码（`e86de6ad73`）；远程发布固定不变 |
 | [模型历史回放、网关与压缩修复](2026-11-30-model-replay-gateway-compaction.md) | 2026-11-30 | 第二批 10 条已移植到 SDK 源码（`97d436f352`）；远程发布固定不变 |
 | [模型请求、缓存与供应商修复](2026-11-30-model-request-cache-providers.md) | 2026-11-30 | 22 条上游候选中 20 条移植到 SDK 源码；2 条依赖尚未启用的 Anthropic Message Threads |
 | [Codex / GPT-6.2 `instructions` Prompt Caching 分析](2026-11-22-codex-gpt-6-2-instructions-caching.md) | 2026-11-22 | `dd75fddf6a`、`f54745ac23`、`88fc862ac4` 与 `acdfffa248d`（`uncached-instructions` 切片）的选择性移植、实测缓存与 Node 兼容性验证；已合入 `omp-sdk`（`7fd52c879f`），见 [ports.md](ports.md) |
-| [Antigravity 安全修复与 ACP 集成分析](2026-11-18-antigravity-acp.md) | 2026-11-18 | `v18.22.0` 后 `main` 的 `google-antigravity` fail-closed 与 `antigravity-cli` ACP 评估；尚未合入                                   |
+| [Antigravity 安全修复与 ACP 集成分析](2026-11-18-antigravity-acp.md) | 2026-11-18 | 历史评估；旧直连已另行退役，官方 `agy` ACP 尚未合入 |
 | [OMP 上游更新与 Desktop SDK 迁移分析](2026-11-08-oh-my-pi-18.18.md)  | 2026-11-08 | `18.14.0` → `18.18.0+` 全面评估（安全修复、子代理 worker、Shell 迁移）；其中 Shell 与部分 Cursor 项已落地，见 [ports.md](ports.md) |
 
 ### 关联文档

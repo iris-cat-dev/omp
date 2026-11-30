@@ -2,6 +2,12 @@
 
 本文件按时间倒序记录从 [`can1357/oh-my-pi`](https://github.com/can1357/oh-my-pi) 选择性合入到 `iris-cat-dev/omp-sdk` 与 `omp-desktop` 的变更。迁移前须遵守 [必须保留的 fork 合同](README.md#必须保留的-fork-合同)。
 
+## 2026-11-30 — 旧 Antigravity 直连退役与 Google 独立修复
+
+- **SDK 提交**：先退役旧直连（`999563d84d`），再合入 Vertex 与 Gemini 独立修复（`86fda6a15e`）。
+- **覆盖范围**：封锁旧身份的登录、目录、凭据和请求；修复 Vertex API key 项目路径、Gemini 4 长输出与工具回放、工具调用重复打断和网页搜索 CA。见[本批移植记录](2026-11-30-antigravity-retirement-google-gemini.md)。
+- **保留边界**：保留已有凭据、独立 Gemini CLI OAuth 和 `.gemini` 配置发现；官方 `agy` 另评估，SSH 仍固定 `sdk-v18.14.0-desktop-core.3`。
+
 ## 2026-11-30 — 模型额度、缓存与目录兼容
 
 - **SDK 提交**：`e86de6ad73`（`fix(sdk): port upstream model and provider reliability fixes`）。本记录与 Desktop 固定引用一同提交。
