@@ -4,8 +4,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { SessionOutboundMessage } from "@omp-desktop/protocol/messages";
 import { createTestLogger } from "../../test-utils/test-logger.js";
-import { createStub } from "../test-utils/class-mocks.js";
-import type { ProviderUsageService } from "../../services/quota-fetcher/service.js";
+import { ProviderUsageService } from "../../services/quota-fetcher/service.js";
 import { ProviderCatalogSession } from "../session/provider/provider-catalog-session.js";
 import { ProviderSnapshotManager } from "./provider-snapshot-manager.js";
 import { OmpAgentClient } from "./providers/omp/agent.js";
@@ -70,7 +69,7 @@ async function createLogin() {
   const session = new ProviderCatalogSession({
     logger,
     providerSnapshotManager: manager,
-    providerUsageService: createStub<ProviderUsageService>({}),
+    providerUsageService: new ProviderUsageService({ logger, fetchers: [] }),
     host: {
       emit: (message) => messages.push(message),
       isProviderVisibleToClient: () => true,

@@ -486,7 +486,12 @@ export class ProviderSnapshotManager {
     if (this.ompProviderManagementRead) {
       return await this.ompProviderManagementRead;
     }
-    const read = client.getOmpProviderManagement();
+    const read = client.getOmpProviderManagement().then(async (management) => {
+      if (!this.destroyed && this.ompProviderManagementRead === read) {
+        await this.reconcileOmpModelCatalog(management);
+      }
+      return management;
+    });
     this.ompProviderManagementRead = read;
     try {
       return await read;
@@ -494,6 +499,27 @@ export class ProviderSnapshotManager {
       if (this.ompProviderManagementRead === read) {
         this.ompProviderManagementRead = null;
       }
+    }
+  }
+
+  private async reconcileOmpModelCatalog(management: OmpProviderManagement): Promise<void> {
+    const entry = this.snapshots.get(GLOBAL_PROVIDER_SNAPSHOT_KEY)?.get("omp");
+    if (
+      management.runtimeError ||
+      entry?.status !== "ready" ||
+      this.localModelBridge?.isEnabled() ||
+      (this.providerOverrides?.omp?.models?.length ?? 0) > 0
+    ) {
+      return;
+    }
+    // Management can discover models after startup cached a bundled fallback.
+    // Reload the full catalog so pickers receive native capabilities, not just names.
+    const publishedIds = new Set(entry.models?.map((model) => model.id));
+    const hasMissingModels = management.providerModels.some((provider) =>
+      provider.models?.some((model) => !publishedIds.has(`${provider.id}/${model.id}`)),
+    );
+    if (hasMissingModels) {
+      await this.refreshProviders(createGlobalSnapshotTarget(), ["omp"]);
     }
   }
 

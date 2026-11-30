@@ -61,6 +61,8 @@ Updating OMP, saving provider configuration, or signing in/out refreshes the aff
 
 In provider settings, **Refresh** refreshes both provider/account management and the host model catalog. The sidebar continues receiving updates from the last-focused, still-mounted workspace while settings is open. Background workspaces cannot replace that source, and closing it removes its controls rather than leaving a stale snapshot.
 
+When a successful provider/account management read finds models missing from the host's cached catalog—for example, after an SDK update invalidates discovery caches—Desktop reloads the full native catalog and pushes it to open model pickers. Unchanged lists do not start another catalog refresh. Explicitly configured replacement catalogs and local-model forwarding retain their own model scope.
+
 Browser OAuth refreshes catalogs as soon as OMP confirms authorization, closes sign-in, and updates signed-in state; **Complete sign-in** need not be pressed again. Providers requesting an OAuth code or redirect URL still accept manual completion. Refresh never changes an existing conversation's selected model.
 
 Signed-in providers reflect active credentials stored by OMP, including API-key login and shared login aliases. Configuration placeholders, environment keys, and external credential availability do not count as signed-in accounts. Sign-out removes OMP's stored credentials only; environment/config keys and external bytedcli grants must be removed at their source.

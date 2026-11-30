@@ -37,6 +37,94 @@ function createOmpClient(
 }
 
 describe("ProviderSnapshotManager OMP management", () => {
+  test("publishes newly discovered models from management without refreshing unchanged catalogs", async () => {
+    const original = { provider: "omp", id: "openai-codex/gpt-6.1-sol", label: "GPT-6.1 Sol" };
+    const recovered = {
+      provider: "omp",
+      id: "openai-codex/gpt-6.2-sol",
+      label: "GPT-6.2 Sol",
+      contextWindowMaxTokens: 922000,
+      metadata: { provider: "openai-codex", modelId: "gpt-6.2-sol", serviceTiers: ["priority"] },
+    };
+    let models = [original];
+    const client = createOmpClient(async () => ({
+      configPath: "/tmp/models.yml",
+      configYaml: "providers: {}\n",
+      providerModels: [{
+        id: "openai-codex",
+        modelCount: models.length,
+        source: "built-in",
+        models: models.map((model) => ({
+          id: model.id.slice("openai-codex/".length),
+          name: model.label,
+        })),
+      }],
+      loginProviders: [],
+    }));
+    const fetchCatalog = vi.fn(async () => ({ models, modes: [] }));
+    client.fetchCatalog = fetchCatalog;
+    const manager = new ProviderSnapshotManager({
+      logger: createTestLogger(),
+      extraClients: { omp: client },
+    });
+    const updates: unknown[] = [];
+    manager.on("change", (entries) => updates.push(entries));
+    try {
+      await manager.warmUpSnapshot({ providers: ["omp"] });
+      models = [original, recovered];
+      updates.length = 0;
+
+      await Promise.all([manager.getOmpProviderManagement(), manager.getOmpProviderManagement()]);
+
+      expect(await manager.listModels({ provider: "omp" })).toEqual([original, recovered]);
+      expect(updates).toEqual([
+        expect.arrayContaining([
+          expect.objectContaining({ provider: "omp", status: "ready", models: [original, recovered] }),
+        ]),
+      ]);
+      await manager.getOmpProviderManagement();
+      expect(fetchCatalog).toHaveBeenCalledTimes(2);
+    } finally {
+      manager.destroy();
+    }
+  });
+
+  test.each(["runtime-error", "replacement-models"])(
+    "retains the published catalog for %s management reads",
+    async (condition) => {
+      const original = { provider: "omp", id: "openai-codex/gpt-6.1-sol", label: "GPT-6.1 Sol" };
+      const client = createOmpClient(async () => ({
+        configPath: "/tmp/models.yml",
+        configYaml: "providers: {}\n",
+        providerModels: [{
+          id: "openai-codex",
+          modelCount: 1,
+          source: "built-in",
+          models: [{ id: "gpt-6.2-sol", name: "GPT-6.2 Sol" }],
+        }],
+        loginProviders: [],
+        ...(condition === "runtime-error" ? { runtimeError: "Native catalog unavailable" } : {}),
+      }));
+      const fetchCatalog = vi.fn(async () => ({ models: [original], modes: [] }));
+      client.fetchCatalog = fetchCatalog;
+      const manager = new ProviderSnapshotManager({
+        logger: createTestLogger(),
+        extraClients: { omp: client },
+        ...(condition === "replacement-models"
+          ? { providerOverrides: { omp: { models: [{ id: original.id, label: original.label }] } } }
+          : {}),
+      });
+      try {
+        await manager.warmUpSnapshot({ providers: ["omp"] });
+        await manager.getOmpProviderManagement();
+        expect(await manager.listModels({ provider: "omp" })).toEqual([original]);
+        expect(fetchCatalog).toHaveBeenCalledOnce();
+      } finally {
+        manager.destroy();
+      }
+    },
+  );
+
   test("coalesces concurrent reads without caching completed results", async () => {
     const management: OmpProviderManagement = {
       configPath: "/tmp/models.yml",
