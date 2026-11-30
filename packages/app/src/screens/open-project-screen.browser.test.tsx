@@ -55,11 +55,19 @@ vi.mock("@/desktop/settings/desktop-settings", () => ({
   useDesktopSettings: vi.fn(),
 }));
 vi.mock("@/plugins/background", () => ({
-  usePluginBackgroundState: () => ({ status: React.useSyncExternalStore(
-    listener => { state.backgroundListeners.add(listener); return () => { state.backgroundListeners.delete(listener); }; },
-    () => state.backgroundStatus,
-    () => state.backgroundStatus,
-  ), opacity: 0.85 }),
+  usePluginBackgroundState: () => ({
+    status: React.useSyncExternalStore(
+      (listener) => {
+        state.backgroundListeners.add(listener);
+        return () => {
+          state.backgroundListeners.delete(listener);
+        };
+      },
+      () => state.backgroundStatus,
+      () => state.backgroundStatus,
+    ),
+    opacity: 0.85,
+  }),
 }));
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
@@ -179,18 +187,14 @@ function motionSwitch(): HTMLElement | null {
   return container.querySelector<HTMLElement>('[role="switch"][aria-label="Home animations"]');
 }
 
-function hasScanlines(): boolean {
-  return [...container.querySelectorAll("div")].some((element) =>
-    getComputedStyle(element).backgroundImage.includes("repeating-linear-gradient"),
-  );
-}
-
 async function setBackgroundActive(active: boolean): Promise<void> {
   await act(async () => {
     state.backgroundStatus = active ? "ready" : "idle";
     for (const listener of state.backgroundListeners) listener();
   });
-  await vi.waitFor(() => { expect(motionSwitch() !== null).toBe(!active); });
+  await vi.waitFor(() => {
+    expect(motionSwitch() !== null).toBe(!active);
+  });
 }
 
 it.each([true, false])(
@@ -198,10 +202,12 @@ it.each([true, false])(
   async (storedPreference) => {
     await renderHome({ homeAnimationsEnabled: storedPreference });
     expect(motionSwitch()?.getAttribute("aria-checked")).toBe(String(storedPreference));
-    expect(homeBackground()).toContain("radial-gradient");
-    expect(hasScanlines()).toBe(true);
-    if (storedPreference)
+    const initialBackground = homeBackground();
+    expect(initialBackground).not.toBe("none");
+    if (storedPreference) {
       await vi.waitFor(() => expect(state.createStencil).toHaveBeenCalledOnce());
+    }
+    expect(container.querySelector("canvas") !== null).toBe(storedPreference);
 
     // Exercise the actual switch and save path, not just an injected render prop.
     await act(async () => userEvent.click(motionSwitch()!));
@@ -212,15 +218,15 @@ it.each([true, false])(
         chosenPreference,
       );
     });
-    if (chosenPreference)
+    if (chosenPreference) {
       await vi.waitFor(() => expect(state.createStencil).toHaveBeenCalledOnce());
+    }
     expect(container.querySelector("canvas") !== null).toBe(chosenPreference);
+    expect(homeBackground()).toBe(initialBackground);
 
     await setBackgroundActive(true);
     expect(motionSwitch()).toBeNull();
-    expect(container.querySelector('[data-testid="omp-dot-cloud"]')).toBeNull();
     expect(container.querySelector("canvas")).toBeNull();
-    expect(hasScanlines()).toBe(false);
     expect(homeBackground()).toBe("none");
     expect(state.freeStencil).toHaveBeenCalledOnce();
     expect(JSON.parse(state.values.get(APP_SETTINGS_KEY)!).homeAnimationsEnabled).toBe(
@@ -232,7 +238,6 @@ it.each([true, false])(
       '[data-testid="open-project-providers"]',
     )!;
     await act(async () => userEvent.hover(addProject));
-    expect(getComputedStyle(addProject).boxShadow).not.toContain("rgba(0, 0, 0, 0)");
     expect(getComputedStyle(addProject).transitionProperty).not.toContain("transform");
     await act(async () => userEvent.click(addProject));
     await act(async () => userEvent.click(providers));
@@ -241,11 +246,10 @@ it.each([true, false])(
 
     await setBackgroundActive(false);
     expect(motionSwitch()?.getAttribute("aria-checked")).toBe(String(chosenPreference));
-    expect(homeBackground()).toContain("radial-gradient");
+    expect(homeBackground()).toBe(initialBackground);
     expect(getComputedStyle(addProject).transitionProperty.includes("transform")).toBe(
       chosenPreference,
     );
-    expect(hasScanlines()).toBe(true);
     await vi.waitFor(() => {
       expect(container.querySelector("canvas") !== null).toBe(chosenPreference);
       expect(state.createStencil).toHaveBeenCalledTimes(chosenPreference ? 2 : 1);
@@ -254,7 +258,6 @@ it.each([true, false])(
     await setBackgroundActive(true);
     expect(motionSwitch()).toBeNull();
     expect(container.querySelector("canvas")).toBeNull();
-    expect(hasScanlines()).toBe(false);
     expect(homeBackground()).toBe("none");
     expect(JSON.parse(state.values.get(APP_SETTINGS_KEY)!).homeAnimationsEnabled).toBe(
       chosenPreference,
@@ -267,7 +270,6 @@ it("does not flash a switch or initialize the poster before wallpaper settings l
   state.pendingRead = promise;
   await renderHome();
   expect(motionSwitch()).toBeNull();
-  expect(hasScanlines()).toBe(false);
   expect(homeBackground()).toBe("none");
   expect(container.querySelector("canvas")).toBeNull();
   expect(state.initPoster).not.toHaveBeenCalled();
@@ -278,10 +280,12 @@ it("does not flash a switch or initialize the poster before wallpaper settings l
     finishRead(JSON.stringify(DEFAULT_CLIENT_SETTINGS));
   });
   await vi.waitFor(() => {
-    expect(queryClient.getQueryData<AppSettings>(APP_SETTINGS_QUERY_KEY)?.homeAnimationsEnabled).toBe(true);
+    expect(
+      queryClient.getQueryData<AppSettings>(APP_SETTINGS_QUERY_KEY)?.homeAnimationsEnabled,
+    ).toBe(true);
   });
   expect(motionSwitch()).toBeNull();
-  expect(hasScanlines()).toBe(false);
+  expect(homeBackground()).toBe("none");
   expect(state.initPoster).not.toHaveBeenCalled();
   state.pendingRead = null;
   await setBackgroundActive(false);
@@ -295,9 +299,7 @@ it("retains light-theme behavior when wallpaper is disabled again", async () => 
   expect(motionSwitch()).toBeNull();
   await setBackgroundActive(false);
   expect(motionSwitch()?.getAttribute("aria-checked")).toBe("true");
-  expect(container.querySelector('[data-testid="omp-dot-cloud"]')).toBeNull();
   expect(container.querySelector("canvas")).toBeNull();
-  expect(hasScanlines()).toBe(false);
   expect(homeBackground()).toBe("none");
   expect(state.initPoster).not.toHaveBeenCalled();
 });

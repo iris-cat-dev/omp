@@ -469,6 +469,8 @@ On Windows, the renderer normally reports content readiness after app settings l
 
 Desktop/web status rings, synchronized loaders, and the homepage WebGPU poster stop scheduling animation while their retained panel or application is inactive. The homepage route supplies its navigation focus to the retained-panel context, so opening Settings also stops the covered poster while the window stays focused. Retained poster resources are reused within the mounted component and released on unmount or when the existing home-effects switch is disabled. Loaders share one timer at the six visible step boundaries per 950 ms cycle, not a permanent display-rate worklet. Reduced-motion preferences remain respected.
 
+The dark homepage keeps the lower-left WebGPU particle arc inspired by [Tern](https://stencil.so/tern). Each new application window or full web reload has a 60% chance of using Tern's teal and periwinkle and a 30% chance of using the original OMP pink and blue. The other eight colorways share the remaining 10% equally. The choice stays fixed while navigating or toggling animations. The particle arc, logo, tiles, and static fallback share the chosen colorway. The renderer loads from `packages/app/public` without contacting Stencil. Light themes keep their theme colors, and plugin wallpapers take precedence over the built-in background.
+
 Web Unistyles 3.3.0 uses the checked-in `react-native-unistyles+3.3.0.patch`
 to update individual CSSOM rules instead of rewriting the global stylesheet on
 every style registration/removal. Unchanged declarations and unrelated rules are
@@ -721,4 +723,3 @@ Choose **Reload window**, then click **Verify interaction** in the replacement. 
 ### Plugin-specific regression guides
 
 Plugin behavior, resource handling, and native surface qualification are maintained with their packages: [Agent Speed native regression](https://github.com/iris-cat-dev/omp-plugins/blob/main/agent-speed/native-regression.md), [Desktop pet qualification](https://github.com/iris-cat-dev/omp-plugins/blob/main/desktop-pet/docs/qualification.md), [Wallpaper qualification](https://github.com/iris-cat-dev/omp-plugins/blob/main/wallpaper/docs/qualification.md), [Schedules](https://github.com/iris-cat-dev/omp-plugins/blob/main/schedules/README.md#历史迁移验收记录), and [QQ connection](https://github.com/iris-cat-dev/omp-plugins/blob/main/qqbot/README.md#verification). Shared host builds, SDK setup, and generic native authorization/lifecycle checks remain in this guide.
-

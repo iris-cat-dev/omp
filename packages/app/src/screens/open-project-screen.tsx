@@ -1,14 +1,6 @@
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type ComponentType,
-  type CSSProperties,
-} from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ComponentType } from "react";
 import { useTranslation } from "react-i18next";
-import { Platform, Pressable, Text, View, type ViewStyle } from "react-native";
+import { Platform, Pressable, Text, View } from "react-native";
 import { StyleSheet, useUnistyles } from "react-native-unistyles";
 import { useRouter } from "expo-router";
 import { ArrowRight, Boxes, FolderOpen, Inbox, Sparkles } from "lucide-react-native";
@@ -40,20 +32,49 @@ import { ompBrandColors } from "@/styles/theme";
 import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 import { resolveActiveHostServerId } from "@/types/host-connection";
 
-const OMP_MAGENTA = ompBrandColors.magenta;
-const OMP_CYAN = ompBrandColors.cyan;
-const OMP_BRAND_GRADIENT = [OMP_MAGENTA, OMP_CYAN] as const;
+const HOME_PALETTE = {
+  canvas: "#08090c",
+  panel: "#101218",
+  panelHover: "#171b25",
+  border: "#2a2e3d",
+  borderHover: "#48516b",
+  text: "#f5f6f8",
+  secondary: "#b3b8c3",
+  muted: "#9097a6",
+} as const;
+
+// Each pair follows the highlight and body colors produced by the corresponding GPU hue.
+const TERN_COLORWAY = { hue: 329, colors: ["#34e4c9", "#8f9bff"] } as const;
+const ORIGINAL_OMP_COLORWAY = {
+  hue: 41,
+  colors: [ompBrandColors.cyan, ompBrandColors.magenta],
+} as const;
+const HOME_EASTER_EGG_COLORWAYS = [
+  { hue: 5, colors: ["#65caff", "#cf9aff"] }, // Sky / orchid
+  { hue: 77, colors: ["#dd9aff", "#ff8b9b"] }, // Orchid / coral
+  { hue: 113, colors: ["#ff91df", "#f4a477"] }, // Pink / apricot
+  { hue: 149, colors: ["#ff93a6", "#d6c466"] }, // Rose / gold
+  { hue: 185, colors: ["#ffa467", "#99cc63"] }, // Tangerine / spring green
+  { hue: 221, colors: ["#ebca65", "#67ce89"] }, // Gold / jade
+  { hue: 257, colors: ["#a6da53", "#56d2bb"] }, // Lime / mint
+  { hue: 293, colors: ["#5be38a", "#72bfff"] }, // Emerald / sky
+] as const;
+
+function chooseHomeColorway() {
+  const roll = Math.random();
+  if (roll < 0.6) return TERN_COLORWAY;
+  if (roll < 0.9) return ORIGINAL_OMP_COLORWAY;
+  return HOME_EASTER_EGG_COLORWAYS[Math.floor(Math.random() * HOME_EASTER_EGG_COLORWAYS.length)];
+}
+
+// Choose once per application window, not on route remounts or animation changes.
+const { hue: HOME_POSTER_HUE, colors: HOME_MARK_GRADIENT } = chooseHomeColorway();
+const [homePrimary, homeSecondary] = HOME_MARK_GRADIENT;
 
 const TILE_ACCENTS = {
-  magenta: {
-    color: OMP_MAGENTA,
-    glow: "rgba(248, 79, 204, 0.13)",
-  },
-  cyan: {
-    color: OMP_CYAN,
-    glow: "rgba(0, 219, 228, 0.11)",
-  },
-} as const;
+  primary: { color: homePrimary, border: `${homePrimary}52`, glow: `${homePrimary}24` },
+  secondary: { color: homeSecondary, border: `${homeSecondary}52`, glow: `${homeSecondary}24` },
+};
 
 type TileAccent = keyof typeof TILE_ACCENTS;
 
@@ -62,12 +83,11 @@ const LIGHT_TILE_HOVER_SHADOW = "0 12px 32px rgba(20, 20, 20, 0.08)";
 const webBrandMarkStyle =
   Platform.OS === "web"
     ? inlineUnistylesStyle({
-        boxShadow: "0 0 56px rgba(248, 79, 204, 0.08), 0 0 30px rgba(0, 219, 228, 0.05)",
+        boxShadow: `0 0 42px ${homePrimary}17, 0 0 24px ${homeSecondary}14`,
       })
     : null;
 
 const POSTER_PIXEL_BUDGET = 2_200_000;
-const POSTER_HUE = 41;
 const POSTER_LOADER_ID = "omp-poster-loader";
 const POSTER_LOADER_SRC = "/omp-poster-loader.js";
 
@@ -138,15 +158,14 @@ function loadPosterModule(): Promise<PosterModule> {
   return posterModulePromise;
 }
 
-const webDotCloudScanlineStyle =
+const webHomeCanvasStyle =
   Platform.OS === "web"
-    ? inlineUnistylesStyle<ViewStyle & Pick<CSSProperties, "backgroundImage">>({
-        backgroundImage:
-          "repeating-linear-gradient(to bottom, rgba(0, 0, 0, 0.4) 0 1px, transparent 1px 3px)",
+    ? inlineUnistylesStyle({
+        backgroundImage: `radial-gradient(ellipse at 0% 100%, ${homeSecondary}29, transparent 62%), radial-gradient(ellipse at 0% 65%, ${homePrimary}12, transparent 54%)`,
       })
     : null;
 
-function OmpDotCloud({ animationsEnabled }: { animationsEnabled: boolean }) {
+function HomePoster({ animationsEnabled }: { animationsEnabled: boolean }) {
   const hostRef = useRef<View>(null);
 
   useEffect(() => {
@@ -249,7 +268,7 @@ function OmpDotCloud({ animationsEnabled }: { animationsEnabled: boolean }) {
         await posterModule.init();
         if (disposed) return;
 
-        const nextStencil = await posterModule.createStencil(canvas, POSTER_HUE);
+        const nextStencil = await posterModule.createStencil(canvas, HOME_POSTER_HUE);
         if (disposed) {
           nextStencil.free();
           return;
@@ -279,17 +298,7 @@ function OmpDotCloud({ animationsEnabled }: { animationsEnabled: boolean }) {
     };
   }, [animationsEnabled]);
 
-  return (
-    <>
-      <View
-        ref={hostRef}
-        pointerEvents="none"
-        style={styles.dotCloudCanvasHost}
-        testID="omp-dot-cloud"
-      />
-      <View pointerEvents="none" style={[styles.dotCloudScanlines, webDotCloudScanlineStyle]} />
-    </>
-  );
+  return <View ref={hostRef} style={styles.posterHost} testID="home-poster" />;
 }
 
 export function OpenProjectScreen() {
@@ -310,10 +319,9 @@ export function OpenProjectScreen() {
     updateSettings,
   } = useAppSettings();
   const background = usePluginBackgroundState();
-  const showHomeEffects = !areSettingsLoading && background.status !== "loading" && background.status !== "ready";
+  const showHomeEffects =
+    !areSettingsLoading && background.status !== "loading" && background.status !== "ready";
   const homeAnimationsEnabled = showHomeEffects && storedHomeAnimationsEnabled;
-  // The poster, its scanlines and the brand glows are drawn for a dark canvas. Light schemes keep
-  // Cursor Light's flat canvas and an ink mark instead.
   const isLight = theme.colorScheme === "light";
 
   const isCompactLayout = useIsCompactFormFactor();
@@ -368,25 +376,18 @@ export function OpenProjectScreen() {
     [importServerId, openImportedProject, router],
   );
 
-  const backgroundStyle = useMemo(
-    () =>
-      Platform.OS === "web" && !isLight && showHomeEffects
-        ? inlineUnistylesStyle({
-            backgroundColor: theme.colors.surface0,
-            backgroundImage: [
-              "radial-gradient(circle at 90% 108%, rgba(248, 79, 204, 0.08), transparent 38%)",
-              "conic-gradient(rgba(255, 255, 255, 0.022) 90deg, transparent 90deg 180deg, rgba(255, 255, 255, 0.022) 180deg 270deg, transparent 270deg)",
-            ].join(", "),
-            backgroundSize: "auto, 2px 2px",
-          })
-        : null,
-    [isLight, showHomeEffects, theme.colors.surface0],
-  );
+  const showDarkCanvas = showHomeEffects && !isLight;
 
   return (
-    <View style={[styles.container, backgroundStyle]}>
-      {showHomeEffects && !isLight ? (
-        <OmpDotCloud animationsEnabled={homeAnimationsEnabled} />
+    <View
+      style={[
+        styles.container,
+        showDarkCanvas && styles.canvasDark,
+        showDarkCanvas && webHomeCanvasStyle,
+      ]}
+    >
+      {Platform.OS === "web" && showDarkCanvas ? (
+        <HomePoster animationsEnabled={homeAnimationsEnabled} />
       ) : null}
       <MenuHeader borderless />
       <View style={styles.content}>
@@ -396,7 +397,7 @@ export function OpenProjectScreen() {
             <OmpIcon
               size={58}
               color={theme.colors.foreground}
-              gradientColors={isLight ? undefined : OMP_BRAND_GRADIENT}
+              gradientColors={isLight ? undefined : HOME_MARK_GRADIENT}
             />
           </View>
           <View style={styles.brandCaption}>
@@ -408,7 +409,10 @@ export function OpenProjectScreen() {
         {showHomeEffects ? (
           <View style={styles.motionPreference}>
             <View accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
-              <Sparkles size={theme.iconSize.sm} color={theme.colors.foregroundMuted} />
+              <Sparkles
+                size={theme.iconSize.sm}
+                color={isLight ? theme.colors.foregroundMuted : HOME_PALETTE.secondary}
+              />
             </View>
             <Switch
               value={homeAnimationsEnabled}
@@ -421,7 +425,7 @@ export function OpenProjectScreen() {
         <View style={styles.tiles}>
           <HomeTile
             index="01"
-            accent="cyan"
+            accent="primary"
             icon={Boxes}
             title={t("openProject.tiles.providers.title")}
             description={t("openProject.tiles.providers.description")}
@@ -431,7 +435,7 @@ export function OpenProjectScreen() {
           />
           <HomeTile
             index="02"
-            accent="magenta"
+            accent="secondary"
             icon={FolderOpen}
             title={t("openProject.tiles.addProject.title")}
             description={t("openProject.tiles.addProject.description")}
@@ -441,7 +445,7 @@ export function OpenProjectScreen() {
           />
           <HomeTile
             index="03"
-            accent="cyan"
+            accent="primary"
             icon={Inbox}
             title={t("openProject.tiles.importSession.title")}
             description={t("openProject.tiles.importSession.description")}
@@ -489,10 +493,10 @@ function HomeTile({
   const handleHoverIn = useCallback(() => setHovered(true), []);
   const handleHoverOut = useCallback(() => setHovered(false), []);
   const accentStyle = TILE_ACCENTS[accent];
-  // Light tiles trade the neon accent for ink: the icon rests muted and darkens with the arrow.
   const isLight = theme.colorScheme === "light";
   const hoverColor = isLight ? theme.colors.foreground : accentStyle.color;
   const restingIconColor = isLight ? theme.colors.foregroundMuted : accentStyle.color;
+  const restingArrowColor = isLight ? theme.colors.foregroundExtraMuted : HOME_PALETTE.muted;
   const hoverShadow = isLight ? LIGHT_TILE_HOVER_SHADOW : `0 18px 54px ${accentStyle.glow}`;
 
   const webTileStyle = useMemo(
@@ -512,11 +516,10 @@ function HomeTile({
     ({ pressed }: { pressed: boolean }) => [
       styles.tile,
       hovered && animationsEnabled && styles.tileHovered,
-      isLight && styles.tileLight,
       pressed && styles.tilePressed,
       webTileStyle,
     ],
-    [animationsEnabled, hovered, isLight, webTileStyle],
+    [animationsEnabled, hovered, webTileStyle],
   );
 
   return (
@@ -537,12 +540,12 @@ function HomeTile({
         />
       )}
       <View style={styles.tileHeader}>
-        <View style={[styles.iconFrame, !isLight && { borderColor: accentStyle.color }]}>
+        <View style={[styles.iconFrame, !isLight && { borderColor: accentStyle.border }]}>
           <Icon size={22} color={hovered ? hoverColor : restingIconColor} />
         </View>
         <View style={styles.tileMeta}>
           <Text style={styles.tileIndex}>{index}</Text>
-          <ArrowRight size={16} color={hovered ? hoverColor : theme.colors.foregroundExtraMuted} />
+          <ArrowRight size={16} color={hovered ? hoverColor : restingArrowColor} />
         </View>
       </View>
       <View style={styles.tileText}>
@@ -559,16 +562,16 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.surface0,
     userSelect: "none",
   },
-  dotCloudCanvasHost: {
+  canvasDark: {
+    backgroundColor: HOME_PALETTE.canvas,
+  },
+  posterHost: {
     position: "absolute",
     inset: 0,
     overflow: "hidden",
-    transform: [{ scaleY: -1 }],
-  },
-  dotCloudScanlines: {
-    position: "absolute",
-    inset: 0,
-    opacity: 0.35,
+    pointerEvents: "none",
+    // Tern puts the bright arc in the lower left, away from the central content.
+    transform: [{ rotate: "180deg" }],
   },
   content: {
     position: "relative",
@@ -592,18 +595,16 @@ const styles = StyleSheet.create((theme) => ({
     height: 86,
     alignItems: "center",
     justifyContent: "center",
-    backgroundColor: theme.colors.surface1,
+    backgroundColor: theme.colorScheme === "light" ? theme.colors.surface0 : HOME_PALETTE.panel,
     borderWidth: 1,
-    borderColor: theme.colors.border,
-    borderTopColor: OMP_MAGENTA,
-    borderBottomColor: OMP_CYAN,
+    borderColor: theme.colorScheme === "light" ? theme.colors.border : HOME_PALETTE.border,
+    borderTopColor:
+      theme.colorScheme === "light" ? theme.colors.border : TILE_ACCENTS.primary.border,
+    borderBottomColor:
+      theme.colorScheme === "light" ? theme.colors.border : TILE_ACCENTS.secondary.border,
     borderRadius: theme.borderRadius.lg,
   },
-  // Light schemes trade the neon edges and glow for the canvas outline and Cursor's widget shadow.
   brandMarkLight: {
-    backgroundColor: theme.colors.surface0,
-    borderTopColor: theme.colors.border,
-    borderBottomColor: theme.colors.border,
     ...theme.shadow.sm,
   },
   brandCaption: {
@@ -612,7 +613,7 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[2],
   },
   brandName: {
-    color: theme.colors.foreground,
+    color: theme.colorScheme === "light" ? theme.colors.foreground : HOME_PALETTE.text,
     fontFamily: theme.fontFamily.mono,
     fontSize: theme.fontSize.sm,
     fontWeight: theme.fontWeight.semibold,
@@ -621,13 +622,13 @@ const styles = StyleSheet.create((theme) => ({
   brandCaptionRule: {
     width: 20,
     height: 1,
-    backgroundColor: OMP_MAGENTA,
+    backgroundColor: homePrimary,
   },
   brandCaptionRuleLight: {
     backgroundColor: theme.colors.foregroundExtraMuted,
   },
   brandMeta: {
-    color: theme.colors.foregroundExtraMuted,
+    color: theme.colorScheme === "light" ? theme.colors.foregroundExtraMuted : HOME_PALETTE.muted,
     fontFamily: theme.fontFamily.mono,
     fontSize: 9,
     fontWeight: theme.fontWeight.medium,
@@ -653,21 +654,19 @@ const styles = StyleSheet.create((theme) => ({
     width: { xs: "100%", md: 236 },
     minHeight: { xs: 112, md: 156 },
     padding: { xs: theme.spacing[4], md: theme.spacing[4] + theme.spacing[1] },
-    backgroundColor: theme.colors.surface1,
+    backgroundColor: theme.colorScheme === "light" ? theme.colors.surface0 : HOME_PALETTE.panel,
     borderWidth: 1,
-    borderColor: theme.colors.border,
+    borderColor: theme.colorScheme === "light" ? theme.colors.border : HOME_PALETTE.border,
     borderRadius: theme.borderRadius.md,
     gap: { xs: theme.spacing[3], md: theme.spacing[4] + theme.spacing[1] },
     overflow: "hidden",
   },
   tileHovered: {
-    backgroundColor: theme.colors.surface2,
-    borderColor: theme.colors.borderAccent,
+    backgroundColor:
+      theme.colorScheme === "light" ? theme.colors.surface0 : HOME_PALETTE.panelHover,
+    borderColor:
+      theme.colorScheme === "light" ? theme.colors.borderAccent : HOME_PALETTE.borderHover,
     transform: [{ translateY: -3 }],
-  },
-  // Light tiles stay on the canvas, hovered or not; the lift reads through the outline and shadow.
-  tileLight: {
-    backgroundColor: theme.colors.surface0,
   },
   tilePressed: {
     opacity: 0.82,
@@ -689,7 +688,7 @@ const styles = StyleSheet.create((theme) => ({
     height: 38,
     alignItems: "center",
     justifyContent: "center",
-    backgroundColor: theme.colors.surface0,
+    backgroundColor: theme.colorScheme === "light" ? theme.colors.surface0 : HOME_PALETTE.canvas,
     borderWidth: 1,
     borderColor: theme.colors.border,
     borderRadius: theme.borderRadius.base,
@@ -700,7 +699,7 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[2],
   },
   tileIndex: {
-    color: theme.colors.foregroundExtraMuted,
+    color: theme.colorScheme === "light" ? theme.colors.foregroundExtraMuted : HOME_PALETTE.muted,
     fontFamily: theme.fontFamily.mono,
     fontSize: 10,
     fontWeight: theme.fontWeight.medium,
@@ -710,13 +709,13 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[1],
   },
   tileTitle: {
-    color: theme.colors.foreground,
+    color: theme.colorScheme === "light" ? theme.colors.foreground : HOME_PALETTE.text,
     fontSize: 17,
     fontWeight: theme.fontWeight.medium,
     letterSpacing: -0.2,
   },
   tileDescription: {
-    color: theme.colors.foregroundMuted,
+    color: theme.colorScheme === "light" ? theme.colors.foregroundMuted : HOME_PALETTE.secondary,
     fontSize: theme.fontSize.sm,
     lineHeight: 20,
   },
