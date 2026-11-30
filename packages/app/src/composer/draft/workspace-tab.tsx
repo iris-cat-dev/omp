@@ -147,6 +147,7 @@ async function submitDraftCreateRequest(input: {
   client: DaemonClient | null;
   workspaceDirectory: string | null;
   workspaceId: string | null;
+  callerAgentId?: string;
   autoSubmitConfig: AutoSubmitConfig | null;
   composerState: {
     selectedProvider: string | null;
@@ -168,6 +169,7 @@ async function submitDraftCreateRequest(input: {
     client,
     workspaceDirectory,
     workspaceId,
+    callerAgentId,
     autoSubmitConfig,
     composerState,
   } = input;
@@ -208,6 +210,7 @@ async function submitDraftCreateRequest(input: {
   const result = await client.createAgent({
     config,
     workspaceId,
+    callerAgentId,
     locale: getCurrentInterfaceLocale(),
     ...(text ? { initialPrompt: text } : {}),
     clientMessageId: attempt.clientMessageId,
@@ -381,6 +384,7 @@ export function WorkspaceDraftAgentTab({
       initialServerId: serverId,
       initialValues: draftInitialValues,
       initialFeatureValues: draftSetup?.featureValues,
+      initialWorkflowMode: draftSetup?.workflowMode,
       isVisible: true,
       onlineServerIds,
       lockedWorkingDir: draftWorkingDirectory ?? undefined,
@@ -529,6 +533,7 @@ export function WorkspaceDraftAgentTab({
         client,
         workspaceDirectory: draftWorkingDirectory,
         workspaceId: workspaceFields?.id ?? null,
+        callerAgentId: draftSetup?.callerAgentId,
         autoSubmitConfig,
         composerState,
         hostDisconnectedMessage: t("workspace.terminal.hostDisconnected"),

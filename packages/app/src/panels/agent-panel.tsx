@@ -51,8 +51,10 @@ import {
   MAX_CONTENT_WIDTH,
   useIsCompactFormFactor,
 } from "@/constants/layout";
+import { sanitizePersistentAgentFeatureValues } from "@/create-agent-preferences/preferences";
 import { isWeb } from "@/constants/platform";
 import { useAgentAttentionClear } from "@/hooks/use-agent-attention-clear";
+import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { useAgentInitialization } from "@/hooks/use-agent-initialization";
 import { useAgentInputDraft, type AgentInputDraft } from "@/composer/draft/input-draft";
 import {
@@ -97,6 +99,7 @@ import { hasVisibleBackgroundProcessState } from "@/background-processes/track";
 import { AGENT_TASK_PANEL_MIN_PANE_WIDTH, useAgentTaskPanel } from "@/panels/agent-task-panel";
 import { useCreateFlowStore } from "@/stores/create-flow-store";
 import { buildDraftStoreKey, generateDraftId } from "@/stores/draft-keys";
+import { useDraftStore } from "@/stores/draft-store";
 import {
   selectAgentTimelineState,
   selectAgentTurnPresentation,
@@ -104,7 +107,7 @@ import {
   useSessionStore,
   retainAgentTimelineVisibility,
 } from "@/stores/session-store";
-import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
+import { findPaneContainingTab, useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import { resolveProjectLayoutKey } from "@/workspace-tabs/project-scope";
 import { openSidePanelView } from "@/workspace-tabs/side-panel";
 import type { Theme } from "@/styles/theme";
@@ -117,7 +120,6 @@ import { derivePendingPermissionKey, normalizeAgentSnapshot } from "@/utils/agen
 import { applyLegacyDaemonWorkspaceOwnership } from "@/workspace/legacy-daemon-workspaces";
 import type { WorkspaceFileOpenRequest } from "@/workspace/file-open";
 import { buildDraftAgentSetup, type ClientSlashCommand } from "@/client-slash-commands";
-import { runQuickAsk } from "@/quick-ask/run-quick-ask";
 
 function shouldPollBackgroundProcesses(hasComposer: boolean, workspaceFocused: boolean): boolean {
   return hasComposer && workspaceFocused;
@@ -1272,6 +1274,9 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
     AGENT_TASK_PANEL_MIN_PANE_WIDTH,
   );
   const client = useHostRuntimeClient(serverId);
+  const { tabId } = usePaneContext();
+  const { config: daemonConfig } = useDaemonConfig(serverId);
+  const quickAskModel = daemonConfig?.quickAsk?.providers?.[0];
   const goalModeEnabled =
     agentState.features?.some(
       (feature) =>
@@ -1491,27 +1496,69 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
     [agentInputDraft],
   );
   const handleAskSelection = useCallback(
-    (selectedText: string, question: string, includeContext: boolean) => {
-      if (!client) return Promise.reject(new Error(t("quickAsk.disconnected")));
-      if (!agentState.provider || !cwd) {
-        return Promise.reject(new Error(t("quickAsk.unavailable")));
+    (selectedText: string) => {
+      const source = resolveChatAgentFromSession(useSessionStore.getState(), serverId, agentId);
+      const workspaceKey = resolveProjectLayoutKey({ serverId, workspaceId });
+      const layoutStore = useWorkspaceLayoutStore.getState();
+      const layout = workspaceKey ? layoutStore.layoutByWorkspace[workspaceKey] : null;
+      const pane = layout ? findPaneContainingTab(layout.root, tabId) : null;
+      if (!source || !workspaceKey || !pane) {
+        toastApi.error(t("quickAsk.failed"));
+        return;
       }
-      return runQuickAsk({
-        client,
-        source: {
-          provider: agentState.provider,
-          cwd,
-          currentModeId: agentState.currentModeId,
-          model: agentState.model,
-          thinkingOptionId: agentState.thinkingOptionId,
-          features: agentState.features,
+
+      const initialSetup = buildDraftAgentSetup(source);
+      const sameProvider = !quickAskModel || quickAskModel.provider === initialSetup.provider;
+      const draftId = generateDraftId();
+      const draftTabId = layoutStore.openTab({
+        workspaceKey,
+        target: {
+          kind: "draft",
+          draftId,
+          workspaceId,
+          setup: {
+            ...initialSetup,
+            provider: quickAskModel?.provider ?? initialSetup.provider,
+            model: quickAskModel ? (quickAskModel.model ?? null) : initialSetup.model,
+            modeId: sameProvider ? initialSetup.modeId : null,
+            thinkingOptionId:
+              sameProvider && (!quickAskModel || quickAskModel.model === initialSetup.model)
+                ? initialSetup.thinkingOptionId
+                : null,
+            workflowMode: "chat",
+            callerAgentId: source.id,
+            featureValues: sameProvider
+              ? sanitizePersistentAgentFeatureValues(initialSetup.featureValues)
+              : {},
+          },
         },
-        selectedText,
-        question,
-        sourceAgentId: includeContext ? agentId : undefined,
+        intent: "background",
+        placement: { mode: "pane", paneId: pane.id },
+      });
+      if (!draftTabId) {
+        toastApi.error(t("quickAsk.failed"));
+        return;
+      }
+      if (
+        !layoutStore.splitPane(workspaceKey, {
+          tabId: draftTabId,
+          targetPaneId: pane.id,
+          position: "right",
+        })
+      ) {
+        layoutStore.closeTab(workspaceKey, draftTabId);
+        toastApi.error(t("quickAsk.failed"));
+        return;
+      }
+      useDraftStore.getState().saveDraftInput({
+        draftKey: buildDraftStoreKey({ serverId, agentId: draftTabId, draftId }),
+        draft: {
+          text: "",
+          attachments: [{ kind: "quoted_content", id: generateAttachmentId(), text: selectedText }],
+        },
       });
     },
-    [agentId, agentState, client, cwd, t],
+    [agentId, quickAskModel, serverId, t, tabId, toastApi, workspaceId],
   );
   const streamContainer = <View style={styles.contentContainer}>{streamContent}</View>;
   const contentContainer = hasActiveComposer ? (

@@ -10,11 +10,9 @@ import {
   useContextMenu,
 } from "@/components/ui/context-menu";
 import { createControlGeometry } from "@/components/ui/control-geometry";
-import type { Rect } from "@/components/ui/menu";
 import { getIsElectron, isWeb } from "@/constants/platform";
 import { useTranslation } from "react-i18next";
 import { getQuotedSelectionText, isSameQuotedSelectionRange } from "@/components/quoted-selection";
-import { QuickAskPopover } from "@/components/quick-ask-popover";
 import { useShowPersistentActions } from "@/hooks/use-fine-pointer";
 
 const TOUCH_MOVE_CANCEL_PX = 12;
@@ -25,11 +23,6 @@ interface WebContextMenuEvent {
   nativeEvent: { pageX: number; pageY: number; pointerType?: string };
   preventDefault(): void;
   stopPropagation(): void;
-}
-
-interface CapturedSelectionAction {
-  text: string;
-  anchorRect: Rect | null;
 }
 
 interface SelectionActionButtonProps {
@@ -329,8 +322,8 @@ interface SelectionContextTargetProps {
   rootRef: RefObject<View | null>;
   pressingActionRef: RefObject<boolean>;
   syncSelectionRef: RefObject<(() => void) | null>;
-  onSelection: (text: string | null, anchorRect: Rect | null, range: Range | null) => void;
-  onContextMenuSelection: (action: CapturedSelectionAction) => void;
+  onSelection: (text: string | null, range: Range | null) => void;
+  onContextMenuSelection: (text: string) => void;
   showSelectionActions: boolean;
   onActionPressStart: () => void;
   onActionPressCancel: () => void;
@@ -375,12 +368,8 @@ function SelectionContextTarget({
       document.activeElement,
     );
     const range = text && selection?.rangeCount ? selection.getRangeAt(0) : null;
-    const rect = range?.getBoundingClientRect();
-    const anchorRect = rect
-      ? { x: rect.x, y: rect.y, width: rect.width, height: rect.height }
-      : null;
-    onSelection(text, anchorRect, range?.cloneRange() ?? null);
-    return text ? { text, anchorRect } : null;
+    onSelection(text, range?.cloneRange() ?? null);
+    return text;
   }, [contextMenu.open, onSelection, pressingActionRef, rootRef]);
 
   useEffect(() => {
@@ -394,7 +383,7 @@ function SelectionContextTarget({
 
   useEffect(() => {
     if (!isWeb) return;
-    const clearSelection = () => onSelection(null, null, null);
+    const clearSelection = () => onSelection(null, null);
     document.addEventListener("selectionchange", updateSelection);
     document.addEventListener("focusin", updateSelection);
     window.addEventListener("blur", clearSelection);
@@ -468,34 +457,27 @@ export function QuotedSelectionContextMenu({
 }: {
   children: ReactNode;
   onQuote: (text: string) => void;
-  onAsk: (selectedText: string, question: string, includeContext: boolean) => Promise<string>;
+  onAsk: (text: string) => void;
 }) {
   const { t } = useTranslation();
   const showPersistentActions = useShowPersistentActions();
   const rootRef = useRef<View | null>(null);
   const selectionRangeRef = useRef<Range | null>(null);
   const pressingActionRef = useRef(false);
-  const pendingActionRef = useRef<CapturedSelectionAction | null>(null);
+  const pendingActionRef = useRef<string | null>(null);
   const syncSelectionRef = useRef<(() => void) | null>(null);
   const [selectedText, setSelectedText] = useState<string | null>(null);
-  const [selectionAnchorRect, setSelectionAnchorRect] = useState<Rect | null>(null);
-  const [menuSelection, setMenuSelection] = useState<CapturedSelectionAction | null>(null);
-  const [askText, setAskText] = useState<string | null>(null);
-  const [askAnchorRect, setAskAnchorRect] = useState<Rect | null>(null);
+  const [menuSelection, setMenuSelection] = useState<string | null>(null);
   const handleOpenChange = useCallback((open: boolean) => {
     if (!open) {
       setSelectedText(null);
       setMenuSelection(null);
     }
   }, []);
-  const handleSelection = useCallback(
-    (text: string | null, anchorRect: Rect | null, range: Range | null) => {
-      setSelectedText(text);
-      setSelectionAnchorRect(anchorRect);
-      selectionRangeRef.current = range;
-    },
-    [],
-  );
+  const handleSelection = useCallback((text: string | null, range: Range | null) => {
+    setSelectedText(text);
+    selectionRangeRef.current = range;
+  }, []);
   const clearBrowserSelection = useCallback(() => {
     pressingActionRef.current = false;
     pendingActionRef.current = null;
@@ -503,7 +485,7 @@ export function QuotedSelectionContextMenu({
     selectionRangeRef.current = null;
     setSelectedText(null);
   }, []);
-  const readLiveSelection = useCallback((): CapturedSelectionAction | null => {
+  const readLiveSelection = useCallback(() => {
     if (!isWeb || !rootRef.current) return null;
     const selection = window.getSelection();
     const text = getQuotedSelectionText(
@@ -515,8 +497,8 @@ export function QuotedSelectionContextMenu({
     if (text !== selectedText || !isSameQuotedSelectionRange(selectionRangeRef.current, range)) {
       return null;
     }
-    return text ? { text, anchorRect: selectionAnchorRect } : null;
-  }, [selectedText, selectionAnchorRect]);
+    return text;
+  }, [selectedText]);
   const handleActionPressStart = useCallback(() => {
     pressingActionRef.current = true;
     if (pendingActionRef.current === null) {
@@ -528,7 +510,7 @@ export function QuotedSelectionContextMenu({
     pendingActionRef.current = null;
     syncSelectionRef.current?.();
   }, []);
-  const resolveActionSelection = useCallback((): CapturedSelectionAction | null => {
+  const resolveActionSelection = useCallback(() => {
     // Menu callbacks retain the opening snapshot even though selectItem closes the menu first.
     const captured = menuSelection ?? pendingActionRef.current;
     pressingActionRef.current = false;
@@ -545,32 +527,20 @@ export function QuotedSelectionContextMenu({
     return null;
   }, [menuSelection, readLiveSelection]);
   const handleQuote = useCallback(() => {
-    const action = resolveActionSelection();
-    if (!action) return;
-    onQuote(action.text);
+    const text = resolveActionSelection();
+    if (!text) return;
+    onQuote(text);
     clearBrowserSelection();
   }, [clearBrowserSelection, onQuote, resolveActionSelection]);
   const handleAsk = useCallback(() => {
-    const action = resolveActionSelection();
-    if (!action) return;
-    setAskText(action.text);
-    setAskAnchorRect(action.anchorRect);
+    const text = resolveActionSelection();
+    if (!text) return;
+    onAsk(text);
     clearBrowserSelection();
-  }, [clearBrowserSelection, resolveActionSelection]);
-  const handleCloseAsk = useCallback(() => {
-    setAskText(null);
-    setAskAnchorRect(null);
-  }, []);
-  const submitAsk = useCallback(
-    (question: string, includeContext: boolean) => {
-      if (!askText) return Promise.reject(new Error(t("quickAsk.noSelection")));
-      return onAsk(askText, question, includeContext);
-    },
-    [askText, onAsk, t],
-  );
+  }, [clearBrowserSelection, onAsk, resolveActionSelection]);
   const handleCopy = useCallback(() => {
-    const action = resolveActionSelection();
-    if (action) void Clipboard.setStringAsync(action.text);
+    const text = resolveActionSelection();
+    if (text) void Clipboard.setStringAsync(text);
   }, [resolveActionSelection]);
   // Do not collapse the native selection before a pointer activates a context-menu item.
   const preserveSelection = useCallback(
@@ -585,48 +555,39 @@ export function QuotedSelectionContextMenu({
   );
 
   return (
-    <>
-      <ContextMenu onOpenChange={handleOpenChange}>
-        <SelectionContextTarget
-          rootRef={rootRef}
-          pressingActionRef={pressingActionRef}
-          syncSelectionRef={syncSelectionRef}
-          onSelection={handleSelection}
-          onContextMenuSelection={setMenuSelection}
-          showSelectionActions={
-            isWeb && !getIsElectron() && showPersistentActions && Boolean(selectedText)
-          }
-          onActionPressStart={handleActionPressStart}
-          onActionPressCancel={handleActionPressCancel}
-          onQuote={handleQuote}
-          onAsk={handleAsk}
-          onSelectionKeyDown={handleSelectionKeyDown}
-          quoteLabel={t("composer.attachments.quoteSelection")}
-          askLabel={t("quickAsk.menuLabel")}
-        >
-          {children}
-        </SelectionContextTarget>
-        <ContextMenuContent align="start" width={200} testID="quoted-selection-context-menu">
-          <View onPointerDown={preserveSelection}>
-            <ContextMenuItem onSelect={handleQuote} testID="quoted-selection-context-menu-quote">
-              {t("composer.attachments.quoteSelection")}
-            </ContextMenuItem>
-            <ContextMenuItem onSelect={handleAsk} testID="quoted-selection-context-menu-ask">
-              {t("quickAsk.menuLabel")}
-            </ContextMenuItem>
-            <ContextMenuSeparator />
-            <ContextMenuItem onSelect={handleCopy}>{t("common.actions.copy")}</ContextMenuItem>
-          </View>
-        </ContextMenuContent>
-      </ContextMenu>
-      <QuickAskPopover
-        visible={askText !== null}
-        anchorRect={askAnchorRect}
-        selectedText={askText ?? ""}
-        onClose={handleCloseAsk}
-        onAsk={submitAsk}
-      />
-    </>
+    <ContextMenu onOpenChange={handleOpenChange}>
+      <SelectionContextTarget
+        rootRef={rootRef}
+        pressingActionRef={pressingActionRef}
+        syncSelectionRef={syncSelectionRef}
+        onSelection={handleSelection}
+        onContextMenuSelection={setMenuSelection}
+        showSelectionActions={
+          isWeb && !getIsElectron() && showPersistentActions && Boolean(selectedText)
+        }
+        onActionPressStart={handleActionPressStart}
+        onActionPressCancel={handleActionPressCancel}
+        onQuote={handleQuote}
+        onAsk={handleAsk}
+        onSelectionKeyDown={handleSelectionKeyDown}
+        quoteLabel={t("composer.attachments.quoteSelection")}
+        askLabel={t("quickAsk.menuLabel")}
+      >
+        {children}
+      </SelectionContextTarget>
+      <ContextMenuContent align="start" width={200} testID="quoted-selection-context-menu">
+        <View onPointerDown={preserveSelection}>
+          <ContextMenuItem onSelect={handleQuote} testID="quoted-selection-context-menu-quote">
+            {t("composer.attachments.quoteSelection")}
+          </ContextMenuItem>
+          <ContextMenuItem onSelect={handleAsk} testID="quoted-selection-context-menu-ask">
+            {t("quickAsk.menuLabel")}
+          </ContextMenuItem>
+          <ContextMenuSeparator />
+          <ContextMenuItem onSelect={handleCopy}>{t("common.actions.copy")}</ContextMenuItem>
+        </View>
+      </ContextMenuContent>
+    </ContextMenu>
   );
 }
 

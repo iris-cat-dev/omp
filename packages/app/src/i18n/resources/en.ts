@@ -348,17 +348,7 @@ export const en = {
   },
   quickAsk: {
     menuLabel: "Ask",
-    title: "Ask about selection",
-    selectedContent: "Selected content",
-    includeContext: "Include context",
-    placeholder: "Ask a question about the selected content",
-    ask: "Ask",
-    thinking: "Thinking...",
-    answer: "Answer",
-    failed: "Unable to answer this question",
-    disconnected: "The host is disconnected",
-    unavailable: "The current agent configuration is unavailable",
-    noSelection: "No selected content",
+    failed: "Could not open a side-by-side chat",
   },
   agentControls: {
     provider: {
@@ -2475,7 +2465,7 @@ export const en = {
       commitMessageModel: "Commit messages",
       commitMessageModelHint: "Messages generated from staged Git changes",
       quickAskModel: "Quick Ask",
-      quickAskModelHint: "Answers from Ask about selection",
+      quickAskModelHint: "Starting model for chats opened from selected text",
       quickAskAutomaticHint: "Uses the current conversation model",
       selection: "Model selection",
       automatic: "Automatic",

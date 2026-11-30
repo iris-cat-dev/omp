@@ -239,17 +239,7 @@ export const ru: TranslationResources = {
   },
   quickAsk: {
     menuLabel: "Ask",
-    title: "Ask about selection",
-    selectedContent: "Selected content",
-    includeContext: "Include context",
-    placeholder: "Ask a question about the selected content",
-    ask: "Ask",
-    thinking: "Thinking...",
-    answer: "Answer",
-    failed: "Unable to answer this question",
-    disconnected: "The host is disconnected",
-    unavailable: "The current agent configuration is unavailable",
-    noSelection: "No selected content",
+    failed: "Не удалось открыть диалог рядом с текущим",
   },
   agentControls: {
     provider: {
@@ -2236,7 +2226,7 @@ export const ru: TranslationResources = {
       commitMessageModel: "Сообщения коммитов",
       commitMessageModelHint: "Сообщения, созданные из подготовленных изменений Git",
       quickAskModel: "Быстрый вопрос",
-      quickAskModelHint: "Ответы на вопросы о выделенном содержимом",
+      quickAskModelHint: "Начальная модель диалогов, открытых из выделенного текста",
       quickAskAutomaticHint: "Использует модель текущего диалога",
       selection: "Выбор модели",
       automatic: "Автоматически",

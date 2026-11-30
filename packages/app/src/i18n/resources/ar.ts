@@ -238,17 +238,7 @@ export const ar: TranslationResources = {
   },
   quickAsk: {
     menuLabel: "Ask",
-    title: "Ask about selection",
-    selectedContent: "Selected content",
-    includeContext: "Include context",
-    placeholder: "Ask a question about the selected content",
-    ask: "Ask",
-    thinking: "Thinking...",
-    answer: "Answer",
-    failed: "Unable to answer this question",
-    disconnected: "The host is disconnected",
-    unavailable: "The current agent configuration is unavailable",
-    noSelection: "No selected content",
+    failed: "تعذر فتح محادثة بجانب المحادثة الحالية",
   },
   agentControls: {
     provider: {
@@ -2188,7 +2178,7 @@ export const ar: TranslationResources = {
       commitMessageModel: "رسائل الالتزام",
       commitMessageModelHint: "رسائل تُنشأ من تغييرات Git المرحّلة",
       quickAskModel: "السؤال السريع",
-      quickAskModelHint: "إجابات السؤال عن المحتوى المحدد",
+      quickAskModelHint: "النموذج الأولي للمحادثة التي تُفتح من النص المحدد",
       quickAskAutomaticHint: "يستخدم نموذج المحادثة الحالية",
       selection: "اختيار النموذج",
       automatic: "تلقائي",

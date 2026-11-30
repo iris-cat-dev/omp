@@ -186,6 +186,8 @@ const WorkspaceDraftTabSetupStorageSchema = z.strictObject({
   modeId: z.string().nullable(),
   model: z.string().nullable(),
   thinkingOptionId: z.string().nullable(),
+  workflowMode: z.literal("chat").optional(),
+  callerAgentId: z.string().optional(),
   featureValues: z.record(z.string(), z.union([z.boolean(), z.string(), z.null()])),
 });
 const WorkspaceTabTargetStorageSchema = z.discriminatedUnion("kind", [
@@ -193,6 +195,7 @@ const WorkspaceTabTargetStorageSchema = z.discriminatedUnion("kind", [
   z.strictObject({
     kind: z.literal("draft"),
     draftId: z.string(),
+    setup: WorkspaceDraftTabSetupStorageSchema.optional(),
     workspaceId: z.string().optional(),
   }),
   z.strictObject({

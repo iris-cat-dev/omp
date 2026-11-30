@@ -21,6 +21,8 @@ If validation or sending fails, the unacknowledged local row is removed and the 
 
 Select transcript text and choose **Quote content** from its right-click menu to append a quoted-content attachment without replacing the current draft. The menu uses the text captured when it opened, so focus changes or newer transcript output do not discard the quote. Touch/compact browsers also offer **Quote** and **Ask** selection actions.
 
+Choose **Ask** to open a new **Chat** draft beside the source conversation in the same workspace. The selected text appears as a removable quote in the new composer. Type and send a question to start the secondary conversation; opening the draft sends nothing and leaves the original conversation and its draft unchanged. **Settings → Metadata generation → Quick Ask** controls the starting model. In Automatic, the draft starts with the source conversation's model.
+
 Uploaded-file attachments preserve their Unicode basename in the composer, message, and agent input. Disk storage names are sanitized separately; path prefixes and control characters are not accepted as display names.
 
 Enabled plugin attachment sources appear in the composer's **+** menu. Local Desktop sources remain available when changing hosts; daemon sources belong to the selected host. Choosing a resource captures its complete text and source metadata. Open the composer's attachment pill to read that snapshot. Sending submits the saved text, without searching or fetching the source again.

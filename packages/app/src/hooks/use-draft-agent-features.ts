@@ -18,6 +18,7 @@ import {
   pruneFeatureValues,
   retainDraftWorkflowValues,
   resolveFeatureValues,
+  WORKFLOW_MODE_FEATURE_ID,
 } from "./feature-preferences";
 import type { SupportedLocale } from "@/i18n/locales";
 import { useProvidersSnapshot } from "./use-providers-snapshot";
@@ -50,14 +51,18 @@ export function useDraftAgentFeatures(input: {
   modelId: string | null | undefined;
   thinkingOptionId: string | null | undefined;
   initialFeatureValues?: Record<string, unknown>;
+  initialWorkflowMode?: "chat";
   persistPreferences?: boolean;
 }): DraftAgentFeaturesResult {
   const { t, i18n } = useTranslation();
   const { serverId, provider, cwd, modeId, modelId, thinkingOptionId, initialFeatureValues } =
     input;
-  const [localFeatureValues, setLocalFeatureValues] = useState<Record<string, unknown>>(() =>
-    sanitizePersistentAgentFeatureValues(initialFeatureValues ?? {}),
-  );
+  const [localFeatureValues, setLocalFeatureValues] = useState<Record<string, unknown>>(() => {
+    const inherited = sanitizePersistentAgentFeatureValues(initialFeatureValues ?? {});
+    return input.initialWorkflowMode
+      ? { ...inherited, [WORKFLOW_MODE_FEATURE_ID]: input.initialWorkflowMode }
+      : inherited;
+  });
   const client = useHostRuntimeClient(serverId ?? "");
   const isConnected = useHostRuntimeIsConnected(serverId ?? "");
   const { preferences, updatePreferences } = useFormPreferences();

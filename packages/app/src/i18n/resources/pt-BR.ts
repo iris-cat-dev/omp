@@ -238,17 +238,7 @@ export const ptBR: TranslationResources = {
   },
   quickAsk: {
     menuLabel: "Ask",
-    title: "Ask about selection",
-    selectedContent: "Selected content",
-    includeContext: "Include context",
-    placeholder: "Ask a question about the selected content",
-    ask: "Ask",
-    thinking: "Thinking...",
-    answer: "Answer",
-    failed: "Unable to answer this question",
-    disconnected: "The host is disconnected",
-    unavailable: "The current agent configuration is unavailable",
-    noSelection: "No selected content",
+    failed: "Não foi possível abrir uma conversa lado a lado",
   },
   agentControls: {
     provider: {
@@ -2235,7 +2225,7 @@ export const ptBR: TranslationResources = {
       commitMessageModel: "Mensagens de commit",
       commitMessageModelHint: "Mensagens geradas a partir de alterações Git preparadas",
       quickAskModel: "Pergunta rápida",
-      quickAskModelHint: "Respostas sobre o conteúdo selecionado",
+      quickAskModelHint: "Modelo inicial das conversas abertas a partir do texto selecionado",
       quickAskAutomaticHint: "Usa o modelo da conversa atual",
       selection: "Seleção de modelo",
       automatic: "Automática",

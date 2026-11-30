@@ -240,17 +240,7 @@ export const fr: TranslationResources = {
   },
   quickAsk: {
     menuLabel: "Ask",
-    title: "Ask about selection",
-    selectedContent: "Selected content",
-    includeContext: "Include context",
-    placeholder: "Ask a question about the selected content",
-    ask: "Ask",
-    thinking: "Thinking...",
-    answer: "Answer",
-    failed: "Unable to answer this question",
-    disconnected: "The host is disconnected",
-    unavailable: "The current agent configuration is unavailable",
-    noSelection: "No selected content",
+    failed: "Impossible d’ouvrir une conversation côte à côte",
   },
   agentControls: {
     provider: {
@@ -2244,7 +2234,7 @@ export const fr: TranslationResources = {
       commitMessageModel: "Messages de commit",
       commitMessageModelHint: "Messages générés à partir des changements Git indexés",
       quickAskModel: "Question rapide",
-      quickAskModelHint: "Réponses concernant le contenu sélectionné",
+      quickAskModelHint: "Modèle initial des conversations ouvertes depuis le texte sélectionné",
       quickAskAutomaticHint: "Utilise le modèle de la conversation actuelle",
       selection: "Sélection du modèle",
       automatic: "Automatique",

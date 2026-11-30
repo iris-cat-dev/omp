@@ -239,17 +239,7 @@ export const ko: TranslationResources = {
   },
   quickAsk: {
     menuLabel: "Ask",
-    title: "Ask about selection",
-    selectedContent: "Selected content",
-    includeContext: "Include context",
-    placeholder: "Ask a question about the selected content",
-    ask: "Ask",
-    thinking: "Thinking...",
-    answer: "Answer",
-    failed: "Unable to answer this question",
-    disconnected: "The host is disconnected",
-    unavailable: "The current agent configuration is unavailable",
-    noSelection: "No selected content",
+    failed: "대화를 나란히 열 수 없습니다",
   },
   agentControls: {
     provider: {
@@ -2204,7 +2194,7 @@ export const ko: TranslationResources = {
       commitMessageModel: "커밋 메시지",
       commitMessageModelHint: "스테이징된 Git 변경 사항에서 생성하는 메시지",
       quickAskModel: "빠른 질문",
-      quickAskModelHint: "선택한 내용에 대한 질문의 답변",
+      quickAskModelHint: "선택한 텍스트에서 여는 대화의 초기 모델",
       quickAskAutomaticHint: "현재 대화 모델을 사용합니다",
       selection: "모델 선택",
       automatic: "자동",

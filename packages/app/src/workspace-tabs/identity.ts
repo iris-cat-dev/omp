@@ -108,6 +108,9 @@ export function normalizeWorkspaceDraftTabSetup(
     return undefined;
   }
   const provider = trimNonEmpty(typeof record.provider === "string" ? record.provider : null);
+  const callerAgentId = trimNonEmpty(
+    typeof record.callerAgentId === "string" ? record.callerAgentId : null,
+  );
   const cwd = trimNonEmpty(typeof record.cwd === "string" ? record.cwd : null);
   if (!provider || !cwd) {
     return undefined;
@@ -120,6 +123,8 @@ export function normalizeWorkspaceDraftTabSetup(
     thinkingOptionId: trimOptionalString(
       typeof record.thinkingOptionId === "string" ? record.thinkingOptionId : null,
     ),
+    ...(record.workflowMode === "chat" ? { workflowMode: record.workflowMode } : {}),
+    ...(callerAgentId ? { callerAgentId } : {}),
     featureValues: isPlainRecord(record.featureValues) ? { ...record.featureValues } : {},
   };
 }
@@ -217,6 +222,8 @@ function workspaceDraftTabSetupsEqual(
     left.modeId === right.modeId &&
     left.model === right.model &&
     left.thinkingOptionId === right.thinkingOptionId &&
+    left.workflowMode === right.workflowMode &&
+    left.callerAgentId === right.callerAgentId &&
     recordsShallowEqual(left.featureValues, right.featureValues)
   );
 }
@@ -313,7 +320,9 @@ function normalizePluginTabTarget(
     return { kind: "plugin", pluginId, panelId, ...owner, context: "workspace" };
   }
   const agentId = trimNonEmpty(value.agentId);
-  return agentId ? { kind: "plugin", pluginId, panelId, ...owner, context: "agent", agentId } : null;
+  return agentId
+    ? { kind: "plugin", pluginId, panelId, ...owner, context: "agent", agentId }
+    : null;
 }
 
 function trimNonEmpty(value: string | null | undefined): string | null {

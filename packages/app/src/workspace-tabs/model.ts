@@ -6,6 +6,10 @@ export interface WorkspaceDraftTabSetup {
   provider: AgentProvider;
   cwd: string;
   modeId: string | null;
+  /** Explicit for this draft; never inherited from the source conversation. */
+  workflowMode?: "chat";
+  /** The source agent when the draft is a non-primary conversation. */
+  callerAgentId?: string;
   model: string | null;
   thinkingOptionId: string | null;
   featureValues: Record<string, unknown>;

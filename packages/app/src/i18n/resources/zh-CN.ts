@@ -343,17 +343,7 @@ export const zhCN: TranslationResources = {
   },
   quickAsk: {
     menuLabel: "询问",
-    title: "询问选中内容",
-    selectedContent: "选中内容",
-    includeContext: "关联上下文",
-    placeholder: "输入关于选中内容的问题",
-    ask: "询问",
-    thinking: "正在思考...",
-    answer: "回答",
-    failed: "无法回答此问题",
-    disconnected: "Host 已断开连接",
-    unavailable: "当前 Agent 配置不可用",
-    noSelection: "没有选中内容",
+    failed: "无法并列打开对话",
   },
   agentControls: {
     provider: {
@@ -2379,7 +2369,7 @@ export const zhCN: TranslationResources = {
       commitMessageModel: "提交消息",
       commitMessageModelHint: "根据已暂存 Git 变更生成的消息",
       quickAskModel: "右键询问",
-      quickAskModelHint: "“询问选中内容”给出的回答",
+      quickAskModelHint: "从选中文本打开新对话时使用的初始模型",
       quickAskAutomaticHint: "使用当前对话的模型",
       selection: "模型选择",
       automatic: "自动",

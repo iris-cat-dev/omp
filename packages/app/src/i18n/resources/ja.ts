@@ -239,17 +239,7 @@ export const ja: TranslationResources = {
   },
   quickAsk: {
     menuLabel: "Ask",
-    title: "Ask about selection",
-    selectedContent: "Selected content",
-    includeContext: "Include context",
-    placeholder: "Ask a question about the selected content",
-    ask: "Ask",
-    thinking: "Thinking...",
-    answer: "Answer",
-    failed: "Unable to answer this question",
-    disconnected: "The host is disconnected",
-    unavailable: "The current agent configuration is unavailable",
-    noSelection: "No selected content",
+    failed: "並べてチャットを開けませんでした",
   },
   agentControls: {
     provider: {
@@ -2212,7 +2202,7 @@ export const ja: TranslationResources = {
       commitMessageModel: "コミットメッセージ",
       commitMessageModelHint: "ステージ済みの Git 変更から生成するメッセージ",
       quickAskModel: "クイック質問",
-      quickAskModelHint: "選択した内容に関する質問への回答",
+      quickAskModelHint: "選択したテキストから開くチャットの初期モデル",
       quickAskAutomaticHint: "現在の会話モデルを使用します",
       selection: "モデル選択",
       automatic: "自動",

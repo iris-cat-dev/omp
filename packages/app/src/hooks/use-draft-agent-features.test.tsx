@@ -52,7 +52,11 @@ function setModels(models: AgentModelDefinition[]) {
 let root: Root;
 let queryClient: QueryClient;
 let result: DraftAgentFeaturesResult;
-function Probe(props: { modelId: string; initialFeatureValues?: Record<string, unknown> }) {
+function Probe(props: {
+  modelId: string;
+  initialFeatureValues?: Record<string, unknown>;
+  initialWorkflowMode?: "chat";
+}) {
   result = useDraftAgentFeatures({
     serverId: "draft-host",
     provider: "omp",
@@ -62,14 +66,23 @@ function Probe(props: { modelId: string; initialFeatureValues?: Record<string, u
     thinkingOptionId: null,
     persistPreferences: false,
     initialFeatureValues: props.initialFeatureValues,
+    initialWorkflowMode: props.initialWorkflowMode,
   });
   return null;
 }
-async function render(modelId: string, initialFeatureValues?: Record<string, unknown>) {
+async function render(
+  modelId: string,
+  initialFeatureValues?: Record<string, unknown>,
+  initialWorkflowMode?: "chat",
+) {
   await act(async () => {
     root.render(
       <QueryClientProvider client={queryClient}>
-        <Probe modelId={modelId} initialFeatureValues={initialFeatureValues} />
+        <Probe
+          modelId={modelId}
+          initialFeatureValues={initialFeatureValues}
+          initialWorkflowMode={initialWorkflowMode}
+        />
       </QueryClientProvider>,
     );
   });
@@ -91,6 +104,22 @@ afterEach(async () => {
   await act(async () => root.unmount());
   queryClient.clear();
   vi.unstubAllGlobals();
+});
+
+it("starts an explicitly configured Chat draft without carrying over the source goal", async () => {
+  const workflow: AgentFeature = {
+    id: "workflow_mode",
+    label: "Workflow",
+    type: "select",
+    value: "standard",
+    options: ["standard", "chat", "goal"].map((id) => ({ id, label: id })),
+  };
+  state.listProviderFeatures.mockResolvedValue({ features: [workflow] });
+  await render("supported", { workflow_mode: "goal", goal_objective: "Source objective" }, "chat");
+
+  expect(result.features.find((feature) => feature.id === "workflow_mode")?.value).toBe("chat");
+  expect(result.featureValues?.workflow_mode).toBe("chat");
+  expect(result.featureValues?.goal_objective).toBeUndefined();
 });
 
 describe("draft catalog speed controls", () => {

@@ -44,10 +44,6 @@ vi.mock("@/components/ui/floating", async () => {
 let root: Root | null = null;
 let container: HTMLDivElement | null = null;
 
-async function answerQuestion() {
-  return "answer";
-}
-
 afterEach(async () => {
   if (root) await act(async () => root?.unmount());
   container?.remove();
@@ -57,7 +53,7 @@ afterEach(async () => {
   delete window.paseoDesktop;
 });
 
-async function mountTranscript() {
+async function mountTranscript(onAsk: (text: string) => void = vi.fn()) {
   const onQuote = vi.fn();
   container = document.createElement("div");
   container.style.cssText = "width: 900px; height: 500px; display: flex";
@@ -65,7 +61,7 @@ async function mountTranscript() {
   root = createRoot(container);
   await act(async () => {
     root?.render(
-      <QuotedSelectionContextMenu onQuote={onQuote} onAsk={answerQuestion}>
+      <QuotedSelectionContextMenu onQuote={onQuote} onAsk={onAsk}>
         <p data-testid="transcript-text">Selected transcript text</p>
         <div
           className="cm-editor"
@@ -257,8 +253,9 @@ describe("explicit transcript selection actions", () => {
     expect(document.querySelector('[data-testid="quoted-selection-context-menu"]')).toBeNull();
   });
 
-  it("opens Quick Ask with the captured transcript selection from a mouse right-click menu", async () => {
-    await mountTranscript();
+  it("asks about the menu-opening transcript selection even after focus clears it", async () => {
+    const onAsk = vi.fn();
+    await mountTranscript(onAsk);
     await openSelectionContextMenu();
     await act(async () => {
       menuElement("quoted-selection-context-menu-ask").focus();
@@ -267,9 +264,8 @@ describe("explicit transcript selection actions", () => {
     });
     expect(window.getSelection()?.toString()).toBe("");
     await act(async () => userEvent.click(menuElement("quoted-selection-context-menu-ask")));
-    await vi.waitFor(() => {
-      expect(menuElement("quick-ask-popover").textContent).toContain("Selected transcript text");
-    });
+    expect(onAsk).toHaveBeenCalledExactlyOnceWith("Selected transcript text");
+    expect(document.querySelector('[data-testid="quoted-selection-context-menu"]')).toBeNull();
   });
 
   it("invalidates the action when selection collapses or moves outside the transcript", async () => {
@@ -343,8 +339,9 @@ describe("explicit transcript selection actions", () => {
     expect(container?.querySelector('[data-testid="quoted-selection-actions"]')).toBeNull();
   });
 
-  it("opens Quick Ask on mobile touch tap even when selection collapses mid-tap", async () => {
-    await mountTranscript();
+  it("asks about a touch selection once even when the range collapses mid-tap", async () => {
+    const onAsk = vi.fn();
+    await mountTranscript(onAsk);
     await selectText(getElement('[data-testid="transcript-text"]'));
     const ask = getElement('[data-testid="quoted-selection-action-ask"]');
 
@@ -353,9 +350,8 @@ describe("explicit transcript selection actions", () => {
       emitTrailingClick: true,
     });
 
-    await vi.waitFor(() => {
-      expect(menuElement("quick-ask-popover").textContent).toContain("Selected transcript text");
-    });
+    expect(onAsk).toHaveBeenCalledExactlyOnceWith("Selected transcript text");
+    expect(container?.querySelector('[data-testid="quoted-selection-actions"]')).toBeNull();
   });
 
   it("cancels a dragged touch press and resyncs collapsed selection", async () => {
