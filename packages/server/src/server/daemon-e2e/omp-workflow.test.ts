@@ -1,7 +1,7 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import { OmpAgentClient } from "../agent/providers/omp/agent.js";
 import { FakeOmp } from "../agent/providers/omp/test-utils/fake-omp.js";
@@ -9,6 +9,11 @@ import { ompHistoryRuntimeSettings } from "../agent/providers/omp/test-utils/his
 import { DaemonClient } from "../test-utils/daemon-client.js";
 import { createMessageCollector } from "../test-utils/message-collector.js";
 import { createTestPaseoDaemon } from "../test-utils/paseo-daemon.js";
+
+beforeEach(() => {
+  vi.stubEnv("OMP_DESKTOP_SDK_ROOT", ompHistoryRuntimeSettings.ompSdkPath);
+});
+afterEach(() => vi.unstubAllEnvs());
 
 const cases = [
   { mode: "chat", prompt: expect.stringContaining("Chat mode active for this turn.") },
@@ -58,7 +63,7 @@ test.each(cases)(
 
       await expect(
         client.applyAgentConfig(id, {
-          featureValues: { workflow_mode: mode, workflow_locale: "zh-CN" },
+          featureValues: { workflow_mode: mode, workflow_locale: "en" },
         }),
       ).resolves.toBeNull();
       await vi.waitFor(() =>
@@ -83,7 +88,7 @@ test.each(cases)(
       const stored = await harness.daemon.agentStorage.get(id);
       expect(stored?.config?.featureValues).toMatchObject({
         workflow_mode: mode,
-        workflow_locale: "zh-CN",
+        workflow_locale: "en",
       });
       await expect(
         client.applyAgentConfig(id, {
@@ -100,6 +105,10 @@ test.each(cases)(
       expect(runtime.recordedLaunches.filter((launch) => launch.session === sessionFile)).toEqual(
         [],
       );
+      await expect(
+        client.sendAgentMessage(id, "Do not deliver", { workflowLocale: "invalid" }),
+      ).rejects.toThrow("Invalid OMP workflow locale");
+      expect((await client.fetchAgent(id))?.agent.runtimeRetention?.state).toBe("unloaded");
 
       // Chat exercises concurrent speculative requests; Plan keeps the direct cold-send path.
       if (mode === "chat") {
@@ -108,7 +117,9 @@ test.each(cases)(
         expect(runtime.latestSession().prompts).toEqual([]);
       }
 
-      const send = client.sendAgentMessage(id, "Continue the conversation");
+      const send = client.sendAgentMessage(id, "Continue the conversation", {
+        workflowLocale: "zh-CN",
+      });
       void send.catch(() => undefined);
       await vi.waitFor(() =>
         expect(runtime.latestSession().prompts).toEqual([{ message: prompt, imageCount: 0 }]),
@@ -120,6 +131,7 @@ test.each(cases)(
       native.beginTurn();
       native.acceptPrompt("Continue the conversation", "user-message");
       await send;
+      expect((await client.getAgentConfiguration(id)).featureValues?.workflow_locale).toBe("zh-CN");
       if (mode === "plan") {
         await expect(
           client.applyAgentConfig(id, { featureValues: { workflow_mode: "standard" } }),

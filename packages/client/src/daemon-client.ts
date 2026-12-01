@@ -438,6 +438,7 @@ export interface SendMessageOptions {
   attachments?: SendAgentMessageRequest["attachments"];
   requireIdle?: boolean;
   sourceKind?: "service";
+  workflowLocale?: SendAgentMessageRequest["workflowLocale"];
 }
 
 export interface AgentAttentionRequiredNotification {
@@ -3843,7 +3844,10 @@ export class DaemonClient {
   async runAgent(
     agentId: string,
     text: string,
-    options: SendMessageOptions & { timeoutMs?: number; signal?: AbortSignal } = {},
+    options: Omit<SendMessageOptions, "workflowLocale"> & {
+      timeoutMs?: number;
+      signal?: AbortSignal;
+    } = {},
   ): Promise<WaitForFinishResult> {
     const { signal, timeoutMs = 60000, ...sendOptions } = options;
     const requestId = this.createRequestId();
@@ -3885,6 +3889,7 @@ export class DaemonClient {
       ...(options?.sourceKind ? { sourceKind: options.sourceKind } : {}),
       ...(options?.images ? { images: options.images } : {}),
       ...(options?.attachments ? { attachments: options.attachments } : {}),
+      ...(options?.workflowLocale ? { workflowLocale: options.workflowLocale } : {}),
     });
     const payload = await this.sendRequest({
       requestId,

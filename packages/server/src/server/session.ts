@@ -61,6 +61,7 @@ import {
   generateWorkflowImage,
   WorkflowImageError,
 } from "./agent/providers/omp/generate-workflow-image.js";
+import { OMP_WORKFLOW_LOCALE_FEATURE_ID } from "./agent/providers/omp/workflow-config.js";
 import {
   sendPromptToAgent,
   waitForAgentRunStartWithTimeout,
@@ -8723,6 +8724,17 @@ export class Session {
 
     try {
       const agentId = resolved.agentId;
+      if (msg.workflowLocale !== undefined) {
+        if (this.serviceOrigin || msg.sourceKind) {
+          throw new Error("Workflow locale on send requires an interactive session");
+        }
+        const applied = await trySetOmpWorkflow(
+          agentId,
+          { [OMP_WORKFLOW_LOCALE_FEATURE_ID]: msg.workflowLocale },
+          this.agentManager,
+        );
+        if (!applied) throw new Error("Workflow locale on send requires an OMP conversation");
+      }
 
       let dispatchResult: { disposition: "out_of_band" | "steered" | "turn_started" };
       const dispatchStartedAt = performance.now();

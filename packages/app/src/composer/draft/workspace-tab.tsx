@@ -506,8 +506,11 @@ export function WorkspaceDraftAgentTab({
         hasClient: Boolean(client),
       });
     },
-    onBeforeSubmit: async () => {
-      await composerState.persistFormPreferences();
+    onBeforeSubmit: () => {
+      // The request already contains the selected configuration; preferences are for later drafts.
+      void composerState.persistFormPreferences().catch((error: unknown) => {
+        console.warn("[WorkspaceDraft] Failed to save composer preferences", error);
+      });
       if (isWeb) {
         (document.activeElement as HTMLElement | null)?.blur?.();
       }

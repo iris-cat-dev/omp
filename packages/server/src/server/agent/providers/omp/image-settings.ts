@@ -20,7 +20,6 @@ export function supportsOmpNativeImageSettings(versionOutput: string): boolean {
   return true;
 }
 
-/** Register native generate_image even when initially disabled, so later turns can enable it. */
 export async function prepareOmpImageSettingsLaunch(
   command: readonly string[],
   cwd: string,
@@ -33,11 +32,24 @@ export async function prepareOmpImageSettingsLaunch(
     env,
     envMode: "internal",
   });
-  if (!supportsOmpNativeImageSettings(`${version.stdout}\n${version.stderr}`)) {
+  assertOmpNativeImageSettings(`${version.stdout}\n${version.stderr}`);
+  return prepareOmpImageSettingsOverlay();
+}
+
+export function assertOmpNativeImageSettings(version: string): void {
+  if (!supportsOmpNativeImageSettings(version)) {
     throw new Error(
       `Desktop native image settings require OMP v${MIN_SUPPORTED_OMP_VERSION} or newer`,
     );
   }
+}
+
+/** Register native generate_image even when initially disabled, so later turns can enable it. */
+export async function prepareOmpImageSettingsOverlay(): Promise<{
+  configPath: string;
+  token: string;
+  cleanup: () => Promise<void>;
+}> {
   const directory = await mkdtemp(join(tmpdir(), "omp-desktop-images-"));
   const cleanup = () => rm(directory, { recursive: true, force: true });
   try {

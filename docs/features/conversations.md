@@ -101,6 +101,8 @@ Prompt admission is serialized per target until its provider accepts the turn, n
 
 Sending immediately clears the submitted text and image/file attachments from the composer and cancels any deferred publication of that draft. The conversation shows a temporary message while the host processes it. The formal message confirms delivery by its client message ID, even if reloading the timeline removed the temporary row. On rejection, the submitted text and attachments return only if the current composer is still empty. New text or attachment edits, and drafts in a newly selected conversation, are never cleared or overwritten by an earlier submission.
 
+For an existing OMP conversation, compatible hosts receive the interface language with the message, avoiding a separate settings round trip. Unchanged language settings are not written again. Older hosts still receive the separate update. Workspace drafts start creation without waiting for composer defaults to be saved for future drafts.
+
 Workspace setup retains its submitted text and image/file attachments until creation is accepted. Directory-validation and agent-creation failures are rejected submissions, not acceptance. Successful creation clears only its unchanged originating snapshot before closing or navigating, cancels unpublished text, and preserves attachment edits or a replacement workspace draft.
 
 Closing and reopening setup for the same directory starts a replacement setup. A creation accepted by the earlier setup cannot close the replacement or clear its text and attachments, including text still awaiting after-paint publication.
@@ -148,6 +150,8 @@ Background ownership is stable as `desktop:<agentId>` across rewind: changing th
 After five idle minutes Desktop considers unloading the runtime and rechecks retained conversations every 30 seconds. It keeps history and the conversation record. Running or admitted work, queued or unconfirmed input, pending permissions, background dependencies, and retained variables/resources prevent unload; idle does not mean disposable. The Agent tab menu's **Runtime resources** entry uses a CPU icon and opens the resource inventory and retention reasons. The conversation footer no longer shows runtime-retention status or an expandable retention panel; automatic unload behavior is unchanged.
 
 Browsing an OMP conversation or focusing its input does not start the runtime. When you start typing or paste text into a resumable, unarchived conversation, Desktop prepares the runtime in the background. It sends nothing until you submit. If preparation is still in progress when you send, the composer shows **Restoring conversation…** and waits for the same runtime. Hosts without background preparation still restore on send.
+
+New and resumed SDK conversations use the selected SDK manifest to check image-setting support. The daemon does not start a separate version-probe process before launching the conversation runtime. Standalone CLI backends still check their external executable.
 
 You can change the composer workflow while an OMP conversation is unloaded. Desktop saves the selection and its language without starting the runtime and applies the workflow before the next turn. In a loaded conversation, the workflow changes immediately; Plan still cannot be entered or exited during a turn or while a review decision is being resolved.
 

@@ -55,6 +55,7 @@ export interface ComposerSendClient {
     options: {
       messageId: string;
       activeTurnBehavior?: ActiveTurnBehavior;
+      workflowLocale?: string;
       images: Array<{ data: string; mimeType: string }>;
       attachments: ReturnType<typeof splitComposerAttachmentsForSubmit>["attachments"];
     },
@@ -214,6 +215,7 @@ export interface DispatchComposerAgentMessageInput {
   submission: MessageSubmissionWriter;
   prepare?: () => Promise<void>;
   activeTurnBehavior?: ActiveTurnBehavior;
+  workflowLocale?: string;
   activeTurnId?: string;
 }
 
@@ -245,6 +247,7 @@ export async function dispatchComposerAgentMessage(
     await input.client.sendAgentMessage(input.agentId, input.text, {
       messageId: clientMessageId,
       ...(input.activeTurnBehavior ? { activeTurnBehavior: input.activeTurnBehavior } : {}),
+      ...(input.workflowLocale ? { workflowLocale: input.workflowLocale } : {}),
       images: imagesData ?? [],
       attachments: wirePayload.attachments,
     });

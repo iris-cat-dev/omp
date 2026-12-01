@@ -1390,6 +1390,10 @@ function ComposerContentImpl({
       const session = useSessionStore.getState().sessions[serverId];
       const targetAgent =
         session?.agents.get(targetAgentId) ?? session?.agentDetails.get(targetAgentId);
+      const workflowLocale =
+        targetAgent?.provider === "omp" ? (i18n.resolvedLanguage ?? i18n.language) : undefined;
+      const sendIncludesWorkflowLocale =
+        session?.serverInfo?.features?.sendAgentMessageWorkflowLocale === true;
       await dispatchComposerAgentMessage({
         client,
         agentId: targetAgentId,
@@ -1400,18 +1404,15 @@ function ComposerContentImpl({
         }),
         encodeImages,
         submission: createMessageSubmissionWriter(serverId),
+        workflowLocale: sendIncludesWorkflowLocale ? workflowLocale : undefined,
         prepare: async () => {
           await assertWorkspaceDirectoryExists({
             cwd,
             directoryExists: (path) => client.directoryExists(path),
             missingDirectoryMessage: t("panels.file.directoryMissing"),
           });
-          if (targetAgent?.provider === "omp") {
-            await client.setAgentFeature(
-              targetAgentId,
-              WORKFLOW_LOCALE_FEATURE_ID,
-              i18n.resolvedLanguage ?? i18n.language,
-            );
+          if (workflowLocale && !sendIncludesWorkflowLocale) {
+            await client.setAgentFeature(targetAgentId, WORKFLOW_LOCALE_FEATURE_ID, workflowLocale);
           }
         },
         activeTurnBehavior,

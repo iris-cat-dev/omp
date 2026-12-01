@@ -2554,6 +2554,18 @@ export class AgentManager {
           ? parseOmpWorkflowLocale(values[OMP_WORKFLOW_LOCALE_FEATURE_ID])
           : undefined;
 
+        const currentLocale = (agent?.config ?? record?.config)?.featureValues?.[
+          OMP_WORKFLOW_LOCALE_FEATURE_ID
+        ];
+        if (
+          mode === undefined &&
+          locale !== undefined &&
+          locale === currentLocale &&
+          (agent?.session || !record?.internal)
+        ) {
+          return true;
+        }
+
         if (agent?.session) {
           const session = agent.session;
           if (!session.setFeature) return false;

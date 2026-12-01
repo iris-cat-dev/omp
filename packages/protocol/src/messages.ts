@@ -1624,9 +1624,10 @@ export const SendAgentMessageRequestSchema = z.object({
   sourceKind: z.literal("service").optional(),
   images: z.array(ImageAttachmentSchema).optional(),
   attachments: AgentAttachmentsSchema,
+  workflowLocale: z.string().min(1).optional(),
 });
 
-export const RunAgentRequestSchema = SendAgentMessageRequestSchema.extend({
+export const RunAgentRequestSchema = SendAgentMessageRequestSchema.omit({ workflowLocale: true }).extend({
   type: z.literal("run_agent_request"),
   messageId: z.string().min(1),
   timeoutMs: z.number().int().nonnegative().optional(),
@@ -4298,6 +4299,7 @@ export const ServerInfoStatusPayloadSchema = z
         // COMPAT(forgeSearch): added in v0.1.106, remove github_search fallback after 2026-12-28.
         forgeSearch: z.boolean().optional(),
         agentRuntimePreparation: z.boolean().optional(),
+        sendAgentMessageWorkflowLocale: z.boolean().optional(),
         // COMPAT(workspaceTextSearch): added 2026-09-08, remove gate after 2027-03-08.
         workspaceTextSearch: z.boolean().optional(),
         // COMPAT(daemonStatusRpc): added in v0.1.76, remove gate after 2026-11-18.

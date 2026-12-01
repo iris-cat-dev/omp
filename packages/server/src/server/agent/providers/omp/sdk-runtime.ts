@@ -18,7 +18,11 @@ import {
   startOmpRpcSession,
 } from "./cli-runtime.js";
 import { resolveOmpRuntimeHelperPath } from "./sdk-host-command.js";
-import { prepareOmpImageSettingsLaunch, OMP_IMAGE_SETTINGS_TOKEN_ENV } from "./image-settings.js";
+import {
+  assertOmpNativeImageSettings,
+  OMP_IMAGE_SETTINGS_TOKEN_ENV,
+  prepareOmpImageSettingsOverlay,
+} from "./image-settings.js";
 import { startOmpLocalModelGateway, type OmpLocalModelGatewaySource } from "./local-model-gateway.js";
 import {
   resolveOmpSdkInstallation,
@@ -134,12 +138,11 @@ export class OmpSdkRuntime implements OmpRuntime {
       extensions.push(resolveOmpRuntimeHelperPath("provider-api-key-extension", import.meta.url));
     }
     if (!input.sandbox && launch.protocolMode === "rpc-ui") extensions.push(resolveOmpBackgroundJobsExtensionPath());
-    const imageLaunch = (!input.sandbox || input.sandbox.imageGeneration) && input.getImageGenerationConfig
-      ? await prepareOmpImageSettingsLaunch(command, input.cwd, {
-          ...process.env,
-          ...launch.env,
-        })
-      : undefined;
+    const configureImageSettings =
+      (!input.sandbox || input.sandbox.imageGeneration) && input.getImageGenerationConfig;
+    // The bundled host's --version only re-reads this same SDK manifest.
+    if (configureImageSettings) assertOmpNativeImageSettings(installation.version);
+    const imageLaunch = configureImageSettings ? await prepareOmpImageSettingsOverlay() : undefined;
     let modelSource: OmpLocalModelGatewaySource | undefined;
     let goalConfigDir: string | undefined;
     let cleanupPromise: Promise<void> | undefined;
