@@ -26,6 +26,7 @@ interface LinkContextMenuInput {
 interface FileLinkContextMenuInput {
   kind: "assistant-file-link";
   revealLabel: string;
+  copyPath?: { path: string; label: string };
 }
 
 type ShowContextMenuInput =
@@ -298,6 +299,15 @@ export function setupApplicationMenu(options: ApplicationMenuOptions): void {
             },
           },
         ];
+        const copyPath = input.copyPath;
+        if (typeof copyPath?.path === "string" && typeof copyPath.label === "string") {
+          const { label, path } = copyPath;
+          template.push({
+            label,
+            click: () =>
+              clipboard.writeText(process.platform === "win32" ? path.replace(/\//g, "\\") : path),
+          });
+        }
       } else {
         return;
       }

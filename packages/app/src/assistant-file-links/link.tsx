@@ -66,7 +66,7 @@ export function AssistantMarkdownLink({
     event.preventDefault();
     onPress();
   });
-  const handleContextMenu = useStableEvent((event: MouseEvent<HTMLAnchorElement>) => {
+  const handleContextMenu = useStableEvent((event: MouseEvent<HTMLElement>) => {
     if (canReveal) {
       event.preventDefault();
       event.stopPropagation();
@@ -131,7 +131,11 @@ export function AssistantMarkdownLink({
 
   if (!interactive) {
     return (
-      <span onClickCapture={onPress} style={LINK_ANCHOR_STYLE}>
+      <span
+        onClickCapture={onPress}
+        onContextMenu={canReveal ? handleContextMenu : undefined}
+        style={LINK_ANCHOR_STYLE}
+      >
         <Text dataSet={monoSurface ? MARKDOWN_CODE_LINK_DATASET : undefined} style={textStyle}>
           {content}
         </Text>

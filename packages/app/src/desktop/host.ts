@@ -124,6 +124,7 @@ export type DesktopContextMenuInput =
   | {
       kind: "assistant-file-link";
       revealLabel: string;
+      copyPath?: { path: string; label: string };
     };
 
 export interface DesktopContextMenuLabels {

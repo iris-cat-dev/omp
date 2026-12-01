@@ -203,6 +203,9 @@ export function useFileLink(source: AssistantFileLinkSource): UseFileLinkResult 
         const action = await showContextMenu({
           kind: "assistant-file-link",
           revealLabel: t("workspace.fileActions.revealIn", { target: fileManagerTarget.label }),
+          copyPath: canOpen
+            ? undefined
+            : { path: fileTarget.path, label: t("workspace.fileActions.copyPath") },
         });
         if (action !== "reveal-in-file-manager" || !isCurrent()) return;
         await revealPath({ path: fileTarget.path, workspaceRoot: capturedRoot });

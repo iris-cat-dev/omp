@@ -72,7 +72,9 @@ Unopenable targets appear as plain text, not colored links; clicking reports uns
 
 Desktop HTTP(S) link context menus offer opening in the selected browser and copying the address. Unsupported schemes have no Open action; an unavailable plain **Copy** action is omitted.
 
-For a resolvable local file link on Desktop, explicit right-click can reveal it in the system file manager (Explorer on Windows), including files outside the workspace such as Downloads. Relative paths, encoded names, and line suffixes resolve as on left-click. The main process requires existing absolute local paths and resolves symlinks, but reveal never opens/executes the target. Remote links have no local reveal. Ordinary OS/browser file opening remains workspace-confined and rejects symlink escapes.
+For a resolvable local file or folder link on Desktop, right-click and choose **Reveal in Explorer** (or your system's file manager). This also works on workspace-external folder paths in inline code or `file:` links, even when left-click cannot open them. If reveal fails with an error, the message shows the reason; use **Copy path** from the same menu to locate a target that cannot be opened directly.
+
+Relative paths, encoded names, and line suffixes resolve as on left-click. The main process requires existing absolute local paths and resolves symlinks, but reveal never opens or executes the target. Remote links have no local reveal. Ordinary OS/browser file opening remains workspace-confined and rejects symlink escapes.
 
 The input's native context menu preserves selection and image-attachment paste behavior with **Cut / Copy / Paste / Select All**. Read-only targets do not offer Paste. See [Attachments and local previews](workspaces-files-git.md#attachments-and-local-previews) for drops and clipboard images.
 

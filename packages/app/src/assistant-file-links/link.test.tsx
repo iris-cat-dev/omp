@@ -179,6 +179,40 @@ describe("assistant Markdown links in the DOM", () => {
     expect(mocks.openPath).not.toHaveBeenCalled();
   });
 
+  it.each([
+    {
+      href: "file:///C:/example/settings/",
+      path: "C:/example/settings/",
+      sourceType: undefined,
+    },
+    {
+      href: String.raw`C:\example\settings`,
+      path: "C:/example/settings",
+      sourceType: "inline-code" as const,
+    },
+  ])("reveals $href outside the Windows workspace without opening it", async (entry) => {
+    const workspaceRoot = "C:/work/demo";
+    mocks.showContextMenu.mockResolvedValueOnce("reveal-in-file-manager");
+    renderLink(entry.href, "settings folder", { sourceType: entry.sourceType, workspaceRoot });
+    const folder = screen.getByText("settings folder");
+
+    fireEvent.click(folder);
+    expect(toastShow).toHaveBeenCalledWith(
+      expect.stringContaining(entry.href),
+      expect.objectContaining({ variant: "error" }),
+    );
+    expect(mocks.openPath).not.toHaveBeenCalled();
+    expect(openedFiles).not.toHaveBeenCalled();
+    expect(mocks.revealPath).not.toHaveBeenCalled();
+
+    expect(fireEvent.contextMenu(folder)).toBe(false);
+    await waitFor(() =>
+      expect(mocks.revealPath).toHaveBeenCalledWith({ path: entry.path, workspaceRoot }),
+    );
+    expect(mocks.openPath).not.toHaveBeenCalled();
+    expect(openedFiles).not.toHaveBeenCalled();
+  });
+
   it("resolves an inline-code link on right-click without requiring hover", async () => {
     getDirectorySuggestions.mockResolvedValueOnce({
       entries: [{ path: "docs/report.md", kind: "file" }],
@@ -391,6 +425,8 @@ describe("assistant Markdown links in the DOM", () => {
     mocks.localDaemon = false;
     renderLink("docs/photo.jpg", "remote image");
     expect(screen.getByText("remote image").closest("a")).toBeNull();
+    expect(fireEvent.contextMenu(screen.getByText("remote image"))).toBe(true);
+    expect(mocks.showContextMenu).not.toHaveBeenCalled();
     fireEvent.click(screen.getByText("remote image"));
     expect(toastShow).toHaveBeenCalledWith(
       expect.stringContaining("docs/photo.jpg"),
