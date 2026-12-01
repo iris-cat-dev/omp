@@ -2143,8 +2143,10 @@ export class PaseoWebSocketServer {
     log: pino.Logger;
   }): void {
     const { ws, parsed, parsedMessage, pendingConnection, activeConnection, log } = args;
-    const sensitive = isProviderApiKeyRequest(parsed);
-    const validationError = sensitive ? "Invalid OMP API key request" : parsedMessage.error.message;
+    const sensitive = isProviderCredentialRequest(parsed);
+    const validationError = sensitive
+      ? "Invalid OMP provider credential request"
+      : parsedMessage.error.message;
     this.incrementRuntimeCounter("validationFailed");
     if (pendingConnection) {
       pendingConnection.connectionLogger.warn(
@@ -2172,8 +2174,9 @@ export class PaseoWebSocketServer {
     log.warn(
       {
         clientId: activeConnection?.kind === "trusted" ? activeConnection.clientId : undefined,
-        requestId: requestInfo?.requestId,
-        requestType: requestInfo?.requestType,
+        ...(sensitive
+          ? {}
+          : { requestId: requestInfo?.requestId, requestType: requestInfo?.requestType }),
         error: validationError,
       },
       "WS inbound message validation failed",
@@ -2186,7 +2189,10 @@ export class PaseoWebSocketServer {
           type: "rpc_error",
           payload: {
             requestId: requestInfo.requestId,
-            requestType: requestInfo.requestType,
+            requestType:
+              !sensitive || isProviderCredentialRequestType(requestInfo.requestType)
+                ? requestInfo.requestType
+                : undefined,
             error: isUnknownSchema
               ? `Unknown request, try upgrading the daemon (currently v${this.daemonVersion})`
               : "Invalid message",
@@ -2483,13 +2489,13 @@ export class PaseoWebSocketServer {
     const { rawPayload, parsedPayload } = this.decodeRawMessagePayloadForError(data);
     // JSON parser exceptions can quote the input. Secret-bearing and unparseable
     // frames therefore get a fixed diagnostic without either payload or error.
-    const sensitive = rawPayload === null || isProviderApiKeyRequest(parsedPayload);
+    const sensitive = rawPayload === null || isProviderCredentialRequest(parsedPayload);
     const err = sensitive
       ? new Error("Invalid message")
       : error instanceof Error ? error : new Error(String(error));
 
     const trimmedRawPayload =
-      typeof rawPayload === "string" && rawPayload.length > 2000
+      !sensitive && rawPayload !== null && rawPayload.length > 2000
         ? `${rawPayload.slice(0, 2000)}... (truncated)`
         : rawPayload;
 
@@ -2519,7 +2525,10 @@ export class PaseoWebSocketServer {
           type: "rpc_error",
           payload: {
             requestId: requestInfo.requestId,
-            requestType: requestInfo.requestType,
+            requestType:
+              !sensitive || isProviderCredentialRequestType(requestInfo.requestType)
+                ? requestInfo.requestType
+                : undefined,
             error: "Invalid message",
             code: "invalid_message",
           },
@@ -3091,13 +3100,24 @@ function getControlRpcLogInfo(
   return null;
 }
 
-function isProviderApiKeyRequest(payload: unknown): boolean {
+function isProviderCredentialRequest(payload: unknown): boolean {
   if (!payload || typeof payload !== "object") return false;
-  const message = "message" in payload ? payload.message : payload;
-  return !!message &&
+  const frame = payload as { type?: unknown; message?: unknown };
+  if ("refreshToken" in frame || isProviderCredentialRequestType(frame.type)) return true;
+  const message = frame.message;
+  return (
+    !!message &&
     typeof message === "object" &&
-    "type" in message &&
-    message.type === "omp.provider.api_key.set.request";
+    ("refreshToken" in message ||
+      ("type" in message && isProviderCredentialRequestType(message.type)))
+  );
+}
+
+function isProviderCredentialRequestType(type: unknown): boolean {
+  return (
+    type === "omp.provider.api_key.set.request" ||
+    type === "omp.provider.codex.accounts.import.request"
+  );
 }
 
 function extractRequestInfoFromUnknownWsInbound(

@@ -2006,11 +2006,16 @@ export class Session {
     if (this.inflightRequests > this.peakInflightRequests) {
       this.peakInflightRequests = this.inflightRequests;
     }
+    const carriesCredential =
+      msg.type === "omp.provider.api_key.set.request" ||
+      msg.type === "omp.provider.codex.accounts.import.request";
     try {
       this.sessionLogger.trace(
         {
           messageType: msg.type,
-          ...(this.sessionLogger.isLevelEnabled?.("trace") && msg.type !== "images.generate.request"
+          ...(this.sessionLogger.isLevelEnabled?.("trace") &&
+            !carriesCredential &&
+            msg.type !== "images.generate.request"
             ? { payloadBytes: JSON.stringify(msg).length }
             : {}),
         },
@@ -2034,7 +2039,13 @@ export class Session {
       try {
         await this.dispatchInboundMessage(msg, source);
       } catch (error) {
-        const err = error instanceof Error ? error : new Error(String(error));
+        const redactError =
+          carriesCredential || msg.type === "omp.provider.codex.accounts.priority.request";
+        const err = redactError
+          ? new Error("OMP provider account request failed")
+          : error instanceof Error
+            ? error
+            : new Error(String(error));
         this.sessionLogger.error({ err }, "Error handling message");
 
         const requestId =
@@ -2053,7 +2064,8 @@ export class Session {
               },
             });
           } catch (emitError) {
-            this.sessionLogger.error({ err: emitError }, "Failed to emit rpc_error");
+            if (redactError) this.sessionLogger.error("Failed to emit rpc_error");
+            else this.sessionLogger.error({ err: emitError }, "Failed to emit rpc_error");
           }
         }
 
@@ -3004,6 +3016,8 @@ export class Session {
         );
       case "omp.provider.management.accounts.reorder.request":
         return this.providerCatalogSession.handleOmpProviderAccountOrderUpdateRequest(msg);
+      case "omp.provider.codex.accounts.priority.request":
+        return this.providerCatalogSession.handleOmpCodexAccountPriorityRequest(msg);
       case "omp.provider.management.add.request":
         return this.providerCatalogSession.handleOmpProviderManagementAddRequest(msg);
       case "omp.provider.models.discover.request":
@@ -3025,6 +3039,8 @@ export class Session {
         return this.providerCatalogSession.handleOmpInstallRequest(msg);
       case "omp.provider.api_key.set.request":
         return this.providerCatalogSession.handleOmpProviderApiKeySetRequest(msg);
+      case "omp.provider.codex.accounts.import.request":
+        return this.providerCatalogSession.handleOmpCodexAccountsImportRequest(msg);
       case "omp.provider.login.start.request":
         return this.providerCatalogSession.handleOmpProviderLoginStartRequest(msg);
       case "omp.provider.login.finish.request":

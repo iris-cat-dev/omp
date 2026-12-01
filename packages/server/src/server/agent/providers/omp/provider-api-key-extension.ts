@@ -21,10 +21,16 @@ export interface OmpApiKeyProvider {
 
 export type OmpProviderApiKeyOperation =
   | { operation: "list" }
-  | { operation: "save"; providerId: string; apiKey: string };
+  | { operation: "save"; providerId: string; apiKey: string }
+  | { operation: "import-codex"; refreshToken: string };
 
 export type OmpProviderApiKeyResult =
-  | { ok: true; providers: OmpApiKeyProvider[]; refreshFailed?: true }
+  | {
+    ok: true;
+    providers: OmpApiKeyProvider[];
+    refreshFailed?: true;
+    supportsCodexRefreshTokenImport?: true;
+  }
   | { ok: false };
 
 interface OmpCredentialRegistry {
@@ -36,6 +42,10 @@ interface OmpCredentialRegistry {
         credential: { type: "api_key"; source: "login"; key: string },
       ): Promise<unknown>;
       revalidate(): Promise<void>;
+    };
+    oauth?: {
+      readonly supportsCodexRefreshTokenImport?: boolean;
+      readonly importCodexRefreshToken?: (refreshToken: string) => Promise<boolean>;
     };
   };
   refreshProvider(providerId: string, strategy: "online"): Promise<void>;
@@ -60,7 +70,12 @@ export async function manageOmpProviderApiKeys(
   if (restrictedPool) {
     return command.operation === "list" ? { ok: true, providers: [] } : { ok: false };
   }
-  let refreshFailed: true | undefined;
+  const oauth = registry.authStorage.oauth;
+  const importCodexRefreshToken = oauth?.supportsCodexRefreshTokenImport === true
+    ? oauth.importCodexRefreshToken
+    : undefined;
+  const supportsCodexRefreshTokenImport = typeof importCodexRefreshToken === "function";
+  let refreshProviderId: string | undefined;
   if (command.operation === "save") {
     const { providerId, apiKey } = command;
     // The SDK interprets !-prefixed stored values as shell references. This API
@@ -78,8 +93,29 @@ export async function manageOmpProviderApiKeys(
     // A distinct key adds an account; an identical key is deduplicated. Neither
     // operation replaces the provider's existing OAuth or API-key pool.
     await storage.upsert(providerId, { type: "api_key", source: "login", key: apiKey });
+    refreshProviderId = providerId;
+  } else if (command.operation === "import-codex") {
+    const { refreshToken } = command;
+    if (
+      !supportsCodexRefreshTokenImport ||
+      typeof refreshToken !== "string" ||
+      !refreshToken ||
+      refreshToken.length > 8192 ||
+      /[\s\p{Cc}]/u.test(refreshToken)
+    ) {
+      return { ok: false };
+    }
     try {
-      await registry.refreshProvider(providerId, "online");
+      if (await importCodexRefreshToken.call(oauth, refreshToken)) refreshProviderId = "openai-codex";
+    } catch {
+      return { ok: false };
+    }
+  }
+
+  let refreshFailed: true | undefined;
+  if (refreshProviderId) {
+    try {
+      await registry.refreshProvider(refreshProviderId, "online");
     } catch {
       refreshFailed = true;
     }
@@ -96,7 +132,12 @@ export async function manageOmpProviderApiKeys(
     name,
     authenticated: storage.has(id),
   }));
-  return { ok: true, providers, ...(refreshFailed ? { refreshFailed } : {}) };
+  return {
+    ok: true,
+    providers,
+    ...(refreshFailed ? { refreshFailed } : {}),
+    ...(supportsCodexRefreshTokenImport ? { supportsCodexRefreshTokenImport: true } : {}),
+  };
 }
 
 export default function desktopProviderApiKeys(pi: ExtensionApi): void {
@@ -112,6 +153,9 @@ export default function desktopProviderApiKeys(pi: ExtensionApi): void {
         message.type !== OMP_PROVIDER_API_KEY_IPC || !("id" in message) ||
         typeof message.id !== "string" || !("operation" in message)) return;
       const id = message.id;
+      const send = (result: OmpProviderApiKeyResult) => {
+        if (process.connected) process.send?.({ type: OMP_PROVIDER_API_KEY_IPC, id, result }, () => {});
+      };
       let command: OmpProviderApiKeyOperation;
       if (message.operation === "list") {
         command = { operation: "list" };
@@ -119,12 +163,15 @@ export default function desktopProviderApiKeys(pi: ExtensionApi): void {
         typeof message.providerId === "string" && "apiKey" in message &&
         typeof message.apiKey === "string") {
         command = { operation: "save", providerId: message.providerId, apiKey: message.apiKey };
+      } else if (message.operation === "import-codex") {
+        if (!("refreshToken" in message) || typeof message.refreshToken !== "string") {
+          send({ ok: false });
+          return;
+        }
+        command = { operation: "import-codex", refreshToken: message.refreshToken };
       } else {
         return;
       }
-      const send = (result: OmpProviderApiKeyResult) => {
-        if (process.connected) process.send?.({ type: OMP_PROVIDER_API_KEY_IPC, id, result }, () => {});
-      };
       void manageOmpProviderApiKeys(
         modelRegistry,
         command,

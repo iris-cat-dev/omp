@@ -853,6 +853,32 @@ export class ProviderCatalogSession {
     }
   }
 
+  async handleOmpCodexAccountPriorityRequest(
+    msg: Extract<SessionInboundMessage, { type: "omp.provider.codex.accounts.priority.request" }>,
+  ): Promise<void> {
+    try {
+      const management = await this.providerSnapshotManager.setOmpCodexAccountPriority(
+        msg.credentialId,
+        msg.priority,
+      );
+      this.host.emit({
+        type: "omp.provider.codex.accounts.priority.response",
+        payload: { ...management, requestId: msg.requestId },
+      });
+    } catch {
+      this.logger.warn("Could not update the Codex account routing priority");
+      this.host.emit({
+        type: "rpc_error",
+        payload: {
+          requestId: msg.requestId,
+          requestType: msg.type,
+          error: "Could not update the Codex account routing priority",
+          code: "omp_codex_account_priority_failed",
+        },
+      });
+    }
+  }
+
   async handleOmpProviderManagementAddRequest(
     msg: Extract<SessionInboundMessage, { type: "omp.provider.management.add.request" }>,
   ): Promise<void> {
@@ -1128,6 +1154,38 @@ export class ProviderCatalogSession {
       type: "omp.provider.api_key.set.response",
       payload: { ...management, requestId: msg.requestId },
     });
+  }
+
+  async handleOmpCodexAccountsImportRequest(
+    msg: Extract<SessionInboundMessage, { type: "omp.provider.codex.accounts.import.request" }>,
+  ): Promise<void> {
+    let management: OmpProviderManagement;
+    try {
+      management = await this.providerSnapshotManager.importOmpCodexRefreshToken(msg.refreshToken);
+    } catch {
+      // OAuth and storage errors can include the supplied credential.
+      this.logger.warn("Could not import the Codex refresh token");
+      this.host.emit({
+        type: "rpc_error",
+        payload: {
+          requestId: msg.requestId,
+          requestType: msg.type,
+          error: "Could not import the Codex refresh token",
+          code: "omp_codex_accounts_import_failed",
+        },
+      });
+      return;
+    }
+    this.host.emit({
+      type: "omp.provider.codex.accounts.import.response",
+      payload: { ...management, requestId: msg.requestId },
+    });
+    try {
+      this.providerUsageService.invalidateCache?.();
+      await this.providerSnapshotManager.refreshSettingsSnapshot({ providers: ["omp"] });
+    } catch {
+      this.logger.warn("Could not refresh the OMP settings catalog after importing a Codex account");
+    }
   }
 
   async handleOmpProviderLogoutRequest(

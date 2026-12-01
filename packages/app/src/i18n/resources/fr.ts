@@ -3,7 +3,6 @@ import { en, type TranslationResources } from "./en";
 import { ompPluginSettings, pluginSettings } from "./plugin-settings";
 import { ompProviderSettings } from "./omp-provider-settings";
 import { ompMemorySettings } from "./omp-memory-settings";
-import { modelConnectionChat } from "./model-connection-chat";
 import { providerUsage } from "./provider-usage";
 import { wallpaperLibrary } from "./wallpaper-library";
 
@@ -2154,7 +2153,6 @@ export const fr: TranslationResources = {
   },
   settings: {
     memory: ompMemorySettings.fr,
-    modelConnectionChat: modelConnectionChat.fr,
     title: "Paramètres",
     loading: "Chargement des paramètres...",
     groups: {

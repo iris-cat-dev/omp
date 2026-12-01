@@ -46,13 +46,17 @@ vi.mock("react-i18next", () => ({
 vi.mock("expo-clipboard", () => ({ setStringAsync: vi.fn() }));
 vi.mock("@/constants/layout", () => ({ useIsCompactFormFactor: () => false }));
 vi.mock("@/contexts/toast-context", () => ({ useToast: () => ({ showToast: vi.fn() }) }));
-vi.mock("@/screens/settings/model-connection-chat", () => ({ ModelConnectionChat: () => null }));
 vi.mock("@/components/settings-textarea", () => ({ SettingsTextArea: () => null }));
 vi.mock("@/components/ui/dropdown-menu", () => ({
   DropdownMenu: () => null,
   DropdownMenuContent: () => null,
   DropdownMenuItem: () => null,
   DropdownMenuTrigger: () => null,
+}));
+vi.mock("@/components/ui/tooltip", () => ({
+  Tooltip: () => null,
+  TooltipContent: () => null,
+  TooltipTrigger: () => null,
 }));
 vi.mock("@/components/ui/switch", () => ({ Switch: () => null }));
 // Only replace the platform overlay; both forms exercise the actual editable input.

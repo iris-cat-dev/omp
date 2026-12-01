@@ -21,7 +21,7 @@ To connect your first model, choose **Configure models** on the home screen. It 
 
 Use the connection method shown for your host: browser sign-in opens the provider's authorization page, while **Use API key** stores the key with OMP's credentials for that built-in provider.
 
-On **Model connections**, select an available model on a connected provider’s card. If your last workspace was on this host, its project is preselected when available. The only project on a host is also preselected; with several projects and no match, choose one. **Start chat** opens a new draft with your chosen model. If the host has no projects, add one to open the draft. Existing conversations and drafts stay as they are, and no message is sent until you send one.
+Use **Model connections** to connect and manage providers. To start a chat, open a new conversation in your project and choose a model in the composer.
 
 Fresh configurations can list built-in sign-in providers without API keys or custom providers. If OMP exits with `No models available` or `No default model selected`, Desktop retries RPC startup with an internal keyless bootstrap model while preserving existing provider settings and YAML comments. That hidden entry is excluded from provider settings, the YAML editor, and selectable catalogs; it cannot run conversations.
 

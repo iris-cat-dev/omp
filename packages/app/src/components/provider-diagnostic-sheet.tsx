@@ -9,9 +9,12 @@ import {
   ChevronUp,
   ChevronRight,
   Copy,
+  Ellipsis,
   ExternalLink,
   FileText,
   Gauge,
+  Info,
+  KeyRound,
   LogIn,
   LogOut,
   Pencil,
@@ -20,6 +23,7 @@ import {
   Save,
   Search,
   Settings2,
+  SlidersHorizontal,
   Trash2,
   X,
 } from "lucide-react-native";
@@ -46,10 +50,13 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
+import type { EditingTextInputHandle } from "@/components/ui/text-input";
 import { Switch } from "@/components/ui/switch";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { SettingsTextArea } from "@/components/settings-textarea";
 import { ScrollableCodeSurface, SurfaceCard } from "@/components/ui/scrollable-code-surface";
 import { useIsCompactFormFactor } from "@/constants/layout";
@@ -66,7 +73,6 @@ import {
 import { PROVIDER_USAGE_QUERY_PREFIX } from "@/provider-usage/use-provider-usage";
 import { useOmpProviderAccountNotes } from "@/hooks/use-omp-provider-account-notes";
 import { useHostRuntimeClient } from "@/runtime/host-runtime";
-import { ModelConnectionChat } from "@/screens/settings/model-connection-chat";
 import { useSessionStore } from "@/stores/session-store";
 import { settingsStyles } from "@/styles/settings";
 import { buildSettingsHostSectionRoute } from "@/utils/host-routes";
@@ -89,6 +95,7 @@ import {
 } from "./omp-custom-provider-config";
 import { updateOmpProviderAccountNote } from "./omp-provider-account-notes";
 import { formatOmpAccountIdentity, resolveOmpLoginAction } from "./omp-provider-accounts";
+import { formatOmpAccountPlanLabel, resolveOmpRemainingQuotaPct } from "./omp-provider-quota";
 import {
   groupOmpDiscoveredModels,
   resolveProviderDiscoveredModels,
@@ -114,6 +121,7 @@ interface ProviderDiagnosticSheetProps {
 const NOOP = () => undefined;
 const EXPANDED_STATE = { expanded: true };
 const COLLAPSED_STATE = { expanded: false };
+const CODEX_PROVIDER_ID = "openai-codex";
 
 function rankModels<T>(items: T[], query: string, fields: (item: T) => string[]): T[] {
   if (!query.trim()) return items;
@@ -289,6 +297,220 @@ type OmpProviderAccount = NonNullable<
   OmpProviderManagement["loginProviders"][number]["accounts"]
 >[number];
 
+interface OmpCodexAccountPriorityActions {
+  pending: number | "import" | null;
+  save: (credentialId: number, priority: number | null) => Promise<void>;
+}
+
+function OmpAccountHelp({ label, text, testID }: { label: string; text: string; testID: string }) {
+  const { theme } = useUnistyles();
+  return (
+    <Tooltip delayDuration={300} enabledOnMobile openOnPress interactive>
+      <TooltipTrigger
+        accessibilityRole="button"
+        accessibilityLabel={label}
+        testID={testID}
+        style={sheetStyles.accountHelpButton}
+        hitSlop={6}
+      >
+        <Info size={theme.iconSize.sm} color={theme.colors.foregroundMuted} />
+      </TooltipTrigger>
+      <TooltipContent side="bottom" align="start" maxWidth={320}>
+        <Text style={sheetStyles.accountHelpText}>{text}</Text>
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
+function OmpCodexAccountPriority({
+  account,
+  accountLabel,
+  disabled,
+  actions,
+  onClose,
+}: {
+  account: OmpProviderAccount;
+  accountLabel: string;
+  disabled: boolean;
+  actions: OmpCodexAccountPriorityActions;
+  onClose: () => void;
+}) {
+  const { t } = useTranslation();
+  const { credentialId, priority } = account;
+  const current = priority === undefined ? "" : String(priority);
+  const [draft, setDraft] = useState(current);
+  const [failed, setFailed] = useState(false);
+  const value = draft.trim();
+  const next = value === "" ? null : Number(value);
+  const valid = next === null || (/^-?\d+$/.test(value) && next >= -100 && next <= 100);
+  const saving = actions.pending === credentialId;
+  const locked = disabled || actions.pending !== null;
+  const canSave = !locked && valid && next !== (priority ?? null);
+  const changeDraft = useCallback((text: string) => {
+    setDraft(text);
+    setFailed(false);
+  }, []);
+  const save = useCallback(async () => {
+    if (!canSave) return;
+    setFailed(false);
+    try {
+      await actions.save(credentialId, next);
+      onClose();
+    } catch {
+      setFailed(true);
+    }
+  }, [actions, canSave, credentialId, next, onClose]);
+  const handleSave = useCallback(() => void save(), [save]);
+  const automatic = t("settings.providers.omp.codexAccountPriority.automatic");
+
+  return (
+    <View style={sheetStyles.accountPriorityEditor}>
+      <View style={sheetStyles.accountPriorityActions}>
+        <AdaptiveTextInput
+          accessibilityLabel={t("settings.providers.omp.codexAccountPriority.inputLabel", {
+            account: accountLabel,
+          })}
+          autoFocus
+          autoCorrect={false}
+          editable={!locked}
+          initialValue={current}
+          onChangeText={changeDraft}
+          onSubmitEditing={handleSave}
+          placeholder={automatic}
+          style={[sheetStyles.formInput, sheetStyles.accountPriorityInput]}
+          testID={`omp-provider-account-priority-input-${credentialId}`}
+        />
+        <Button variant="ghost" size="sm" disabled={saving} onPress={onClose}>
+          {t("common.actions.cancel")}
+        </Button>
+        <Button
+          variant="secondary"
+          size="sm"
+          disabled={!canSave}
+          onPress={handleSave}
+          testID={`omp-provider-account-priority-save-${credentialId}`}
+        >
+          {t(
+            saving
+              ? "settings.providers.omp.codexAccountPriority.saving"
+              : "settings.providers.omp.codexAccountPriority.save",
+          )}
+        </Button>
+      </View>
+      {!valid && draft !== current && value !== "-" ? (
+        <Text accessibilityRole="alert" style={sheetStyles.errorText}>
+          {t("settings.providers.omp.codexAccountPriority.invalid")}
+        </Text>
+      ) : null}
+      {failed ? (
+        <Text accessibilityRole="alert" style={sheetStyles.errorText}>
+          {t("settings.providers.omp.codexAccountPriority.saveFailed")}
+        </Text>
+      ) : null}
+    </View>
+  );
+}
+
+function OmpCodexRefreshTokenForm({
+  onImport,
+  onClose,
+}: {
+  onImport: (refreshToken: string) => Promise<void>;
+  onClose: () => void;
+}) {
+  const { t } = useTranslation();
+  const input = useRef<EditingTextInputHandle>(null);
+  const pending = useRef(false);
+  const [hasToken, setHasToken] = useState(false);
+  const [status, setStatus] = useState<"idle" | "saving" | "success" | "error">("idle");
+  const busy = status === "saving";
+  const label = t("settings.providers.omp.codexRefreshToken.label");
+  const changeToken = useCallback((value: string) => {
+    setHasToken(Boolean(value.trim()));
+    setStatus((current) => (current === "error" ? "idle" : current));
+  }, []);
+  const close = useCallback(() => {
+    input.current?.replaceText("");
+    onClose();
+  }, [onClose]);
+  const submit = useCallback(async () => {
+    if (pending.current) return;
+    const refreshToken = input.current?.getText().trim();
+    input.current?.replaceText("");
+    setHasToken(false);
+    if (!refreshToken) return;
+    pending.current = true;
+    setStatus("saving");
+    try {
+      await onImport(refreshToken);
+      setStatus("success");
+    } catch {
+      // Never render an exception that may include the submitted refresh token.
+      setStatus("error");
+    } finally {
+      pending.current = false;
+    }
+  }, [onImport]);
+  const handleSubmit = useCallback(() => void submit(), [submit]);
+
+  return (
+    <View style={sheetStyles.formGroup} testID="omp-codex-refresh-token-form">
+      <View style={sheetStyles.accountHeading}>
+        <Text style={sheetStyles.formLabel}>{label}</Text>
+        <OmpAccountHelp
+          label={t("settings.providers.omp.codexRefreshToken.help")}
+          text={t("settings.providers.omp.codexRefreshToken.hint")}
+          testID="omp-codex-refresh-token-help"
+        />
+      </View>
+      <AdaptiveTextInput
+        ref={input}
+        accessibilityLabel={label}
+        autoCapitalize="none"
+        autoComplete="off"
+        autoCorrect={false}
+        editable={!busy}
+        onChangeText={changeToken}
+        onSubmitEditing={handleSubmit}
+        secureTextEntry
+        spellCheck={false}
+        style={sheetStyles.formInput}
+        testID="omp-codex-refresh-token-input"
+      />
+      {status === "error" ? (
+        <Text accessibilityRole="alert" style={sheetStyles.errorText}>
+          {t("settings.providers.omp.codexRefreshToken.failed")}
+        </Text>
+      ) : null}
+      {status === "success" ? (
+        <Text accessibilityLiveRegion="polite" style={sheetStyles.mutedText}>
+          {t("settings.providers.omp.codexRefreshToken.success")}
+        </Text>
+      ) : null}
+      <View style={sheetStyles.accountEditActions}>
+        <Button variant="secondary" size="sm" onPress={close}>
+          {t("common.actions.close")}
+        </Button>
+        <Button
+          variant="default"
+          size="sm"
+          disabled={busy || !hasToken}
+          onPress={handleSubmit}
+          testID="omp-codex-refresh-token-submit"
+        >
+          {t(
+            busy
+              ? "settings.providers.omp.codexRefreshToken.importing"
+              : status === "success"
+                ? "settings.providers.omp.codexRefreshToken.importAnother"
+                : "settings.providers.omp.codexRefreshToken.action",
+          )}
+        </Button>
+      </View>
+    </View>
+  );
+}
+
 function OmpProviderAccountRow({
   account,
   index,
@@ -298,9 +520,11 @@ function OmpProviderAccountRow({
   saving,
   loggingOut,
   disabled,
+  isCodex,
   canMoveUp,
   canMoveDown,
   moving,
+  codexAccountPriority,
   onEdit,
   onChangeNote,
   onSave,
@@ -317,9 +541,11 @@ function OmpProviderAccountRow({
   saving: boolean;
   loggingOut: boolean;
   disabled: boolean;
+  isCodex: boolean;
   canMoveUp: boolean;
   canMoveDown: boolean;
   moving: boolean;
+  codexAccountPriority?: OmpCodexAccountPriorityActions;
   onEdit: () => void;
   onChangeNote: (value: string) => void;
   onSave: () => void;
@@ -329,12 +555,30 @@ function OmpProviderAccountRow({
   onMoveDown: () => void;
 }) {
   const { t } = useTranslation();
+  const { theme } = useUnistyles();
+  const [priorityOpen, setPriorityOpen] = useState(false);
+  const togglePriority = useCallback(() => setPriorityOpen((open) => !open), []);
+  const closePriority = useCallback(() => setPriorityOpen(false), []);
   const identity = formatOmpAccountIdentity(account.identityKey);
   const accountLabel =
     identity.primary ??
     t("settings.providers.omp.multiAccount.fallback", {
       number: account.accountNumber ?? index + 1,
     });
+  const quota = isCodex ? account.quota : undefined;
+  const plan = isCodex ? formatOmpAccountPlanLabel(CODEX_PROVIDER_ID, quota?.planLabel) : null;
+  const remaining = quota?.status === "available" ? resolveOmpRemainingQuotaPct(quota.fiveHourUsedPct) : null;
+  const limitReached = quota?.status === "available" && (quota.fiveHourLimitReached === true || remaining === 0);
+  const quotaText = limitReached
+    ? t("settings.providers.omp.codexAccountPriority.limit")
+    : remaining === null ? null : t("settings.providers.omp.codexAccountPriority.remaining", {
+        remaining: Math.round(remaining),
+      });
+  const scope = isCodex ? identity.secondary?.replace(/^org:/, "") : identity.secondary;
+  const accountDetail = [quotaText, plan, scope === plan ? null : scope, note].filter(Boolean).join(" · ");
+  const priorityLabel = account.priority === undefined
+    ? t("settings.providers.omp.codexAccountPriority.automatic")
+    : t("settings.providers.omp.codexAccountPriority.current", { priority: account.priority });
   return (
     <View style={sheetStyles.accountRow} testID={`omp-provider-account-${account.credentialId}`}>
       {editing ? (
@@ -376,73 +620,95 @@ function OmpProviderAccountRow({
         </View>
       ) : (
         <>
-          <View style={sheetStyles.accountIdentity}>
-            <Text style={sheetStyles.accountTitle}>{accountLabel}</Text>
-            {identity.secondary ? (
-              <Text style={sheetStyles.mutedText} numberOfLines={1}>
-                {identity.secondary}
-              </Text>
+          <View style={sheetStyles.accountLine}>
+            <View style={sheetStyles.accountIdentity}>
+              <Text style={sheetStyles.accountTitle} numberOfLines={1}>{accountLabel}</Text>
+              {accountDetail ? (
+                <Text style={sheetStyles.accountDetail} numberOfLines={1}>{accountDetail}</Text>
+              ) : null}
+            </View>
+            {codexAccountPriority ? (
+              <Button
+                variant={account.priority === undefined ? "ghost" : "secondary"}
+                size="sm"
+                leftIcon={SlidersHorizontal}
+                accessibilityLabel={t("settings.providers.omp.codexAccountPriority.inputLabel", {
+                  account: accountLabel,
+                })}
+                accessibilityState={priorityOpen ? EXPANDED_STATE : COLLAPSED_STATE}
+                accessibilityHint={priorityLabel}
+                onPress={togglePriority}
+                disabled={disabled || codexAccountPriority.pending !== null}
+                testID={`omp-provider-account-priority-${account.credentialId}`}
+              >
+                {priorityLabel}
+              </Button>
             ) : null}
-            {note ? (
-              <Text style={sheetStyles.accountNote} numberOfLines={2}>
-                {note}
-              </Text>
-            ) : null}
-          </View>
-          <View style={sheetStyles.accountActions}>
-            {canMoveUp || canMoveDown ? (
-              <>
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  leftIcon={ChevronUp}
-                  onPress={onMoveUp}
-                  disabled={disabled || moving || !canMoveUp}
-                  testID={`omp-provider-account-move-up-${account.credentialId}`}
+            <DropdownMenu compactMode="sheet">
+              <DropdownMenuTrigger
+                accessibilityRole="button"
+                accessibilityLabel={t("settings.providers.omp.multiAccount.actions", { account: accountLabel })}
+                disabled={disabled || moving || codexAccountPriority?.pending != null}
+                testID={`omp-provider-account-menu-${account.credentialId}`}
+                style={sheetStyles.accountIconButton}
+              >
+                <Ellipsis size={theme.iconSize.sm} color={theme.colors.foregroundMuted} />
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" width={200} sheetTitle={accountLabel}>
+                {canMoveUp || canMoveDown ? (
+                  <>
+                    <DropdownMenuItem
+                      leading={<ChevronUp size={theme.iconSize.sm} color={theme.colors.foregroundMuted} />}
+                      disabled={!canMoveUp}
+                      onSelect={onMoveUp}
+                      testID={`omp-provider-account-move-up-${account.credentialId}`}
+                    >
+                      {t("settings.providers.omp.multiAccount.moveUp")}
+                    </DropdownMenuItem>
+                    <DropdownMenuItem
+                      leading={<ChevronDown size={theme.iconSize.sm} color={theme.colors.foregroundMuted} />}
+                      disabled={!canMoveDown}
+                      onSelect={onMoveDown}
+                      testID={`omp-provider-account-move-down-${account.credentialId}`}
+                    >
+                      {t("settings.providers.omp.multiAccount.moveDown")}
+                    </DropdownMenuItem>
+                  </>
+                ) : null}
+                <DropdownMenuItem
+                  leading={<Pencil size={theme.iconSize.sm} color={theme.colors.foregroundMuted} />}
+                  onSelect={onEdit}
+                  testID={`omp-provider-account-note-edit-${account.credentialId}`}
                 >
-                  {t("settings.providers.omp.multiAccount.moveUp")}
-                </Button>
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  leftIcon={ChevronDown}
-                  onPress={onMoveDown}
-                  disabled={disabled || moving || !canMoveDown}
-                  testID={`omp-provider-account-move-down-${account.credentialId}`}
+                  {t(note ? "settings.providers.omp.multiAccount.editNote" : "settings.providers.omp.multiAccount.addNote")}
+                </DropdownMenuItem>
+                <DropdownMenuSeparator />
+                <DropdownMenuItem
+                  destructive
+                  leading={<LogOut size={theme.iconSize.sm} color={theme.colors.destructive} />}
+                  onSelect={onLogout}
+                  testID={`omp-provider-account-logout-${account.credentialId}`}
                 >
-                  {t("settings.providers.omp.multiAccount.moveDown")}
-                </Button>
-              </>
-            ) : null}
-            <Button
-              variant="secondary"
-              size="sm"
-              leftIcon={Pencil}
-              onPress={onEdit}
-              disabled={disabled}
-              testID={`omp-provider-account-note-edit-${account.credentialId}`}
-            >
-              {t(
-                note
-                  ? "settings.providers.omp.multiAccount.editNote"
-                  : "settings.providers.omp.multiAccount.addNote",
-              )}
-            </Button>
-            <Button
-              variant="destructive"
-              size="sm"
-              leftIcon={loggingOut ? undefined : LogOut}
-              onPress={onLogout}
-              disabled={disabled}
-              testID={`omp-provider-account-logout-${account.credentialId}`}
-            >
-              {t(
-                loggingOut
-                  ? "settings.providers.omp.provider.signingOut"
-                  : "settings.providers.omp.provider.signOut",
-              )}
-            </Button>
+                  {t("settings.providers.omp.provider.signOut")}
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
           </View>
+          {loggingOut ? (
+            <Text accessibilityLiveRegion="polite" style={sheetStyles.accountDetail}>
+              {t("settings.providers.omp.provider.signingOut")}
+            </Text>
+          ) : null}
+          {codexAccountPriority && priorityOpen ? (
+            <OmpCodexAccountPriority
+              key={account.priority ?? "automatic"}
+              account={account}
+              accountLabel={accountLabel}
+              actions={codexAccountPriority}
+              disabled={disabled}
+              onClose={closePriority}
+            />
+          ) : null}
         </>
       )}
     </View>
@@ -453,6 +719,9 @@ interface OmpProviderSummaryRowProps {
   summary: OmpProviderSummary;
   serverId: string;
   onApiKey?: (summary: OmpProviderSummary) => void;
+  onOpenCodexImport?: () => void;
+  codexMutationPending?: boolean;
+  codexAccountPriority?: OmpCodexAccountPriorityActions;
   loggingInProviderId: string | null;
   loggingOutProviderId: string | null;
   loggingOutCredentialId: number | null;
@@ -492,6 +761,10 @@ function OmpProviderSummaryActions({
   onLogin,
   onLogout,
   onApiKey,
+  onOpenCodexImport,
+  codexMutationPending,
+  compactAccounts,
+  onOpenUsage,
 }: {
   summary: OmpProviderSummary;
   login: OmpProviderSummary["login"];
@@ -507,8 +780,13 @@ function OmpProviderSummaryActions({
   onLogin: (providerId: string) => void;
   onLogout?: () => void;
   onApiKey?: (summary: OmpProviderSummary) => void;
+  onOpenCodexImport?: () => void;
+  codexMutationPending?: boolean;
+  compactAccounts?: boolean;
+  onOpenUsage?: () => void;
 }) {
   const { t } = useTranslation();
+  const { theme } = useUnistyles();
   const accounts = login?.accounts ?? [];
   const [showDeviceCode, setShowDeviceCode] = useState(false);
   const browserAvailable = canStartOmpBrowserLogin(login);
@@ -523,6 +801,125 @@ function OmpProviderSummaryActions({
   }, [deviceLoginId, onLogin]);
   const handleApiKey = useCallback(() => onApiKey?.(summary), [onApiKey, summary]);
   const toggleDeviceCode = useCallback(() => setShowDeviceCode((current) => !current), []);
+  if (compactAccounts && login) {
+    const busy = Boolean(codexMutationPending || loggingInProviderId || loggingOutProviderId || loginFlowActive);
+    const canAdd = browserAvailable || deviceAvailable || !!onOpenCodexImport;
+    const canConfigure = !!summary.models?.length && !!onConfigureModels;
+    const canLogout = login.authenticated && onLogout;
+    const more = canConfigure || onOpenUsage || onApiKey || canLogout || (login.available && !canAdd);
+    const addLabel = t("settings.providers.omp.multiAccount.add");
+    const moreLabel = t("settings.providers.omp.connections.moreActions");
+    const iconSize = theme.iconSize.sm;
+    const iconColor = theme.colors.foregroundMuted;
+    return (
+      <View style={sheetStyles.accountToolbarActions}>
+        {canAdd ? (
+          <DropdownMenu compactMode="sheet">
+            <DropdownMenuTrigger
+              accessibilityRole="button"
+              disabled={busy}
+              style={sheetStyles.accountAddButton}
+              testID={`omp-add-account-${login.id}`}
+            >
+              <Plus size={iconSize} color={theme.colors.foreground} />
+              <Text style={sheetStyles.accountAddLabel}>
+                {loggingInProviderId ? t("settings.providers.omp.provider.starting") : addLabel}
+              </Text>
+              <ChevronDown size={iconSize} color={iconColor} />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" width={236} sheetTitle={addLabel}>
+              {browserAvailable ? (
+                <DropdownMenuItem
+                  leading={<LogIn size={iconSize} color={iconColor} />}
+                  onSelect={handleLogin}
+                  testID={`omp-login-provider-${login.id}`}
+                >
+                  {t("settings.providers.omp.provider.codexBrowserSignIn")}
+                </DropdownMenuItem>
+              ) : null}
+              {deviceAvailable ? (
+                <DropdownMenuItem
+                  leading={<LogIn size={iconSize} color={iconColor} />}
+                  onSelect={handleDeviceLogin}
+                  testID={`omp-login-provider-${deviceLoginId}`}
+                >
+                  {t("settings.providers.omp.provider.codexDeviceSignIn")}
+                </DropdownMenuItem>
+              ) : null}
+              {onOpenCodexImport ? (
+                <DropdownMenuItem
+                  leading={<KeyRound size={iconSize} color={iconColor} />}
+                  onSelect={onOpenCodexImport}
+                  testID="omp-import-codex-refresh-token"
+                >
+                  {t("settings.providers.omp.codexRefreshToken.action")}
+                </DropdownMenuItem>
+              ) : null}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        ) : null}
+        {more ? (
+          <DropdownMenu compactMode="sheet">
+            <DropdownMenuTrigger
+              accessibilityRole="button"
+              accessibilityLabel={moreLabel}
+              disabled={busy}
+              style={sheetStyles.accountIconButton}
+              testID={`omp-provider-actions-${summary.id}`}
+            >
+              <Ellipsis size={iconSize} color={iconColor} />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" width={236} sheetTitle={moreLabel}>
+              {!canAdd && login.available ? (
+                <DropdownMenuItem disabled>
+                  {t("settings.providers.omp.connections.terminalLogin")}
+                </DropdownMenuItem>
+              ) : null}
+              {onOpenUsage ? (
+                <DropdownMenuItem
+                  leading={<Gauge size={iconSize} color={iconColor} />}
+                  onSelect={onOpenUsage}
+                  testID={`omp-provider-usage-${summary.id}`}
+                >
+                  {t("settings.providers.omp.connections.quota")}
+                </DropdownMenuItem>
+              ) : null}
+              {canConfigure ? (
+                <DropdownMenuItem
+                  leading={<Settings2 size={iconSize} color={iconColor} />}
+                  onSelect={onConfigureModels}
+                  testID={`omp-configure-models-${summary.id}`}
+                >
+                  {t("settings.providers.omp.contextWindow.configure")}
+                </DropdownMenuItem>
+              ) : null}
+              {onApiKey ? (
+                <DropdownMenuItem onSelect={handleApiKey}>
+                  {t("settings.providers.omp.connections.apiKey")}
+                </DropdownMenuItem>
+              ) : null}
+              {canLogout ? (
+                <>
+                  {canConfigure || onOpenUsage || onApiKey ? <DropdownMenuSeparator /> : null}
+                  <DropdownMenuItem
+                    destructive
+                    leading={<LogOut size={iconSize} color={theme.colors.destructive} />}
+                    onSelect={canLogout}
+                    testID={`omp-logout-provider-${login.id}`}
+                  >
+                    {t(accounts.length > 1
+                      ? "settings.providers.omp.multiAccount.signOutAll"
+                      : "settings.providers.omp.provider.signOut")}
+                  </DropdownMenuItem>
+                </>
+              ) : null}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        ) : null}
+      </View>
+    );
+  }
+
   function renderConfigureModelsAction(): ReactElement | null {
     if (!summary.models?.length || !onConfigureModels) {
       return null;
@@ -679,6 +1076,19 @@ function OmpProviderSummaryActions({
           {t("settings.providers.omp.connections.apiKey")}
         </Button>
       ) : null}
+      {onOpenCodexImport ? (
+        <Button
+          variant="secondary"
+          size="sm"
+          onPress={onOpenCodexImport}
+          disabled={Boolean(
+            codexMutationPending || loggingInProviderId || loggingOutProviderId || loginFlowActive,
+          )}
+          testID="omp-import-codex-refresh-token"
+        >
+          {t("settings.providers.omp.codexRefreshToken.action")}
+        </Button>
+      ) : null}
       {login?.available && !browserAvailable && !deviceAvailable ? (
         <Text style={sheetStyles.mutedText}>{t("settings.providers.omp.connections.terminalLogin")}</Text>
       ) : null}
@@ -707,6 +1117,7 @@ function OmpProviderAccountListItem({
   onCancelAccountNote,
   onLogoutAccount,
   onReorderAccounts,
+  codexAccountPriority,
 }: {
   account: OmpProviderAccount;
   index: number;
@@ -725,6 +1136,7 @@ function OmpProviderAccountListItem({
   onCancelAccountNote?: () => void;
   onLogoutAccount?: (providerId: string, credentialId: number) => void;
   onReorderAccounts?: (providerId: string, credentialIds: number[]) => void;
+  codexAccountPriority?: OmpCodexAccountPriorityActions;
 }) {
   const handleEdit = useCallback(
     () => onEditAccountNote?.(account.credentialId),
@@ -760,10 +1172,12 @@ function OmpProviderAccountListItem({
       noteDraft={noteDraft}
       saving={saving}
       loggingOut={loggingOut}
+      isCodex={loginId === CODEX_PROVIDER_ID}
       disabled={disabled}
       canMoveUp={index > 0}
       canMoveDown={index < credentialIds.length - 1}
       moving={moving}
+      codexAccountPriority={codexAccountPriority}
       onEdit={handleEdit}
       onChangeNote={handleChangeNote}
       onSave={handleSave}
@@ -793,6 +1207,8 @@ function OmpProviderAccounts({
   onCancelAccountNote,
   onLogoutAccount,
   onReorderAccounts,
+  codexAccountPriority,
+  toolbar,
 }: {
   summary: OmpProviderSummary;
   accounts: OmpProviderAccount[];
@@ -811,6 +1227,8 @@ function OmpProviderAccounts({
   onCancelAccountNote?: () => void;
   onLogoutAccount?: (providerId: string, credentialId: number) => void;
   onReorderAccounts?: (providerId: string, credentialIds: number[]) => void;
+  codexAccountPriority?: OmpCodexAccountPriorityActions;
+  toolbar?: ReactElement | null;
 }) {
   const { t } = useTranslation();
   const credentialIds = useMemo(() => accounts.map((account) => account.credentialId), [accounts]);
@@ -820,13 +1238,27 @@ function OmpProviderAccounts({
   const disabled = Boolean(
     accountNotesLoading || loggingInProviderId || loggingOutProviderId || reorderingProviderId,
   );
+  const help = [
+    codexAccountPriority ? t("settings.providers.omp.codexAccountPriority.hint") : null,
+    accounts.length > 1 ? t("settings.providers.omp.multiAccount.orderHint") : null,
+  ].filter(Boolean).join("\n\n");
   return (
     <View style={sheetStyles.accountList}>
-      {accounts.length > 1 ? (
-        <Text style={sheetStyles.mutedText}>
-          {t("settings.providers.omp.multiAccount.orderHint")}
-        </Text>
-      ) : null}
+      <View style={sheetStyles.accountListHeader}>
+        <View style={sheetStyles.accountHeading}>
+          <Text style={sheetStyles.accountSectionTitle}>
+            {t("settings.providers.omp.multiAccount.title")}
+          </Text>
+          {help ? (
+            <OmpAccountHelp
+              label={t("settings.providers.omp.multiAccount.help")}
+              text={help}
+              testID="omp-account-help"
+            />
+          ) : null}
+        </View>
+        {toolbar}
+      </View>
       {accounts.map((account, index) => (
         <OmpProviderAccountListItem
           key={account.credentialId}
@@ -841,6 +1273,7 @@ function OmpProviderAccounts({
           loggingOut={loggingOutCredentialId === account.credentialId}
           disabled={disabled}
           moving={reorderingProviderId === summary.id}
+          codexAccountPriority={codexAccountPriority}
           onEditAccountNote={onEditAccountNote}
           onChangeAccountNote={onChangeAccountNote}
           onSaveAccountNote={onSaveAccountNote}
@@ -856,9 +1289,11 @@ function OmpProviderAccounts({
 function OmpProviderBrand({
   summary,
   caption,
+  title = summary.brand,
 }: {
   summary: OmpProviderSummary;
   caption?: string;
+  title?: string;
 }) {
   const { theme } = useUnistyles();
   return (
@@ -867,7 +1302,7 @@ function OmpProviderBrand({
         <ModelProviderBrandIcon brandId={summary.brandId} size={24} color={theme.colors.foreground} />
       </View>
       <View style={connectionStyles.brandText}>
-        <Text style={connectionStyles.brandName}>{summary.brand}</Text>
+        <Text style={connectionStyles.brandName}>{title}</Text>
         {caption ? <Text style={sheetStyles.mutedText}>{caption}</Text> : null}
       </View>
     </View>
@@ -904,6 +1339,9 @@ function OmpProviderSummaryIdentity({ summary }: { summary: OmpProviderSummary }
         { count: accountCount },
       )
     : null;
+  if (login?.id === CODEX_PROVIDER_ID && accountLabel) {
+    return <OmpProviderBrand summary={summary} title="ChatGPT / Codex" caption={`${accountLabel} · ${modelCount}`} />;
+  }
   return (
     <OmpProviderBrand
       summary={summary}
@@ -918,6 +1356,9 @@ function OmpProviderSummaryRow({
   summary,
   serverId,
   onApiKey,
+  onOpenCodexImport,
+  codexMutationPending,
+  codexAccountPriority,
   loggingInProviderId,
   loggingOutProviderId,
   loggingOutCredentialId,
@@ -964,6 +1405,30 @@ function OmpProviderSummaryRow({
   const openUsage = useCallback(() => {
     router.push(buildSettingsHostSectionRoute(serverId, "usage"));
   }, [serverId]);
+  const compactAccounts = login?.id === CODEX_PROVIDER_ID && accounts.length > 0;
+  const hasQuota = accounts.some((account) => account.quota);
+  const actions = expanded ? (
+    <OmpProviderSummaryActions
+      summary={summary}
+      login={login}
+      loginAction={loginAction}
+      loggingInProviderId={loggingInProviderId}
+      loggingOutProviderId={loggingOutProviderId}
+      loggingOutAll={loggingOutAll}
+      loginFlowActive={loginFlowActive}
+      removingProviderId={removingProviderId}
+      onConfigureModels={onConfigureModels ? handleConfigureModels : undefined}
+      onEdit={onEdit ? handleEdit : undefined}
+      onRemove={onRemove ? handleRemove : undefined}
+      onLogin={onLogin}
+      onLogout={onLogout ? handleLogout : undefined}
+      onApiKey={onApiKey}
+      onOpenCodexImport={onOpenCodexImport}
+      codexMutationPending={codexMutationPending}
+      compactAccounts={compactAccounts}
+      onOpenUsage={compactAccounts && hasQuota ? openUsage : undefined}
+    />
+  ) : null;
   return (
     <View style={connectionStyles.summaryCard} testID={`omp-connected-provider-${summary.id}`}>
       <View style={connectionStyles.summaryHeader}>
@@ -981,26 +1446,10 @@ function OmpProviderSummaryRow({
           {t("settings.providers.omp.connections.manage")}
         </Button>
       </View>
-      <ModelConnectionChat key={`${serverId}:${summary.id}`} serverId={serverId} providerId={summary.id} />
       {expanded ? (
         <View style={connectionStyles.details}>
-          <OmpProviderSummaryActions
-            summary={summary}
-            login={login}
-            loginAction={loginAction}
-            loggingInProviderId={loggingInProviderId}
-            loggingOutProviderId={loggingOutProviderId}
-            loggingOutAll={loggingOutAll}
-            loginFlowActive={loginFlowActive}
-            removingProviderId={removingProviderId}
-            onConfigureModels={onConfigureModels ? handleConfigureModels : undefined}
-            onEdit={onEdit ? handleEdit : undefined}
-            onRemove={onRemove ? handleRemove : undefined}
-            onLogin={onLogin}
-            onLogout={onLogout ? handleLogout : undefined}
-            onApiKey={onApiKey}
-          />
-          {accounts.some((account) => account.quota) ? (
+          {compactAccounts ? null : actions}
+          {!compactAccounts && hasQuota ? (
             <Button
               variant="ghost"
               size="sm"
@@ -1030,6 +1479,8 @@ function OmpProviderSummaryRow({
             onCancelAccountNote={onCancelAccountNote}
             onLogoutAccount={onLogoutAccount}
             onReorderAccounts={onReorderAccounts}
+            codexAccountPriority={codexAccountPriority}
+            toolbar={compactAccounts ? actions : null}
           />
         </View>
       ) : null}
@@ -1946,6 +2397,12 @@ function OmpManagementPanel({
   const apiKeySupported = useSessionStore(
     (state) => state.sessions[serverId]?.serverInfo?.features?.ompProviderApiKey === true,
   );
+  const codexImportSupported = management?.supportsCodexRefreshTokenImport === true;
+  const codexPrioritySupported = management?.supportsCodexAccountPriority === true;
+  const [codexImportOpen, setCodexImportOpen] = useState(false);
+  const codexImportVisible = visible && codexImportSupported && codexImportOpen;
+  const [pendingCodexMutation, setPendingCodexMutation] = useState<number | "import" | null>(null);
+  const codexMutationPendingRef = useRef(false);
   const [editingProvider, setEditingProvider] = useState<{
     id: string;
     draft: OmpProviderDraft;
@@ -2028,6 +2485,22 @@ function OmpManagementPanel({
       onSaved();
     },
     [onSaved, queryClient, serverId, storeManagement],
+  );
+  const mutateCodexAccounts = useCallback(
+    async (target: number | "import", mutate: () => Promise<OmpProviderManagement>) => {
+      if (codexMutationPendingRef.current) throw new Error("Codex account update already pending");
+      codexMutationPendingRef.current = true;
+      setPendingCodexMutation(target);
+      try {
+        const result = await mutate();
+        await queryClient.cancelQueries({ queryKey: managementQueryKey, exact: true });
+        applyManagement(result);
+      } finally {
+        codexMutationPendingRef.current = false;
+        setPendingCodexMutation(null);
+      }
+    },
+    [applyManagement, managementQueryKey, queryClient],
   );
   const load = useCallback(
     async (force = false) => {
@@ -2114,6 +2587,7 @@ function OmpManagementPanel({
     setShowAllProviders(false);
     setSelectedBrandId(null);
     setApiKeyProvider(null);
+    setCodexImportOpen(false);
     setProviderSearchQuery("");
     setAddProviderOpen(false);
     setSignedInProvidersExpanded(true);
@@ -2334,6 +2808,29 @@ function OmpManagementPanel({
     setSignedInProvidersExpanded(true);
     closeDirectory();
   }, [closeDirectory]);
+  const openCodexImport = useCallback(() => setCodexImportOpen(true), []);
+  const closeCodexImport = useCallback(() => setCodexImportOpen(false), []);
+  const importCodexRefreshToken = useCallback(
+    async (refreshToken: string) => {
+      if (!client) throw new Error("Host unavailable");
+      await mutateCodexAccounts("import", () => client.importOmpCodexRefreshToken(refreshToken));
+      if (visibleRef.current) showConnections();
+    },
+    [client, mutateCodexAccounts, showConnections],
+  );
+  const saveCodexAccountPriority = useCallback(
+    async (credentialId: number, priority: number | null) => {
+      if (!client) throw new Error("Host unavailable");
+      await mutateCodexAccounts(credentialId, () =>
+        client.setOmpCodexAccountPriority(credentialId, priority),
+      );
+    },
+    [client, mutateCodexAccounts],
+  );
+  const codexAccountPriority = useMemo<OmpCodexAccountPriorityActions>(
+    () => ({ pending: pendingCodexMutation, save: saveCodexAccountPriority }),
+    [pendingCodexMutation, saveCodexAccountPriority],
+  );
   const toggleBrand = useCallback((brandId: string) => {
     setSelectedBrandId((selected) => (selected === brandId ? null : brandId));
   }, []);
@@ -2351,6 +2848,10 @@ function OmpManagementPanel({
       title: t("settings.providers.omp.connections.apiKeyTitle", { provider: apiKeyProviderName }),
     }),
     [apiKeyProviderName, t],
+  );
+  const codexImportHeader = useMemo<SheetHeader>(
+    () => ({ title: t("settings.providers.omp.codexRefreshToken.title") }),
+    [t],
   );
   const providerFormHeader = useMemo<SheetHeader>(
     () => ({
@@ -2460,6 +2961,17 @@ function OmpManagementPanel({
             onEdit={summary.custom ? handleOpenEditProvider : undefined}
             onRemove={summary.custom ? handleRemoveProvider : undefined}
             onApiKey={apiKeySupported && summary.login?.supportsApiKey ? setApiKeyProvider : undefined}
+            onOpenCodexImport={
+              codexImportSupported && summary.login?.id === CODEX_PROVIDER_ID
+                ? openCodexImport
+                : undefined
+            }
+            codexMutationPending={pendingCodexMutation !== null}
+            codexAccountPriority={
+              codexPrioritySupported && summary.login?.id === CODEX_PROVIDER_ID
+                ? codexAccountPriority
+                : undefined
+            }
             loggingInProviderId={loginProviderId}
             loginFlowActive={loginFlow !== null}
             loggingOutProviderId={logoutProviderId}
@@ -2542,6 +3054,12 @@ function OmpManagementPanel({
                             loginFlowActive={loginFlow !== null}
                             onLogin={startLogin}
                             onApiKey={apiKeySupported && summary.login?.supportsApiKey ? setApiKeyProvider : undefined}
+                            onOpenCodexImport={
+                              codexImportSupported && summary.login?.id === CODEX_PROVIDER_ID
+                                ? openCodexImport
+                                : undefined
+                            }
+                            codexMutationPending={pendingCodexMutation !== null}
                           />
                         )}
                         {!isConnected && !apiKeySupported && summary.login?.supportsApiKey &&
@@ -2847,6 +3365,17 @@ function OmpManagementPanel({
               onSave={saveBuiltinApiKey}
               onCancel={closeApiKeyForm}
             />
+          ) : null}
+        </AdaptiveModalSheet>
+        <AdaptiveModalSheet
+          header={codexImportHeader}
+          visible={codexImportVisible}
+          onClose={closeCodexImport}
+          testID="omp-codex-refresh-token-sheet"
+          dismissOnBackdropPress={false}
+        >
+          {codexImportVisible ? (
+            <OmpCodexRefreshTokenForm onImport={importCodexRefreshToken} onClose={closeCodexImport} />
           ) : null}
         </AdaptiveModalSheet>
         <AdaptiveModalSheet
@@ -3511,37 +4040,97 @@ const sheetStyles = StyleSheet.create((theme) => ({
     flex: 1,
   },
   accountList: {
+    gap: theme.spacing[1],
+  },
+  accountListHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    flexWrap: "wrap",
+    gap: theme.spacing[2],
     paddingBottom: theme.spacing[2],
   },
+  accountHeading: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[1],
+  },
+  accountSectionTitle: {
+    color: theme.colors.foreground,
+    fontSize: theme.fontSize.base,
+    fontWeight: theme.fontWeight.semibold,
+  },
+  accountToolbarActions: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[1],
+  },
+  accountAddButton: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[1.5],
+    backgroundColor: theme.colors.surface2,
+    borderRadius: theme.borderRadius.md,
+    paddingHorizontal: theme.spacing[2],
+    minHeight: { xs: 40, md: 30 },
+  },
+  accountAddLabel: {
+    color: theme.colors.foreground,
+    fontSize: theme.fontSize.sm,
+    fontWeight: theme.fontWeight.medium,
+  },
+  accountIconButton: {
+    width: { xs: 40, md: 32 },
+    height: { xs: 40, md: 32 },
+    flexShrink: 0,
+    alignItems: "center",
+    justifyContent: "center",
+    borderRadius: theme.borderRadius.md,
+    backgroundColor: theme.colors.surface2,
+  },
+  accountHelpButton: {
+    width: 26,
+    height: 28,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  accountHelpText: {
+    color: theme.colors.foreground,
+    fontSize: theme.fontSize.sm,
+    lineHeight: 19,
+  },
   accountRow: {
-    flexDirection: "column",
-    alignItems: "stretch",
-    gap: theme.spacing[3],
+    gap: theme.spacing[2],
     paddingVertical: theme.spacing[2],
-    paddingHorizontal: theme.spacing[4],
-    marginLeft: theme.spacing[4],
     borderTopWidth: 1,
     borderTopColor: theme.colors.border,
   },
-  accountActions: {
+  accountLine: {
     flexDirection: "row",
-    flexWrap: "wrap",
     alignItems: "center",
-    justifyContent: "flex-end",
-    gap: theme.spacing[2],
+    gap: theme.spacing[1],
+    minHeight: 40,
   },
   accountIdentity: {
     flex: 1,
+    minWidth: 0,
     gap: theme.spacing[1],
+    marginRight: theme.spacing[1],
   },
   accountTitle: {
     color: theme.colors.foreground,
     fontSize: theme.fontSize.sm,
-    fontFamily: theme.fontFamily.mono,
+    fontWeight: theme.fontWeight.medium,
   },
-  accountNote: {
+  accountDetail: {
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.sm,
+  },
+  accountPriorityEditor: {
+    padding: theme.spacing[2],
+    gap: theme.spacing[2],
+    borderRadius: theme.borderRadius.md,
+    backgroundColor: theme.colors.surface0,
   },
   accountEditForm: {
     flex: 1,
@@ -3549,6 +4138,16 @@ const sheetStyles = StyleSheet.create((theme) => ({
   },
   accountNoteInput: {
     minHeight: 36,
+  },
+  accountPriorityActions: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    alignItems: "center",
+    gap: theme.spacing[2],
+  },
+  accountPriorityInput: {
+    width: 96,
+    paddingVertical: theme.spacing[2],
   },
   accountEditActions: {
     flexDirection: "row",

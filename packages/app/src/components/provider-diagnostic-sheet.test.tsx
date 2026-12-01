@@ -1,13 +1,16 @@
 /**
  * @vitest-environment jsdom
  */
-import React, { type ReactNode } from "react";
+import React, { type ComponentProps, type ReactNode } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { DaemonClient } from "@omp-desktop/client/internal/daemon-client";
 import type { OmpProviderLoginCompletedMessage } from "@omp-desktop/protocol/messages";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { OmpProviderConfigurationPanel } from "@/components/provider-diagnostic-sheet";
+import { useMenuContext } from "@/components/ui/menu/menu-context";
+import { MenuItem, MenuSeparator } from "@/components/ui/menu/menu-item";
+import { MenuRoot, MenuTrigger } from "@/components/ui/menu/menu-root";
 import {
   ompProviderManagementQueryKey,
   useOmpProviderAccountQuota,
@@ -89,7 +92,6 @@ vi.mock("@/contexts/toast-context", () => ({ useToast: () => ({ showToast: vi.fn
 vi.mock("@/utils/confirm-dialog", () => ({ confirmDialog: vi.fn(async () => false) }));
 
 // These editors and platform overlays are not part of account reordering.
-vi.mock("@/screens/settings/model-connection-chat", () => ({ ModelConnectionChat: () => null }));
 vi.mock("@/components/adaptive-modal-sheet", () => ({
   AdaptiveModalSheet: ({ visible, children }: { visible: boolean; children: ReactNode }) =>
     visible ? <section>{children}</section> : null,
@@ -112,11 +114,19 @@ vi.mock("@/components/adaptive-modal-sheet", () => ({
     />
   ),
 }));
+// Exercise real menu selection without mounting the platform positioning surface in jsdom.
 vi.mock("@/components/ui/dropdown-menu", () => ({
-  DropdownMenu: () => null,
-  DropdownMenuContent: () => null,
-  DropdownMenuItem: () => null,
-  DropdownMenuTrigger: () => null,
+  DropdownMenu: (props: ComponentProps<typeof MenuRoot>) => <MenuRoot {...props} />,
+  DropdownMenuTrigger: (props: ComponentProps<typeof MenuTrigger>) => <MenuTrigger {...props} />,
+  DropdownMenuItem: (props: ComponentProps<typeof MenuItem>) => <MenuItem {...props} />,
+  DropdownMenuSeparator: (props: ComponentProps<typeof MenuSeparator>) => <MenuSeparator {...props} />,
+  DropdownMenuContent: ({ children }: { children: ReactNode }) =>
+    useMenuContext("DropdownMenuContent").open ? children : null,
+}));
+vi.mock("@/components/ui/tooltip", () => ({
+  Tooltip: () => null,
+  TooltipContent: () => null,
+  TooltipTrigger: () => null,
 }));
 vi.mock("@/components/ui/switch", () => ({ Switch: () => null }));
 vi.mock("@/components/settings-textarea", () => ({ SettingsTextArea: () => null }));
@@ -206,7 +216,7 @@ async function renderPanel(client: ManagementClient) {
     </QueryClientProvider>,
   );
   fireEvent.click(await screen.findByTestId("omp-manage-provider-openai-codex"));
-  await screen.findByTestId("omp-provider-account-move-up-2");
+  await screen.findByTestId("omp-provider-account-menu-2");
   await waitFor(() => {
     expect(screen.getByTestId("quota-account-order").textContent).toBe("1,2");
     expect(screen.getByTestId("quota-status").textContent).toBe("idle");
@@ -300,7 +310,6 @@ describe("OMP provider management loading", () => {
     );
     fireEvent.click(await screen.findByTestId("omp-manage-provider-openai-codex"));
     expect(screen.getByTestId("omp-provider-account-1")).toBeTruthy();
-    expect(screen.getByText(/settings.providers.omp.provider.signedIn/)).toBeTruthy();
     expect(screen.queryByTestId("omp-provider-account-quota-1")).toBeNull();
     expect(screen.queryByText("settings.providers.omp.codexQuota.cards")).toBeNull();
   });
@@ -383,8 +392,9 @@ describe("Codex sign-in methods", () => {
     expect(screen.queryByText("OpenAI Codex (Device Code)")).toBeNull();
     expect(screen.getByTestId("omp-provider-account-1")).toBeTruthy();
     expect(screen.getByTestId("omp-provider-account-2")).toBeTruthy();
-    expect(screen.getByText("settings.providers.omp.provider.codexBrowserAddAccount")).toBeTruthy();
-    fireEvent.click(screen.getByTestId("omp-provider-device-fallback-openai-codex"));
+    expect(screen.queryByTestId("omp-login-provider-openai-codex")).toBeNull();
+    fireEvent.click(screen.getByTestId("omp-add-account-openai-codex"));
+    expect(screen.getByTestId("omp-login-provider-openai-codex")).toBeTruthy();
     fireEvent.click(screen.getByTestId("omp-login-provider-openai-codex-device"));
     expect(await screen.findByText("Enter the device code")).toBeTruthy();
   });
@@ -434,10 +444,7 @@ describe("Codex sign-in methods", () => {
 
     expect(screen.getAllByTestId("omp-connected-provider-openai-codex")).toHaveLength(1);
     expect(screen.getByTestId("omp-provider-account-1")).toBeTruthy();
-    expect(
-      screen.getByText("settings.providers.omp.provider.signedIn", { exact: false }),
-    ).toBeTruthy();
-    fireEvent.click(screen.getByTestId("omp-provider-device-fallback-openai-codex"));
+    fireEvent.click(screen.getByTestId("omp-add-account-openai-codex"));
     expect(screen.getByTestId("omp-login-provider-openai-codex-device")).toBeTruthy();
   });
 
@@ -484,6 +491,7 @@ describe("OMP automatic login completion", () => {
       finishOmpProviderLogin: finish,
       cancelOmpProviderLogin: cancel,
     });
+    fireEvent.click(screen.getByTestId("omp-add-account-openai-codex"));
     fireEvent.click(screen.getByTestId("omp-login-provider-openai-codex"));
     await screen.findByText("settings.providers.omp.login.complete");
 
@@ -508,12 +516,13 @@ describe("OMP automatic login completion", () => {
         return flow;
       },
     });
+    fireEvent.click(screen.getByTestId("omp-add-account-openai-codex"));
 
     await act(async () => fireEvent.click(screen.getByTestId("omp-login-provider-openai-codex")));
 
     expect(screen.queryByText("settings.providers.omp.login.complete")).toBeNull();
     expect(
-      screen.getByTestId("omp-login-provider-openai-codex").getAttribute("aria-disabled"),
+      screen.getByTestId("omp-add-account-openai-codex").getAttribute("aria-disabled"),
     ).not.toBe("true");
   });
 });
@@ -542,6 +551,7 @@ describe("OMP provider account reordering quota synchronization", () => {
       expect(screen.getByTestId("quota-status").textContent).toBe("refreshing");
     });
 
+    fireEvent.click(screen.getByTestId("omp-provider-account-menu-2"));
     fireEvent.click(screen.getByTestId("omp-provider-account-move-up-2"));
     await waitFor(() => {
       expect(screen.getByTestId("quota-account-order").textContent).toBe("2,1");
@@ -567,6 +577,7 @@ describe("OMP provider account reordering quota synchronization", () => {
       reorderOmpProviderAccounts: vi.fn().mockRejectedValue(new Error("Account reorder failed")),
     });
 
+    fireEvent.click(screen.getByTestId("omp-provider-account-menu-2"));
     fireEvent.click(screen.getByTestId("omp-provider-account-move-up-2"));
 
     expect(await screen.findByText("Account reorder failed")).toBeTruthy();

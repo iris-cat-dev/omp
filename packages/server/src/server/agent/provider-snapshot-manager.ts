@@ -723,6 +723,37 @@ export class ProviderSnapshotManager {
     }
   }
 
+  async importOmpCodexRefreshToken(refreshToken: string): Promise<OmpProviderManagement> {
+    const definition = this.providerRegistry.omp;
+    if (!definition) throw new Error("OMP provider is not configured");
+    const client = this.ensureClient("omp", definition);
+    if (!client.importOmpCodexRefreshToken) {
+      throw new Error("Codex refresh token import is unavailable");
+    }
+    try {
+      return await client.importOmpCodexRefreshToken(refreshToken);
+    } finally {
+      this.ompProviderManagementRead = null;
+    }
+  }
+
+  async setOmpCodexAccountPriority(
+    credentialId: number,
+    priority: number | null,
+  ): Promise<OmpProviderManagement> {
+    const definition = this.providerRegistry.omp;
+    if (!definition) throw new Error("OMP provider is not configured");
+    const client = this.ensureClient("omp", definition);
+    if (!client.setOmpCodexAccountPriority) {
+      throw new Error("Codex account priorities are unavailable");
+    }
+    try {
+      return await client.setOmpCodexAccountPriority(credentialId, priority);
+    } finally {
+      this.ompProviderManagementRead = null;
+    }
+  }
+
   async startOmpProviderLogin(providerId: string) {
     const definition = this.providerRegistry.omp;
     if (!definition) throw new Error("OMP provider is not configured");

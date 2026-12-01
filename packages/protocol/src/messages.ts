@@ -2191,6 +2191,19 @@ export const OmpProviderApiKeySetRequestMessageSchema = z.object({
   requestId: z.string(),
 });
 
+export const OmpCodexAccountsImportRequestMessageSchema = z.object({
+  type: z.literal("omp.provider.codex.accounts.import.request"),
+  refreshToken: z.string().trim().min(1).max(8192),
+  requestId: z.string(),
+});
+
+export const OmpCodexAccountPriorityRequestMessageSchema = z.object({
+  type: z.literal("omp.provider.codex.accounts.priority.request"),
+  credentialId: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
+  priority: z.number().int().min(-100).max(100).nullable(),
+  requestId: z.string(),
+});
+
 export const OmpProviderLoginStartRequestMessageSchema = z.object({
   type: z.literal("omp.provider.login.start.request"),
   providerId: z.string().min(1),
@@ -4035,6 +4048,8 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   OmpInstallStatusRequestMessageSchema,
   OmpInstallRequestMessageSchema,
   OmpProviderApiKeySetRequestMessageSchema,
+  OmpCodexAccountsImportRequestMessageSchema,
+  OmpCodexAccountPriorityRequestMessageSchema,
   OmpProviderLoginStartRequestMessageSchema,
   OmpProviderLoginFinishRequestMessageSchema,
   OmpProviderLoginCancelRequestMessageSchema,
@@ -7104,6 +7119,8 @@ export const OmpProviderManagementSchema = z.object({
   configPath: z.string(),
   configYaml: z.string(),
   runtimeError: z.string().optional(),
+  supportsCodexRefreshTokenImport: z.boolean().optional(),
+  supportsCodexAccountPriority: z.boolean().optional(),
   providerModels: z.array(
     z.object({
       id: z.string(),
@@ -7137,6 +7154,8 @@ export const OmpProviderManagementSchema = z.object({
             credentialId: z.number().int().positive(),
             accountNumber: z.number().int().positive().optional(),
             identityKey: z.string().optional(),
+            // Native config can contain priorities outside the desktop write range.
+            priority: z.number().optional(),
             quota: OmpProviderAccountQuotaSchema.optional(),
           }),
         )
@@ -7352,6 +7371,16 @@ export const OmpInstallResponseMessageSchema = z.object({
 
 export const OmpProviderApiKeySetResponseMessageSchema = z.object({
   type: z.literal("omp.provider.api_key.set.response"),
+  payload: OmpProviderManagementSchema.extend({ requestId: z.string() }),
+});
+
+export const OmpCodexAccountsImportResponseMessageSchema = z.object({
+  type: z.literal("omp.provider.codex.accounts.import.response"),
+  payload: OmpProviderManagementSchema.extend({ requestId: z.string() }),
+});
+
+export const OmpCodexAccountPriorityResponseMessageSchema = z.object({
+  type: z.literal("omp.provider.codex.accounts.priority.response"),
   payload: OmpProviderManagementSchema.extend({ requestId: z.string() }),
 });
 
@@ -8254,6 +8283,8 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   OmpProviderLoginCompletedMessageSchema,
   OmpProviderLoginCancelResponseMessageSchema,
   OmpProviderApiKeySetResponseMessageSchema,
+  OmpCodexAccountsImportResponseMessageSchema,
+  OmpCodexAccountPriorityResponseMessageSchema,
   OmpProviderLogoutResponseMessageSchema,
   OmpPluginListResponseMessageSchema,
   OmpPluginInstallResponseMessageSchema,
@@ -8546,6 +8577,12 @@ export type OmpProviderLoginCompletedMessage = z.infer<
 export type OmpProviderApiKeySetResponseMessage = z.infer<
   typeof OmpProviderApiKeySetResponseMessageSchema
 >;
+export type OmpCodexAccountsImportResponseMessage = z.infer<
+  typeof OmpCodexAccountsImportResponseMessageSchema
+>;
+export type OmpCodexAccountPriorityResponseMessage = z.infer<
+  typeof OmpCodexAccountPriorityResponseMessageSchema
+>;
 export type OmpProviderLogoutResponseMessage = z.infer<
   typeof OmpProviderLogoutResponseMessageSchema
 >;
@@ -8658,6 +8695,12 @@ export type OmpProviderContextWindowOverridesUpdateRequestMessage = z.infer<
 >;
 export type OmpProviderAccountOrderUpdateRequestMessage = z.infer<
   typeof OmpProviderAccountOrderUpdateRequestMessageSchema
+>;
+export type OmpCodexAccountsImportRequestMessage = z.infer<
+  typeof OmpCodexAccountsImportRequestMessageSchema
+>;
+export type OmpCodexAccountPriorityRequestMessage = z.infer<
+  typeof OmpCodexAccountPriorityRequestMessageSchema
 >;
 export type OmpProviderManagementAddRequestMessage = z.infer<
   typeof OmpProviderManagementAddRequestMessageSchema

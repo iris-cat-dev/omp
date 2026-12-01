@@ -36,6 +36,7 @@ async function replaceTempFile(tempPath: string, filePath: string): Promise<void
 async function writeFileAtomicNow(
   filePath: string,
   data: string | NodeJS.ArrayBufferView,
+  mode?: number,
 ): Promise<void> {
   await fs.mkdir(path.dirname(filePath), { recursive: true });
   const tempPath = path.join(
@@ -43,7 +44,7 @@ async function writeFileAtomicNow(
     `.${path.basename(filePath)}.${process.pid}.${Date.now()}.${randomUUID()}.tmp`,
   );
   try {
-    await fs.writeFile(tempPath, data, "utf8");
+    await fs.writeFile(tempPath, data, { encoding: "utf8", mode });
     await replaceTempFile(tempPath, filePath);
   } catch (error) {
     await fs.rm(tempPath, { force: true });
@@ -54,9 +55,10 @@ async function writeFileAtomicNow(
 export async function writeFileAtomic(
   filePath: string,
   data: string | NodeJS.ArrayBufferView,
+  mode?: number,
 ): Promise<void> {
   const queueKey = path.resolve(filePath);
-  const write = () => writeFileAtomicNow(filePath, data);
+  const write = () => writeFileAtomicNow(filePath, data, mode);
   const previous = writeQueues.get(queueKey);
   const queued = previous ? previous.then(write, write) : write();
   writeQueues.set(queueKey, queued);

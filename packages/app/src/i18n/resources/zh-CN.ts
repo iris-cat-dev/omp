@@ -3,7 +3,6 @@ import { en, type TranslationResources } from "./en";
 import { pluginSettings } from "./plugin-settings";
 import { ompProviderSettings } from "./omp-provider-settings";
 import { ompMemorySettings } from "./omp-memory-settings";
-import { modelConnectionChat } from "./model-connection-chat";
 import { providerUsage } from "./provider-usage";
 import { backgroundProcesses } from "./background-processes";
 import { wallpaperLibrary } from "./wallpaper-library";
@@ -2290,7 +2289,6 @@ export const zhCN: TranslationResources = {
   },
   settings: {
     memory: ompMemorySettings["zh-CN"],
-    modelConnectionChat: modelConnectionChat["zh-CN"],
     title: "设置",
     loading: "正在加载设置...",
     groups: {

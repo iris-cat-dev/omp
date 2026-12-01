@@ -154,6 +154,11 @@ import {
   updateOmpMemorySettings as updateMemorySettings,
 } from "./memory-settings.js";
 import { readOmpCodexResetSettings, updateOmpCodexResetSettings } from "./codex-reset-settings.js";
+import {
+  readOmpCodexAccountPriorities,
+  updateOmpCodexAccountPriority,
+  type CodexRoutingAccount,
+} from "./codex-account-priority.js";
 import { materializeProviderImage } from "../provider-image-output.js";
 import {
   cancelOmpInstall,
@@ -325,7 +330,7 @@ export function readStoredOmpSessionCredentialId(
   }
 }
 interface StoredOmpOAuthAccountCredential
-  extends StoredOmpOAuthAccount, CodexAccountQuotaCredential, ClaudeAccountQuotaCredential {}
+  extends StoredOmpOAuthAccount, CodexAccountQuotaCredential, ClaudeAccountQuotaCredential, CodexRoutingAccount {}
 
 function parseStoredOmpOAuthAccountCredential(
   row: Record<string, unknown>,
@@ -365,6 +370,8 @@ function parseStoredOmpOAuthAccountCredential(
     ...(identityKey ? { identityKey } : {}),
     accessToken,
     ...(accountId ? { accountId } : {}),
+    ...(typeof credential.email === "string" ? { email: credential.email } : {}),
+    ...(typeof credential.projectId === "string" ? { projectId: credential.projectId } : {}),
     ...(typeof credential.orgId === "string" ? { orgId: credential.orgId.trim() } : {}),
     ...(typeof credential.subscriptionType === "string"
       ? { subscriptionType: credential.subscriptionType }
@@ -5925,6 +5932,7 @@ export class OmpAgentClient implements AgentClient {
     sessionId: string,
   ) => number | undefined;
   private readonly loginFlows = new Map<string, OmpProviderLoginFlow>();
+  private importingCodexAccount = false;
   private defaultProxyPolicy: ProxyPolicy;
   private readonly proxySessions = new Set<OmpAgentSession>();
   private readonly featureProbes = new Map<
@@ -7063,12 +7071,47 @@ export class OmpAgentClient implements AgentClient {
   }
 
   async setOmpProviderApiKey(providerId: string, apiKey: string): Promise<OmpProviderManagement> {
-    return await this.readOmpProviderManagement({ providerId, apiKey });
+    return await this.readOmpProviderManagement({ operation: "save", providerId, apiKey });
+  }
+
+  async importOmpCodexRefreshToken(refreshToken: string): Promise<OmpProviderManagement> {
+    if (!(this.runtime instanceof OmpSdkRuntime)) {
+      throw new Error("Codex credential import requires the OMP SDK runtime");
+    }
+    if (this.importingCodexAccount) throw new Error("A Codex credential import is already running");
+    this.importingCodexAccount = true;
+    try {
+      return await this.readOmpProviderManagement({ operation: "import-codex", refreshToken });
+    } finally {
+      this.importingCodexAccount = false;
+    }
+  }
+
+  async setOmpCodexAccountPriority(
+    credentialId: number,
+    priority: number | null,
+  ): Promise<OmpProviderManagement> {
+    if (!(this.runtime instanceof OmpSdkRuntime)) {
+      throw new Error("Codex account priority requires the OMP SDK runtime");
+    }
+    const { agentDb, agentDir } = resolveOmpDiagnosticPaths({
+      ...process.env,
+      ...this.runtimeSettings?.env,
+    });
+    await updateOmpCodexAccountPriority(
+      agentDir,
+      () => readStoredOmpOAuthAccountCredentials(agentDb, "openai-codex"),
+      credentialId,
+      priority,
+    );
+    return await this.getOmpProviderManagement();
   }
 
   // eslint-disable-next-line complexity
   private async readOmpProviderManagement(
-    apiKeyUpdate?: { providerId: string; apiKey: string },
+    credentialUpdate?:
+      | { operation: "save"; providerId: string; apiKey: string }
+      | { operation: "import-codex"; refreshToken: string },
   ): Promise<OmpProviderManagement> {
     const configPath = this.resolveModelsConfigPath();
     let configYaml = await fs
@@ -7122,7 +7165,10 @@ export class OmpAgentClient implements AgentClient {
     let accountOrder: OmpProviderAccountOrder = {};
     let loginProviders: OmpProviderManagement["loginProviders"] = [];
     let runtimeError: string | undefined;
-    let apiKeySaved = false;
+    let credentialSaved = false;
+    let supportsCodexRefreshTokenImport = false;
+    let codexPriorities: Map<number, number> | undefined;
+    const credentialName = credentialUpdate?.operation === "import-codex" ? "Codex account" : "API key";
     let runtimeSession: OmpRuntimeSession | undefined;
     try {
       const launchMode = this.resolveLaunchMode(undefined);
@@ -7135,16 +7181,19 @@ export class OmpAgentClient implements AgentClient {
           modeId: launchMode.modeId,
           extraArgs: launchMode.extraArgs,
         },
-        apiKeyUpdate === undefined,
+        credentialUpdate === undefined,
       );
-      const apiKeyProviders = apiKeyUpdate
-        ? await runtimeSession.manageProviderApiKeys?.({ operation: "save", ...apiKeyUpdate })
+      const apiKeyProviders = credentialUpdate
+        ? await runtimeSession.manageProviderApiKeys?.(credentialUpdate)
         : await runtimeSession.manageProviderApiKeys?.({ operation: "list" }).catch(() => undefined);
-      if (apiKeyUpdate) {
-        if (!apiKeyProviders?.ok) throw new Error("OMP API key management is unavailable");
-        apiKeySaved = true;
+      if (apiKeyProviders?.ok) {
+        supportsCodexRefreshTokenImport = apiKeyProviders.supportsCodexRefreshTokenImport === true;
+      }
+      if (credentialUpdate) {
+        if (!apiKeyProviders?.ok) throw new Error("OMP credential management failed");
+        credentialSaved = true;
         if (apiKeyProviders.refreshFailed) {
-          runtimeError = "API key saved, but OMP could not refresh all catalog data";
+          runtimeError = `${credentialName} saved, but OMP could not refresh all catalog data`;
         }
       }
       const keyProviders = new Map(
@@ -7162,7 +7211,7 @@ export class OmpAgentClient implements AgentClient {
       ]);
       try {
         const env = { ...process.env, ...this.runtimeSettings?.env };
-        const { agentDb } = resolveOmpDiagnosticPaths(env);
+        const { agentDb, agentDir } = resolveOmpDiagnosticPaths(env);
         accountOrder = await readOmpProviderAccountOrder(agentDb);
         for (const account of readStoredOmpOAuthAccounts(agentDb)) {
           const accounts = storedAccountsByProvider.get(account.provider) ?? [];
@@ -7174,8 +7223,13 @@ export class OmpAgentClient implements AgentClient {
             storedAccountCredentialsById.set(account.credentialId, account);
           }
         }
+        if (supportsCodexRefreshTokenImport) {
+          const codexAccounts = [...storedAccountCredentialsById.values()]
+            .filter((account) => account.provider === "openai-codex");
+          codexPriorities = await readOmpCodexAccountPriorities(agentDir, codexAccounts);
+        }
       } catch (error) {
-        this.logger.debug({ err: error }, "OMP OAuth account lookup failed");
+        if (!credentialUpdate) this.logger.debug({ err: error }, "OMP OAuth account lookup failed");
       }
       for (const model of models) {
         const providerModelList = providerModels.get(model.provider) ?? [];
@@ -7286,20 +7340,26 @@ export class OmpAgentClient implements AgentClient {
           // eslint-disable-next-line oxc/no-map-spread
           accounts: accounts.map(({ credentialId, accountNumber, identityKey }) => {
             const quota = quotaByCredentialId.get(credentialId);
+            const priority = provider.id === "openai-codex" ? codexPriorities?.get(credentialId) : undefined;
             return {
               credentialId,
               accountNumber,
               ...(identityKey ? { identityKey } : {}),
               ...(quota ? { quota } : {}),
+              ...(priority !== undefined ? { priority } : {}),
             };
           }),
         };
       });
     } catch (error) {
-      if (apiKeyUpdate) {
+      if (credentialUpdate) {
         // Upstream errors may contain authentication material, even after persistence.
-        if (!apiKeySaved) throw new Error("Could not save the OMP provider API key");
-        runtimeError = "API key saved, but OMP could not refresh the provider catalog";
+        if (!credentialSaved) {
+          throw new Error(credentialUpdate.operation === "save"
+            ? "Could not save the OMP provider API key"
+            : "Could not import the Codex account");
+        }
+        runtimeError = `${credentialName} saved, but OMP could not refresh the provider catalog`;
       } else {
         runtimeError = toDiagnosticErrorMessage(error);
         this.logger.debug({ err: error }, "OMP provider management lookup failed");
@@ -7321,6 +7381,8 @@ export class OmpAgentClient implements AgentClient {
         }))
         .sort((left, right) => left.id.localeCompare(right.id)),
       loginProviders,
+      ...(supportsCodexRefreshTokenImport ? { supportsCodexRefreshTokenImport: true } : {}),
+      ...(codexPriorities ? { supportsCodexAccountPriority: true } : {}),
       ...(runtimeError ? { runtimeError } : {}),
     };
   }

@@ -23,6 +23,8 @@ import type {
   OmpProviderLoginCancelResponseMessage,
   OmpProviderLoginStartResponseMessage,
   OmpProviderApiKeySetResponseMessage,
+  OmpCodexAccountsImportResponseMessage,
+  OmpCodexAccountPriorityResponseMessage,
   OmpInstallationStatus,
   OmpProviderManagementGetResponseMessage,
   OmpCodexResetSettingsGetResponseMessage,
@@ -537,6 +539,15 @@ export interface OmpProviderManagementActions {
     apiKey: string,
     options?: { requestId?: string },
   ): Promise<OmpProviderApiKeySetResponseMessage["payload"]>;
+  importCodexRefreshToken(
+    refreshToken: string,
+    options?: { requestId?: string },
+  ): Promise<OmpCodexAccountsImportResponseMessage["payload"]>;
+  setCodexAccountPriority(
+    credentialId: number,
+    priority: number | null,
+    options?: { requestId?: string },
+  ): Promise<OmpCodexAccountPriorityResponseMessage["payload"]>;
   startProviderLogin(
     providerId: string,
     options?: { requestId?: string },
@@ -765,6 +776,10 @@ export function createOmpApi(daemonClient: DaemonClient): OmpApi {
       cancelInstall: (options) => daemonClient.cancelOmpInstall(options),
       setProviderApiKey: (providerId, apiKey, options) =>
         daemonClient.setOmpProviderApiKey(providerId, apiKey, options),
+      importCodexRefreshToken: (refreshToken, options) =>
+        daemonClient.importOmpCodexRefreshToken(refreshToken, options),
+      setCodexAccountPriority: (credentialId, priority, options) =>
+        daemonClient.setOmpCodexAccountPriority(credentialId, priority, options),
       startProviderLogin: (providerId, options) =>
         daemonClient.startOmpProviderLogin(providerId, options),
       finishProviderLogin: (flowId, input, options) =>

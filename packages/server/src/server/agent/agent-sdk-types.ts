@@ -832,6 +832,8 @@ export interface OmpProviderManagement {
     }>;
   }>;
   runtimeError?: string;
+  supportsCodexRefreshTokenImport?: boolean;
+  supportsCodexAccountPriority?: boolean;
   loginProviders: Array<{
     id: string;
     name: string;
@@ -843,6 +845,7 @@ export interface OmpProviderManagement {
       credentialId: number;
       accountNumber?: number;
       identityKey?: string;
+      priority?: number;
       quota?: OmpProviderAccountQuota;
     }>;
   }>;
@@ -954,6 +957,11 @@ export interface AgentClient {
   installOmp?(options?: { defer?: boolean }): Promise<OmpInstallationStatus>;
   cancelOmpInstall?(): Promise<OmpInstallationStatus>;
   setOmpProviderApiKey?(providerId: string, apiKey: string): Promise<OmpProviderManagement>;
+  importOmpCodexRefreshToken?(refreshToken: string): Promise<OmpProviderManagement>;
+  setOmpCodexAccountPriority?(
+    credentialId: number,
+    priority: number | null,
+  ): Promise<OmpProviderManagement>;
   startOmpProviderLogin?(
     providerId: string,
     onCompleted?: (flowId: string) => Promise<void>,

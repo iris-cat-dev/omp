@@ -129,6 +129,32 @@ Claude accounts do not show Codex reset actions or subscription-expiry controls.
 
 ## Codex accounts
 
+### Sign-in and account routing
+
+In **Host Settings → Model connections**, open **OpenAI → ChatGPT / Codex**.
+On an existing connection, choose **Manage → Add account → Import refresh token**.
+The import accepts the `tokens.refresh_token` value from Codex CLI's `auth.json`,
+one account at a time. Browser and device-code sign-ins share the same account list.
+The selected host exchanges the token before saving the credential for its
+active OMP profile.
+An invalid token adds no account. The exchange can rotate the token; don't run
+two independent refreshers against the same grant. Mobile refresh tokens and
+auth-broker–managed imports are not supported by this screen.
+
+Each account row shows its quota and current routing priority. Select the priority
+to edit it, or open the row's **…** menu to add a note, move the row, or sign out.
+The **ⓘ** next to **Accounts** explains routing and display order.
+
+Routing priority is an integer from −100 to 100; clearing it restores the
+native default. Higher priority is preferred among eligible accounts for new
+automatic sessions, with native model, quota, and cooldown checks still
+applied. OMP keeps healthy session affinity and honors manual account pins.
+Moving a row up or down only changes the display order.
+
+Desktop writes the priority to the active profile's global `auth.accountPolicies`
+and preserves existing reserve and reclaim settings. Native project and
+overlay settings retain precedence over the global configuration.
+
 ### Quota and credits
 
 Open the account's usage details to see its five-hour and weekly windows. In **Host Settings → Model connections**, use **Manage** on the Codex connection to find its accounts. Windows are identified by reported duration; missing durations retain legacy plan/window mapping. A five-hour window appears only if usage or reset time is reported, including for Pro.

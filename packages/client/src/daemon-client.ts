@@ -142,6 +142,8 @@ import type {
   OmpProviderLoginFinishResponseMessage,
   OmpProviderLoginCancelResponseMessage,
   OmpProviderApiKeySetResponseMessage,
+  OmpCodexAccountsImportResponseMessage,
+  OmpCodexAccountPriorityResponseMessage,
   OmpProviderLogoutResponseMessage,
   OmpInstallStatusResponseMessage,
   OmpInstallResponseMessage,
@@ -1736,10 +1738,21 @@ export class DaemonClient {
       envelopeType,
       messageType,
     });
-    this.sendTransportFrame(JSON.stringify(message));
+    const carriesCredential =
+      messageType === "omp.provider.api_key.set.request" ||
+      messageType === "omp.provider.codex.accounts.import.request";
+    try {
+      this.sendTransportFrame(JSON.stringify(message), carriesCredential);
+    } catch (error) {
+      if (carriesCredential) throw new Error("Could not send the OMP provider credential request");
+      throw error;
+    }
   }
 
-  private sendTransportFrame(frame: string | Uint8Array | ArrayBuffer): void {
+  private sendTransportFrame(
+    frame: string | Uint8Array | ArrayBuffer,
+    carriesCredential = false,
+  ): void {
     if (!this.transport) {
       throw new Error("Transport not connected");
     }
@@ -1774,7 +1787,9 @@ export class DaemonClient {
         .catch((error: unknown) => {
           if (epoch !== this.transportValidationEpoch) return;
           this.failTransportMessage(
-            error instanceof Error ? error.message : "JSON compression send failed",
+            !carriesCredential && error instanceof Error
+              ? error.message
+              : "JSON compression send failed",
             false,
           );
         })
@@ -6131,6 +6146,31 @@ export class DaemonClient {
       requestId: options?.requestId,
       message: { type: "omp.provider.api_key.set.request", providerId, apiKey },
       responseType: "omp.provider.api_key.set.response",
+      timeout: 180_000,
+    });
+  }
+
+  async importOmpCodexRefreshToken(
+    refreshToken: string,
+    options?: { requestId?: string },
+  ): Promise<OmpCodexAccountsImportResponseMessage["payload"]> {
+    return this.sendCorrelatedSessionRequest({
+      requestId: options?.requestId,
+      message: { type: "omp.provider.codex.accounts.import.request", refreshToken },
+      responseType: "omp.provider.codex.accounts.import.response",
+      timeout: 180_000,
+    });
+  }
+
+  async setOmpCodexAccountPriority(
+    credentialId: number,
+    priority: number | null,
+    options?: { requestId?: string },
+  ): Promise<OmpCodexAccountPriorityResponseMessage["payload"]> {
+    return this.sendCorrelatedSessionRequest({
+      requestId: options?.requestId,
+      message: { type: "omp.provider.codex.accounts.priority.request", credentialId, priority },
+      responseType: "omp.provider.codex.accounts.priority.response",
       timeout: 180_000,
     });
   }
