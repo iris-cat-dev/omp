@@ -25,6 +25,8 @@ export interface DesktopSettings {
   };
   notifications: {
     playSound: boolean;
+    notifyOnChoice: boolean;
+    notifyOnFinished: boolean;
   };
   daemon: {
     manageBuiltInDaemon: boolean;
@@ -51,6 +53,8 @@ export const DEFAULT_DESKTOP_SETTINGS: DesktopSettings = {
   },
   notifications: {
     playSound: true,
+    notifyOnChoice: true,
+    notifyOnFinished: true,
   },
   daemon: {
     manageBuiltInDaemon: true,
@@ -236,6 +240,14 @@ function parseDesktopSettings(raw: unknown): DesktopSettings {
         typeof notifications.playSound === "boolean"
           ? notifications.playSound
           : DEFAULT_DESKTOP_SETTINGS.notifications.playSound,
+      notifyOnChoice:
+        typeof notifications.notifyOnChoice === "boolean"
+          ? notifications.notifyOnChoice
+          : DEFAULT_DESKTOP_SETTINGS.notifications.notifyOnChoice,
+      notifyOnFinished:
+        typeof notifications.notifyOnFinished === "boolean"
+          ? notifications.notifyOnFinished
+          : DEFAULT_DESKTOP_SETTINGS.notifications.notifyOnFinished,
     },
     daemon: {
       manageBuiltInDaemon:

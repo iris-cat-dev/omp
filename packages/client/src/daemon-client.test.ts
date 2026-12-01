@@ -814,9 +814,20 @@ test("normalizes legacy and dedicated agent attention notifications", async () =
   client.onAgentAttentionRequired((notification) => notifications.push(notification));
   const payload = {
     agentId: "agent-a",
-    reason: "finished",
+    reason: "permission",
     timestamp: "2026-07-12T00:00:00.000Z",
-    shouldNotify: true,
+    shouldNotify: false,
+    notification: {
+      title: "Agent needs permission",
+      body: "Which option?",
+      data: {
+        serverId: "server-a",
+        workspaceId: "workspace-a",
+        agentId: "agent-a",
+        reason: "permission",
+        windowsNotification: "choice",
+      },
+    },
   } as const;
 
   mock.triggerMessage(

@@ -4,7 +4,11 @@ import { join } from "path";
 import { hostname as getHostname } from "node:os";
 import { randomUUID } from "node:crypto";
 import { monitorEventLoopDelay } from "node:perf_hooks";
-import type { AgentManager, AgentMetricsSnapshot } from "./agent/agent-manager.js";
+import type {
+  AgentAttentionCallback,
+  AgentManager,
+  AgentMetricsSnapshot,
+} from "./agent/agent-manager.js";
 import type { AgentStorage } from "./agent/agent-storage.js";
 import type { DownloadTokenStore } from "./file-download/token-store.js";
 import type { TerminalManager } from "../terminal/terminal-manager.js";
@@ -38,7 +42,6 @@ import {
 import type { HubRelationshipManagement } from "./hub/relationship-controller.js";
 import { WorkspaceSetupRuntime } from "./workspace-setup-runtime.js";
 import type { HubExecutionAgents } from "./hub/daemon-executions.js";
-import type { AgentProvider } from "./agent/agent-sdk-types.js";
 import { ProviderSnapshotManager } from "./agent/provider-snapshot-manager.js";
 import type { LocalModelBridge } from "./local-model-bridge.js";
 import type { VisualFeedbackService } from "./visual-feedback-service.js";
@@ -2688,11 +2691,9 @@ export class PaseoWebSocketServer {
     };
   }
 
-  private async broadcastAgentAttention(params: {
-    agentId: string;
-    provider: AgentProvider;
-    reason: "finished" | "error" | "permission";
-  }): Promise<void> {
+  private async broadcastAgentAttention(
+    params: Parameters<AgentAttentionCallback>[0],
+  ): Promise<void> {
     const clientEntries: Array<{
       ws: WebSocketLike;
       state: ClientPresenceState;
@@ -2714,20 +2715,24 @@ export class PaseoWebSocketServer {
     if (!agent?.workspaceId) {
       return;
     }
-    const assistantMessage = await this.agentManager.getLastAssistantMessage(params.agentId);
+    const assistantMessage =
+      params.reason === "finished"
+        ? await this.agentManager.getLastAssistantMessage(params.agentId)
+        : null;
     const notification = buildAgentAttentionNotificationPayload({
       reason: params.reason,
       serverId: this.serverId,
       workspaceId: agent.workspaceId,
       agentId: params.agentId,
       assistantMessage,
-      permissionRequest: findLatestPermissionRequest(agent.pendingPermissions),
+      permissionRequest:
+        params.permissionRequest ?? findLatestPermissionRequest(agent.pendingPermissions),
     });
 
     const plan = computeNotificationPlan({
       allStates,
       focusTarget: { kind: "agent", id: params.agentId },
-      pushEligible: isPushEligibleAttentionReason(params.reason),
+      pushEligible: !params.windowsOnly && isPushEligibleAttentionReason(params.reason),
       nowMs,
     });
 
@@ -2738,7 +2743,11 @@ export class PaseoWebSocketServer {
     }
 
     for (const [clientIndex, { ws }] of clientEntries.entries()) {
-      const shouldNotify = clientIndex === plan.inAppRecipientIndex;
+      const isRecipient = clientIndex === plan.inAppRecipientIndex;
+      // A choice can arrive while another approval is pending. Deliver that extra
+      // event only to the existing recipient and leave legacy/push behavior alone.
+      if (params.windowsOnly && !isRecipient) continue;
+      const shouldNotify = isRecipient && !params.windowsOnly;
       const timestamp = new Date().toISOString();
       const connection = this.sessions.get(ws);
       const attentionPayload = {
@@ -2746,7 +2755,13 @@ export class PaseoWebSocketServer {
         reason: params.reason,
         timestamp,
         shouldNotify,
-        notification,
+        notification:
+          isRecipient && params.windowsNotification
+            ? {
+                ...notification,
+                data: { ...notification.data, windowsNotification: params.windowsNotification },
+              }
+            : notification,
       };
       const message = wrapSessionMessage(
         connection?.session.supportsForSource(CLIENT_CAPS.selectiveAgentTimeline, ws)
@@ -2764,7 +2779,7 @@ export class PaseoWebSocketServer {
                   reason: params.reason,
                   timestamp,
                   shouldNotify,
-                  notification,
+                  notification: attentionPayload.notification,
                 },
                 timestamp,
               },

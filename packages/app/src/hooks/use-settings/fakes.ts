@@ -38,6 +38,8 @@ const DEFAULT_DESKTOP: DesktopSettings = {
   },
   notifications: {
     playSound: true,
+    notifyOnChoice: true,
+    notifyOnFinished: true,
   },
   daemon: {
     manageBuiltInDaemon: true,

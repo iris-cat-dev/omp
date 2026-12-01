@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Server as HTTPServer } from "http";
 import type pino from "pino";
-import type { AgentManager } from "./agent/agent-manager.js";
+import type { AgentAttentionCallback, AgentManager } from "./agent/agent-manager.js";
 import type { AgentStorage } from "./agent/agent-storage.js";
 import type { DownloadTokenStore } from "./file-download/token-store.js";
 import type { DaemonConfigStore } from "./daemon-config-store.js";
@@ -55,13 +55,7 @@ interface WebSocketServerInternals {
   detachSocket(ws: WebSocketLike, details: { code?: number }): Promise<void>;
   dirtyProviderFeeds: Set<WebSocketLike>;
   jsonSenders: Map<WebSocketLike, JsonOutboundSender>;
-  broadcastAgentAttention(params: {
-    agentId: string;
-    reason: string;
-    preview?: string;
-    providerId?: string;
-    timestamp?: string;
-  }): Promise<void>;
+  broadcastAgentAttention(params: Parameters<AgentAttentionCallback>[0]): Promise<void>;
 }
 
 function createLogger() {
@@ -306,6 +300,53 @@ describe("PaseoWebSocketServer notification payloads", () => {
     expect(readAttentionRequiredMessage(electronWs).shouldNotify).toBe(true);
     expect(readAttentionRequiredMessage(firefoxWs).shouldNotify).toBe(false);
     expect(pushNotifications.sent).toEqual([]);
+  });
+
+  it("routes a subsequent choice without triggering another approval or mobile push", async () => {
+    const { server, pushNotifications } = createServer();
+    const details = asInternals<WebSocketServerInternals>(server);
+    const activity = {
+      deviceType: "web",
+      appVisible: false,
+      focusedAgentId: "agent-X",
+      lastActivityAt: new Date(),
+    } as const;
+    const hidden = connectClient(server, activity);
+    const visible = connectClient(server, {
+      ...activity,
+      appVisible: true,
+    });
+    const choice = {
+      agentId: "agent-X",
+      provider: "omp",
+      reason: "permission",
+      windowsNotification: "choice",
+      windowsOnly: true,
+    } as const;
+
+    await details.broadcastAgentAttention(choice);
+    expect(hidden.send).not.toHaveBeenCalled();
+    expect(visible.send).not.toHaveBeenCalled();
+
+    details.sessions.delete(visible);
+    await details.broadcastAgentAttention(choice);
+    expect(readAttentionRequiredMessage(hidden)).toMatchObject({
+      shouldNotify: false,
+      notification: {
+        data: {
+          agentId: "agent-X",
+          workspaceId: WORKSPACE_ID,
+          windowsNotification: "choice",
+        },
+      },
+    });
+
+    details.sessions.delete(hidden);
+    await details.broadcastAgentAttention(choice);
+    await details.broadcastAgentAttention({ ...choice, windowsOnly: false });
+    expect(pushNotifications.sent.map(({ data }) => data)).toEqual([
+      { serverId: "srv-test", workspaceId: WORKSPACE_ID, agentId: "agent-X", reason: "permission" },
+    ]);
   });
 
   it("pushes non-error attention when the only connected client has never sent a heartbeat", async () => {

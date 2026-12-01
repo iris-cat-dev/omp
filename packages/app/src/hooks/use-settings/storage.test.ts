@@ -423,7 +423,7 @@ describe("loadSettingsFromStorage", () => {
       settings: {
         releaseChannel: "beta",
         browser: { target: "system", custom: { executable: "", args: ["{url}"] } },
-        notifications: { playSound: true },
+        notifications: { playSound: true, notifyOnChoice: true, notifyOnFinished: true },
         daemon: { manageBuiltInDaemon: false, keepRunningAfterQuit: true },
         window: { showSystemTray: true },
       },

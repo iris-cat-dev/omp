@@ -125,7 +125,7 @@ describe("native desktop settings", () => {
     await waitFor(() => expect(result.current.isLoading).toBe(false));
     const native = {
       ...service.current,
-      notifications: { playSound: false },
+      notifications: { ...service.current.notifications, playSound: false },
     };
     act(() => {
       service.listener?.({ payload: native });
@@ -148,7 +148,7 @@ describe("native desktop settings", () => {
       const olderPatch = service.current;
       const native = {
         ...olderPatch,
-        notifications: { playSound: true },
+        notifications: { ...olderPatch.notifications, playSound: true },
       };
       act(() => {
         service.listener?.({ payload: native });

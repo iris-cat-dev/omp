@@ -270,6 +270,8 @@ Recurring new-Agent tasks, existing-Agent heartbeats, configuration, controls, p
 
 Desktop **Settings → Notifications** provides localized permission controls, sound preferences, and a test. Native support is not proof of OS authorization: **Notification settings** opens macOS or Windows preferences where notifications must be allowed.
 
+On Windows, **When I need to choose** and **When a task finishes** independently control system notifications for question cards with options and for successful task completion. Both are on by default, and choices are saved across restarts. Ordinary chat questions do not trigger choice notifications. Waiting for an answer, cancellation, and failure do not trigger completion notifications. These switches do not hide question cards or change tool approval, terminal, test, or mobile push notifications. The existing foreground suppression still applies.
+
 Tests wait for native `show`/`failed` acknowledgement. OS rejection, closure before acknowledgement, or no acknowledgement within ten seconds reports undelivered. An accepted notification can still have its banner suppressed by system Focus or presentation settings.
 
 Notification navigation reveals or adds a conversation in its owning project, preserving that project's other tabs, order, and splits without changing workspace ownership. See [Workspaces, files, and Git](workspaces-files-git.md).

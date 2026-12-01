@@ -985,6 +985,18 @@ export const AgentTimelineItemPayloadSchema: z.ZodType<AgentTimelineItem, unknow
   }),
 ]);
 
+const AgentAttentionNotificationSchema = z.object({
+  title: z.string(),
+  body: z.string(),
+  data: z.object({
+    serverId: z.string(),
+    workspaceId: z.string().optional(),
+    agentId: z.string(),
+    reason: z.enum(["finished", "error", "permission"]),
+    windowsNotification: z.enum(["choice", "skip"]).optional(),
+  }),
+});
+
 export const AgentStreamEventPayloadSchema = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("thread_started"),
@@ -1055,18 +1067,7 @@ export const AgentStreamEventPayloadSchema = z.discriminatedUnion("type", [
     reason: z.enum(["finished", "error", "permission"]),
     timestamp: z.string(),
     shouldNotify: z.boolean(),
-    notification: z
-      .object({
-        title: z.string(),
-        body: z.string(),
-        data: z.object({
-          serverId: z.string(),
-          workspaceId: z.string().optional(),
-          agentId: z.string(),
-          reason: z.enum(["finished", "error", "permission"]),
-        }),
-      })
-      .optional(),
+    notification: AgentAttentionNotificationSchema.optional(),
   }),
 ]);
 
@@ -5479,18 +5480,7 @@ export const AgentAttentionRequiredMessageSchema = z.object({
     reason: z.enum(["finished", "error", "permission"]),
     timestamp: z.string(),
     shouldNotify: z.boolean(),
-    notification: z
-      .object({
-        title: z.string(),
-        body: z.string(),
-        data: z.object({
-          serverId: z.string(),
-          workspaceId: z.string().optional(),
-          agentId: z.string(),
-          reason: z.enum(["finished", "error", "permission"]),
-        }),
-      })
-      .optional(),
+    notification: AgentAttentionNotificationSchema.optional(),
   }),
 });
 

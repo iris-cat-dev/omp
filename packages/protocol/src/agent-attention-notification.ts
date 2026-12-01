@@ -8,6 +8,8 @@ export interface AgentAttentionNotificationData {
   workspaceId?: string;
   agentId: string;
   reason: AgentAttentionReason;
+  // Per-recipient Windows delivery metadata; never included in mobile push.
+  windowsNotification?: "choice" | "skip";
 }
 
 export interface AgentAttentionNotificationPayload {
@@ -34,6 +36,34 @@ export interface NotificationPermissionRequest {
   description?: string;
   input?: Record<string, unknown>;
   metadata?: Record<string, unknown>;
+}
+
+export function isChoicePermissionRequest(request: NotificationPermissionRequest): boolean {
+  if (request.kind !== "question" || !Array.isArray(request.input?.questions)) {
+    return false;
+  }
+  const questions: unknown[] = request.input.questions;
+  let hasOptions = false;
+  // Match the required fields of QuestionFormCard; text-only cards are not choices.
+  for (const item of questions) {
+    if (typeof item !== "object" || item === null) return false;
+    const { question, header, options } = item as Record<string, unknown>;
+    if (typeof question !== "string" || typeof header !== "string" || !Array.isArray(options)) {
+      return false;
+    }
+    for (const option of options as unknown[]) {
+      if (
+        typeof option !== "object" ||
+        option === null ||
+        !("label" in option) ||
+        typeof option.label !== "string"
+      ) {
+        return false;
+      }
+      hasOptions = true;
+    }
+  }
+  return hasOptions;
 }
 
 export type AssistantTimelineItem =

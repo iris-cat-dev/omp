@@ -104,13 +104,21 @@ export function registerNotificationHandlers(): void {
 
     const body = toTrimmedString(rawInput?.body) ?? undefined;
     const data = toRecord(rawInput?.data);
+    const { notifications } = await getDesktopSettingsStore().get();
+    if (
+      process.platform === "win32" &&
+      (data?.windowsNotification === "skip" ||
+        (data?.windowsNotification === "choice" && !notifications.notifyOnChoice) ||
+        (data?.reason === "finished" && !notifications.notifyOnFinished))
+    ) {
+      return false;
+    }
     const icon = getNotificationIcon();
-    const settings = await getDesktopSettingsStore().get();
     const notification = new Notification({
       title,
       ...(body ? { body } : {}),
       ...(icon ? { icon } : {}),
-      silent: !settings.notifications.playSound,
+      silent: !notifications.playSound,
     });
 
     activeNotifications.add(notification);

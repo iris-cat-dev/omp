@@ -2,6 +2,10 @@ import { ProxyPolicySchema, type ProxyPolicy } from "@omp-desktop/protocol/provi
 import { randomUUID } from "node:crypto";
 import equal from "fast-deep-equal";
 import { ListCommandsResponseSchema, type AgentGoalSnapshot } from "@omp-desktop/protocol/messages";
+import {
+  isChoicePermissionRequest,
+  type AgentAttentionNotificationData,
+} from "@omp-desktop/protocol/agent-attention-notification";
 import type {
   BackgroundProcess,
   BackgroundProcessOutput,
@@ -281,11 +285,17 @@ export interface ManagedImportableProviderSession extends ImportableProviderSess
   provider: AgentProvider;
 }
 
+interface AgentAttentionOptions {
+  windowsNotification?: AgentAttentionNotificationData["windowsNotification"];
+  windowsOnly?: boolean;
+  permissionRequest?: AgentPermissionRequest;
+}
+
 export type AgentAttentionCallback = (params: {
   agentId: string;
   provider: AgentProvider;
   reason: "finished" | "error" | "permission";
-}) => void;
+} & AgentAttentionOptions) => void;
 
 export type AgentArchivedCallback = (agentId: string) => Promise<void> | void;
 
@@ -3329,7 +3339,11 @@ export class AgentManager {
     return streamForwarder;
   }
 
-  private finalizeForegroundTurn(agent: ActiveManagedAgent, turnId?: string): void {
+  private finalizeForegroundTurn(
+    agent: ActiveManagedAgent,
+    turnId?: string,
+    normalCompletion = false,
+  ): void {
     const mutableAgent = agent;
     if (turnId) {
       this.runs.rememberFinalizedTurn(mutableAgent, turnId);
@@ -3369,7 +3383,7 @@ export class AgentManager {
     );
     if (!shouldHoldBusyForReplacement) {
       this.touchUpdatedAt(mutableAgent);
-      this.emitState(mutableAgent);
+      this.emitState(mutableAgent, { normalCompletion });
     }
   }
 
@@ -5496,7 +5510,11 @@ export class AgentManager {
         }
         this.runs.settleTerminalRun(agent.id, eventTurnId);
         if (isForegroundEvent) {
-          this.finalizeForegroundTurn(agent, eventTurnId);
+          this.finalizeForegroundTurn(
+            agent,
+            eventTurnId,
+            event.type === "turn_completed" && terminalDisposition !== "stale",
+          );
         }
       }
 
@@ -5605,6 +5623,7 @@ export class AgentManager {
           eventTurnId,
           isForegroundEvent,
           terminalDisposition,
+          options,
         });
         return undefined;
       case "turn_failed":
@@ -5640,7 +5659,7 @@ export class AgentManager {
         return undefined;
       }
       case "permission_requested":
-        this.onStreamPermissionRequested(agent, event);
+        this.onStreamPermissionRequested(agent, event, options);
         return undefined;
       case "permission_resolved":
         this.onStreamPermissionResolved({ agent, event, options, flags });
@@ -5784,6 +5803,7 @@ export class AgentManager {
     eventTurnId: string | undefined;
     isForegroundEvent: boolean;
     terminalDisposition: ActiveTurnTerminalDisposition;
+    options: HandleStreamEventOptions | undefined;
   }): void {
     const { agent, event, eventTurnId, isForegroundEvent, terminalDisposition } = params;
     this.logger.trace(
@@ -5812,7 +5832,7 @@ export class AgentManager {
       !agent.pendingReplacement
     ) {
       (agent as ActiveManagedAgent).lifecycle = "idle";
-      this.emitState(agent);
+      this.emitState(agent, { normalCompletion: !params.options?.fromHistory });
     }
     void this.refreshRuntimeInfo(agent);
   }
@@ -5933,11 +5953,21 @@ export class AgentManager {
   private onStreamPermissionRequested(
     agent: ActiveManagedAgent,
     event: Extract<AgentStreamEvent, { type: "permission_requested" }>,
+    options: HandleStreamEventOptions | undefined,
   ): void {
     const hadPendingPermissions = agent.pendingPermissions.size > 0;
+    const isNewRequest = !agent.pendingPermissions.has(event.request.id);
     agent.pendingPermissions.set(event.request.id, event.request);
-    if (!hadPendingPermissions && !agent.internal) {
-      this.broadcastAgentAttention(agent, "permission");
+    if (!agent.internal) {
+      if (!options?.fromHistory && isNewRequest && isChoicePermissionRequest(event.request)) {
+        this.broadcastAgentAttention(agent, "permission", {
+          windowsNotification: "choice",
+          windowsOnly: hadPendingPermissions,
+          permissionRequest: event.request,
+        });
+      } else if (!hadPendingPermissions) {
+        this.broadcastAgentAttention(agent, "permission");
+      }
     }
     this.emitState(agent);
   }
@@ -6243,9 +6273,12 @@ export class AgentManager {
     return row;
   }
 
-  private emitState(agent: ManagedAgent, options?: { persist?: boolean }): void {
+  private emitState(
+    agent: ManagedAgent,
+    options?: { persist?: boolean; normalCompletion?: boolean },
+  ): void {
     // Keep attention as an edge-triggered unread signal, not a level signal.
-    this.checkAndSetAttention(agent);
+    this.checkAndSetAttention(agent, options?.normalCompletion === true);
     this.syncFeaturesFromSession(agent);
     this.refreshRuntimeRetention(agent);
     this.scheduleIdleRuntimeRetirement(agent);
@@ -6303,7 +6336,7 @@ export class AgentManager {
     }
   }
 
-  private checkAndSetAttention(agent: ManagedAgent): void {
+  private checkAndSetAttention(agent: ManagedAgent, normalCompletion: boolean): void {
     const previousStatus = this.previousStatuses.get(agent.id);
     const currentStatus = agent.lifecycle;
 
@@ -6331,7 +6364,11 @@ export class AgentManager {
         attentionReason: "finished",
         attentionTimestamp: new Date(agent.updatedAt),
       };
-      this.broadcastAgentAttention(agent, "finished");
+      this.broadcastAgentAttention(
+        agent,
+        "finished",
+        normalCompletion ? undefined : { windowsNotification: "skip" },
+      );
       return;
     }
 
@@ -6489,6 +6526,7 @@ export class AgentManager {
   private broadcastAgentAttention(
     agent: ManagedAgent,
     reason: "finished" | "error" | "permission",
+    options?: AgentAttentionOptions,
   ): void {
     if (isDelegatedAgent(agent)) {
       return;
@@ -6498,6 +6536,7 @@ export class AgentManager {
       agentId: agent.id,
       provider: agent.provider,
       reason,
+      ...options,
     });
   }
 

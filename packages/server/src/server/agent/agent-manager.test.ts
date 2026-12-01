@@ -10527,7 +10527,10 @@ test("turn_failed surfaces provider code and diagnostic in system error message"
   expect(systemError?.text).toContain("No preset version installed for command claude");
 });
 
-test("permission request notifies once without forcing unread attention state", async () => {
+test.each([
+  "turn_completed",
+  "turn_canceled",
+] as const)("distinguishes a choice from an approval and %s", async (terminalEvent) => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-attention-permission-"));
   const storagePath = join(workdir, "agents");
   const storage = new AgentStorage(storagePath, logger);
@@ -10550,6 +10553,22 @@ test("permission request notifies once without forcing unread attention state", 
           },
           turnId,
         });
+        this.pushEvent({
+          type: "permission_requested",
+          provider: this.provider,
+          request: {
+            id: "choice-1",
+            provider: this.provider,
+            kind: "question",
+            name: "OMP ask",
+            input: {
+              questions: [
+                { question: "Which option?", header: "Choice", options: [{ label: "A" }] },
+              ],
+            },
+          },
+          turnId,
+        });
         await releasePermissionResolution.promise;
         this.pushEvent({
           type: "permission_resolved",
@@ -10558,7 +10577,14 @@ test("permission request notifies once without forcing unread attention state", 
           resolution: { behavior: "allow" },
           turnId,
         });
-        this.pushEvent({ type: "turn_completed", provider: this.provider, turnId });
+        this.pushEvent({
+          type: "permission_resolved",
+          provider: this.provider,
+          requestId: "choice-1",
+          resolution: { behavior: "allow" },
+          turnId,
+        });
+        this.pushEvent({ type: terminalEvent, provider: this.provider, turnId });
       }, 0);
       return { turnId };
     }
@@ -10584,7 +10610,7 @@ test("permission request notifies once without forcing unread attention state", 
     }
   }
 
-  const attentionReasons: Array<"finished" | "error" | "permission"> = [];
+  const attention = vi.fn();
   const manager = new AgentManager({
     clients: {
       codex: new PermissionClient(),
@@ -10592,9 +10618,7 @@ test("permission request notifies once without forcing unread attention state", 
     registry: storage,
     logger,
     idFactory: () => "00000000-0000-4000-8000-000000000131",
-    onAgentAttention: ({ reason }) => {
-      attentionReasons.push(reason);
-    },
+    onAgentAttention: attention,
   });
 
   const agent = await manager.createAgent(
@@ -10610,10 +10634,15 @@ test("permission request notifies once without forcing unread attention state", 
   const stream = manager.streamAgent(agent.id, "permission flow");
   await stream.next(); // turn_started
   await stream.next(); // permission_requested
+  await stream.next(); // second permission_requested
 
   const withPermissionPending = manager.getAgent(agent.id);
-  expect(withPermissionPending?.pendingPermissions.size).toBe(1);
+  expect(withPermissionPending?.pendingPermissions.size).toBe(2);
   expect(withPermissionPending?.attention).toEqual({ requiresAttention: false });
+  expect(attention.mock.calls.map(([event]) => [event.reason, event.windowsNotification])).toEqual([
+    ["permission", undefined],
+    ["permission", "choice"],
+  ]);
 
   // Release permission resolution and drain the rest of the stream
   releasePermissionResolution.resolve();
@@ -10621,7 +10650,13 @@ test("permission request notifies once without forcing unread attention state", 
     // no-op
   }
 
-  expect(attentionReasons).toContain("permission");
+  expect(attention.mock.calls.map(([event]) => [event.reason, event.windowsNotification])).toEqual([
+    ["permission", undefined],
+    ["permission", "choice"],
+    ["finished", terminalEvent === "turn_canceled" ? "skip" : undefined],
+  ]);
+  await manager.closeAgent(agent.id);
+  rmSync(workdir, { recursive: true, force: true });
 });
 
 test("respondToPermission updates currentModeId after plan approval", async () => {

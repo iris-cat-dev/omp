@@ -1,7 +1,7 @@
 import { useRef, ReactNode, useCallback, useEffect } from "react";
 import { AppState } from "react-native";
 import { useQueryClient } from "@tanstack/react-query";
-import { getCurrentInterfaceLocale } from "@/i18n/i18next";
+import { getCurrentInterfaceLocale, i18n } from "@/i18n/i18next";
 import { useClientActivity } from "@/hooks/use-client-activity";
 import { useAppVisible } from "@/hooks/use-app-visible";
 import { startPushNotifications } from "@/push-notifications";
@@ -33,12 +33,14 @@ import type { AgentAttachment, SessionOutboundMessage } from "@omp-desktop/proto
 import { parseServerInfoStatusPayload } from "@omp-desktop/protocol/messages";
 import {
   buildAgentAttentionNotificationPayload,
-  type AgentAttentionReason,
   type AgentAttentionNotificationPayload,
   type NotificationPermissionRequest,
 } from "@omp-desktop/protocol/agent-attention-notification";
 
-import type { DaemonClient } from "@omp-desktop/client/internal/daemon-client";
+import type {
+  AgentAttentionRequiredNotification,
+  DaemonClient,
+} from "@omp-desktop/client/internal/daemon-client";
 import type { AgentSessionConfig } from "@omp-desktop/protocol/agent-types";
 import type { GitSetupOptions } from "@omp-desktop/protocol/messages";
 import type { AgentPermissionResponse } from "@omp-desktop/protocol/agent-types";
@@ -49,6 +51,7 @@ import {
   type SessionState,
 } from "@/stores/session-store";
 import { useWorkspaceSetupStore } from "@/stores/workspace-setup-store";
+import { getDesktopHost } from "@/desktop/host";
 import { sendOsNotification } from "@/utils/os-notifications";
 import { getIsAppActivelyVisible, getIsAppVisible } from "@/utils/app-visibility";
 import {
@@ -105,7 +108,8 @@ function getTimelineDeliveryMode(selectiveAgentTimeline?: boolean): TimelineDeli
   return selectiveAgentTimeline ? "selective" : "legacy";
 }
 
-const findLatestAssistantMessageText = (items: StreamItem[]): string | null => {
+const findLatestAssistantMessageText = (items: StreamItem[] | undefined): string | null => {
+  if (!items) return null;
   for (let i = items.length - 1; i >= 0; i -= 1) {
     const item = items[i];
     if (item.kind === "assistant_message") {
@@ -141,32 +145,30 @@ const getLatestPermissionRequest = (
   return null;
 };
 
-interface AgentAttentionNotificationInput {
-  notification?: AgentAttentionNotificationPayload;
-  reason: AgentAttentionReason;
-  serverId: string;
-  workspaceId: string | undefined;
-  agentId: string;
-  assistantMessage: string | null;
-  permissionRequest: NotificationPermissionRequest | null;
-}
-
 function resolveAgentAttentionNotification(
-  input: AgentAttentionNotificationInput,
+  { notification, reason, agentId }: AgentAttentionRequiredNotification,
+  serverId: string,
+  session: SessionState | undefined,
 ): AgentAttentionNotificationPayload | null {
-  if (input.notification) {
-    return input.notification.data.workspaceId ? input.notification : null;
+  if (notification) {
+    return notification.data.workspaceId ? notification : null;
   }
-  if (!input.workspaceId) {
+  const workspaceId = session?.agents.get(agentId)?.workspaceId;
+  if (!workspaceId) {
     return null;
   }
+  const assistantMessage =
+    reason === "finished"
+      ? (findLatestAssistantMessageText(session?.agentStreamHead.get(agentId)) ??
+        findLatestAssistantMessageText(session?.agentStreamTail.get(agentId)))
+      : null;
   return buildAgentAttentionNotificationPayload({
-    reason: input.reason,
-    serverId: input.serverId,
-    workspaceId: input.workspaceId,
-    agentId: input.agentId,
-    assistantMessage: input.reason === "finished" ? input.assistantMessage : null,
-    permissionRequest: input.reason === "permission" ? input.permissionRequest : null,
+    reason,
+    serverId,
+    workspaceId,
+    agentId,
+    assistantMessage,
+    permissionRequest: reason === "permission" ? getLatestPermissionRequest(session, agentId) : null,
   });
 }
 
@@ -375,18 +377,16 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
   useEffect(() => startPushNotifications({ client, serverId }), [client, serverId]);
 
   const notifyAgentAttention = useCallback(
-    (params: {
-      agentId: string;
-      reason: "finished" | "error" | "permission";
-      timestamp: string;
-      notification?: AgentAttentionNotificationPayload;
-    }) => {
+    (params: AgentAttentionRequiredNotification) => {
+      const isWindows = getDesktopHost()?.platform === "win32";
+      const windowsNotification = params.notification?.data.windowsNotification;
+      const isWindowsChoice = isWindows && windowsNotification === "choice";
+      if ((!params.shouldNotify && !isWindowsChoice) || params.reason === "error") {
+        return;
+      }
       const appState = appStateRef.current;
       const session = useSessionStore.getState().sessions[serverId];
       const attentionFocusedAgentId = session?.focusedAgentId ?? null;
-      if (params.reason === "error") {
-        return;
-      }
       const isActivelyVisible = getIsAppActivelyVisible(appState);
       const isAwayFromAgent = !isActivelyVisible || attentionFocusedAgentId !== params.agentId;
       if (!isAwayFromAgent) {
@@ -394,34 +394,24 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
       }
 
       const timestampMs = new Date(params.timestamp).getTime();
-      const lastNotified = attentionNotifiedRef.current.get(params.agentId);
+      const notificationKey = isWindows
+        ? `${windowsNotification ?? params.reason}:${params.agentId}`
+        : params.agentId;
+      const lastNotified = attentionNotifiedRef.current.get(notificationKey);
       if (lastNotified && lastNotified >= timestampMs) {
         return;
       }
-      attentionNotifiedRef.current.set(params.agentId, timestampMs);
+      attentionNotifiedRef.current.set(notificationKey, timestampMs);
 
-      const head = session?.agentStreamHead.get(params.agentId) ?? [];
-      const tail = session?.agentStreamTail.get(params.agentId) ?? [];
-      const assistantMessage =
-        findLatestAssistantMessageText(head) ?? findLatestAssistantMessageText(tail);
-      const permissionRequest = getLatestPermissionRequest(session, params.agentId);
-      const workspaceId = session?.agents?.get(params.agentId)?.workspaceId;
-
-      const notification = resolveAgentAttentionNotification({
-        notification: params.notification,
-        reason: params.reason,
-        serverId,
-        workspaceId,
-        agentId: params.agentId,
-        assistantMessage,
-        permissionRequest,
-      });
+      const notification = resolveAgentAttentionNotification(params, serverId, session);
       if (!notification) {
         return;
       }
 
       void sendOsNotification({
-        title: notification.title,
+        title: isWindowsChoice
+          ? i18n.t("settings.notifications.choiceNotificationTitle")
+          : notification.title,
         body: notification.body,
         data: notification.data,
       });
@@ -729,11 +719,7 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
       // on status changes, which is sufficient for sorting and display purposes.
     });
 
-    const unsubAgentAttention = client.onAgentAttentionRequired((notification) => {
-      if (notification.shouldNotify) {
-        notifyAgentAttention(notification);
-      }
-    });
+    const unsubAgentAttention = client.onAgentAttentionRequired(notifyAgentAttention);
 
     const unsubAgentTimeline = client.on("fetch_agent_timeline_response", (message) => {
       if (message.type !== "fetch_agent_timeline_response") return;

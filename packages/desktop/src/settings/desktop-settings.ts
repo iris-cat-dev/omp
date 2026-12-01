@@ -30,6 +30,8 @@ export interface DesktopSettings {
   };
   notifications: {
     playSound: boolean;
+    notifyOnChoice: boolean;
+    notifyOnFinished: boolean;
   };
   daemon: {
     manageBuiltInDaemon: boolean;
@@ -98,6 +100,8 @@ export const DEFAULT_DESKTOP_SETTINGS: DesktopSettings = {
   },
   notifications: {
     playSound: true,
+    notifyOnChoice: true,
+    notifyOnFinished: true,
   },
   daemon: {
     manageBuiltInDaemon: true,
@@ -168,6 +172,17 @@ function buildDefaultDocument(): PersistedDesktopSettingsDocument {
   };
 }
 
+function coerceNotificationSettings(input: unknown): Partial<DesktopSettings["notifications"]> {
+  const patch: Partial<DesktopSettings["notifications"]> = {};
+  if (isRecord(input)) {
+    for (const key of ["playSound", "notifyOnChoice", "notifyOnFinished"] as const) {
+      const value = coerceBoolean(input[key]);
+      if (value !== null) patch[key] = value;
+    }
+  }
+  return patch;
+}
+
 function coerceDesktopSettings(input: unknown): DesktopSettings {
   const result: DesktopSettings = {
     releaseChannel: DEFAULT_DESKTOP_SETTINGS.releaseChannel,
@@ -201,12 +216,7 @@ function coerceDesktopSettings(input: unknown): DesktopSettings {
     }
   }
 
-  if (isRecord(input.notifications)) {
-    const playSound = coerceBoolean(input.notifications.playSound);
-    if (playSound !== null) {
-      result.notifications.playSound = playSound;
-    }
-  }
+  Object.assign(result.notifications, coerceNotificationSettings(input.notifications));
 
   if (isRecord(input.daemon)) {
     const manageBuiltInDaemon = coerceBoolean(input.daemon.manageBuiltInDaemon);
@@ -259,12 +269,8 @@ function coerceDesktopSettingsPatch(input: unknown): DesktopSettingsPatch {
     patch.browser = browser;
   }
 
-  if (isRecord(input.notifications)) {
-    const playSound = coerceBoolean(input.notifications.playSound);
-    if (playSound !== null) {
-      patch.notifications = { playSound };
-    }
-  }
+  const notifications = coerceNotificationSettings(input.notifications);
+  if (Object.keys(notifications).length > 0) patch.notifications = notifications;
 
   if (isRecord(input.daemon)) {
     const daemonPatch: Partial<DesktopSettings["daemon"]> = {};

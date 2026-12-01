@@ -13,6 +13,21 @@ import { useDesktopSettings } from "@/desktop/settings/desktop-settings";
 import { SettingsSection } from "@/screens/settings/settings-section";
 import { settingsStyles } from "@/styles/settings";
 
+const WINDOWS_NOTIFICATION_SWITCHES = [
+  {
+    key: "notifyOnChoice",
+    label: "settings.notifications.notifyOnChoice",
+    hint: "settings.notifications.notifyOnChoiceHint",
+    testID: "desktop-notifications-choice-switch",
+  },
+  {
+    key: "notifyOnFinished",
+    label: "settings.notifications.notifyOnFinished",
+    hint: "settings.notifications.notifyOnFinishedHint",
+    testID: "desktop-notifications-finished-switch",
+  },
+] as const;
+
 const ThemedRotateCw = withUnistyles(RotateCw, (theme) => ({
   size: theme.iconSize.md,
   color: theme.colors.foregroundMuted,
@@ -20,7 +35,7 @@ const ThemedRotateCw = withUnistyles(RotateCw, (theme) => ({
 
 export function DesktopNotificationsSection() {
   const { t } = useTranslation();
-  const { settings, isSaving, updateSettings } = useDesktopSettings();
+  const { settings, isLoading, isSaving, updateSettings } = useDesktopSettings();
   const {
     isDesktopApp,
     snapshot,
@@ -40,14 +55,18 @@ export function DesktopNotificationsSection() {
     void requestPermission("notifications");
   }, [requestPermission]);
 
-  const handlePlaySoundChange = useCallback(
-    (playSound: boolean) => {
-      void updateSettings({ notifications: { playSound } }).catch(() => {
+  const notificationChangeHandlers = useMemo(() => {
+    const update = (key: keyof typeof settings.notifications, enabled: boolean) => {
+      void updateSettings({ notifications: { [key]: enabled } }).catch(() => {
         // useDesktopSettings owns the user-visible IPC error.
       });
-    },
-    [updateSettings],
-  );
+    };
+    return {
+      playSound: (enabled: boolean) => update("playSound", enabled),
+      notifyOnChoice: (enabled: boolean) => update("notifyOnChoice", enabled),
+      notifyOnFinished: (enabled: boolean) => update("notifyOnFinished", enabled),
+    };
+  }, [updateSettings]);
 
   const handleSendTestNotification = useCallback(() => {
     void sendTestNotification();
@@ -109,12 +128,29 @@ export function DesktopNotificationsSection() {
           </View>
           <Switch
             value={settings.notifications.playSound}
-            onValueChange={handlePlaySoundChange}
+            onValueChange={notificationChangeHandlers.playSound}
             disabled={isSaving}
             accessibilityLabel={t("settings.notifications.playSound")}
             testID="desktop-notifications-play-sound-switch"
           />
         </View>
+        {getDesktopHost()?.platform === "win32"
+          ? WINDOWS_NOTIFICATION_SWITCHES.map(({ key, label, hint, testID }) => (
+              <View key={key} style={[settingsStyles.row, settingsStyles.rowBorder]}>
+                <View style={settingsStyles.rowContent}>
+                  <Text style={settingsStyles.rowTitle}>{t(label)}</Text>
+                  <Text style={settingsStyles.rowHint}>{t(hint)}</Text>
+                </View>
+                <Switch
+                  value={settings.notifications[key]}
+                  onValueChange={notificationChangeHandlers[key]}
+                  disabled={isLoading || isSaving}
+                  accessibilityLabel={t(label)}
+                  testID={testID}
+                />
+              </View>
+            ))
+          : null}
         <View style={[settingsStyles.row, settingsStyles.rowBorder]}>
           <View style={settingsStyles.rowContent}>
             <Text style={settingsStyles.rowTitle}>{t("settings.notifications.test")}</Text>
