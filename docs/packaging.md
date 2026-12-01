@@ -110,7 +110,7 @@ CI checks out recursive submodules, uses Node.js 24.14.0, and installs locked wo
 
 Commit the root `package-lock.json` together with dependency changes. Both the setup-node npm cache and `npm ci` require it in a fresh checkout; a lockfile present only on the developer's machine is insufficient. Nested/generated lockfiles remain ignored. After fixing a workflow dependency, start a new run on the updated commit: rerunning an older failed run still uses its original commit.
 
-Native Desktop packaging uses `ELECTRON_SKIP_BINARY_DOWNLOAD="0"`: stock Electron skips downloads for any nonempty value, while mini-electron treats `"0"` as false. The SSH runtime matrix skips npm lifecycle scripts when installing workspace build dependencies because it does not need a GUI runtime. Mac-to-Windows packaging installs the Windows GUI runtime separately and preserves the Mac runtime.
+Native Desktop packaging uses `ELECTRON_SKIP_BINARY_DOWNLOAD="0"`: stock Electron skips downloads for any nonempty value, while mini-electron treats `"0"` as false. The SSH runtime matrix installs only the backend workspaces and root build tools, with npm lifecycle scripts disabled. The pinned mini-electron installer is an optional root dependency so npm can skip it on Linux; Desktop builds still require a validated native runtime for the requested target. Mac-to-Windows packaging installs the Windows GUI runtime separately and preserves the Mac runtime.
 
 ## Native runtime selection
 
