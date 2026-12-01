@@ -2008,7 +2008,8 @@ export class Session {
     }
     const carriesCredential =
       msg.type === "omp.provider.api_key.set.request" ||
-      msg.type === "omp.provider.codex.accounts.import.request";
+      msg.type === "omp.provider.codex.accounts.import.request" ||
+      msg.type === "omp.provider.login.finish.request";
     try {
       this.sessionLogger.trace(
         {

@@ -858,6 +858,13 @@ export interface OmpProviderLoginStart {
   instructions?: string;
 }
 
+export class OmpProviderLoginInputRequiredError extends Error {
+  constructor() {
+    super("Paste the OAuth code or redirect URL to complete login");
+    this.name = "OmpProviderLoginInputRequiredError";
+  }
+}
+
 export interface AgentClient {
   readonly provider: AgentProvider;
   readonly capabilities: AgentCapabilityFlags;

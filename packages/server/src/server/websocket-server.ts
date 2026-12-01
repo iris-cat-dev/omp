@@ -3116,7 +3116,8 @@ function isProviderCredentialRequest(payload: unknown): boolean {
 function isProviderCredentialRequestType(type: unknown): boolean {
   return (
     type === "omp.provider.api_key.set.request" ||
-    type === "omp.provider.codex.accounts.import.request"
+    type === "omp.provider.codex.accounts.import.request" ||
+    type === "omp.provider.login.finish.request"
   );
 }
 

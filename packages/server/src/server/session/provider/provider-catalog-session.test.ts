@@ -11,7 +11,11 @@ import {
   GLOBAL_PROVIDER_SNAPSHOT_KEY,
   ProviderSnapshotManager,
 } from "../../agent/provider-snapshot-manager.js";
-import type { AgentClient, ProviderSnapshotEntry } from "../../agent/agent-sdk-types.js";
+import {
+  OmpProviderLoginInputRequiredError,
+  type AgentClient,
+  type ProviderSnapshotEntry,
+} from "../../agent/agent-sdk-types.js";
 import type { ProviderUsageService } from "../../../services/quota-fetcher/service.js";
 import { expandProviderSnapshot } from "@omp-desktop/protocol/provider-snapshot-codec";
 
@@ -335,6 +339,33 @@ describe("ProviderCatalogSession", () => {
       flowId: "flow-openai-codex",
       cancelled: true,
     });
+  });
+
+  it("distinguishes a pending manual OAuth step from a credential exchange failure", async () => {
+    const authorizationCode = "fixture-private-code";
+    const { subsystem, emitted } = makeSubsystem({
+      snapshot: {
+        finishOmpProviderLogin: async (_flowId: string, input?: string) => {
+          if (!input) throw new OmpProviderLoginInputRequiredError();
+          throw new Error(`Provider rejected code ${input}`);
+        },
+      },
+    });
+    const request = {
+      type: "omp.provider.login.finish.request" as const,
+      flowId: "flow-openai-codex",
+    };
+    await subsystem.handleOmpProviderLoginFinishRequest({ ...request, requestId: "wait" });
+    await subsystem.handleOmpProviderLoginFinishRequest({
+      ...request,
+      requestId: "paste",
+      input: authorizationCode,
+    });
+    expect(emitted).toMatchObject([
+      { type: "rpc_error", payload: { requestId: "wait", code: "omp_provider_login_input_required" } },
+      { type: "rpc_error", payload: { requestId: "paste", code: "omp_provider_login_finish_failed" } },
+    ]);
+    expect(JSON.stringify(emitted)).not.toContain(authorizationCode);
   });
 
   it("queries the selected custom provider with its models.yml credentials", async () => {

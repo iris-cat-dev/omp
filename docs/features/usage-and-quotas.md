@@ -141,6 +141,46 @@ An invalid token adds no account. The exchange can rotate the token; don't run
 two independent refreshers against the same grant. Mobile refresh tokens and
 auth-broker–managed imports are not supported by this screen.
 
+#### OMP Desktop CLI
+
+To authorize a new account from a terminal, run one of these commands:
+
+```sh
+omp-desktop login openai-codex
+omp-desktop login openai-codex-device
+```
+
+Open the displayed URL. Browser sign-in completes automatically when the
+callback reaches the daemon; otherwise paste the authorization code or redirect
+URL into the masked terminal prompt. For device-code sign-in, enter the code
+shown in the terminal on the authorization page. Use Ctrl+C to cancel.
+
+The account is saved to the selected daemon's OMP profile. This is distinct
+from running `omp login` in a standalone OMP profile. Browser-capable providers
+other than Codex can be passed by provider ID.
+
+If you already have refresh tokens, batch-import them into the same profile.
+Pass a UTF-8 text file with one refresh token per line (blank lines are
+ignored), a Codex `auth.json`, or a JSON array of token strings and/or Codex
+`auth.json` objects. For `auth.json` objects, only `tokens.refresh_token` is read.
+Use `-` to read from stdin:
+
+```sh
+omp-desktop provider import-codex ./codex-tokens.txt
+omp-desktop provider import-codex - --json < ./codex-accounts.json
+```
+
+Both commands support `--host` to select a different daemon; use a trusted
+encrypted connection when the daemon is remote. Import reports the original line number or
+one-based JSON entry, never the token. `accepted` means the daemon accepted the
+credential (it may already exist). Repeated tokens in one batch are skipped as
+`duplicate`. A failed entry does not roll back other entries, but the command
+exits with status 1 if any entry fails.
+
+OMP automatically refreshes expiring access tokens and saves any rotated
+refresh token. If a refresh token expires or is revoked, sign in again to
+replace it.
+
 Each account row shows its quota and current routing priority. Select the priority
 to edit it, or open the row's **…** menu to add a note, move the row, or sign out.
 The **ⓘ** next to **Accounts** explains routing and display order.

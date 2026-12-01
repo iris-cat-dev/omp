@@ -10,6 +10,7 @@ import type { SessionInboundMessage, SessionOutboundMessage } from "../../messag
 import type { ProviderSnapshotManager } from "../../agent/provider-snapshot-manager.js";
 import {
   filterSelectableAgentModels,
+  OmpProviderLoginInputRequiredError,
   type AgentFeature,
   type AgentProvider,
   type AgentSessionConfig,
@@ -1088,15 +1089,15 @@ export class ProviderCatalogSession {
         payload: { ...management, requestId: msg.requestId },
       });
     } catch (error) {
-      const err = error instanceof Error ? error : new Error(String(error));
-      this.logger.error({ err }, "Failed to finish OMP login");
+      const needsInput = error instanceof OmpProviderLoginInputRequiredError;
+      if (!needsInput) this.logger.warn("Failed to finish OMP login");
       this.host.emit({
         type: "rpc_error",
         payload: {
           requestId: msg.requestId,
           requestType: msg.type,
-          error: `Failed to finish OMP login: ${err.message}`,
-          code: "omp_provider_login_finish_failed",
+          error: needsInput ? error.message : "Could not complete OMP login",
+          code: needsInput ? "omp_provider_login_input_required" : "omp_provider_login_finish_failed",
         },
       });
     }

@@ -36,6 +36,7 @@ import { startOmpLocalModelGateway, type OmpLocalModelGateway } from "./local-mo
 import { type Document, isMap, parseDocument } from "yaml";
 
 import {
+  OmpProviderLoginInputRequiredError,
   type AgentCapabilityFlags,
   type OmpProviderManagement,
   type OmpProviderLoginStart,
@@ -7854,7 +7855,7 @@ export class OmpAgentClient implements AgentClient {
     if (flow.inputRequestId) {
       const value = input?.trim();
       if (!value) {
-        throw new Error("Paste the OAuth code or redirect URL to complete login");
+        throw new OmpProviderLoginInputRequiredError();
       }
       flow.runtimeSession.respondToExtensionUiRequest(flow.inputRequestId, {
         value,

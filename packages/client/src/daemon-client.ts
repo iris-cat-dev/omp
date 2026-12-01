@@ -1740,7 +1740,8 @@ export class DaemonClient {
     });
     const carriesCredential =
       messageType === "omp.provider.api_key.set.request" ||
-      messageType === "omp.provider.codex.accounts.import.request";
+      messageType === "omp.provider.codex.accounts.import.request" ||
+      messageType === "omp.provider.login.finish.request";
     try {
       this.sendTransportFrame(JSON.stringify(message), carriesCredential);
     } catch (error) {
