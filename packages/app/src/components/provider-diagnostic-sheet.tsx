@@ -2416,7 +2416,7 @@ function AntigravityConnectionCard({ serverId }: { serverId: string }) {
           </Text>
           <View style={connectionStyles.actions}>
             <SetupLink
-              href="https://antigravity.google/docs/ide/extensions/acp#before-you-begin"
+              href="https://antigravity.google/docs/getting-started/?tab=cli"
               label={t("agentControls.antigravity.officialInstall")}
               testID="antigravity-provider-setup"
             />

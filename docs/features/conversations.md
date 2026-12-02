@@ -21,7 +21,7 @@ Run, steer, queue, organize, and stop conversations, manage independent agents, 
 
 ## Antigravity conversations
 
-Install [Google's official Antigravity CLI](https://antigravity.google/docs/ide/extensions/acp#before-you-begin) on the same host that runs the Desktop daemon. On that host, run `agy acp --login` in a terminal and follow Google's instructions. Desktop checks Google's default install directory and the daemon's `PATH`. For a custom location, set `OMP_AGY_PATH` to the executable's absolute path in the daemon's launch environment, then restart the daemon. On an SSH workspace, install and sign in as the daemon user on the remote host, not on your laptop. Desktop neither installs `agy` nor exports or refreshes its OAuth tokens.
+Install [Google's official Antigravity CLI](https://antigravity.google/docs/getting-started/?tab=cli) on the same host that runs the Desktop daemon. On that host, run `agy acp --login` in a terminal and follow Google's instructions. Desktop checks Google's default install directory and the daemon's `PATH`. For a custom location, set `OMP_AGY_PATH` to the executable's absolute path in the daemon's launch environment, then restart the daemon. On an SSH workspace, install and sign in as the daemon user on the remote host, not on your laptop. Desktop neither installs `agy` nor exports or refreshes its OAuth tokens.
 
 Open **Host Settings → Model connections → Antigravity CLI** on the conversation host. **Check again** refreshes CLI detection; a detected CLI does not mean the account is signed in.
 
