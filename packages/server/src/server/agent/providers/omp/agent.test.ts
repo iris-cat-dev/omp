@@ -1579,6 +1579,28 @@ describe("OMP agent client and session", () => {
     await expect(invokeHostTool("team_list")).resolves.toMatchObject({ isError: true });
   });
 
+  test("publishes the selected workflow when native state refreshes during the Team switch", async () => {
+    const omp = new OmpHarness({ teamAvailable: true });
+    await omp.start({ featureValues: { workflow_mode: "standard" } }, undefined, {
+      available: true,
+      tools: createToolCatalog("team_list"),
+    });
+    const runtime = omp.runtime();
+    const setActiveTools = runtime.setActiveTools.bind(runtime);
+    vi.spyOn(runtime, "setActiveTools").mockImplementation(async (...args) => {
+      await omp.runtimeInfo();
+      return setActiveTools(...args);
+    });
+    await omp.setFeature("workflow_mode", "team");
+    expect(omp.features()).toContainEqual(
+      expect.objectContaining({ id: "workflow_mode", value: "team" }),
+    );
+    await omp.setFeature("workflow_mode", "standard");
+    expect(omp.features()).toContainEqual(
+      expect.objectContaining({ id: "workflow_mode", value: "standard" }),
+    );
+  });
+
   test("requires a confirmed native Worker gate and rechecks it before prompting", async () => {
     const context = {
       available: true,

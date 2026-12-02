@@ -2214,14 +2214,18 @@ export class OmpAgentSession implements AgentSession {
     return this.state.sessionId;
   }
 
+  private get usesBackgroundJobsBridge(): boolean {
+    // These runtimes never load the jobs extension. Native Stop owns their in-process work.
+    return !this.config.sandbox && !this.desktopTeam?.worker;
+  }
+
   async listBackgroundProcesses(): Promise<BackgroundProcess[]> {
     const [daemons, jobs] = await Promise.all([
       this.backgroundDaemons?.listOwned({
         ownerId: this.backgroundOwnerId,
         legacyOwnerIds: this.legacyBackgroundOwnerIds,
       }) ?? [],
-      // Sandboxed SDK sessions cannot load the jobs extension; retained owned daemons remain visible.
-      this.config.sandbox ? [] : (this.runtimeSession.listBackgroundJobs?.() ?? []),
+      this.usesBackgroundJobsBridge ? (this.runtimeSession.listBackgroundJobs?.() ?? []) : [],
     ]);
     return [...daemons, ...jobs];
   }
@@ -2281,9 +2285,9 @@ export class OmpAgentSession implements AgentSession {
   }
 
   async stopAllBackgroundProcesses(): Promise<number> {
-    const jobsStopped = this.config.sandbox
-      ? 0
-      : ((await this.runtimeSession.stopAllBackgroundJobs?.()) ?? 0);
+    const jobsStopped = this.usesBackgroundJobsBridge
+      ? ((await this.runtimeSession.stopAllBackgroundJobs?.()) ?? 0)
+      : 0;
     const daemons = (await this.listBackgroundProcesses()).filter(
       (process) =>
         process.source === "omp-daemon" &&
@@ -2893,8 +2897,7 @@ export class OmpAgentSession implements AgentSession {
   }
 
   private async setWorkflowSelection(selection: OmpWorkflowSelection): Promise<void> {
-    const feature = this.features[0];
-    if (feature?.type !== "select") {
+    if (this.features[0]?.type !== "select") {
       throw new Error("OMP workflow feature is unavailable");
     }
     if (selection === "team" && !this.teamAvailableForLead)
@@ -2908,7 +2911,7 @@ export class OmpAgentSession implements AgentSession {
     }
     this.teamWorkflowChanging = teamTransition;
     try {
-      await this.applyWorkflowSelection(selection, feature);
+      await this.applyWorkflowSelection(selection);
       if (teamTransition) this.commandCache = null;
     } catch (error) {
       if (teamTransition) this.invalidateToolPresentation();
@@ -2918,10 +2921,7 @@ export class OmpAgentSession implements AgentSession {
     }
   }
 
-  private async applyWorkflowSelection(
-    selection: OmpWorkflowSelection,
-    feature: Extract<AgentFeature, { type: "select" }>,
-  ): Promise<void> {
+  private async applyWorkflowSelection(selection: OmpWorkflowSelection): Promise<void> {
     if (selection === "plan" || this.activeWorkflowMode === "plan") {
       const plan = this.runtimeSession.plan;
       if (!plan) throw new Error("OMP Plan requires an updated Desktop SDK backend");
@@ -2945,13 +2945,14 @@ export class OmpAgentSession implements AgentSession {
         selection === "team" ? "team-lead" : selection === "chat" ? "chat" : "default",
       );
     }
-    if (selection === "goal" && feature.value !== "goal" && this.goalStart?.confirmed)
+    if (selection === "goal" && this.features[0]?.value !== "goal" && this.goalStart?.confirmed)
       this.goalStart = null;
-    feature.value = selection;
     this.config.featureValues = {
       ...this.config.featureValues,
       [OMP_WORKFLOW_FEATURE_ID]: selection,
     };
+    // A native state refresh can replace the feature objects while tools switch.
+    this.refreshFeatures();
     this.workflowModePending =
       selection === this.activeWorkflowMode || selection === "team" ? null : selection;
     if (selection !== "chat" && this.chatTurnActive && !isOmpNativeWorkflowMode(selection)) {

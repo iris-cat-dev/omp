@@ -22,6 +22,7 @@ export const TeamSendMessageSchema = z
   .object({
     key: z.string().trim().min(1).max(80),
     to: z.union([z.literal("lead"), z.literal("all"), TeamAgentIdSchema]),
+    urgent: z.boolean().optional(),
     text: z
       .string()
       .trim()
@@ -32,6 +33,13 @@ export const TeamSendMessageSchema = z
   })
   .strict();
 
+const NoteValueSchema = z
+  .string()
+  .min(1)
+  .refine((value) => Buffer.byteLength(value) <= 4096, {
+    message: "A Team note may contain at most 4096 UTF-8 bytes",
+  });
+
 export const TeamReadMailboxSchema = PageSchema;
 
 export const TeamNotesSchema = z.discriminatedUnion("action", [
@@ -41,23 +49,38 @@ export const TeamNotesSchema = z.discriminatedUnion("action", [
     .object({
       action: z.literal("set"),
       key: KeySchema,
-      value: z
-        .string()
-        .min(1)
-        .refine((value) => Buffer.byteLength(value) <= 4096, {
-          message: "A Team note may contain at most 4096 UTF-8 bytes",
-        }),
+      value: NoteValueSchema,
     })
     .strict(),
   z.object({ action: z.literal("delete"), key: KeySchema }).strict(),
 ]);
 
+// OMP's host tool adapter needs named properties on the root object.
+// Keep the action-specific validation in TeamNotesSchema.
+export const TeamNotesToolParameters = z.toJSONSchema(
+  z
+    .object({
+      action: z.enum(TeamNotesSchema.options.map(({ shape }) => shape.action.value)),
+      key: KeySchema.optional(),
+      value: NoteValueSchema.optional(),
+    })
+    .strict(),
+  { target: "draft-07", io: "input" },
+);
+
 type StoredMessage = TeamCycle["messages"][number];
 type PageInput = z.output<typeof PageSchema>;
 
 /** Keep persisted idempotency keys out of both model responses and Desktop activity. */
-function projectMessage({ seq, senderId, to, recipients, text }: StoredMessage): TeamMessage {
-  return { seq, senderId, to, recipients, text };
+function projectMessage({
+  seq,
+  senderId,
+  to,
+  recipients,
+  text,
+  urgent,
+}: StoredMessage): TeamMessage {
+  return { seq, senderId, to, recipients, text, ...(urgent ? { urgent } : {}) };
 }
 
 function pageMessages(
@@ -150,15 +173,18 @@ export async function sendTeamMessage(
   signal?: AbortSignal,
 ): Promise<{ message: TeamMessage }> {
   const authorize = bindActor(service, leadId, agentId, signal);
-  const { key, to, text } = input;
+  const { key, to, text, urgent = false } = input;
+  if (urgent && (to !== "lead" || agentId === leadId))
+    throw new Error("Only a Worker can send an urgent notification directly to the Team leader");
   let message!: StoredMessage;
+  let deliver = false;
   await service.update(leadId, (draft) => {
     const cycle = authorize(draft);
     const existing = cycle.messages.find(
       (message) => message.senderId === agentId && message.key === key,
     );
     if (existing) {
-      if (existing.to !== to || existing.text !== text)
+      if (existing.to !== to || existing.text !== text || Boolean(existing.urgent) !== urgent)
         throw new Error("Team message key already used with different content");
       message = existing;
       return false;
@@ -166,10 +192,12 @@ export async function sendTeamMessage(
     if (cycle.messages.length >= MAX_MESSAGES) throw new Error("Team message limit reached");
     const recipients = resolveRecipients(cycle, leadId, agentId, to);
     const seq = (cycle.messages.at(-1)?.seq ?? 0) + 1;
-    message = { key, seq, senderId: agentId, to, recipients, text };
+    message = { key, seq, senderId: agentId, to, recipients, text, ...(urgent ? { urgent } : {}) };
     cycle.messages.push(message);
+    deliver = urgent;
     return true;
   });
+  if (deliver) service.kick(leadId);
   return { message: projectMessage(message) };
 }
 

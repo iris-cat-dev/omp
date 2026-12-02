@@ -115,6 +115,8 @@ export interface AgentModelDefinition {
   metadata?: AgentMetadata;
   contextWindowMaxTokens?: number;
   intelligenceScore?: number;
+  /** USD per million tokens, when known. */
+  pricing?: { input: number; output: number };
   thinkingOptions?: AgentSelectOption[];
   defaultThinkingOptionId?: string;
 }

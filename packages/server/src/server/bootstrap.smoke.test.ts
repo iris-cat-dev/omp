@@ -6,7 +6,12 @@ import pino from "pino";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { WebSocket } from "ws";
 
-import { createPaseoDaemon, parseListenString, type PaseoDaemonConfig } from "./bootstrap.js";
+import {
+  createPaseoDaemon,
+  parseListenString,
+  type PaseoDaemon,
+  type PaseoDaemonConfig,
+} from "./bootstrap.js";
 import { loadConfig } from "./config.js";
 import { AgentManagerShuttingDownError } from "./agent/agent-manager.js";
 import { ompHistoryRuntimeSettings } from "./agent/providers/omp/test-utils/history-sdk.js";
@@ -60,6 +65,55 @@ describe("paseo daemon bootstrap", () => {
       expect(typeof payload.timestamp).toBe("string");
     } finally {
       await daemonHandle.close();
+    }
+  });
+
+  test.each([
+    { source: "bundled", advertised: true },
+    { source: "provider override", advertised: false },
+  ])("advertises Team only for the $source SDK on Desktop", async ({ source, advertised }) => {
+    const paseoHome = await mkdtemp(path.join(os.tmpdir(), "paseo-team-capability-"));
+    const sdkRoot = ompHistoryRuntimeSettings.ompSdkPath;
+    vi.stubEnv("PASEO_DESKTOP_MANAGED", "1");
+    vi.stubEnv("OMP_DESKTOP_SDK_ROOT", sdkRoot);
+    vi.stubEnv("OMP_COMMAND", undefined);
+    vi.stubEnv("PI_CODING_AGENT_DIR", path.join(paseoHome, "omp"));
+    let daemon: PaseoDaemon | undefined;
+    let client: DaemonClient | undefined;
+    try {
+      await writeFile(
+        path.join(paseoHome, "config.json"),
+        JSON.stringify({
+          daemon: {
+            listen: "127.0.0.1:0",
+            relay: { enabled: false },
+            mcp: { enabled: true, injectIntoAgents: true },
+          },
+          ...(source === "provider override"
+            ? { agents: { providers: { omp: { ompSdkPath: sdkRoot } } } }
+            : {}),
+        }),
+      );
+      daemon = await createPaseoDaemon(loadConfig(paseoHome), pino({ level: "silent" }));
+      await daemon.start();
+      const target = daemon.getListenTarget();
+      if (target?.type !== "tcp") throw new Error("Expected a TCP listener");
+      client = new DaemonClient({ url: `ws://127.0.0.1:${target.port}/ws` });
+      await client.connect();
+      const features = client.getLastServerInfoMessage()?.features;
+      expect(features?.ompTeamHistory).toBe(true);
+      expect(features?.ompTeamWorkflow === true).toBe(advertised);
+      const draft = await client.listProviderFeatures({ provider: "omp", cwd: paseoHome });
+      const workflow = draft.features.find(({ id }) => id === "workflow_mode");
+      expect(workflow?.type).toBe("select");
+      expect(workflow?.type === "select" && workflow.options.some(({ id }) => id === "team")).toBe(
+        advertised,
+      );
+    } finally {
+      await client?.close().catch(() => undefined);
+      await daemon?.stop().catch(() => undefined);
+      vi.unstubAllEnvs();
+      await rm(paseoHome, { recursive: true, force: true });
     }
   });
 

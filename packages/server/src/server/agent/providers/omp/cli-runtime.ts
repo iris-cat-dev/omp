@@ -581,6 +581,7 @@ class OmpCliRuntimeSession implements OmpRuntimeSession {
   private readonly imageEndpoint = Promise.withResolvers<number>();
   private readonly processExit = new AbortController();
   private imageEndpointPort: number | undefined;
+  private desktopTeamLeadActive = false;
   private appliedImageSettings: string | undefined;
   private imageUpdates = Promise.resolve();
   private readonly localModelGatewayEndpoint = Promise.withResolvers<number | Error>();
@@ -749,12 +750,27 @@ class OmpCliRuntimeSession implements OmpRuntimeSession {
 
   async refreshImageSettings(): Promise<void> {
     this.processExit.signal.throwIfAborted();
-    if (!this.getImageGenerationConfig || !this.imageToken) return;
-    const config = this.getImageGenerationConfig();
-    const encoded = JSON.stringify({ config, allowed: this.imageToolAllowed });
-    const update = this.imageUpdates.then(() => this.applyImageSettings(config, encoded));
-    this.imageUpdates = update.catch(() => undefined);
-    await update;
+    const getConfig = this.getImageGenerationConfig;
+    if (!getConfig || !this.imageToken) return;
+    await this.runImageUpdate(async () => {
+      // The image bridge changes the native tool set. Team owns that set, even
+      // for subscriptions that normally re-apply settings before every input.
+      if (this.desktopTeamLeadActive || this.desktopTeam === "worker") return;
+      const config = getConfig();
+      await this.applyImageSettings(
+        config,
+        JSON.stringify({ config, allowed: this.imageToolAllowed }),
+      );
+    });
+  }
+
+  private runImageUpdate<T>(apply: () => Promise<T>): Promise<T> {
+    const update = this.imageUpdates.then(apply);
+    this.imageUpdates = update.then(
+      () => undefined,
+      () => undefined,
+    );
+    return update;
   }
 
   private assertModelSource(): void {
@@ -1221,14 +1237,21 @@ class OmpCliRuntimeSession implements OmpRuntimeSession {
     ) {
       throw new Error(OMP_SDK_TEAM_APPROVAL_REQUIRED);
     }
-    const data = OmpActiveToolsResultSchema.parse(
-      await this.request({
-        type: "set_active_tools",
-        tools: tools === null ? null : [...tools],
-        ...(desktopTeamRole ? { desktopTeamRole } : {}),
-      }),
-    );
-    return data.toolNames ?? [];
+    const apply = async () => {
+      const data = OmpActiveToolsResultSchema.parse(
+        await this.request({
+          type: "set_active_tools",
+          tools: tools === null ? null : [...tools],
+          ...(desktopTeamRole ? { desktopTeamRole } : {}),
+        }),
+      );
+      this.desktopTeamLeadActive = desktopTeamRole === "lead";
+      return data.toolNames ?? [];
+    };
+    // An in-flight image update must finish before the SDK enters Team mode.
+    return this.desktopTeam === "lead-capable" && this.imageToken
+      ? this.runImageUpdate(apply)
+      : apply();
   }
 
   sendHostToolResult(result: OmpRpcHostToolResult): void {

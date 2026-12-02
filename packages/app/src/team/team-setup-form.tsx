@@ -7,6 +7,7 @@ import type { DaemonClient } from "@omp-desktop/client/internal/daemon-client";
 import {
   defaultTeamSetup,
   TeamNameSchema,
+  TeamRoutingPolicySchema,
   TeamSetupSchema,
   type TeamPreset,
   type TeamPresetLibrary,
@@ -20,6 +21,7 @@ import { Button } from "@/components/ui/button";
 import { Combobox } from "@/components/ui/combobox";
 import { ComboboxTrigger } from "@/components/ui/combobox-trigger";
 import { Field, FormTextInput } from "@/components/ui/form-field";
+import { SegmentedControl } from "@/components/ui/segmented-control";
 import { Switch } from "@/components/ui/switch";
 import type { EditingTextInputHandle } from "@/components/ui/text-input";
 import {
@@ -234,6 +236,7 @@ export function TeamSetupForm({
       ({ modelId }) =>
         modelId !== null && Number.isFinite(modelRows.get(modelId)?.intelligenceScore),
     );
+  const routingPolicy = setup.routingPolicy ?? "balanced";
 
   const acceptLibrary = useCallback((next: TeamPresetLibrary) => {
     setLibrary((currentLibrary) =>
@@ -311,7 +314,7 @@ export function TeamSetupForm({
       setError(t("teamSetup.noScoredCandidates"));
       return null;
     }
-    return parsed.data;
+    return parsed.data.modelRouting === "score" ? { ...parsed.data, routingPolicy } : parsed.data;
   };
   const run = async (operation: () => Promise<void>, onFailure?: () => void) => {
     if (busyRef.current || !canEdit) return;
@@ -598,7 +601,7 @@ export function TeamSetupForm({
               options={PARALLEL_OPTIONS}
             />
           </Field>
-          <View style={styles.scoreLine}>
+          <View style={styles.switchLine}>
             <Text style={styles.label}>{t("teamSetup.scoreRouting")}</Text>
             <Switch
               accessibilityLabel={t("teamSetup.scoreRouting")}
@@ -614,6 +617,38 @@ export function TeamSetupForm({
           {noScoredCandidates ? (
             <Text style={styles.hint}>{t("teamSetup.noScoredCandidates")}</Text>
           ) : null}
+          {setup.modelRouting === "score" ? (
+            <Field
+              label={t("teamSetup.routingPolicy")}
+              hint={t("teamSetup.pricingHelp")}
+              testID="team-setup-routing-policy-field"
+            >
+              <SegmentedControl
+                size="sm"
+                value={routingPolicy}
+                options={TeamRoutingPolicySchema.options.map((value) => ({
+                  value,
+                  label: t(`teamSetup.policy.${value}`),
+                  disabled: !canEdit || busy,
+                  testID: `team-setup-routing-policy-${value}`,
+                }))}
+                onValueChange={(value) => changeSetup({ ...setup, routingPolicy: value })}
+                style={styles.policyOptions}
+                testID="team-setup-routing-policy"
+              />
+            </Field>
+          ) : null}
+          <View style={styles.switchLine}>
+            <Text style={styles.label}>{t("teamSetup.reviewGate")}</Text>
+            <Switch
+              accessibilityLabel={t("teamSetup.reviewGate")}
+              value={setup.reviewGate === true}
+              onValueChange={(reviewGate) => changeSetup({ ...setup, reviewGate })}
+              disabled={!canEdit || busy}
+              testID="team-setup-review-gate"
+            />
+          </View>
+          <Text style={styles.hint}>{t("teamSetup.reviewGateHelp")}</Text>
           <View style={styles.actions}>
             <Button size="sm" onPress={apply} disabled={!canEdit || busy} testID="team-setup-apply">
               {t("teamSetup.apply")}
@@ -709,7 +744,8 @@ const styles = StyleSheet.create((theme) => ({
     justifyContent: "center",
   },
   selectText: { flex: 1, color: theme.colors.foreground, fontSize: theme.fontSize.sm },
-  scoreLine: { flexDirection: "row", alignItems: "center", gap: theme.spacing[2] },
+  switchLine: { flexDirection: "row", alignItems: "center", gap: theme.spacing[2] },
+  policyOptions: { flexWrap: "wrap" },
   label: { flex: 1, color: theme.colors.foreground, fontSize: theme.fontSize.base },
   hint: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
   actions: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: theme.spacing[2] },

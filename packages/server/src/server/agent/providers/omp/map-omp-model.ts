@@ -44,6 +44,10 @@ export function mapOmpModel(
 ): AgentModelDefinition {
   const { thinkingOptions, defaultThinkingOptionId } = resolveOmpThinkingConfig(model);
   const providerName = configuredProviderName?.trim() || undefined;
+  const { input, output } = model.cost ?? {};
+  // Discovery also emits zero placeholders. Only a catalog-marked free model
+  // can use zero rates for routing; incomplete rates are not comparable.
+  const free = model.tier === "free" && input === 0 && output === 0;
   return {
     provider,
     id: `${model.provider}/${model.id}`,
@@ -62,6 +66,14 @@ export function mapOmpModel(
       ? { contextWindowMaxTokens: model.contextWindow }
       : {}),
     ...(model.int != null ? { intelligenceScore: model.int } : {}),
+    ...(typeof input === "number" &&
+    Number.isFinite(input) &&
+    (input > 0 || free) &&
+    typeof output === "number" &&
+    Number.isFinite(output) &&
+    (output > 0 || free)
+      ? { pricing: { input, output } }
+      : {}),
     thinkingOptions,
     defaultThinkingOptionId,
   };

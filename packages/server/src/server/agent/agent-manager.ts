@@ -941,10 +941,11 @@ export class AgentManager {
         if (!service.hasWorkerTicket(worker.id, ticket))
           throw new Error("Team Worker launch expired");
         const existing = this.getAgent(worker.id) ?? (await registry.get(worker.id));
+        const parentId = worker.parentWorkerId ?? ticket.leadId;
         if (
           existing &&
           (existing.labels?.[TEAM_WORKER_LABEL] !== ticket.leadId ||
-            existing.labels?.[PARENT_AGENT_ID_LABEL] !== ticket.leadId ||
+            existing.labels?.[PARENT_AGENT_ID_LABEL] !== parentId ||
             existing.workspaceId !== lead.workspaceId ||
             existing.cwd !== lead.cwd ||
             existing.config?.model !== worker.modelId ||
@@ -971,7 +972,7 @@ export class AgentManager {
               worker.id,
               {
                 labels: {
-                  [PARENT_AGENT_ID_LABEL]: ticket.leadId,
+                  [PARENT_AGENT_ID_LABEL]: parentId,
                   [TEAM_WORKER_LABEL]: ticket.leadId,
                 },
                 workspaceId: lead.workspaceId,
@@ -1713,7 +1714,8 @@ export class AgentManager {
       if (
         !this.teamService?.hasWorkerTicket(resolvedAgentId, options.desktopTeamTicket) ||
         options.desktopTeamTicket.leadId !== workerLead ||
-        options.labels?.[PARENT_AGENT_ID_LABEL] !== workerLead ||
+        options.labels?.[PARENT_AGENT_ID_LABEL] !==
+          (options.desktopTeamTicket.parentWorkerId ?? workerLead) ||
         existing ||
         config.provider !== "omp" ||
         config.sandbox ||
@@ -3367,7 +3369,10 @@ export class AgentManager {
     while (!visited.has(agentId)) {
       if (agentId === rootAgentId) return true;
       visited.add(agentId);
-      const parentId = getParentAgentIdFromLabels(this.agents.get(agentId)?.labels);
+      const labels = this.agents.get(agentId)?.labels;
+      // A delegated Worker can be running while its waiting parent is cold after a restart.
+      if (labels?.[TEAM_WORKER_LABEL] === rootAgentId) return true;
+      const parentId = getParentAgentIdFromLabels(labels);
       if (!parentId) return false;
       agentId = parentId;
     }
@@ -4837,13 +4842,15 @@ export class AgentManager {
     if (!workerLead && this.teamService) {
       await this.stopSelectedTeam(agentId);
       if (await this.teamService.store.read(agentId)) {
-        for (const child of await storage.list()) {
-          if (
-            child.labels?.[TEAM_WORKER_LABEL] === agentId &&
-            child.labels?.[PARENT_AGENT_ID_LABEL] === agentId
-          ) {
-            await this.deleteAgent(child.id, { teamParentId: agentId });
-          }
+        const members = (await storage.list()).filter(
+          (child) => child.labels?.[TEAM_WORKER_LABEL] === agentId,
+        );
+        members.sort((a, b) =>
+          Number(a.labels?.[PARENT_AGENT_ID_LABEL] === agentId) -
+          Number(b.labels?.[PARENT_AGENT_ID_LABEL] === agentId),
+        );
+        for (const child of members) {
+          await this.deleteAgent(child.id, { teamParentId: agentId });
         }
       }
     }
@@ -7408,7 +7415,7 @@ export class AgentManager {
       if (
         workerLead &&
         (!worker ||
-          labels?.[PARENT_AGENT_ID_LABEL] !== workerLead ||
+          labels?.[PARENT_AGENT_ID_LABEL] !== (worker.parentWorkerId ?? workerLead) ||
           config.modeId !== "full" ||
           config.model !== worker.modelId)
       )
@@ -7418,7 +7425,12 @@ export class AgentManager {
       context.desktopTeam = {
         available: true,
         ...(worker ? { worker: { readOnly: worker.readOnly } } : {}),
-        tools: createTeamToolCatalog(this.teamService, workerLead ?? agentId, agentId),
+        tools: createTeamToolCatalog(
+          this.teamService,
+          workerLead ?? agentId,
+          agentId,
+          worker ?? undefined,
+        ),
       };
     }
     return context;

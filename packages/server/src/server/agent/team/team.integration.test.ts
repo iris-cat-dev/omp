@@ -1,9 +1,16 @@
 import { randomUUID } from "node:crypto";
+import { Ajv } from "ajv";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import type { TeamActivity, TeamSetup, TeamView } from "@omp-desktop/protocol/agent-team";
+import {
+  defaultTeamSetup,
+  type TeamActivity,
+  type TeamSetup,
+  type TeamView,
+} from "@omp-desktop/protocol/agent-team";
 import { OMP_DESKTOP_RPC_BOOTSTRAP_PROVIDER_ID } from "../providers/omp/agent.js";
 import type { OmpModel } from "../providers/omp/rpc-types.js";
 import type { TeamAssignment } from "./scheduler.js";
+import { TeamStore } from "./store.js";
 import {
   createTeamFixture,
   getTeam,
@@ -73,6 +80,135 @@ describe("OMP Team over the Desktop daemon", () => {
   });
   afterEach(() => vi.unstubAllEnvs());
 
+  test("opens a pre-Team conversation in Team without replacing its native transcript", async () => {
+    const fixture = await createTeamFixture(models, { teamAvailableAtStartup: false });
+    try {
+      const { id } = await fixture.client.createAgent({
+        provider: "omp",
+        cwd: fixture.cwd,
+        model: modelId(standard),
+        initialPrompt: "This conversation predates Team.",
+      });
+      const firstTurn = await fixture.runtime.turn(id);
+      const oldReply = "Answer saved before the Team upgrade.";
+      await firstTurn.finish(oldReply);
+      const beforeUpgrade = await fixture.client.fetchAgent(id);
+      expect(beforeUpgrade?.agent.features).toContainEqual(
+        expect.objectContaining({
+          id: "workflow_mode",
+          options: expect.not.arrayContaining([expect.objectContaining({ id: "team" })]),
+        }),
+      );
+      const sessionFile = firstTurn.session.state.sessionFile;
+      await fixture.restart();
+      const { client, runtime } = fixture;
+
+      const historical = await client.fetchAgent(id);
+      expect(historical?.agent.features).toContainEqual(
+        expect.objectContaining({
+          id: "workflow_mode",
+          value: "standard",
+          options: expect.arrayContaining([expect.objectContaining({ id: "team" })]),
+        }),
+      );
+      const oldTimeline = await client.fetchAgentTimeline(id);
+      expect(oldTimeline.entries).toContainEqual(
+        expect.objectContaining({
+          item: expect.objectContaining({ type: "assistant_message", text: oldReply }),
+        }),
+      );
+      await client.setAgentFeature(id, "workflow_mode", "team");
+      const team = await getTeam(client, { op: "get", leadId: id });
+      expect(team.cycle).toBeNull();
+      expect(runtime.conversations).toEqual([]);
+
+      await client.sendAgentMessage(id, "Continue in the same conversation as Team.");
+      const lead = await runtime.turn(id);
+      expect(lead.launch.session).toBe(sessionFile);
+      expect(await hostResult(lead, "team_list")).toMatchObject({ leadId: id });
+      await hostResult(lead, "team_finish", { summary: "Reused the original session." });
+      await lead.finish("Continued in Team.");
+      await getTeam(client, { op: "watch", leadId: id });
+      await waitForTeam(client, id, (view) => view.cycle?.phase === "completed");
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  test("discovers and uses the single default profile, then lists shared notes", async () => {
+    const fixture = await createTeamFixture(models, { deferWorkerPromptEcho: true });
+    const { client, runtime } = fixture;
+    try {
+      const setup = defaultTeamSetup();
+      const leadId = await fixture.createLead(setup);
+      const lead = await runtime.turn(leadId);
+      const roster = await hostResult<{ modelRouting: string; profiles: TeamSetup["workers"] }>(
+        lead,
+        "team_list",
+      );
+      expect(roster).toMatchObject({
+        modelRouting: "manual",
+        profiles: setup.workers,
+        workers: [],
+      });
+
+      const options: Partial<TeamAssignment> = { profileId: undefined, readOnly: true, files: [] };
+      const first = assignment("inventory", options);
+      const second = assignment("verify", options);
+      const workers = await dispatch(lead, first, second);
+      expect(await dispatch(lead, { ...first, profileId: roster.profiles[0]!.id })).toEqual([
+        workers[0],
+      ]);
+      await hostReject(
+        lead,
+        "team_dispatch",
+        { assignments: [assignment("invalid-auto", { profileId: "auto", difficulty: "routine" })] },
+        /Automatic model selection is not enabled.*team_list/i,
+      );
+      const [inventory, verify] = await Promise.all(
+        workers.map(({ workerId }) => runtime.turn(workerId)),
+      );
+      expect(inventory!.launch.model).toBe(modelId(standard));
+      expect(verify!.launch.model).toBe(modelId(standard));
+
+      const notesDefinition = lead.session.hostToolSetRequests
+        .at(-1)
+        ?.find(({ name }) => name === "team_notes");
+      const validateNotes = new Ajv({ strict: false }).compile(notesDefinition!.parameters);
+      expect(validateNotes({})).toBe(false);
+      const note = { key: "verified", value: "Two read-only Workers ran." };
+      await hostResult(verify!, "team_notes", { action: "set", ...note });
+      const listNotes = { action: "list" };
+      expect(validateNotes(listNotes)).toBe(true);
+      expect(await hostResult(lead, "team_notes", listNotes)).toEqual({ notes: [note] });
+      await hostReject(lead, "team_notes", { action: "set", key: "verified" }, /value/);
+      expect(await hostResult(lead, "team_notes", listNotes)).toEqual({ notes: [note] });
+      expect(await hostResult(lead, "team_read_mailbox")).toMatchObject({
+        messages: [],
+        hasMore: false,
+      });
+
+      await Promise.all([inventory!.finish("Inventory complete."), verify!.finish("Verified.")]);
+      await lead.finish("Workers returned their results.");
+      const review = await runtime.turn(leadId, 2);
+      await hostResult(review, "team_finish", { summary: "Both default Workers completed." });
+      await review.finish("Done.");
+      const completed = await waitForTeam(
+        client,
+        leadId,
+        ({ cycle }) => cycle?.phase === "completed",
+      );
+      expect(
+        completed.cycle?.workers.map(({ phase, modelSelection }) => ({ phase, modelSelection })),
+      ).toEqual([
+        { phase: "completed", modelSelection: "inherit" },
+        { phase: "completed", modelSelection: "inherit" },
+      ]);
+    } finally {
+      await fixture.close();
+    }
+  });
+
   test("dispatches once, schedules disjoint writes and dependencies, and pins the routed native model", async () => {
     const fixture = await createTeamFixture(models);
     const { client, runtime } = fixture;
@@ -114,6 +250,12 @@ describe("OMP Team over the Desktop daemon", () => {
       if (saved.kind !== "presets") throw new Error("Expected the saved Team preset");
       const leadId = await fixture.createLead(saved.presets[0]!.setup);
       const lead = await runtime.turn(leadId);
+      await hostReject(
+        lead,
+        "team_dispatch",
+        { assignments: [assignment("ambiguous", { profileId: undefined })] },
+        /profileId is required.*team_list/i,
+      );
       const first = assignment("first", {
         profileId: "auto",
         difficulty: "routine",
@@ -248,6 +390,7 @@ describe("OMP Team over the Desktop daemon", () => {
         kind: "score",
         difficulty: "complex",
         score: 80,
+        policy: "balanced",
       });
       const transcript = await client.fetchAgentTimeline(check!.workerId);
       expect(transcript.entries).toContainEqual(
@@ -457,6 +600,22 @@ describe("OMP Team over the Desktop daemon", () => {
         leadId,
         (view) => worker(view, active!.workerId).phase === "running",
       );
+      // A real Team Worker exposes the transport but never loads this extension.
+      const unrecoverableBridge = async () => {
+        throw new Error("OMP background-process bridge is not ready or recovery is unavailable");
+      };
+      Object.assign(activeTurn.session, {
+        listBackgroundJobs: unrecoverableBridge,
+        stopAllBackgroundJobs: unrecoverableBridge,
+      });
+      const requestId = randomUUID();
+      const approval = socketEvent(
+        client,
+        "agent_permission_request",
+        ({ payload }) => payload.agentId === active!.workerId && payload.request.id === requestId,
+      );
+      requestApproval(activeTurn, requestId, "human", "Worker tool is waiting for approval.");
+      await approval;
       activeTurn.session.abortError = new Error("Native runtime refused cancellation");
       await expect(client.requestAgentTeam({ op: "stop", leadId })).rejects.toThrow(
         /cancellation was not acknowledged/i,
@@ -485,15 +644,58 @@ describe("OMP Team over the Desktop daemon", () => {
       expect(stopped.cycle?.phase).toBe("stopped");
       expect(stopped.cycle?.workers.map(({ phase }) => phase)).toEqual(["canceled", "canceled"]);
       expect(runtime.conversations.map(({ agentId }) => agentId)).not.toContain(waiting!.workerId);
+      expect(await rejectedPermission(client, active!.workerId, requestId)).toMatch(
+        /not awaiting a decision from the user/i,
+      );
       await client.setAgentFeature(leadId, "workflow_mode", "standard");
       await client.sendAgentMessage(leadId, "Continue as an ordinary chat.");
       const ordinary = await runtime.turn(leadId, 2);
+      expect(ordinary.session.state.sessionFile).toBe(lead.session.state.sessionFile);
       await ordinary.finish("Ordinary chat result.");
       expect((await getTeam(client, { op: "get", leadId })).cycle?.phase).toBe("stopped");
     } finally {
       await fixture.close();
     }
   });
+
+  test.each([false, true])(
+    "switches away after a leader failure before dispatch (legacy paused state: %s)",
+    async (legacy) => {
+      const fixture = await createTeamFixture(models);
+      try {
+        const failure = "Desktop Team tool registry is not ready";
+        fixture.runtime.nextPromptError = new Error(failure);
+        const leadId = await fixture.createLead(manualSetup);
+        await waitForTeam(
+          fixture.client,
+          leadId,
+          ({ cycle }) => cycle?.error === failure && cycle.phase !== "pausing",
+        );
+        if (legacy) {
+          // Older daemons saved this exact failure as a paused cycle with no Workers.
+          await new TeamStore(fixture.paseoHome).update(leadId, ({ cycle }) => {
+            if (!cycle) throw new Error("Expected the failed Team cycle to be persisted");
+            cycle.phase = "paused";
+            return true;
+          });
+          await fixture.restart();
+        }
+        const { client, runtime } = fixture;
+        await client.setAgentFeature(leadId, "workflow_mode", "standard");
+        await client.sendAgentMessage(leadId, "Continue without Team.");
+        const ordinary = await runtime.turn(leadId);
+        expect(ordinary.prompt).not.toContain("team_dispatch");
+        await ordinary.finish("Continued in the original conversation.");
+        expect((await getTeam(client, { op: "get", leadId })).cycle).toMatchObject({
+          phase: "ready",
+          error: failure,
+          workers: [],
+        });
+      } finally {
+        await fixture.close();
+      }
+    },
+  );
 
   test.each([
     { explicitPause: true, restoredPhase: "paused" },
@@ -633,4 +835,288 @@ describe("OMP Team over the Desktop daemon", () => {
       }
     },
   );
+
+  test("requires two independent passing focuses on the current delivery and blocks completion after a veto", async () => {
+    const fixture = await createTeamFixture(models);
+    const { client, runtime } = fixture;
+    try {
+      const leadId = await fixture.createLead({ ...manualSetup, reviewGate: true });
+      const lead = await runtime.turn(leadId);
+      const finish = (turn: NativeTurn) =>
+        hostResult(turn, "team_finish", { summary: "Implementation independently verified." });
+      await hostReject(lead, "team_finish", { summary: "No reviews" }, /2 distinct passing/i);
+      const reviewer = (key: string, reviewFocus: string) =>
+        assignment(key, { role: "reviewer", reviewFocus, files: [] });
+      const [implementation, accuracy, duplicate, regression] = await dispatch(
+        lead,
+        assignment("implementation"),
+        reviewer("accuracy", "Correctness"),
+        reviewer("duplicate", "correctness"),
+        reviewer("regression", "Regression risk"),
+      );
+      const writer = await runtime.turn(implementation!.workerId);
+      await hostReject(
+        writer,
+        "team_submit_review",
+        { verdict: "pass", evidence: "Self review" },
+        /not registered/i,
+      );
+      const queued = await getTeam(client, { op: "get", leadId });
+      expect(worker(queued, accuracy!.workerId)).toMatchObject({
+        phase: "queued",
+        waitingReason: expect.stringContaining("implementation"),
+      });
+      await lead.finish("Waiting for implementation and independent review.");
+      await writer.finish("Implemented the change.");
+      const submit = async (id: string, verdict: "pass" | "block", attempt = 1) => {
+        const review = await runtime.turn(id, attempt);
+        const evidence =
+          verdict === "pass" ? "Verified the relevant fixture." : "A fixture still regresses.";
+        await hostResult(review, "team_submit_review", { verdict, evidence });
+        await review.finish(evidence);
+      };
+      const audit = await runtime.turn(accuracy!.workerId);
+      expect(audit.prompt).toContain("You cannot write or execute commands");
+      await hostReject(
+        audit,
+        "team_dispatch",
+        { assignments: [assignment("review-child")] },
+        /not registered/i,
+      );
+      await submit(accuracy!.workerId, "pass");
+      await submit(duplicate!.workerId, "pass");
+      await submit(regression!.workerId, "block");
+      const gateTurn = await runtime.turn(leadId, 2);
+      expect((await getTeam(client, { op: "get", leadId })).cycle?.reviewGate).toEqual({
+        required: 2,
+        passed: 1,
+        state: "blocked",
+      });
+      await hostReject(gateTurn, "team_finish", { summary: "Ignore veto" }, /blocking findings/i);
+      await hostReject(
+        gateTurn,
+        "team_followup",
+        {
+          workerId: regression!.workerId,
+          key: "ignore-veto",
+          assignment: "Submit again.",
+        },
+        /before retrying/i,
+      );
+      await hostResult(gateTurn, "team_followup", {
+        workerId: implementation!.workerId,
+        key: "rework",
+        assignment: "Fix the regression.",
+      });
+      for (const id of [accuracy!.workerId, regression!.workerId]) {
+        await hostResult(gateTurn, "team_followup", {
+          workerId: id,
+          key: "recheck",
+          assignment: "Audit the revised delivery.",
+        });
+      }
+      const revised = await getTeam(client, { op: "get", leadId });
+      expect(revised.cycle?.reviewGate?.passed).toBe(0);
+      expect(worker(revised, duplicate!.workerId).reviewReport).toBeNull();
+      await gateTurn.finish("Rework and review scheduled.");
+      await (await runtime.turn(implementation!.workerId, 2)).finish("Fixed the regression.");
+      await submit(accuracy!.workerId, "pass", 2);
+      await submit(regression!.workerId, "pass", 2);
+      const finalTurn = await runtime.turn(leadId, 3);
+      await finish(finalTurn);
+      await finalTurn.finish("Implementation independently verified.");
+      const done = await waitForTeam(client, leadId, ({ cycle }) => cycle?.phase === "completed");
+      expect(done.cycle?.reviewGate).toEqual({ required: 2, passed: 2, state: "passed" });
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  test("delegates one layer within scope with one slot and resumes both original sessions after restart", async () => {
+    const fixture = await createTeamFixture(models);
+    try {
+      const leadId = await fixture.createLead({ ...manualSetup, maxParallel: 1 });
+      const lead = await fixture.runtime.turn(leadId);
+      const [owner, unrelated] = await dispatch(
+        lead,
+        assignment("parent", { files: ["src"] }),
+        assignment("unrelated", { files: ["src"] }),
+      );
+      const parent = await fixture.runtime.turn(owner!.workerId);
+      const parentFile = parent.session.state.sessionFile;
+      await hostReject(
+        parent,
+        "team_dispatch",
+        {
+          assignments: [assignment("outside", { files: ["src-other/main.ts"] })],
+        },
+        /parent.*scope/i,
+      );
+      await hostReject(
+        parent,
+        "team_dispatch",
+        {
+          assignments: [assignment("wrong-case", { files: ["SRC/api.ts"] })],
+        },
+        /parent.*scope/i,
+      );
+      const [child] = await dispatch(parent, assignment("delegate", { files: ["src/api.ts"] }));
+      const checkpoint = {
+        summary: "Designed the request flow.",
+        nextSteps: "Integrate the helper.",
+        blocker: null,
+      };
+      await hostResult(parent, "team_checkpoint", checkpoint);
+      await hostReject(
+        parent,
+        "team_cancel_worker",
+        { workerId: unrelated!.workerId },
+        /own delegated/i,
+      );
+      await parent.finish("Handed off the helper; will integrate once it is ready.");
+      await lead.finish("Waiting for the parent and its delegated task.");
+      const delegated = await fixture.runtime.turn(child!.workerId);
+      const childFile = delegated.session.state.sessionFile;
+      await hostReject(
+        delegated,
+        "team_dispatch",
+        {
+          assignments: [assignment("too-deep", { files: ["src/api.ts"] })],
+        },
+        /not registered/i,
+      );
+      const childCheckpoint = {
+        summary: "Located the API contract.",
+        nextSteps: "Finish the helper.",
+        blocker: null,
+      };
+      await hostResult(delegated, "team_checkpoint", childCheckpoint);
+      const waiting = await getTeam(fixture.client, { op: "get", leadId });
+      expect(worker(waiting, owner!.workerId)).toMatchObject({
+        phase: "waiting_children",
+        checkpoint,
+      });
+      expect(worker(waiting, child!.workerId)).toMatchObject({
+        phase: "running",
+        parentWorkerId: owner!.workerId,
+        checkpoint: childCheckpoint,
+      });
+      expect(worker(waiting, unrelated!.workerId)).toMatchObject({ phase: "queued" });
+      await fixture.restart();
+      const { client, runtime } = fixture;
+      const interrupted = await getTeam(client, { op: "watch", leadId });
+      expect(interrupted.cycle?.phase).toBe("interrupted");
+      expect(worker(interrupted, child!.workerId)).toMatchObject({
+        phase: "interrupted",
+        checkpoint: childCheckpoint,
+      });
+      await getTeam(client, { op: "resume", leadId });
+      const childRetry = await runtime.turn(child!.workerId);
+      expect(childRetry.launch.session).toBe(childFile);
+      expect(childRetry.prompt).toContain(childCheckpoint.summary);
+      await childRetry.finish("Helper verified in the delegated job.");
+      const parentRetry = await runtime.turn(owner!.workerId);
+      expect(parentRetry.launch.session).toBe(parentFile);
+      expect(parentRetry.prompt).toContain("Helper verified in the delegated job.");
+      expect(parentRetry.prompt).toContain(checkpoint.summary);
+      await parentRetry.finish("Integrated and verified the helper.");
+      await (
+        await runtime.turn(unrelated!.workerId)
+      ).finish("Ran after the parent's write scope was released.");
+      const review = await runtime.turn(leadId);
+      await hostResult(review, "team_finish", { summary: "Integrated and verified." });
+      await review.finish("Integrated and verified.");
+      await waitForTeam(client, leadId, ({ cycle }) => cycle?.phase === "completed");
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  test("stops a running delegated Worker after restart even when its waiting parent has no loaded runtime", async () => {
+    const fixture = await createTeamFixture(models);
+    try {
+      const leadId = await fixture.createLead({ ...manualSetup, maxParallel: 1 });
+      const lead = await fixture.runtime.turn(leadId);
+      const [owner] = await dispatch(lead, assignment("owner", { files: ["src"] }));
+      const parent = await fixture.runtime.turn(owner!.workerId);
+      const [child] = await dispatch(parent, assignment("child", { files: ["src/file.ts"] }));
+      await parent.finish("Waiting for the child.");
+      await lead.finish("Waiting for results.");
+      await fixture.runtime.turn(child!.workerId);
+      await fixture.restart();
+      const { client, runtime } = fixture;
+      await getTeam(client, { op: "resume", leadId });
+      const activeChild = await runtime.turn(child!.workerId);
+      expect(runtime.conversations.map(({ agentId }) => agentId)).not.toContain(owner!.workerId);
+      const stopped = await getTeam(client, { op: "stop", leadId });
+      expect(stopped.cycle?.phase).toBe("stopped");
+      expect(stopped.cycle?.workers.map(({ phase }) => phase)).toEqual(["canceled", "canceled"]);
+      expect(activeChild.session.abortAndRestoreQueueRequested).toBe(true);
+      await client.setAgentFeature(leadId, "workflow_mode", "standard");
+      await client.sendAgentMessage(leadId, "Continue without Team.");
+      const ordinary = await runtime.turn(leadId);
+      await ordinary.finish("Continued in Standard.");
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  test("wakes an idle leader for urgent mail and direct failure without interrupting another Worker", async () => {
+    const fixture = await createTeamFixture(models);
+    const { client, runtime } = fixture;
+    try {
+      const leadId = await fixture.createLead(manualSetup);
+      const lead = await runtime.turn(leadId);
+      const [sender, other] = await dispatch(lead, assignment("sender"), assignment("healthy"));
+      const first = await runtime.turn(sender!.workerId);
+      const healthy = await runtime.turn(other!.workerId);
+      await hostResult(first, "team_send_message", {
+        key: "normal",
+        to: "lead",
+        text: "Routine note.",
+      });
+      const urgent = {
+        key: "urgent",
+        to: "lead",
+        text: "This assumption needs checking.",
+        urgent: true,
+      };
+      await hostResult(first, "team_send_message", urgent);
+      await hostResult(first, "team_send_message", urgent);
+      expect(lead.session.abortAndRestoreQueueRequested).toBe(false);
+      await lead.finish("Waiting for results.");
+      const notification = await runtime.turn(leadId, 2);
+      expect(notification.prompt).toContain("Review urgent Team activity.");
+      expect(notification.prompt).toContain(urgent.text);
+      expect(notification.prompt).not.toContain("Routine note.");
+      expect(healthy.session.abortAndRestoreQueueRequested).toBe(false);
+      first.session.finishTurn({
+        role: "assistant",
+        content: [],
+        stopReason: "error",
+        errorMessage: "Fixture Worker failed.",
+      });
+      await waitForTeam(
+        client,
+        leadId,
+        (view) => worker(view, sender!.workerId).phase === "failed",
+      );
+      await notification.finish("Read the urgent message.");
+      const failureNotice = await runtime.turn(leadId, 3);
+      expect(failureNotice.prompt).toContain("Fixture Worker failed.");
+      expect(failureNotice.prompt).not.toContain(urgent.text);
+      expect(healthy.session.abortAndRestoreQueueRequested).toBe(false);
+      expect(worker(await getTeam(client, { op: "get", leadId }), other!.workerId).phase).toBe(
+        "running",
+      );
+      await failureNotice.finish("The other Worker can continue.");
+      await healthy.finish("Healthy Worker completed.");
+      const results = await runtime.turn(leadId, 4);
+      await hostResult(results, "team_finish", { summary: "Reviewed both outcomes." });
+      await results.finish("Reviewed both outcomes.");
+      await waitForTeam(client, leadId, ({ cycle }) => cycle?.phase === "completed");
+    } finally {
+      await fixture.close();
+    }
+  });
 });

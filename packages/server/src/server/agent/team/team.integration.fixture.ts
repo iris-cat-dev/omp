@@ -42,11 +42,13 @@ class ScriptedOmp extends FakeOmp {
   override supportsDesktopTeamWorkflow = true;
   readonly turns: NativeTurn[] = [];
   readonly conversations: Array<{ agentId: string }> = [];
+  nextPromptError: Error | null = null;
   private readonly events = new EventEmitter();
 
   constructor(
     private readonly dir: string,
     public catalog: OmpModel[],
+    private readonly deferWorkerPromptEcho = false,
   ) {
     super();
   }
@@ -87,11 +89,17 @@ class ScriptedOmp extends FakeOmp {
     };
     const nativePrompt = session.prompt.bind(session);
     session.prompt = async (prompt, images, options) => {
+      if (this.nextPromptError) {
+        const error = this.nextPromptError;
+        this.nextPromptError = null;
+        throw error;
+      }
       const ack = await nativePrompt(prompt, images, options);
       const entryId = randomUUID();
       await append({ role: "user", content: prompt }, entryId);
       session.beginTurn();
-      session.acceptPrompt(prompt, entryId, options?.clientMessageId);
+      const deferPromptEcho = this.deferWorkerPromptEcho && input.desktopTeamWorker !== undefined;
+      if (!deferPromptEcho) session.acceptPrompt(prompt, entryId, options?.clientMessageId);
       this.turns.push({
         agentId,
         prompt,
@@ -110,6 +118,7 @@ class ScriptedOmp extends FakeOmp {
           } satisfies OmpAgentMessage;
           await append(message, responseId);
           session.streamAssistantText(text, responseId);
+          if (deferPromptEcho) session.acceptPrompt(prompt, entryId, options?.clientMessageId);
           session.finishTurn(message);
         },
       });
@@ -139,7 +148,10 @@ class ScriptedOmp extends FakeOmp {
   }
 }
 
-export async function createTeamFixture(models: OmpModel[]) {
+export async function createTeamFixture(
+  models: OmpModel[],
+  options?: { teamAvailableAtStartup?: boolean; deferWorkerPromptEcho?: boolean },
+) {
   const root = await mkdtemp(join(tmpdir(), "desktop-team-e2e-"));
   const cwd = join(root, "checkout");
   const nativeDir = join(root, "native");
@@ -147,8 +159,10 @@ export async function createTeamFixture(models: OmpModel[]) {
   await Promise.all([mkdir(cwd), mkdir(nativeDir), mkdir(staticDir)]);
   const start = async (
     catalog: OmpModel[],
+    teamAvailable = true,
   ): Promise<{ context: DaemonTestContext; runtime: ScriptedOmp }> => {
-    const runtime = new ScriptedOmp(nativeDir, catalog);
+    const runtime = new ScriptedOmp(nativeDir, catalog, options?.deferWorkerPromptEcho);
+    runtime.supportsDesktopTeamWorkflow = teamAvailable;
     const context = await createDaemonTestContext({
       paseoHomeRoot: root,
       staticDir,
@@ -174,13 +188,16 @@ export async function createTeamFixture(models: OmpModel[]) {
   };
   let current: { context: DaemonTestContext; runtime: ScriptedOmp };
   try {
-    current = await start(models);
+    current = await start(models, options?.teamAvailableAtStartup);
   } catch (error) {
     await rm(root, { recursive: true, force: true });
     throw error;
   }
   return {
     cwd,
+    get paseoHome() {
+      return current.context.daemon.paseoHome;
+    },
     get client() {
       return current.context.client;
     },

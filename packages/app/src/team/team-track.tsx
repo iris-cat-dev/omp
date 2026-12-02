@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Pressable, Text, View } from "react-native";
 import { StyleSheet, useUnistyles } from "react-native-unistyles";
@@ -70,6 +70,26 @@ function countWorkers(workers: readonly TeamWorkerView[]) {
   return { phases, awaitingUser, awaitingLead, completed: phases.get("completed") ?? 0 };
 }
 
+function groupWorkers(workers: readonly TeamWorkerView[]) {
+  const rootIds = new Set<string>();
+  for (const worker of workers) {
+    if (!worker.parentWorkerId) rootIds.add(worker.id);
+  }
+  const roots: TeamWorkerView[] = [];
+  const children = new Map<string, TeamWorkerView[]>();
+  for (const worker of workers) {
+    const parentId = worker.parentWorkerId;
+    if (parentId && rootIds.has(parentId)) {
+      const siblings = children.get(parentId);
+      if (siblings) siblings.push(worker);
+      else children.set(parentId, [worker]);
+    } else {
+      roots.push(worker);
+    }
+  }
+  return { roots, children };
+}
+
 export function TeamTrack(props: TeamTrackProps) {
   const { t } = useTranslation();
   const { theme } = useUnistyles();
@@ -77,10 +97,11 @@ export function TeamTrack(props: TeamTrackProps) {
   const counts = useMemo(() => countWorkers(workers), [workers]);
   const { phases, awaitingUser, awaitingLead, completed } = counts;
   const failed = phases.has("failed") || phases.has("blocked") || Boolean(props.view?.cycle?.error);
+  const gate = props.view?.cycle?.reviewGate;
   const status: SidebarStateBucket | null =
     awaitingUser > 0
       ? "needs_input"
-      : failed || props.connection === "error"
+      : failed || gate?.state === "blocked" || props.connection === "error"
         ? "failed"
         : props.connection === "ready" &&
             (phases.has("running") ||
@@ -108,6 +129,9 @@ export function TeamTrack(props: TeamTrackProps) {
     t("teamTrack.title"),
     workers.length > 0 ? t("teamTrack.progress", { completed, total: workers.length }) : mainLabel,
     status === "failed" && failed ? t("teamTrack.state.failed") : null,
+    gate
+      ? `${t("teamTrack.gate.title")}: ${t(`teamTrack.gate.state.${gate.state}`)} · ${t("teamTrack.gate.progress", gate)}`
+      : null,
     awaitingUser > 0 ? t("teamTrack.approval.human") : null,
     awaitingLead > 0 ? t("teamTrack.approval.lead") : null,
     workers.length > 0 ? connectionLabel : null,
@@ -162,11 +186,13 @@ function TeamTrackPanel({
   const shown = historical ?? view;
   const cycle = shown?.cycle ?? null;
   const workers = cycle?.workers ?? NO_WORKERS;
+  const { roots, children } = useMemo(() => groupWorkers(workers), [workers]);
   const { phases, awaitingUser, awaitingLead, completed } = useMemo(
     () => countWorkers(workers),
     [workers],
   );
   const cyclePhase = cycle?.phase ?? "ready";
+  const gate = cycle?.reviewGate;
   const liveLead = historical || !selected || !runtimeAvailable ? null : lead;
   const liveLeadActive = Boolean(liveLead?.startedAt || liveLead?.workingIntent);
   const leadStatus = liveLeadActive
@@ -236,6 +262,75 @@ function TeamTrackPanel({
   const progressWidth =
     `${workers.length === 0 ? 0 : (completed / workers.length) * 100}%` as const;
 
+  const renderWorker = (worker: TeamWorkerView) => {
+    const member = liveWorkers.get(worker.id);
+    const active =
+      !historical &&
+      selected &&
+      runtimeAvailable &&
+      (worker.phase === "running" || worker.phase === "starting");
+    const status = worker.approvalStage
+      ? t(`teamTrack.approval.${worker.approvalStage}`)
+      : t(`teamTrack.state.${worker.phase}`);
+    const visual =
+      worker.approvalStage || worker.phase === "blocked"
+        ? "warning"
+        : worker.phase === "failed"
+          ? "failure"
+          : worker.phase === "completed"
+            ? "success"
+            : active && online
+              ? "running"
+              : worker.phase === "queued" ||
+                  worker.phase === "interrupted" ||
+                  worker.phase === "waiting_children"
+                ? "waiting"
+                : "neutral";
+    const score = typeof worker.modelSelection === "object" ? worker.modelSelection : null;
+    const metadata = [
+      (!historical && member?.modelId) || worker.modelId,
+      score ? t(`teamTrack.difficulty.${score.difficulty}`) : null,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    const canCancel =
+      canControl &&
+      cyclePhase === "running" &&
+      (worker.phase === "starting" ||
+        worker.phase === "running" ||
+        worker.phase === "queued" ||
+        worker.phase === "waiting_children");
+    return (
+      <Fragment key={worker.id}>
+        <TeamMemberRow
+          id={worker.id}
+          name={worker.name}
+          role={t(`teamTrack.role.${worker.role ?? "worker"}`)}
+          status={status}
+          visual={visual}
+          detail={
+            worker.waitingReason ??
+            (active ? member?.workingIntent : null) ??
+            worker.error ??
+            worker.summary ??
+            null
+          }
+          metadata={metadata}
+          score={score ? Math.round(score.score) : null}
+          startedAt={active ? (member?.startedAt ?? null) : null}
+          onOpen={member?.canOpen ? () => onOpenWorker(worker.id) : undefined}
+          onStop={
+            canCancel ? () => void perform(worker.id, () => onCancelWorker(worker.id)) : undefined
+          }
+          stopDisabled={pending !== null}
+        />
+        {worker.reviewFocus || worker.reviewReport || worker.checkpoint ? (
+          <TeamMemberDetails worker={worker} />
+        ) : null}
+      </Fragment>
+    );
+  };
+
   return (
     <View style={styles.panel}>
       <View style={styles.overview} testID="team-track-overview">
@@ -277,6 +372,30 @@ function TeamTrackPanel({
             {countLabels.length > 0 ? (
               <Text style={styles.muted}>{countLabels.join(" · ")}</Text>
             ) : null}
+            {gate ? (
+              <View
+                style={[styles.entry, styles.gate]}
+                testID="team-track-review-gate"
+                accessibilityLiveRegion="polite"
+              >
+                <View style={styles.overviewTitle}>
+                  <Text style={styles.entryHeading}>{t("teamTrack.gate.title")}</Text>
+                  <Text
+                    style={[
+                      styles.entryHeading,
+                      gate.state === "blocked" && styles.errorText,
+                      gate.state === "passed" && styles.successText,
+                    ]}
+                    testID="team-track-review-gate-state"
+                  >
+                    {t(`teamTrack.gate.state.${gate.state}`)}
+                  </Text>
+                </View>
+                <Text style={styles.entryBody} testID="team-track-review-gate-progress">
+                  {t("teamTrack.gate.progress", gate)}
+                </Text>
+              </View>
+            ) : null}
             {cycle.objective ? (
               <Text style={styles.muted} numberOfLines={2}>
                 {cycle.objective}
@@ -316,68 +435,17 @@ function TeamTrackPanel({
             startedAt={liveLead?.startedAt ?? null}
             metadata={historical ? null : lead.modelId}
           />
-          {workers.map((worker) => {
-            const member = liveWorkers.get(worker.id);
-            const active =
-              !historical &&
-              selected &&
-              runtimeAvailable &&
-              (worker.phase === "running" || worker.phase === "starting");
-            const status = worker.approvalStage
-              ? t(`teamTrack.approval.${worker.approvalStage}`)
-              : t(`teamTrack.state.${worker.phase}`);
-            const visual =
-              worker.approvalStage === "human" ||
-              worker.approvalStage === "lead" ||
-              worker.phase === "blocked"
-                ? "warning"
-                : worker.phase === "failed"
-                  ? "failure"
-                  : worker.phase === "completed"
-                    ? "success"
-                    : active && online
-                      ? "running"
-                      : worker.phase === "queued" || worker.phase === "interrupted"
-                        ? "waiting"
-                        : "neutral";
-            const score = typeof worker.modelSelection === "object" ? worker.modelSelection : null;
-            const metadata = [
-              (!historical && member?.modelId) || worker.modelId,
-              score ? t(`teamTrack.difficulty.${score.difficulty}`) : null,
-            ]
-              .filter(Boolean)
-              .join(" · ");
-            const canCancel =
-              canControl &&
-              cyclePhase === "running" &&
-              (worker.phase === "starting" ||
-                worker.phase === "running" ||
-                worker.phase === "queued");
+          {roots.map((worker) => {
+            const nested = children.get(worker.id);
             return (
-              <TeamMemberRow
-                key={worker.id}
-                id={worker.id}
-                name={worker.name}
-                status={status}
-                visual={visual}
-                detail={
-                  worker.waitingReason ??
-                  (active ? member?.workingIntent : null) ??
-                  worker.error ??
-                  worker.summary ??
-                  null
-                }
-                metadata={metadata}
-                score={score ? Math.round(score.score) : null}
-                startedAt={active ? (member?.startedAt ?? null) : null}
-                onOpen={member?.canOpen ? () => onOpenWorker(worker.id) : undefined}
-                onStop={
-                  canCancel
-                    ? () => void perform(worker.id, () => onCancelWorker(worker.id))
-                    : undefined
-                }
-                stopDisabled={pending !== null}
-              />
+              <Fragment key={worker.id}>
+                {renderWorker(worker)}
+                {nested ? (
+                  <View style={styles.nestedMembers} testID={`team-track-children-${worker.id}`}>
+                    {nested.map(renderWorker)}
+                  </View>
+                ) : null}
+              </Fragment>
             );
           })}
         </>
@@ -469,6 +537,7 @@ function TeamMemberRow({
   id,
   name,
   status,
+  role,
   visual,
   detail,
   metadata,
@@ -481,6 +550,7 @@ function TeamMemberRow({
   id: string;
   name: string;
   status: string;
+  role?: string;
   visual: RowVisual;
   detail: string | null;
   metadata: string | null;
@@ -499,7 +569,7 @@ function TeamMemberRow({
     });
   const context = [detail, time].filter(Boolean).join(" · ");
   const scoreLabel = score === null ? null : t("modelSelector.intelligenceScore", { score });
-  const accessibilityLabel = [name, status, context, metadata, scoreLabel]
+  const accessibilityLabel = [name, role, status, context, metadata, scoreLabel]
     .filter(Boolean)
     .join(", ");
   const color =
@@ -534,11 +604,20 @@ function TeamMemberRow({
               <Text style={styles.name} numberOfLines={1}>
                 {name}
               </Text>
-              <Text style={[styles.memberStatus, { color }]} numberOfLines={1}>
+              <Text
+                style={[styles.memberStatus, { color }]}
+                numberOfLines={2}
+                testID={`team-track-status-${id}`}
+              >
                 {status}
               </Text>
               {onOpen ? <ChevronRight color={theme.colors.foregroundMuted} size={14} /> : null}
             </View>
+            {role ? (
+              <Text style={styles.memberRole} testID={`team-track-role-${id}`}>
+                {role}
+              </Text>
+            ) : null}
             {context || metadata ? (
               <View style={styles.memberLine}>
                 {context ? (
@@ -581,6 +660,76 @@ function TeamMemberRow({
           <Square size={14} color={theme.colors.statusDanger} />
         </Pressable>
       ) : null}
+    </View>
+  );
+}
+
+function TeamMemberDetails({ worker }: { worker: TeamWorkerView }) {
+  const { t } = useTranslation();
+  const { id, reviewFocus, reviewReport, checkpoint } = worker;
+  return (
+    <View style={styles.memberDetails}>
+      {reviewFocus || reviewReport ? (
+        <View style={styles.entry} testID={`team-track-review-${id}`}>
+          {reviewFocus ? (
+            <TeamDetailField
+              label={t("teamTrack.reviewFocus")}
+              text={reviewFocus}
+              testID={`team-track-review-focus-${id}`}
+            />
+          ) : null}
+          {reviewReport ? (
+            <>
+              <Text
+                style={[
+                  styles.entryHeading,
+                  reviewReport.verdict === "pass" ? styles.successText : styles.errorText,
+                ]}
+                testID={`team-track-review-verdict-${id}`}
+              >
+                {t(`teamTrack.reviewVerdict.${reviewReport.verdict}`)}
+              </Text>
+              <TeamDetailField
+                label={t("teamTrack.reviewEvidence")}
+                text={reviewReport.evidence}
+                testID={`team-track-review-evidence-${id}`}
+              />
+            </>
+          ) : null}
+        </View>
+      ) : null}
+      {checkpoint ? (
+        <View style={styles.entry} testID={`team-track-checkpoint-${id}`}>
+          <TeamDetailField
+            label={t("teamTrack.checkpoint.title")}
+            text={checkpoint.summary}
+            testID={`team-track-checkpoint-summary-${id}`}
+          />
+          <TeamDetailField
+            label={t("teamTrack.checkpoint.nextSteps")}
+            text={checkpoint.nextSteps}
+            testID={`team-track-checkpoint-next-steps-${id}`}
+          />
+          {checkpoint.blocker ? (
+            <TeamDetailField
+              label={t("teamTrack.checkpoint.blocker")}
+              text={checkpoint.blocker}
+              testID={`team-track-checkpoint-blocker-${id}`}
+            />
+          ) : null}
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+function TeamDetailField({ label, text, testID }: { label: string; text: string; testID: string }) {
+  return (
+    <View>
+      <Text style={styles.entryHeading}>{label}</Text>
+      <Text style={styles.entryBody} selectable testID={testID}>
+        {text}
+      </Text>
     </View>
   );
 }
@@ -683,13 +832,27 @@ function TeamActivityDetails({
             <Text style={[styles.muted, styles.insetText]}>{t("teamTrack.noMessages")}</Text>
           ) : null}
           {activity.messages.map((message) => (
-            <View key={message.seq} style={styles.entry}>
-              <Text style={styles.entryHeading}>
-                {t("teamTrack.messageRoute", {
-                  sender: memberName(message.senderId),
-                  recipient: memberName(message.to),
-                })}
-              </Text>
+            <View
+              key={message.seq}
+              style={styles.entry}
+              testID={`team-track-message-${message.seq}`}
+            >
+              <View style={styles.overviewTitle}>
+                <Text style={styles.entryHeading}>
+                  {t("teamTrack.messageRoute", {
+                    sender: memberName(message.senderId),
+                    recipient: memberName(message.to),
+                  })}
+                </Text>
+                {message.urgent ? (
+                  <Text
+                    style={[styles.entryHeading, styles.warningText]}
+                    testID={`team-track-message-urgent-${message.seq}`}
+                  >
+                    {t("teamTrack.urgent")}
+                  </Text>
+                ) : null}
+              </View>
               <Text style={styles.entryBody} selectable>
                 {message.text}
               </Text>
@@ -756,6 +919,7 @@ const styles = StyleSheet.create((theme) => ({
     flexWrap: "wrap",
     gap: theme.spacing[1],
   },
+  gate: { marginVertical: theme.spacing[1] },
   title: {
     fontSize: theme.fontSize.base,
     fontWeight: theme.fontWeight.semibold,
@@ -770,6 +934,13 @@ const styles = StyleSheet.create((theme) => ({
   progressFill: { height: 3, backgroundColor: theme.colors.statusSuccess },
   muted: { fontSize: theme.fontSize.sm, color: theme.colors.foregroundMuted },
   errorText: { fontSize: theme.fontSize.sm, color: theme.colors.statusDanger },
+  warningText: { color: theme.colors.statusWarning },
+  successText: { color: theme.colors.statusSuccess },
+  nestedMembers: {
+    marginStart: theme.spacing[4],
+    borderStartWidth: 1,
+    borderStartColor: theme.colors.border,
+  },
   memberRow: { flexDirection: "row", alignItems: "center", minWidth: 0 },
   memberMain: { flex: 1, minWidth: 0 },
   memberGlyph: { width: 20, alignItems: "center", justifyContent: "center" },
@@ -779,6 +950,17 @@ const styles = StyleSheet.create((theme) => ({
     minHeight: 36,
     justifyContent: "center",
     gap: theme.spacing[0.5],
+  },
+  memberRole: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
+    fontWeight: theme.fontWeight.medium,
+  },
+  memberDetails: {
+    paddingStart: theme.spacing[8],
+    paddingEnd: theme.spacing[3],
+    paddingBottom: theme.spacing[1],
+    gap: theme.spacing[1],
   },
   memberLine: { flexDirection: "row", alignItems: "center", minWidth: 0, gap: theme.spacing[1] },
   name: {

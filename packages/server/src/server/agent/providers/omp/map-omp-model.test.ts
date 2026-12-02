@@ -13,7 +13,9 @@ function baseModel(overrides: Partial<OmpModel> = {}): OmpModel {
 }
 
 test("reports whether OMP will forward images to this model", () => {
-  expect(mapOmpModel(baseModel({ input: ["text", "image"] }), "omp").metadata?.supportsImages).toBe(true);
+  expect(mapOmpModel(baseModel({ input: ["text", "image"] }), "omp").metadata?.supportsImages).toBe(
+    true,
+  );
   expect(mapOmpModel(baseModel({ input: ["text"] }), "omp").metadata?.supportsImages).toBe(false);
   expect(mapOmpModel(baseModel(), "omp").metadata?.supportsImages).toBe(false);
 });
@@ -26,6 +28,22 @@ test("does not drop models with unknown scores or treat them as zero", () => {
 
   const scored = OmpModelSchema.parse({ ...baseModel(), int: 0 });
   expect(mapOmpModel(scored, "omp").intelligenceScore).toBe(0);
+});
+
+test("only exposes comparable Team routing prices, not discovery's implicit zeros", () => {
+  for (const cost of [{ input: 0, output: 0 }, { input: 0, output: 3 }, { input: 1 }]) {
+    expect(mapOmpModel(baseModel({ cost }), "omp")).not.toHaveProperty("pricing");
+  }
+  expect(mapOmpModel(baseModel({ cost: { input: 1, output: 3 } }), "omp").pricing).toEqual({
+    input: 1,
+    output: 3,
+  });
+  const free = OmpModelSchema.parse({
+    ...baseModel(),
+    tier: "free",
+    cost: { input: 0, output: 0 },
+  });
+  expect(mapOmpModel(free, "omp").pricing).toEqual({ input: 0, output: 0 });
 });
 
 describe("mapOmpModel thinking options", () => {

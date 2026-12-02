@@ -625,6 +625,7 @@ export function resolveConfigFromPersisted(
     persisted.agents?.providers as Record<string, unknown> | undefined,
   );
   const ompProvider = providerOverrides?.omp;
+  const desktopManaged = env.PASEO_DESKTOP_MANAGED === "1";
   if (resolveOmpBackend(ompProvider, env) === "sdk") {
     // Legacy Desktop configs may still name the old bundled executable. Desktop
     // now owns an SDK-only runtime; keep SDK paths, environment and model policy.
@@ -633,9 +634,13 @@ export function resolveConfigFromPersisted(
       omp: {
         ...ompProvider,
         ompBackend: "sdk",
+        // Keep the Desktop-owned launch root in the environment. Only provider
+        // overrides should look custom to the Team SDK capability check.
         ompSdkPath:
-          ompProvider?.ompSdkPath ?? ompProvider?.env?.[OMP_SDK_ROOT_ENV] ?? env[OMP_SDK_ROOT_ENV],
-        ...(env.PASEO_DESKTOP_MANAGED === "1" ? { command: undefined } : {}),
+          ompProvider?.ompSdkPath ??
+          ompProvider?.env?.[OMP_SDK_ROOT_ENV] ??
+          (desktopManaged ? undefined : env[OMP_SDK_ROOT_ENV]),
+        ...(desktopManaged ? { command: undefined } : {}),
       },
     };
   }
@@ -645,7 +650,7 @@ export function resolveConfigFromPersisted(
   return {
     listen,
     paseoHome,
-    desktopManaged: env.PASEO_DESKTOP_MANAGED === "1",
+    desktopManaged,
     worktreesRoot: resolveWorktreesRoot(paseoHome, persisted),
     corsAllowedOrigins: resolveCorsAllowedOrigins(env, persisted),
     hostnames,

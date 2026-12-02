@@ -53,10 +53,10 @@ describe("server config", () => {
     });
     expect(config.providerOverrides?.omp).toMatchObject({
       ompBackend: "sdk",
-      ompSdkPath: "/staged/sdk",
       env: { OMP_PROFILE: "work", KEEP: "yes" },
       params: { disabledBuiltInTools: ["write"] },
     });
+    expect(config.providerOverrides?.omp?.ompSdkPath).toBeUndefined();
     expect(config.providerOverrides?.omp?.command).toBeUndefined();
     expect(config.agentProviderSettings?.omp?.command).toBeUndefined();
   });

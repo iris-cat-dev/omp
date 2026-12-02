@@ -16,11 +16,15 @@ export const TeamProfileSchema = z
   })
   .strict();
 
+export const TeamRoutingPolicySchema = z.enum(["cheap", "balanced", "best"]);
+
 export const TeamSetupSchema = z
   .object({
     workers: z.array(TeamProfileSchema).min(1).max(8),
     maxParallel: z.int().min(1).max(8).default(3),
     modelRouting: z.enum(["manual", "score"]).default("manual"),
+    routingPolicy: TeamRoutingPolicySchema.optional(),
+    reviewGate: z.boolean().optional(),
   })
   .strict()
   .superRefine(({ workers }, ctx) => {
@@ -48,6 +52,7 @@ export const TeamSetupSchema = z
 
 export type TeamSetup = z.output<typeof TeamSetupSchema>;
 export type TeamProfile = z.output<typeof TeamProfileSchema>;
+export type TeamRoutingPolicy = z.output<typeof TeamRoutingPolicySchema>;
 export function defaultTeamSetup(): TeamSetup {
   return {
     workers: [{ id: "00000000-0000-4000-8000-000000000001", name: "Worker", modelId: null }],
@@ -72,6 +77,7 @@ export const TeamWorkerPhaseSchema = z.enum([
   "queued",
   "starting",
   "running",
+  "waiting_children",
   "completed",
   "failed",
   "blocked",
@@ -84,7 +90,12 @@ export const TeamModelSelectionSchema = z.union([
   z.literal("explicit"),
   z.literal("inherit"),
   z
-    .object({ kind: z.literal("score"), difficulty: TeamDifficultySchema, score: z.number() })
+    .object({
+      kind: z.literal("score"),
+      difficulty: TeamDifficultySchema,
+      score: z.number(),
+      policy: TeamRoutingPolicySchema.optional(),
+    })
     .strict(),
 ]);
 export type TeamPreset = z.output<typeof TeamPresetSchema>;
@@ -93,6 +104,44 @@ export type TeamWorkerPhase = z.output<typeof TeamWorkerPhaseSchema>;
 export type TeamDifficulty = z.output<typeof TeamDifficultySchema>;
 export type TeamApprovalStage = z.output<typeof TeamApprovalStageSchema>;
 export type TeamModelSelection = z.output<typeof TeamModelSelectionSchema>;
+
+const MAX_REVIEW_EVIDENCE_BYTES = 4096;
+const reviewEvidenceEncoder = new TextEncoder();
+
+export const TeamReviewFocusSchema = z.string().trim().min(1).max(80);
+export const TeamReviewReportSchema = z
+  .object({
+    verdict: z.enum(["pass", "block"]),
+    evidence: z
+      .string()
+      .trim()
+      .min(1)
+      .refine(
+        (text) =>
+          text.length <= MAX_REVIEW_EVIDENCE_BYTES &&
+          reviewEvidenceEncoder.encode(text).byteLength <= MAX_REVIEW_EVIDENCE_BYTES,
+        `Evidence must be at most ${MAX_REVIEW_EVIDENCE_BYTES} UTF-8 bytes`,
+      ),
+  })
+  .strict();
+export const TeamCheckpointSchema = z
+  .object({
+    summary: z.string().max(2048),
+    nextSteps: z.string().max(2048),
+    blocker: z.string().max(1024).nullable(),
+  })
+  .strict();
+export const TeamReviewGateViewSchema = z
+  .object({
+    state: z.enum(["waiting", "reviewing", "blocked", "passed"]),
+    required: z.number(),
+    passed: z.number(),
+  })
+  .strict();
+export type TeamReviewFocus = z.output<typeof TeamReviewFocusSchema>;
+export type TeamReviewReport = z.output<typeof TeamReviewReportSchema>;
+export type TeamCheckpoint = z.output<typeof TeamCheckpointSchema>;
+export type TeamReviewGateView = z.output<typeof TeamReviewGateViewSchema>;
 
 export const TeamWorkerViewSchema = z
   .object({
@@ -105,6 +154,11 @@ export const TeamWorkerViewSchema = z
     summary: z.string().nullable(),
     error: z.string().nullable(),
     approvalStage: TeamApprovalStageSchema.nullable(),
+    parentWorkerId: z.uuid().nullable().optional(),
+    role: z.enum(["worker", "reviewer"]).optional(),
+    reviewFocus: TeamReviewFocusSchema.nullable().optional(),
+    reviewReport: TeamReviewReportSchema.nullable().optional(),
+    checkpoint: TeamCheckpointSchema.nullable().optional(),
   })
   .strict();
 export const TeamCycleViewSchema = z
@@ -115,6 +169,7 @@ export const TeamCycleViewSchema = z
     error: z.string().nullable(),
     summary: z.string().nullable(),
     workers: z.array(TeamWorkerViewSchema),
+    reviewGate: TeamReviewGateViewSchema.nullable().optional(),
   })
   .strict();
 export const TeamViewSchema = z
@@ -137,6 +192,7 @@ export const TeamMessageSchema = z
     to: z.union([z.literal("lead"), z.literal("all"), TeamAgentIdSchema]),
     recipients: z.array(TeamAgentIdSchema),
     text: z.string(),
+    urgent: z.boolean().optional(),
   })
   .strict();
 export const TeamNoteSchema = z.object({ key: z.string(), value: z.string() }).strict();

@@ -62,6 +62,7 @@ import {
   WorkflowImageError,
 } from "./agent/providers/omp/generate-workflow-image.js";
 import {
+  createOmpWorkflowFeature,
   OMP_WORKFLOW_FEATURE_ID,
   OMP_WORKFLOW_LOCALE_FEATURE_ID,
   OMP_WORKFLOW_RESUME_FROM,
@@ -1964,11 +1965,36 @@ export class Session {
     if (record.provider !== "omp") {
       return payload;
     }
+    let features = record.features;
+    if (
+      record.workspaceId &&
+      !record.archivedAt &&
+      !record.internal &&
+      !record.config?.sandbox &&
+      !getParentAgentIdFromLabels(record.labels) &&
+      !record.labels?.[TEAM_WORKER_LABEL] &&
+      this.agentManager.supportsOmpTeamWorkflow()
+    ) {
+      // Stored options describe the old runtime. Advertise Team from the current host
+      // without starting the session just to refresh its menu.
+      const storedWorkflow = features?.find(({ id }) => id === OMP_WORKFLOW_FEATURE_ID);
+      const workflow = storedWorkflow?.type === "select" ? storedWorkflow : undefined;
+      if (!workflow?.options.some(({ id }) => id === "team")) {
+        features = [
+          createOmpWorkflowFeature(
+            record.config?.featureValues?.[OMP_WORKFLOW_FEATURE_ID] ?? workflow?.value,
+            workflow?.options.some(({ id }) => id === "plan") ?? false,
+            true,
+          ),
+          ...(features ?? []).filter(({ id }) => id !== OMP_WORKFLOW_FEATURE_ID),
+        ];
+      }
+    }
     return {
       ...payload,
       capabilities: record.capabilities ?? { ...OMP_AGENT_CAPABILITIES },
       availableModes: record.availableModes ?? [...OMP_MODES],
-      ...(record.features ? { features: record.features } : {}),
+      ...(features ? { features } : {}),
     };
   }
 

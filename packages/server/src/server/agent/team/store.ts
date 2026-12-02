@@ -4,6 +4,7 @@ import path from "node:path";
 import { z } from "zod";
 import {
   TeamAgentIdSchema,
+  TeamCheckpointSchema,
   TeamMessageSchema,
   TeamModelSelectionSchema,
   TeamNoteSchema,
@@ -11,6 +12,8 @@ import {
   TeamNameSchema,
   TeamPresetSchema,
   TeamSetupSchema,
+  TeamReviewFocusSchema,
+  TeamReviewReportSchema,
   TeamWorkerPhaseSchema,
   type TeamPresetLibrary,
   type TeamSetup,
@@ -37,6 +40,14 @@ const workerSchema = z
     resultRevision: revision,
     summary: z.string().nullable(),
     error: z.string().nullable(),
+    role: z.enum(["worker", "reviewer"]).optional(),
+    reviewFocus: TeamReviewFocusSchema.optional(),
+    reviewRevision: revision.optional(),
+    reviewReport: TeamReviewReportSchema.optional(),
+    parentWorkerId: TeamAgentIdSchema.optional(),
+    childRevision: revision.optional(),
+    consumedChildRevision: revision.optional(),
+    checkpoint: TeamCheckpointSchema.optional(),
   })
   .strict();
 
@@ -61,6 +72,10 @@ const cycleSchema = z
     notes: z.array(TeamNoteSchema).max(64),
     resultRevision: revision,
     reviewedRevision: revision,
+    reviewGate: z.literal(true).optional(),
+    writeRevision: revision.optional(),
+    notifiedUrgentSeq: revision.optional(),
+    notifiedFailureRevision: revision.optional(),
     pendingFinish: z.object({ turnToken: z.string(), summary: z.string() }).strict().nullable(),
     pauseIntent: z.enum(["pause", "stop"]).nullable(),
     summary: z.string().nullable(),
@@ -264,7 +279,19 @@ export class TeamStore {
         if (!state) continue;
         await this.update(leadId, (draft) => {
           const cycle = draft.cycle;
-          if (!cycle || (cycle.phase !== "running" && cycle.phase !== "pausing")) return false;
+          if (!cycle) return false;
+          // Older daemons paused failed leader turns even when nothing was dispatched.
+          if (
+            cycle.error !== null &&
+            cycle.workers.length === 0 &&
+            (cycle.phase === "paused" || cycle.phase === "pausing" || cycle.phase === "interrupted")
+          ) {
+            cycle.phase = "ready";
+            cycle.pauseIntent = null;
+            cycle.pendingFinish = null;
+            return true;
+          }
+          if (cycle.phase !== "running" && cycle.phase !== "pausing") return false;
           cycle.phase = "interrupted";
           cycle.pauseIntent = null;
           cycle.pendingFinish = null;
