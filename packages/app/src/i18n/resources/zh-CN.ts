@@ -9,7 +9,11 @@ import { wallpaperLibrary } from "./wallpaper-library";
 import { visualFeedback } from "./visual-feedback";
 import { unifiedPluginSettings, nativePluginDetails } from "./unified-plugin-settings";
 
+import { teamWorkflowStrings } from "./team-workflow";
+
 export const zhCN: TranslationResources = {
+  teamSetup: teamWorkflowStrings["zh-CN"].setup,
+  teamTrack: teamWorkflowStrings["zh-CN"].track,
   authenticationError: authenticationError["zh-CN"],
   plugins: unifiedPluginSettings["zh-CN"],
   nativePlugin: { details: nativePluginDetails["zh-CN"] },
@@ -389,6 +393,7 @@ export const zhCN: TranslationResources = {
         unsupported: "不支持速度选择",
       },
       workflow: {
+        ...teamWorkflowStrings["zh-CN"].workflow,
         title: "工作流",
         standard: "标准",
         standardDescription: "使用默认工作流直接执行任务。",

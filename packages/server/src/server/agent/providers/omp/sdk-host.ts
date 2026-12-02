@@ -5,15 +5,18 @@ import { z } from "zod";
 import { resolveOmpCodexCatalogPreloadPath } from "./cli-runtime.js";
 import { createCodexCatalogFetch } from "./codex-catalog-policy.js";
 import { runOmpWorkflowImageHost } from "./generate-workflow-image.js";
-import { resolveOmpSdkInstallation } from "./sdk-installation.js";
+import { hasOmpSdkTeamApproval, resolveOmpSdkInstallation } from "./sdk-installation.js";
 import {
   OMP_SDK_LAUNCH_ENV,
+  OMP_SDK_TEAM_APPROVAL_REQUIRED,
+  OMP_SDK_TEAM_APPROVAL_VERSION,
   OmpSdkHostLaunchSchema,
   type OmpSdkHostLaunch,
 } from "./sdk-host-protocol.js";
 
 const hostModule = z.object({
   NODE_RPC_SANDBOX_VERSION: z.number().optional(),
+  NODE_RPC_DESKTOP_TEAM_APPROVAL_VERSION: z.unknown().optional(),
   startNodeRpcHost: z.custom<(options: OmpSdkHostLaunch) => Promise<never>>(
     (value) => typeof value === "function",
     "The selected SDK does not export startNodeRpcHost; rebuild its Node artifacts",
@@ -69,6 +72,17 @@ export async function runOmpSdkHost(): Promise<void> {
   const launch = OmpSdkHostLaunchSchema.parse(
     JSON.parse(process.env[OMP_SDK_LAUNCH_ENV] ?? "null"),
   );
+  if (
+    launch.desktopTeamWorker &&
+    (launch.sandbox ||
+      launch.noSession ||
+      launch.protocolMode !== "rpc-ui" ||
+      launch.desktopPluginPrompts ||
+      launch.desktopPlanMode ||
+      !hasOmpSdkTeamApproval(installation.root))
+  ) {
+    throw new Error(OMP_SDK_TEAM_APPROVAL_REQUIRED);
+  }
   if (!path.isAbsolute(launch.cwd))
     throw new Error("OMP SDK cwd must be absolute");
   process.chdir(launch.cwd);
@@ -76,6 +90,12 @@ export async function runOmpSdkHost(): Promise<void> {
   const load = createRequire(import.meta.url);
   load(resolveOmpCodexCatalogPreloadPath());
   const sdk = hostModule.parse(load(installation.rpcEntry));
+  if (
+    launch.desktopTeamWorker &&
+    sdk.NODE_RPC_DESKTOP_TEAM_APPROVAL_VERSION !== OMP_SDK_TEAM_APPROVAL_VERSION
+  ) {
+    throw new Error(OMP_SDK_TEAM_APPROVAL_REQUIRED);
+  }
   // SDK initialization installs its undici proxy fetch onto globalThis.fetch on Node,
   // replacing the preload wrapper. Re-wrap so the Codex catalog guard stays outermost.
   globalThis.fetch = createCodexCatalogFetch(globalThis.fetch);

@@ -75,6 +75,8 @@ export interface OmpStartSessionInput {
   protocolMode?: "rpc" | "rpc-ui";
   /** Enable the private credential IPC only on an SDK management session. */
   providerApiKeyManagement?: true;
+  /** Private Desktop worker launch. Never translate this into CLI arguments. */
+  desktopTeamWorker?: { readOnly: boolean };
   model?: string;
   thinkingOptionId?: string;
   modeId?: string;
@@ -159,7 +161,10 @@ export interface OmpRuntimeSession {
   getCommands(): Promise<OmpRpcSlashCommand[]>;
   setSubagentSubscription(level: OmpSubagentSubscriptionLevel): Promise<void>;
   setHostTools(tools: OmpRpcHostToolDefinition[]): Promise<string[]>;
-  setActiveTools?(tools: readonly string[] | null): Promise<string[]>;
+  setActiveTools?(
+    tools: readonly string[] | null,
+    desktopTeamRole?: "lead" | "worker",
+  ): Promise<string[]>;
   sendHostToolResult(result: OmpRpcHostToolResult): void;
   sendHostToolUpdate(update: OmpRpcHostToolUpdate): void;
   sendPluginPromptResult?(id:string,contributions:PluginAgentPromptSelection[],error?:string):void;
@@ -183,6 +188,8 @@ export interface OmpRuntimeSession {
 }
 
 export interface OmpRuntime {
+  /** True only when the backend can provide the Desktop Team execution controls. */
+  readonly supportsDesktopTeamWorkflow?: boolean;
   startSession(input: OmpStartSessionInput): Promise<OmpRuntimeSession>;
 }
 

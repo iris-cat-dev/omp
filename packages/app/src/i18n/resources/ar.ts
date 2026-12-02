@@ -6,7 +6,11 @@ import { ompMemorySettings } from "./omp-memory-settings";
 import { providerUsage } from "./provider-usage";
 import { wallpaperLibrary } from "./wallpaper-library";
 
+import { teamWorkflowStrings } from "./team-workflow";
+
 export const ar: TranslationResources = {
+  teamSetup: teamWorkflowStrings.ar.setup,
+  teamTrack: teamWorkflowStrings.ar.track,
   authenticationError: authenticationError.ar,
   plugins: en.plugins,
   nativePlugin: en.nativePlugin,
@@ -284,6 +288,7 @@ export const ar: TranslationResources = {
         unsupported: "اختيار السرعة غير مدعوم",
       },
       workflow: {
+        ...teamWorkflowStrings.ar.workflow,
         title: "سير العمل",
         standard: "قياسي",
         standardDescription: "نفّذ المهام مباشرةً باستخدام سير العمل الافتراضي.",

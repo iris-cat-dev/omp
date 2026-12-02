@@ -1,4 +1,6 @@
 import type { Logger } from "pino";
+import { TEAM_WORKER_LABEL } from "@omp-desktop/protocol/agent-team";
+import { OMP_WORKFLOW_FEATURE_ID } from "./providers/omp/workflow-config.js";
 
 import {
   AgentRunCancellationError,
@@ -70,6 +72,13 @@ async function requestAgentRunCancellation(
       if (!record) {
         logger.trace({ agentId }, "cancelAgentRunCommand: agent not found");
         throw new Error(`Agent ${agentId} not found`);
+      }
+      if (
+        record.config?.featureValues?.[OMP_WORKFLOW_FEATURE_ID] === "team" ||
+        record.labels?.[TEAM_WORKER_LABEL]
+      ) {
+        const cancellation = await agentManager.cancelAgentRun(agentId);
+        return { agent: null, cancelled: cancellation.status === "settled", cancellation };
       }
       return { agent: null, cancelled: false, cancellation: { status: "not_running" } };
     }
@@ -155,6 +164,13 @@ export async function closeAgentCommand(
     if (!dependencies.agentManager.getAgent(agentId)) {
       if (!record) {
         throw new Error(`Agent ${agentId} not found`);
+      }
+      if (
+        !options?.force &&
+        (record.config?.featureValues?.[OMP_WORKFLOW_FEATURE_ID] === "team" ||
+          record.labels?.[TEAM_WORKER_LABEL])
+      ) {
+        await dependencies.agentManager.closeAgent(agentId, { requireCancellation: true });
       }
       return;
     }

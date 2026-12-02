@@ -56,6 +56,11 @@ import { TOOL_CALL_ICON_NAMES } from "./agent-types.js";
 import { WORKSPACE_LABEL_COLORS } from "./workspace-labels.js";
 import { OmpStatsGetRequestMessageSchema, OmpStatsGetResponseMessageSchema } from "./omp-stats.js";
 import {
+  AgentTeamChangedMessageSchema,
+  AgentTeamRequestMessageSchema,
+  AgentTeamResponseMessageSchema,
+} from "./agent-team.js";
+import {
   ImageGenerateCancelSchema,
   ImageGenerateRequestSchema,
   ImageGenerateResponseSchema,
@@ -4067,6 +4072,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   OmpPluginMarketplaceUpdateRequestMessageSchema,
   ProviderUsageListRequestMessageSchema,
   OmpStatsGetRequestMessageSchema,
+  AgentTeamRequestMessageSchema,
   ResumeAgentRequestMessageSchema,
   ImportAgentRequestMessageSchema,
   RefreshAgentRequestMessageSchema,
@@ -4298,6 +4304,8 @@ export const ServerInfoStatusPayloadSchema = z
         ompClaudeLimitResets: z.boolean().optional(),
         // COMPAT(ompSubagentSettings): added in v0.2.8, remove gate after 2027-03-13.
         ompSubagentSettings: z.boolean().optional(),
+        ompTeamWorkflow: z.boolean().optional(),
+        ompTeamHistory: z.boolean().optional(),
         // COMPAT(ompMemoryManagement): added 2026-09-12, remove gate after 2027-03-12.
         ompMemoryManagement: z.boolean().optional(),
         // COMPAT(ompBuiltinToolSettings): added 2026-09-24, remove gate after older daemons expire.
@@ -8288,6 +8296,8 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   OmpPluginMarketplaceUpdateResponseMessageSchema,
   ProviderUsageListResponseMessageSchema,
   OmpStatsGetResponseMessageSchema,
+  AgentTeamResponseMessageSchema,
+  AgentTeamChangedMessageSchema,
   ListCommandsResponseSchema,
   ListTerminalsResponseSchema,
   TerminalsChangedSchema,

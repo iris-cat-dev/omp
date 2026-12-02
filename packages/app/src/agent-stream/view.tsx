@@ -158,6 +158,7 @@ function renderPendingPermissionsNode(input: {
   pendingPermissions: PendingPermission[];
   client: DaemonClient | null;
   standalonePlanNumbers: ReadonlyMap<string, number>;
+  invitedPermissionSources?: ReadonlyMap<string, string>;
 }): ReactNode {
   if (input.pendingPermissions.length === 0) {
     return null;
@@ -171,6 +172,7 @@ function renderPendingPermissionsNode(input: {
           permission={permission}
           client={input.client}
           planNumber={input.standalonePlanNumbers.get(permission.key)}
+          workerName={input.invitedPermissionSources?.get(permission.agentId)}
         />
       ))}
     </View>
@@ -284,6 +286,7 @@ export interface AgentStreamViewProps {
   streamItems: StreamItem[];
   streamHead?: StreamItem[];
   pendingPermissions: Map<string, PendingPermission>;
+  invitedPermissionSources?: ReadonlyMap<string, string>;
   pendingMessageSubmissions?: readonly PendingMessageSubmission[];
   turnPresentation: TurnPresentation;
   routeBottomAnchorRequest?: BottomAnchorRouteRequest | null;
@@ -368,6 +371,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       streamItems,
       streamHead: providedStreamHead,
       pendingPermissions,
+      invitedPermissionSources,
       pendingMessageSubmissions = EMPTY_PENDING_MESSAGE_SUBMISSIONS,
       turnPresentation,
       routeBottomAnchorRequest = null,
@@ -418,8 +422,19 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       (state) => state.sessions[resolvedServerId]?.agentTurnUsage?.get(agentId) ?? null,
     );
     const pendingPermissionItems = useMemo(
-      () => Array.from(pendingPermissions.values()).filter((perm) => perm.agentId === agentId),
-      [pendingPermissions, agentId],
+      () =>
+        Array.from(pendingPermissions.values()).filter(
+          (permission) =>
+            permission.agentId === agentId || invitedPermissionSources?.has(permission.agentId),
+        ),
+      [pendingPermissions, agentId, invitedPermissionSources],
+    );
+    const ownPendingPermissionItems = useMemo(
+      () =>
+        invitedPermissionSources?.size
+          ? pendingPermissionItems.filter((permission) => permission.agentId === agentId)
+          : pendingPermissionItems,
+      [agentId, invitedPermissionSources, pendingPermissionItems],
     );
     const sessionStreamHead = useSessionStore((state) =>
       state.sessions[resolvedServerId]?.agentStreamHead?.get(agentId),
@@ -706,10 +721,10 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       () =>
         placePlanPermissions(
           [...historyPlanItems, ...livePlanItems],
-          pendingPermissionItems,
+          ownPendingPermissionItems,
           renderedPlanItemIds,
         ),
-      [historyPlanItems, livePlanItems, pendingPermissionItems, renderedPlanItemIds],
+      [historyPlanItems, livePlanItems, ownPendingPermissionItems, renderedPlanItemIds],
     );
     const chatOutline = useChatOutline({
       agentId,
@@ -1306,8 +1321,15 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
           ),
           client,
           standalonePlanNumbers: planPermissionPlacement.standalonePlanNumberByPermissionKey,
+          invitedPermissionSources,
         }),
-      [client, pendingPermissionItems, planPermissionPlacement, resolvedServerId],
+      [
+        client,
+        invitedPermissionSources,
+        pendingPermissionItems,
+        planPermissionPlacement,
+        resolvedServerId,
+      ],
     );
     const turnFooterNode = useMemo(
       () =>
@@ -1629,6 +1651,9 @@ function agentStreamViewPropsEqual(
   if (left.streamItems !== right.streamItems) reasons.push("streamItems");
   if (left.streamHead !== right.streamHead) reasons.push("streamHead");
   if (left.pendingPermissions !== right.pendingPermissions) reasons.push("pendingPermissions");
+  if (left.invitedPermissionSources !== right.invitedPermissionSources) {
+    reasons.push("invitedPermissionSources");
+  }
   if (left.pendingMessageSubmissions !== right.pendingMessageSubmissions) {
     reasons.push("pendingMessageSubmissions");
   }
@@ -1723,12 +1748,14 @@ function PermissionRequestCard({
   client,
   planNumber,
   timelinePlanText,
+  workerName,
 }: {
   serverId: string;
   permission: PendingPermission;
   client: DaemonClient | null;
   planNumber?: number;
   timelinePlanText?: string;
+  workerName?: string;
 }) {
   const { t } = useTranslation();
   const isMobile = useIsCompactFormFactor();
@@ -1871,13 +1898,23 @@ function PermissionRequestCard({
   );
 
   if (request.kind === "question") {
-    return (
+    const question = (
       <QuestionFormCard
         serverId={serverId}
         permission={permission}
         onRespond={handleResponse}
         isResponding={isResponding}
       />
+    );
+    return workerName ? (
+      <View testID={`team-worker-permission-${permission.agentId}`}>
+        <Text style={permissionStyles.worker}>
+          {t("teamTrack.approval.card", { name: workerName })}
+        </Text>
+        {question}
+      </View>
+    ) : (
+      question
     );
   }
 
@@ -1939,7 +1976,15 @@ function PermissionRequestCard({
   }
 
   return (
-    <View style={permissionStyles.container}>
+    <View
+      style={permissionStyles.container}
+      testID={workerName ? `team-worker-permission-${permission.agentId}` : undefined}
+    >
+      {workerName ? (
+        <Text style={permissionStyles.worker}>
+          {t("teamTrack.approval.card", { name: workerName })}
+        </Text>
+      ) : null}
       <Text style={permissionStyles.title}>{title}</Text>
 
       {description ? <Text style={permissionStyles.description}>{description}</Text> : null}
@@ -2111,6 +2156,11 @@ const permissionStyles = StyleSheet.create((theme) => ({
     gap: theme.spacing[2],
     backgroundColor: theme.colors.surface1,
     borderColor: theme.colors.border,
+  },
+  worker: {
+    color: theme.colors.statusWarning,
+    fontSize: theme.fontSize.sm,
+    fontWeight: theme.fontWeight.medium,
   },
   title: {
     fontSize: theme.fontSize.base,

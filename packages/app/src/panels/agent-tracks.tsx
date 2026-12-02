@@ -24,6 +24,7 @@ import {
   type SubagentRow,
 } from "@/subagents";
 import { SubagentsTrack } from "@/subagents/track";
+import { TeamTrack, type TeamTrackProps } from "@/team/team-track";
 import { toErrorMessage } from "@/utils/error-messages";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
 import { resolveProjectLayoutKey } from "@/workspace-tabs/project-scope";
@@ -44,6 +45,8 @@ export const AgentTracks = memo(function AgentTracks({
   subagentRows,
   archiveFinishedStatus,
   onArchiveFinished,
+  teamTrack = null,
+  teamOnly = false,
 }: {
   serverId: string;
   workspaceId: string;
@@ -53,6 +56,8 @@ export const AgentTracks = memo(function AgentTracks({
   subagentRows: SubagentRow[];
   archiveFinishedStatus: ArchiveFinishedStatus;
   onArchiveFinished: () => void;
+  teamTrack?: Omit<TeamTrackProps, "onOpenWorker"> | null;
+  teamOnly?: boolean;
 }): ReactElement | null {
   const toast = useToast();
   const { openTab, tabId, workspaceId: paneWorkspaceId } = usePaneContext();
@@ -182,31 +187,44 @@ export const AgentTracks = memo(function AgentTracks({
     !hasWorkspaceDiffStat &&
     !hasWorkspaceBranch &&
     !hasVisibleBackgroundProcessState(backgroundProcesses) &&
-    !hasAgentTracks({ subagentRows, archiveFinishedStatus })
+    !hasAgentTracks({ subagentRows, archiveFinishedStatus, hasTeamTrack: teamTrack !== null })
   ) {
     return null;
   }
 
+  if (teamOnly && !teamTrack) return null;
+
   return (
-    <ComposerTrackBar>
-      <SubagentsTrack
-        rows={subagentRows}
-        onOpenSubagent={handleOpenSubagent}
-        onOpenProviderSubagent={handleOpenProviderSubagent}
-        onStopSubagent={handleStopSubagent}
-        onStopProviderSubagent={handleStopProviderSubagent}
-        onArchiveSubagent={archiveSubagent}
-        onArchiveFinished={onArchiveFinished}
-        archiveFinishedStatus={archiveFinishedStatus}
-        onDetachSubagent={canDetachSubagents ? detachSubagent : undefined}
-      />
-      <BackgroundProcessesTrack state={backgroundProcesses} onOpen={handleOpenProcess} />
-      <WorkspaceDiffStatPill
-        serverId={serverId}
-        workspaceId={workspaceId}
-        onPress={handleOpenChanges}
-      />
-      <WorkspaceBranchPill serverId={serverId} workspaceId={workspaceId} />
+    <ComposerTrackBar horizontalScroll={teamTrack !== null}>
+      {teamTrack ? (
+        <TeamTrack
+          key={`${serverId}:${agentId}`}
+          {...teamTrack}
+          onOpenWorker={handleOpenSubagent}
+        />
+      ) : null}
+      {!teamOnly ? (
+        <>
+          <SubagentsTrack
+            rows={subagentRows}
+            onOpenSubagent={handleOpenSubagent}
+            onOpenProviderSubagent={handleOpenProviderSubagent}
+            onStopSubagent={handleStopSubagent}
+            onStopProviderSubagent={handleStopProviderSubagent}
+            onArchiveSubagent={archiveSubagent}
+            onArchiveFinished={onArchiveFinished}
+            archiveFinishedStatus={archiveFinishedStatus}
+            onDetachSubagent={canDetachSubagents ? detachSubagent : undefined}
+          />
+          <BackgroundProcessesTrack state={backgroundProcesses} onOpen={handleOpenProcess} />
+          <WorkspaceDiffStatPill
+            serverId={serverId}
+            workspaceId={workspaceId}
+            onPress={handleOpenChanges}
+          />
+          <WorkspaceBranchPill serverId={serverId} workspaceId={workspaceId} />
+        </>
+      ) : null}
     </ComposerTrackBar>
   );
 });
@@ -214,9 +232,11 @@ export const AgentTracks = memo(function AgentTracks({
 export function hasAgentTracks({
   subagentRows,
   archiveFinishedStatus,
+  hasTeamTrack = false,
 }: {
   subagentRows: readonly SubagentRow[];
   archiveFinishedStatus: ArchiveFinishedStatus;
+  hasTeamTrack?: boolean;
 }): boolean {
-  return subagentRows.length > 0 || archiveFinishedStatus.kind !== "idle";
+  return hasTeamTrack || subagentRows.length > 0 || archiveFinishedStatus.kind !== "idle";
 }

@@ -6,7 +6,11 @@ import { ompMemorySettings } from "./omp-memory-settings";
 import { providerUsage } from "./provider-usage";
 import { wallpaperLibrary } from "./wallpaper-library";
 
+import { teamWorkflowStrings } from "./team-workflow";
+
 export const fr: TranslationResources = {
+  teamSetup: teamWorkflowStrings.fr.setup,
+  teamTrack: teamWorkflowStrings.fr.track,
   authenticationError: authenticationError.fr,
   plugins: en.plugins,
   nativePlugin: en.nativePlugin,
@@ -286,6 +290,7 @@ export const fr: TranslationResources = {
         unsupported: "Le choix de vitesse n’est pas pris en charge",
       },
       workflow: {
+        ...teamWorkflowStrings.fr.workflow,
         title: "Flux de travail",
         standard: "Standard",
         standardDescription: "Exécutez les tâches directement avec le flux de travail par défaut.",

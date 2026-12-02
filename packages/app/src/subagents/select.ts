@@ -5,6 +5,7 @@ import { useStoreWithEqualityFn } from "zustand/traditional";
 import { useSessionStore, type Agent } from "@/stores/session-store";
 import { refreshProviderSubagents, useProviderSubagentStore } from "./provider-store";
 import type { ProviderSubagentDescriptorPayload } from "@omp-desktop/protocol/messages";
+import { TEAM_WORKER_LABEL } from "@omp-desktop/protocol/agent-team";
 
 export interface PaseoSubagentRow {
   kind: "paseo";
@@ -78,6 +79,7 @@ export function selectSubagentsForParent(
   for (const agent of agents.values()) {
     if (
       agent.archivedAt ||
+      TEAM_WORKER_LABEL in agent.labels ||
       pendingArchiveIds.has(agent.id) ||
       agent.parentAgentId !== params.parentAgentId
     ) {

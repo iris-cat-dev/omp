@@ -1,0 +1,342 @@
+import { randomUUID } from "node:crypto";
+import { EventEmitter, on } from "node:events";
+import { appendFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import pino from "pino";
+import { expect } from "vitest";
+import type { TeamRequest, TeamSetup, TeamView } from "@omp-desktop/protocol/agent-team";
+import type { SessionOutboundMessage } from "../../messages.js";
+import {
+  createDaemonTestContext,
+  type DaemonTestContext,
+} from "../../test-utils/daemon-test-context.js";
+import { DaemonClient } from "../../test-utils/daemon-client.js";
+import { createTestAgentClients } from "../../test-utils/fake-agent-client.js";
+import { OmpAgentClient } from "../providers/omp/agent.js";
+import type {
+  OmpAgentMessage,
+  OmpModel,
+  OmpTeamApprovalRequest,
+} from "../providers/omp/rpc-types.js";
+import type { OmpStartSessionInput } from "../providers/omp/runtime.js";
+import { FakeOmp, type FakeOmpSession } from "../providers/omp/test-utils/fake-omp.js";
+import { ompHistoryRuntimeSettings } from "../providers/omp/test-utils/history-sdk.js";
+
+const eventDeadline = () => AbortSignal.timeout(8_000);
+
+export type NativeTurn = {
+  agentId: string;
+  prompt: string;
+  session: FakeOmpSession;
+  launch: Pick<OmpStartSessionInput, "model" | "session">;
+  finish(text?: string): Promise<void>;
+};
+
+export function modelId(model: OmpModel): string {
+  return `${model.provider}/${model.id}`;
+}
+
+/** Script only the native RPC peer; the daemon owns all Team behavior and storage. */
+class ScriptedOmp extends FakeOmp {
+  override supportsDesktopTeamWorkflow = true;
+  readonly turns: NativeTurn[] = [];
+  readonly conversations: Array<{ agentId: string }> = [];
+  private readonly events = new EventEmitter();
+
+  constructor(
+    private readonly dir: string,
+    public catalog: OmpModel[],
+  ) {
+    super();
+  }
+
+  override async startSession(input: OmpStartSessionInput): Promise<FakeOmpSession> {
+    const session = await super.startSession(input);
+    session.models = this.catalog;
+    if (input.model) {
+      session.state.model =
+        this.catalog.find((model) => modelId(model) === input.model) ?? session.state.model;
+    }
+    const owner = input.env?.OMP_DESKTOP_SERVICE_OWNER;
+    if (!owner?.startsWith("desktop:") || input.noSession) return session;
+    const agentId = owner.slice("desktop:".length);
+    const previousEntries = input.session
+      ? (await readFile(input.session, "utf8"))
+          .trimEnd()
+          .split("\n")
+          .map((line) => JSON.parse(line) as { id: string })
+      : [];
+    const nativeId = previousEntries[0]?.id ?? randomUUID();
+    const file = input.session ?? join(this.dir, `${nativeId}.jsonl`);
+    if (!input.session) {
+      await writeFile(
+        file,
+        `${JSON.stringify({ type: "session", version: 3, id: nativeId, cwd: input.cwd, timestamp: new Date().toISOString() })}\n`,
+      );
+    }
+    session.state = { ...session.state, sessionFile: file, sessionId: nativeId };
+    // Journal entries are linked so a fresh OMP session can replay the same branch.
+    let parentId = previousEntries.length > 1 ? previousEntries.at(-1)!.id : null;
+    const append = async (message: OmpAgentMessage, id: string) => {
+      await appendFile(
+        file,
+        `${JSON.stringify({ type: "message", id, parentId, timestamp: new Date().toISOString(), message })}\n`,
+      );
+      parentId = id;
+    };
+    const nativePrompt = session.prompt.bind(session);
+    session.prompt = async (prompt, images, options) => {
+      const ack = await nativePrompt(prompt, images, options);
+      const entryId = randomUUID();
+      await append({ role: "user", content: prompt }, entryId);
+      session.beginTurn();
+      session.acceptPrompt(prompt, entryId, options?.clientMessageId);
+      this.turns.push({
+        agentId,
+        prompt,
+        session,
+        launch: { model: input.model, session: input.session },
+        finish: async (text) => {
+          if (text === undefined) {
+            session.finishTurnWithEmptyAgentEnd();
+            return;
+          }
+          const responseId = randomUUID();
+          const message = {
+            role: "assistant",
+            content: [{ type: "text", text }],
+            responseId,
+          } satisfies OmpAgentMessage;
+          await append(message, responseId);
+          session.streamAssistantText(text, responseId);
+          session.finishTurn(message);
+        },
+      });
+      this.events.emit("turn");
+      return ack;
+    };
+    this.conversations.push({ agentId });
+    return session;
+  }
+
+  async turn(agentId: string, number = 1): Promise<NativeTurn> {
+    const turns = on(this.events, "turn", { signal: eventDeadline() });
+    try {
+      for (;;) {
+        const turn = this.turns.filter((entry) => entry.agentId === agentId)[number - 1];
+        if (turn) return turn;
+        await turns.next();
+      }
+    } catch (cause) {
+      throw new Error(
+        `Native turn ${number} did not start for ${agentId}; saw ${this.turns.map((entry) => entry.agentId).join(", ")}`,
+        { cause },
+      );
+    } finally {
+      await turns.return?.();
+    }
+  }
+}
+
+export async function createTeamFixture(models: OmpModel[]) {
+  const root = await mkdtemp(join(tmpdir(), "desktop-team-e2e-"));
+  const cwd = join(root, "checkout");
+  const nativeDir = join(root, "native");
+  const staticDir = join(root, "static");
+  await Promise.all([mkdir(cwd), mkdir(nativeDir), mkdir(staticDir)]);
+  const start = async (
+    catalog: OmpModel[],
+  ): Promise<{ context: DaemonTestContext; runtime: ScriptedOmp }> => {
+    const runtime = new ScriptedOmp(nativeDir, catalog);
+    const context = await createDaemonTestContext({
+      paseoHomeRoot: root,
+      staticDir,
+      relayEnabled: false,
+      cleanup: false,
+      agentClients: {
+        ...createTestAgentClients(),
+        omp: new OmpAgentClient({
+          logger: pino({ level: "silent" }),
+          runtime,
+          runtimeSettings: {
+            ...ompHistoryRuntimeSettings,
+            ompBackend: "cli",
+            // OmpAgentClient checks executable availability even when transport is injected.
+            command: { mode: "replace", argv: [process.execPath] },
+            env: { PI_CODING_AGENT_DIR: nativeDir },
+          },
+          oauthAccounts: [],
+        }),
+      },
+    });
+    return { context, runtime };
+  };
+  let current: { context: DaemonTestContext; runtime: ScriptedOmp };
+  try {
+    current = await start(models);
+  } catch (error) {
+    await rm(root, { recursive: true, force: true });
+    throw error;
+  }
+  return {
+    cwd,
+    get client() {
+      return current.context.client;
+    },
+    get runtime() {
+      return current.runtime;
+    },
+    async createLead(setup: TeamSetup, initialPrompt = "Coordinate the sample notes.") {
+      const lead = await current.context.client.createAgent({
+        provider: "omp",
+        cwd,
+        model: modelId(models[0]!),
+        initialPrompt,
+        featureValues: { workflow_mode: "team", team_setup: setup },
+      });
+      await getTeam(current.context.client, { op: "watch", leadId: lead.id });
+      return lead.id;
+    },
+    async reconnect() {
+      const client = new DaemonClient({ url: `ws://127.0.0.1:${current.context.daemon.port}/ws` });
+      await client.connect();
+      return client;
+    },
+    async restart(catalog = models) {
+      await current.context.cleanup();
+      current = await start(catalog);
+    },
+    async close() {
+      try {
+        await current.context.cleanup();
+      } finally {
+        await rm(root, { recursive: true, force: true });
+      }
+    },
+  };
+}
+
+export async function getTeam(
+  client: DaemonClient,
+  request: Extract<TeamRequest, { leadId: string }>,
+): Promise<TeamView> {
+  const result = await client.requestAgentTeam(request);
+  if (result.kind !== "team" || !result.team)
+    throw new Error(`No Team for ${request.op}: ${request.leadId}`);
+  return result.team;
+}
+
+export async function waitForTeam(
+  client: DaemonClient,
+  leadId: string,
+  match: (view: TeamView) => boolean,
+): Promise<TeamView> {
+  const notifications = new EventEmitter();
+  const changes = on(notifications, "change", { signal: eventDeadline() });
+  const unsubscribe = client.on("agent.team.changed", ({ payload }) => {
+    if (payload.leadId === leadId) notifications.emit("change");
+  });
+  let view: TeamView | undefined;
+  try {
+    for (;;) {
+      view = await getTeam(client, { op: "get", leadId });
+      if (match(view)) return view;
+      await changes.next();
+    }
+  } catch (cause) {
+    throw new Error(
+      `Team ${leadId} never reached the requested state; last state: ${JSON.stringify(view?.cycle)}`,
+      { cause },
+    );
+  } finally {
+    unsubscribe();
+    await changes.return?.();
+  }
+}
+
+export function socketEvent<T extends SessionOutboundMessage["type"]>(
+  client: DaemonClient,
+  type: T,
+  match: (message: Extract<SessionOutboundMessage, { type: T }>) => boolean,
+) {
+  const { promise, resolve, reject } =
+    Promise.withResolvers<Extract<SessionOutboundMessage, { type: T }>>();
+  const unsubscribe = client.on(type, (message) => {
+    if (!match(message)) return;
+    clearTimeout(timeout);
+    unsubscribe();
+    resolve(message);
+  });
+  const timeout = setTimeout(() => {
+    unsubscribe();
+    reject(new Error(`WebSocket event ${type} did not arrive`));
+  }, 8_000);
+  timeout.unref();
+  return promise;
+}
+
+export async function hostCall(
+  turn: NativeTurn,
+  toolName: string,
+  args: Record<string, unknown> = {},
+) {
+  const id = randomUUID();
+  const reply = turn.session.nextHostToolResult();
+  turn.session.emit({ type: "host_tool_call", id, toolCallId: id, toolName, arguments: args });
+  const result = await reply;
+  expect(result.id).toBe(id);
+  return result;
+}
+
+export async function hostResult<T = unknown>(
+  turn: NativeTurn,
+  toolName: string,
+  args?: Record<string, unknown>,
+): Promise<T> {
+  const reply = await hostCall(turn, toolName, args);
+  expect(reply.isError, JSON.stringify(reply.result)).not.toBe(true);
+  return reply.result.details as T;
+}
+
+export async function hostReject(
+  turn: NativeTurn,
+  toolName: string,
+  args: Record<string, unknown>,
+  error: RegExp,
+) {
+  const reply = await hostCall(turn, toolName, args);
+  expect(reply.isError).toBe(true);
+  expect(reply.result.content).toEqual(
+    expect.arrayContaining([expect.objectContaining({ text: expect.stringMatching(error) })]),
+  );
+}
+
+export function requestApproval(
+  turn: NativeTurn,
+  id: string,
+  risk: OmpTeamApprovalRequest["risk"],
+  detail: string,
+) {
+  turn.session.emit({
+    type: "extension_ui_request",
+    method: "team_approval",
+    id,
+    toolCallId: `call-${id}`,
+    toolName: "bash",
+    risk,
+    reason: "Check a sample file",
+    detail,
+  });
+}
+
+export async function rejectedPermission(client: DaemonClient, agentId: string, requestId: string) {
+  const rejected = socketEvent(
+    client,
+    "activity_log",
+    ({ payload }) =>
+      payload.type === "error" && payload.content.startsWith("Failed to respond to permission:"),
+  );
+  await client.respondToPermission(agentId, requestId, { behavior: "allow" });
+  return (await rejected).payload.content;
+}

@@ -1,0 +1,717 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Pressable, Text, View } from "react-native";
+import { StyleSheet } from "react-native-unistyles";
+import { useTranslation } from "react-i18next";
+import { ChevronDown, ChevronRight, Plus, X } from "lucide-react-native";
+import type { DaemonClient } from "@omp-desktop/client/internal/daemon-client";
+import {
+  defaultTeamSetup,
+  TeamNameSchema,
+  TeamSetupSchema,
+  type TeamPreset,
+  type TeamPresetLibrary,
+  type TeamProfile,
+  type TeamRequest,
+  type TeamSetup,
+  type TeamView,
+} from "@omp-desktop/protocol/agent-team";
+import { CombinedModelSelector } from "@/components/combined-model-selector";
+import { Button } from "@/components/ui/button";
+import { Combobox } from "@/components/ui/combobox";
+import { ComboboxTrigger } from "@/components/ui/combobox-trigger";
+import { Field, FormTextInput } from "@/components/ui/form-field";
+import { Switch } from "@/components/ui/switch";
+import type { EditingTextInputHandle } from "@/components/ui/text-input";
+import {
+  getProviderModelRows,
+  type ProviderSelectorProvider,
+  type ProviderSelectionModelRow,
+} from "@/provider-selection/provider-selection";
+import { confirmDialog } from "@/utils/confirm-dialog";
+import { toErrorMessage } from "@/utils/error-messages";
+
+export type LiveTeamSetup = {
+  client: DaemonClient | null;
+  view: TeamView | null;
+  ready: boolean;
+  onRefresh: () => void;
+};
+
+export type DraftTeamSetup = {
+  client: DaemonClient | null;
+  ready: boolean;
+  setup: TeamSetup | undefined;
+  onApply: (setup: TeamSetup) => void;
+};
+
+export type TeamSetupSource = LiveTeamSetup | DraftTeamSetup;
+
+type PresetEditor = { kind: "create" } | { kind: "rename"; preset: TeamPreset };
+type PresetRequest = Extract<TeamRequest, { op: "savePreset" | "deletePreset" }>;
+const DEFAULT_SETUP = defaultTeamSetup();
+const NO_PRESET = "default";
+const INHERIT_MODEL = ":team-inherit";
+const PARALLEL_OPTIONS = Array.from({ length: 8 }, (_, index) => {
+  const id = String(index + 1);
+  return { id, label: id };
+});
+
+function sameModels(a: TeamSetup, b: TeamSetup) {
+  const ids = (setup: TeamSetup) => new Set(setup.workers.flatMap(({ modelId }) => modelId ?? []));
+  const previous = ids(a);
+  const next = ids(b);
+  return previous.size === next.size && [...previous].every((id) => next.has(id));
+}
+
+async function requestPresets(
+  client: DaemonClient,
+  input: PresetRequest | { op: "presets" },
+): Promise<TeamPresetLibrary> {
+  const result = await client.requestAgentTeam(input);
+  if (result.kind !== "presets") throw new Error("Unexpected Team preset response");
+  return result;
+}
+
+function TeamWorkerSetupRow({
+  worker,
+  index,
+  modelProviders,
+  modelRows,
+  modelCatalogReady,
+  disabled,
+  nameResetKey,
+  canRemove,
+  onChange,
+  onRemove,
+  onOpenModels,
+}: {
+  worker: TeamProfile;
+  index: number;
+  modelProviders: ProviderSelectorProvider[];
+  modelRows: ReadonlyMap<string, ProviderSelectionModelRow>;
+  modelCatalogReady: boolean;
+  disabled: boolean;
+  nameResetKey: string;
+  canRemove: boolean;
+  onChange: (worker: TeamProfile) => void;
+  onRemove: (id: string) => void;
+  onOpenModels?: () => void;
+}) {
+  const { t } = useTranslation();
+  const nameLabel = t("teamSetup.workerName", { number: index + 1 });
+  const unavailable =
+    modelCatalogReady && worker.modelId !== null && !modelRows.has(worker.modelId);
+  return (
+    <View style={styles.worker} testID={`team-setup-worker-${index}`}>
+      <View style={styles.workerLine}>
+        <View style={styles.workerName}>
+          <FormTextInput
+            initialValue={worker.name}
+            resetKey={nameResetKey}
+            onChangeText={(name) => onChange({ ...worker, name })}
+            maxLength={80}
+            size="sm"
+            editable={!disabled}
+            accessibilityLabel={nameLabel}
+            testID={`team-setup-worker-name-${index}`}
+          />
+        </View>
+        {canRemove ? (
+          <Button
+            size="sm"
+            variant="ghost"
+            leftIcon={X}
+            disabled={disabled}
+            accessibilityLabel={t("teamSetup.removeWorker", { number: index + 1 })}
+            onPress={() => onRemove(worker.id)}
+          />
+        ) : null}
+      </View>
+      <CombinedModelSelector
+        providers={modelProviders}
+        selectedProvider="omp"
+        selectedModel={worker.modelId ?? INHERIT_MODEL}
+        browseProviders={false}
+        presentation="push"
+        isLoading={false}
+        disabled={disabled}
+        onOpen={onOpenModels}
+        onSelect={(_, modelId) =>
+          onChange({ ...worker, modelId: modelId === INHERIT_MODEL ? null : modelId })
+        }
+        desktopMinWidth={280}
+      />
+      {unavailable ? <Text style={styles.hint}>{t("teamSetup.modelUnavailable")}</Text> : null}
+    </View>
+  );
+}
+
+export function TeamSetupForm({
+  source,
+  providers,
+  running,
+  disabled,
+  onOpenModels,
+}: {
+  source: TeamSetupSource;
+  providers: ProviderSelectorProvider[];
+  running?: boolean;
+  disabled?: boolean;
+  onOpenModels?: () => void;
+}) {
+  const { t } = useTranslation();
+  const { client, ready } = source;
+  const draft = "onApply" in source ? source : null;
+  const live = "view" in source ? source : null;
+  const [confirmed, setConfirmed] = useState<TeamView | null>(null);
+  const liveView = live?.view ?? null;
+  const current =
+    confirmed && liveView && confirmed.revision > liveView.revision ? confirmed : liveView;
+  const baseline = current?.setup ?? draft?.setup ?? DEFAULT_SETUP;
+  const phase = current?.cycle?.phase;
+  const locked = Boolean(
+    live &&
+    (running || (phase && phase !== "ready" && phase !== "completed" && phase !== "stopped")),
+  );
+
+  const [expanded, setExpanded] = useState(false);
+  const [edited, setEdited] = useState<{
+    setup: TeamSetup;
+    original: TeamSetup;
+    revision: number | null;
+  } | null>(null);
+  const setup = edited?.setup ?? baseline;
+  const inputBaseline = edited?.original ?? baseline;
+  const [workerInputVersion, setWorkerInputVersion] = useState(0);
+  const [library, setLibrary] = useState<TeamPresetLibrary | null>(null);
+  const [libraryError, setLibraryError] = useState<string | null>(null);
+  const [reload, setReload] = useState(0);
+  const [selection, setSelection] = useState(NO_PRESET);
+  const [presetOpen, setPresetOpen] = useState(false);
+  const [parallelOpen, setParallelOpen] = useState(false);
+  const [presetEditor, setPresetEditor] = useState<PresetEditor | null>(null);
+  const [presetName, setPresetName] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [applied, setApplied] = useState(false);
+  const busyRef = useRef(false);
+  const presetAnchor = useRef<View>(null);
+  const parallelAnchor = useRef<View>(null);
+  const nameInput = useRef<EditingTextInputHandle>(null);
+  const canEdit = Boolean(client && ready && !disabled && !locked && (draft || current));
+  const selectedPreset = library?.presets.find(({ id }) => id === selection) ?? null;
+
+  const catalog = providers.find(({ id }) => id === "omp");
+  const inheritLabel = t("teamSetup.inheritLead");
+  const { modelProviders, modelRows } = useMemo(() => {
+    const label = catalog?.label ?? "OMP";
+    const rows = catalog
+      ? getProviderModelRows(catalog).filter(({ modelId }) => Boolean(modelId))
+      : [];
+    const inheritRow: ProviderSelectionModelRow = {
+      provider: "omp",
+      providerLabel: label,
+      modelId: INHERIT_MODEL,
+      favoriteKey: `omp:${INHERIT_MODEL}`,
+      modelLabel: inheritLabel,
+    };
+    const provider: ProviderSelectorProvider = {
+      id: "omp",
+      label,
+      modelSelection: { kind: "models", rows: [inheritRow, ...rows] },
+    };
+    return {
+      modelProviders: [provider],
+      modelRows: new Map(rows.map((row) => [row.modelId, row])),
+    };
+  }, [catalog, inheritLabel]);
+  const modelCatalogReady =
+    catalog?.modelSelection.kind === "models" && !catalog.modelSelection.error;
+  const noScoredCandidates =
+    modelCatalogReady &&
+    setup.modelRouting === "score" &&
+    !setup.workers.some(
+      ({ modelId }) =>
+        modelId !== null && Number.isFinite(modelRows.get(modelId)?.intelligenceScore),
+    );
+
+  const acceptLibrary = useCallback((next: TeamPresetLibrary) => {
+    setLibrary((currentLibrary) =>
+      !currentLibrary || next.revision >= currentLibrary.revision ? next : currentLibrary,
+    );
+  }, []);
+  useEffect(() => {
+    if (!expanded || !ready || !client) return;
+    let canceled = false;
+    void requestPresets(client, { op: "presets" }).then(
+      (next) => {
+        if (canceled) return;
+        acceptLibrary(next);
+        setLibraryError(null);
+      },
+      (failure) => {
+        if (!canceled) setLibraryError(toErrorMessage(failure));
+      },
+    );
+    return () => {
+      canceled = true;
+    };
+  }, [acceptLibrary, client, expanded, ready, reload]);
+
+  const changeSetup = (next: TeamSetup) => {
+    if (!canEdit || busyRef.current) return;
+    setEdited((previous) => ({
+      original: previous?.original ?? baseline,
+      revision: previous ? previous.revision : (current?.revision ?? null),
+      setup: next,
+    }));
+    setError(null);
+    setApplied(false);
+  };
+  const selectPreset = (id: string) => {
+    if (!canEdit || busyRef.current) return;
+    const preset = library?.presets.find((item) => item.id === id);
+    setSelection(preset?.id ?? NO_PRESET);
+    setPresetEditor(null);
+    setWorkerInputVersion((version) => version + 1);
+    changeSetup(preset?.setup ?? DEFAULT_SETUP);
+  };
+  const changeWorker = (next: TeamProfile) => {
+    changeSetup({
+      ...setup,
+      workers: setup.workers.map((item) => (item.id === next.id ? next : item)),
+    });
+  };
+  const removeWorker = (id: string) => {
+    changeSetup({ ...setup, workers: setup.workers.filter((item) => item.id !== id) });
+  };
+  const addWorker = () => {
+    const names = new Set(setup.workers.map(({ name }) => name.trim().toLowerCase()));
+    let index = 1;
+    let name: string;
+    do {
+      name = t("teamSetup.workerDefaultName", { number: index++ });
+    } while (names.has(name.toLowerCase()));
+    changeSetup({
+      ...setup,
+      workers: [...setup.workers, { id: crypto.randomUUID(), name, modelId: null }],
+    });
+  };
+
+  const validateSetup = (previous?: TeamSetup): TeamSetup | null => {
+    const parsed = TeamSetupSchema.safeParse(setup);
+    if (!parsed.success) {
+      setError(t("teamSetup.invalidSetup"));
+      return null;
+    }
+    if (
+      noScoredCandidates &&
+      (!previous || previous.modelRouting !== "score" || !sameModels(previous, parsed.data))
+    ) {
+      setError(t("teamSetup.noScoredCandidates"));
+      return null;
+    }
+    return parsed.data;
+  };
+  const run = async (operation: () => Promise<void>, onFailure?: () => void) => {
+    if (busyRef.current || !canEdit) return;
+    busyRef.current = true;
+    setBusy(true);
+    setError(null);
+    setApplied(false);
+    try {
+      await operation();
+    } catch (failure) {
+      setError(toErrorMessage(failure));
+      onFailure?.();
+    } finally {
+      busyRef.current = false;
+      setBusy(false);
+    }
+  };
+  const apply = () => {
+    if (!canEdit || busyRef.current) return;
+    const next = validateSetup(live ? baseline : draft?.setup);
+    if (!next) return;
+    void run(
+      async () => {
+        if (draft) {
+          draft.onApply(next);
+        } else if (live && current && client) {
+          const result = await client.requestAgentTeam({
+            op: "setup",
+            leadId: current.leadId,
+            setup: next,
+            expectedRevision: edited?.revision ?? current.revision,
+          });
+          if (result.kind !== "team" || !result.team) throw new Error(t("teamTrack.unavailable"));
+          setConfirmed(result.team);
+          live.onRefresh();
+        }
+        setEdited(null);
+        setApplied(true);
+      },
+      () => {
+        setEdited((previous) => (previous ? { ...previous, revision: null } : previous));
+        live?.onRefresh();
+      },
+    );
+  };
+  const writePreset = async (request: PresetRequest) => {
+    if (!client) throw new Error(t("teamSetup.unavailable"));
+    const next = await requestPresets(client, request);
+    acceptLibrary(next);
+    setLibraryError(null);
+    return next;
+  };
+  const refreshPresets = () => setReload((value) => value + 1);
+  const openPresetEditor = (editor: PresetEditor) => {
+    setPresetName(editor.kind === "rename" ? editor.preset.name : "");
+    setPresetEditor(editor);
+    setError(null);
+  };
+  const savePreset = () => {
+    if (!presetEditor || !library) return;
+    const name = TeamNameSchema.safeParse(presetName);
+    if (!name.success) {
+      setError(t("teamSetup.invalidPresetName"));
+      nameInput.current?.focus();
+      return;
+    }
+    const preset =
+      presetEditor.kind === "rename"
+        ? library.presets.find(({ id }) => id === presetEditor.preset.id)
+        : undefined;
+    if (presetEditor.kind === "rename" && !preset) {
+      setError(t("teamSetup.presetUnavailable"));
+      return;
+    }
+    const next = preset?.setup ?? validateSetup();
+    if (!next) return;
+    void run(
+      async () => {
+        const result = await writePreset({
+          op: "savePreset",
+          ...(preset ? { id: preset.id } : {}),
+          name: name.data,
+          setup: next,
+          expectedRevision: library.revision,
+        });
+        const saved = result.presets.find(
+          (item) => item.name.toLowerCase() === name.data.toLowerCase(),
+        );
+        setSelection(saved?.id ?? NO_PRESET);
+        setPresetEditor(null);
+      },
+      () => {
+        refreshPresets();
+        nameInput.current?.focus();
+      },
+    );
+  };
+  const updatePreset = () => {
+    setPresetOpen(false);
+    if (!selectedPreset || !library) return;
+    const next = validateSetup(selectedPreset.setup);
+    if (!next) return;
+    void run(async () => {
+      await writePreset({
+        op: "savePreset",
+        id: selectedPreset.id,
+        name: selectedPreset.name,
+        setup: next,
+        expectedRevision: library.revision,
+      });
+    }, refreshPresets);
+  };
+  const deletePreset = () => {
+    setPresetOpen(false);
+    if (!selectedPreset || !library) return;
+    void run(async () => {
+      const confirmedDelete = await confirmDialog({
+        title: t("teamSetup.deleteTitle", { name: selectedPreset.name }),
+        message: t("teamSetup.deleteMessage"),
+        confirmLabel: t("common.actions.delete"),
+        destructive: true,
+      });
+      if (!confirmedDelete) return;
+      await writePreset({
+        op: "deletePreset",
+        id: selectedPreset.id,
+        expectedRevision: library.revision,
+      });
+      setSelection(NO_PRESET);
+      setPresetEditor(null);
+    }, refreshPresets);
+  };
+
+  return (
+    <View style={styles.section}>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={{ expanded }}
+        onPress={() => setExpanded(!expanded)}
+        style={styles.sectionToggle}
+        testID="team-setup-toggle"
+      >
+        {expanded ? (
+          <ChevronDown size={14} color={styles.heading.color} />
+        ) : (
+          <ChevronRight size={14} color={styles.heading.color} />
+        )}
+        <Text style={styles.heading}>{t("teamSetup.title")}</Text>
+      </Pressable>
+      {expanded ? (
+        <View style={styles.form} testID="team-setup-form">
+          {locked ? <Text style={styles.hint}>{t("teamSetup.locked")}</Text> : null}
+          {!ready || (!draft && !current) ? (
+            <Text style={styles.hint}>{t("teamSetup.unavailable")}</Text>
+          ) : null}
+          <Field label={t("teamSetup.presets")}>
+            <ComboboxTrigger
+              ref={presetAnchor}
+              style={styles.select}
+              block
+              accessibilityRole="button"
+              accessibilityLabel={t("teamSetup.presets")}
+              accessibilityState={{ expanded: presetOpen }}
+              onPress={() => setPresetOpen(!presetOpen)}
+              disabled={!canEdit || busy || !library}
+              testID="team-setup-presets"
+            >
+              <Text style={styles.selectText} numberOfLines={1}>
+                {selectedPreset?.name ?? t("teamSetup.noPreset")}
+              </Text>
+            </ComboboxTrigger>
+            <Combobox
+              anchorRef={presetAnchor}
+              open={presetOpen && canEdit && !busy}
+              onOpenChange={setPresetOpen}
+              presentation="push"
+              title={t("teamSetup.presets")}
+              desktopPlacement="bottom-start"
+              desktopMinWidth={220}
+              searchable={false}
+              value={selectedPreset?.id ?? NO_PRESET}
+              onSelect={selectPreset}
+              options={[
+                { id: NO_PRESET, label: t("teamSetup.noPreset") },
+                ...(library?.presets.map(({ id, name }) => ({ id, label: name })) ?? []),
+              ]}
+              afterOptions={
+                selectedPreset && canEdit && !busy ? (
+                  <View style={styles.actions} testID="team-setup-preset-actions">
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onPress={updatePreset}
+                      testID="team-setup-preset-update"
+                    >
+                      {t("teamSetup.updatePreset")}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      onPress={() => {
+                        setPresetOpen(false);
+                        openPresetEditor({ kind: "rename", preset: selectedPreset });
+                      }}
+                      testID="team-setup-preset-rename"
+                    >
+                      {t("teamSetup.renamePreset")}
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="destructive"
+                      onPress={deletePreset}
+                      testID="team-setup-preset-delete"
+                    >
+                      {t("common.actions.delete")}
+                    </Button>
+                  </View>
+                ) : null
+              }
+            />
+            {libraryError ? (
+              <View style={styles.workerLine}>
+                <Text style={styles.error} accessibilityRole="alert">
+                  {libraryError}
+                </Text>
+                <Button variant="ghost" size="sm" disabled={!ready} onPress={refreshPresets}>
+                  {t("common.actions.retry")}
+                </Button>
+              </View>
+            ) : null}
+          </Field>
+          <Field label={t("teamSetup.workerModels")}>
+            {setup.workers.map((worker, index) => (
+              <TeamWorkerSetupRow
+                key={worker.id}
+                worker={worker}
+                index={index}
+                nameResetKey={`${workerInputVersion}:${inputBaseline.workers.find(({ id }) => id === worker.id)?.name ?? ""}`}
+                modelProviders={modelProviders}
+                modelRows={modelRows}
+                modelCatalogReady={modelCatalogReady}
+                disabled={!canEdit || busy}
+                canRemove={setup.workers.length > 1}
+                onChange={changeWorker}
+                onRemove={removeWorker}
+                onOpenModels={onOpenModels}
+              />
+            ))}
+            <Button
+              variant="ghost"
+              size="sm"
+              leftIcon={Plus}
+              onPress={addWorker}
+              disabled={!canEdit || busy || setup.workers.length >= 8}
+              testID="team-setup-add-worker"
+            >
+              {t("teamSetup.addWorker")}
+            </Button>
+          </Field>
+          <Field label={t("teamSetup.maxParallel")}>
+            <ComboboxTrigger
+              ref={parallelAnchor}
+              style={styles.select}
+              block
+              accessibilityRole="button"
+              accessibilityLabel={`${t("teamSetup.maxParallel")}: ${setup.maxParallel}`}
+              accessibilityState={{ expanded: parallelOpen }}
+              onPress={() => setParallelOpen(!parallelOpen)}
+              disabled={!canEdit || busy}
+              testID="team-setup-max-parallel"
+            >
+              <Text style={styles.selectText}>{setup.maxParallel}</Text>
+            </ComboboxTrigger>
+            <Combobox
+              anchorRef={parallelAnchor}
+              open={parallelOpen && canEdit && !busy}
+              onOpenChange={setParallelOpen}
+              presentation="push"
+              title={t("teamSetup.maxParallel")}
+              desktopPlacement="bottom-start"
+              searchable={false}
+              value={String(setup.maxParallel)}
+              onSelect={(value) => changeSetup({ ...setup, maxParallel: Number(value) })}
+              options={PARALLEL_OPTIONS}
+            />
+          </Field>
+          <View style={styles.scoreLine}>
+            <Text style={styles.label}>{t("teamSetup.scoreRouting")}</Text>
+            <Switch
+              accessibilityLabel={t("teamSetup.scoreRouting")}
+              value={setup.modelRouting === "score"}
+              onValueChange={(on) =>
+                changeSetup({ ...setup, modelRouting: on ? "score" : "manual" })
+              }
+              disabled={!canEdit || busy}
+              testID="team-setup-score-routing"
+            />
+          </View>
+          <Text style={styles.hint}>{t("teamSetup.scoreHelp")}</Text>
+          {noScoredCandidates ? (
+            <Text style={styles.hint}>{t("teamSetup.noScoredCandidates")}</Text>
+          ) : null}
+          <View style={styles.actions}>
+            <Button size="sm" onPress={apply} disabled={!canEdit || busy} testID="team-setup-apply">
+              {t("teamSetup.apply")}
+            </Button>
+            <Button
+              size="sm"
+              variant="secondary"
+              onPress={() => openPresetEditor({ kind: "create" })}
+              disabled={!canEdit || busy || !library}
+              testID="team-setup-save-as"
+            >
+              {t("teamSetup.saveAs")}
+            </Button>
+          </View>
+          {presetEditor ? (
+            <Field label={t("teamSetup.presetName")}>
+              <FormTextInput
+                key={presetEditor.kind}
+                ref={nameInput}
+                initialValue={presetEditor.kind === "rename" ? presetEditor.preset.name : ""}
+                onChangeText={setPresetName}
+                maxLength={80}
+                autoFocus
+                editable={canEdit}
+                onSubmitEditing={savePreset}
+                accessibilityLabel={t("teamSetup.presetName")}
+                testID="team-setup-preset-name"
+              />
+              <View style={styles.actions}>
+                <Button
+                  size="sm"
+                  onPress={savePreset}
+                  disabled={!canEdit || busy}
+                  testID="team-setup-save-preset"
+                >
+                  {t("teamSetup.savePreset")}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onPress={() => setPresetEditor(null)}
+                  disabled={busy}
+                >
+                  {t("common.actions.cancel")}
+                </Button>
+              </View>
+            </Field>
+          ) : null}
+          {applied ? (
+            <Text style={styles.hint} accessibilityLiveRegion="polite">
+              {t("teamSetup.applied")}
+            </Text>
+          ) : null}
+          {error ? (
+            <Text style={styles.error} accessibilityRole="alert" testID="team-setup-error">
+              {error}
+            </Text>
+          ) : null}
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+const styles = StyleSheet.create((theme) => ({
+  section: { borderTopWidth: 1, borderTopColor: theme.colors.border, marginTop: theme.spacing[2] },
+  sectionToggle: {
+    flexDirection: "row",
+    alignItems: "center",
+    minHeight: 40,
+    gap: theme.spacing[2],
+    paddingHorizontal: theme.spacing[2],
+  },
+  heading: {
+    color: theme.colors.foreground,
+    fontSize: theme.fontSize.base,
+    fontWeight: theme.fontWeight.semibold,
+  },
+  form: { gap: theme.spacing[3], padding: theme.spacing[2] },
+  worker: {
+    gap: theme.spacing[1],
+    backgroundColor: theme.colors.surface1,
+    borderRadius: theme.borderRadius.md,
+    padding: theme.spacing[2],
+  },
+  workerLine: { flexDirection: "row", alignItems: "center", gap: theme.spacing[2] },
+  workerName: { flex: 1, minWidth: 0 },
+  select: {
+    minHeight: 34,
+    paddingHorizontal: theme.spacing[2],
+    backgroundColor: theme.colors.surface2,
+    borderRadius: theme.borderRadius.md,
+    justifyContent: "center",
+  },
+  selectText: { flex: 1, color: theme.colors.foreground, fontSize: theme.fontSize.sm },
+  scoreLine: { flexDirection: "row", alignItems: "center", gap: theme.spacing[2] },
+  label: { flex: 1, color: theme.colors.foreground, fontSize: theme.fontSize.base },
+  hint: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
+  actions: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: theme.spacing[2] },
+  error: { flexShrink: 1, color: theme.colors.destructive, fontSize: theme.fontSize.sm },
+}));

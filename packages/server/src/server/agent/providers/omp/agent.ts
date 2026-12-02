@@ -127,6 +127,7 @@ import { mapOmpPlanReview } from "./plan-review.js";
 import {
   buildOmpChatExitTurnPrompt,
   buildOmpChatTurnPrompt,
+  buildOmpTeamTurnPrompt,
   buildOmpToolIntentPrompt,
   getOmpWorkflowDisplayText,
 } from "./workflow-prompt.js";
@@ -140,6 +141,7 @@ import {
   OMP_WORKFLOW_RESUME_FROM,
   parseOmpWorkflowLocale,
   parseOmpWorkflowSelection,
+  stripOmpDesktopTeamFeatureValues,
   type OmpWorkflowLocale,
   type OmpWorkflowMode,
   type OmpWorkflowSelection,
@@ -198,6 +200,7 @@ import type {
   OmpSessionState,
   OmpThinkingLevel,
 } from "./rpc-types.js";
+import { OmpTeamApprovalRequestSchema } from "./rpc-types.js";
 import {
   parseToolArgs,
   normalizeOmpToolIntent,
@@ -236,6 +239,7 @@ import { OmpNativeUsageTracker } from "./native-usage.js";
 import {
   buildOmpRpcUiPermissionResponse,
   mapOmpRpcUiPermissionRequest,
+  mapOmpTeamApprovalRequest,
 } from "./rpc-ui-permission-mapper.js";
 import { DEFAULT_OMP_THINKING_LEVEL, mapOmpModel } from "./map-omp-model.js";
 import { fetchCodexAccountQuota, type CodexAccountQuotaCredential } from "./codex-account-quota.js";
@@ -746,6 +750,9 @@ interface OmpAgentSessionOptions {
   noTurnScheduler?: OmpNoTurnScheduler;
   usagePollScheduler?: OmpUsagePollScheduler;
   paseoTools?: PaseoToolCatalog;
+  desktopTeam?: AgentLaunchContext["desktopTeam"];
+  disabledBuiltInTools?: readonly string[];
+  initialHostTools?: PaseoToolCatalog;
   blobDir?: string;
   backgroundDaemons?: OmpBackgroundDaemons;
   backgroundOwnerId?: string;
@@ -830,6 +837,19 @@ const OMP_OAUTH_ACCOUNT_AUTOMATIC_VALUE = "automatic";
 const OMP_FAST_MODE_FEATURE_ID = "fast_mode";
 const OMP_PLAN_APPROVAL_REQUEST_NAME = "OmpPlanApproval";
 export const OMP_CHAT_TOOL_NAMES = ["read", "glob", "grep"] as const;
+const OMP_TEAM_LEAD_TOOL_NAMES = [...OMP_CHAT_TOOL_NAMES, "ask"] as const;
+const OMP_TEAM_WORKER_TOOL_NAMES = [...OMP_TEAM_LEAD_TOOL_NAMES, "edit", "write", "bash"] as const;
+const OMP_TEAM_BACKEND_REQUIRED =
+  "Team workflow requires an OMP Desktop SDK with Team approval support";
+
+type OmpTeamToolPresentation = "team-lead" | "team-worker";
+type OmpToolPresentation = "default" | "chat" | OmpTeamToolPresentation;
+
+function isOmpTeamToolPresentation(
+  presentation: OmpToolPresentation | null,
+): presentation is OmpTeamToolPresentation {
+  return presentation === "team-lead" || presentation === "team-worker";
+}
 
 function isOmpNativeWorkflowMode(value: OmpWorkflowSelection): value is OmpWorkflowMode {
   return value === "plan" || value === "goal";
@@ -926,9 +946,14 @@ function createOmpFeatures(
   fastMode?: OmpFastModeStatus,
   activeCredential?: OmpSessionState["activeCredential"],
   nativePlanAvailable = true,
+  teamAvailable = false,
 ): AgentFeature[] {
   const features: AgentFeature[] = [
-    createOmpWorkflowFeature(config.featureValues?.[OMP_WORKFLOW_FEATURE_ID], nativePlanAvailable),
+    createOmpWorkflowFeature(
+      config.featureValues?.[OMP_WORKFLOW_FEATURE_ID],
+      nativePlanAvailable,
+      teamAvailable,
+    ),
   ];
   const modelProvider = parseModelReference(config.model ?? null)?.provider;
   const fastFeature = createOmpFastFeature(
@@ -1989,7 +2014,10 @@ export class OmpAgentSession implements AgentSession {
   private lastSubmittedPromptDisplayText: string | null = null;
   private lastSubmittedPromptClientMessageId: string | null = null;
   private readonly pendingSteeredUserMessages: OmpSteeredUserMessage[] = [];
-  private chatToolsActive = false;
+  // Null indicates that a Team transition or verification has not been confirmed.
+  private toolPresentation: OmpToolPresentation | null = "default";
+  private activeHostTools?: PaseoToolCatalog;
+  private teamWorkflowChanging = false;
   private chatTurnActive: boolean;
   private chatContextResetPending = false;
   private readonly backgroundDaemons?: OmpBackgroundDaemons;
@@ -2010,6 +2038,9 @@ export class OmpAgentSession implements AgentSession {
     this.config = options.config;
     this.live = options.live ?? true;
     this.purpose = options.purpose;
+    this.desktopTeam = options.desktopTeam;
+    this.disabledBuiltInTools = options.disabledBuiltInTools ?? [];
+    this.activeHostTools = options.initialHostTools;
     this.getDefaultProxyPolicy = options.getDefaultProxyPolicy ?? (() => DIRECT_PROXY_POLICY);
     this.onClosed = options.onClosed;
     this.blobDir = options.blobDir;
@@ -2052,6 +2083,7 @@ export class OmpAgentSession implements AgentSession {
       },
       options.initialState.activeCredential,
       !!options.runtimeSession.plan && !options.config.sandbox,
+      this.teamAvailableForLead,
     );
     this.activeWorkflowMode = readGoalSnapshot(options.initialState.goal?.goal) ? "goal" : null;
     this.workflowModePending =
@@ -2093,6 +2125,31 @@ export class OmpAgentSession implements AgentSession {
   private readonly config: AgentSessionConfig;
   private readonly logger: Logger;
   private readonly paseoTools?: PaseoToolCatalog;
+  private readonly desktopTeam?: AgentLaunchContext["desktopTeam"];
+  private readonly disabledBuiltInTools: readonly string[];
+
+  private get teamAvailableForLead(): boolean {
+    return (
+      this.purpose !== "history" &&
+      this.desktopTeam?.available === true &&
+      !this.desktopTeam.worker &&
+      this.desktopTeam.tools.tools.size > 0 &&
+      !!this.runtimeSession.setActiveTools
+    );
+  }
+
+  private isDesktopTeamSession(): boolean {
+    return (
+      this.desktopTeam?.worker !== undefined ||
+      this.config.featureValues?.[OMP_WORKFLOW_FEATURE_ID] === "team"
+    );
+  }
+
+  private assertToolPresentationReady(): void {
+    if (this.teamWorkflowChanging || this.toolPresentation === null) {
+      throw new Error("OMP Team tool configuration is not ready");
+    }
+  }
   private readonly oauthAccounts: readonly StoredOmpOAuthAccount[];
   private readonly sessionCredentialReader?: (
     providerId: string,
@@ -2138,6 +2195,7 @@ export class OmpAgentSession implements AgentSession {
       },
       this.state.activeCredential,
       !!this.runtimeSession.plan && !this.config.sandbox,
+      this.teamAvailableForLead,
     );
     this.features.splice(0, this.features.length, ...nextFeatures);
   }
@@ -2278,6 +2336,7 @@ export class OmpAgentSession implements AgentSession {
     if (this.closed || this.runtimeUnloading || this.backgroundOwnershipTransition) {
       throw new Error("The OMP session is closed or changing lifecycle");
     }
+    this.assertToolPresentationReady();
     const turnId = randomUUID();
     const controller = new AbortController();
     const admission = { turnId, controller };
@@ -2319,14 +2378,21 @@ export class OmpAgentSession implements AgentSession {
       turnId,
       ...(clientMessageId ? { clientMessageId } : {}),
     };
-    const nativeCommand = await this.prepareNativeExtensionTurn(prompt, origin, signal);
+    const nativeCommand = this.isDesktopTeamSession()
+      ? undefined
+      : await this.prepareNativeExtensionTurn(prompt, origin, signal);
     if (signal.aborted) return { turnId };
     const payload = convertPromptInput(prompt, {
       model: this.state.model,
       sandbox: this.config.sandbox,
     });
     const displayPromptText = payload.text;
-    const preparedText = await this.prepareWorkflowTurnPrompt(payload.text, nativeCommand, signal);
+    const preparedText = await this.prepareWorkflowTurnPrompt(
+      payload.text,
+      nativeCommand,
+      signal,
+      options?.desktopTeamBrief,
+    );
     if (preparedText === null) return { turnId };
     const goalObjective =
       nativeCommand === undefined &&
@@ -2448,6 +2514,8 @@ export class OmpAgentSession implements AgentSession {
     prompt: AgentPromptInput,
     options: SteerActiveTurnOptions,
   ): Promise<SteerResult> {
+    if (this.desktopTeam?.worker) return { status: "unavailable", reason: "unsupported" };
+    this.assertToolPresentationReady();
     if (
       !this.activeTurnId ||
       this.closed ||
@@ -2464,7 +2532,9 @@ export class OmpAgentSession implements AgentSession {
       sandbox: this.config.sandbox,
     });
     const displayText = payload.text;
-    payload.text = this.withToolIntentLocale(payload.text);
+    payload.text = this.isDesktopTeamSession()
+      ? this.withToolIntentLocale(buildOmpTeamTurnPrompt(payload.text))
+      : this.withToolIntentLocale(payload.text);
     const submittedMessage = {
       text: payload.text,
       displayText,
@@ -2707,6 +2777,8 @@ export class OmpAgentSession implements AgentSession {
   }
 
   async setMode(modeId: string): Promise<void> {
+    if (this.desktopTeam?.worker)
+      throw new Error("Cannot change an OMP Team Worker's approval mode");
     const approvalMode = await this.runtimeSession.setApprovalMode(resolveOmpApprovalMode(modeId));
     this.state = { ...this.state, approvalMode };
     this.currentModeId = mapOmpApprovalMode(approvalMode);
@@ -2739,6 +2811,8 @@ export class OmpAgentSession implements AgentSession {
 
   // eslint-disable-next-line complexity
   async setFeature(featureId: string, value: unknown): Promise<void> {
+    if (this.desktopTeam?.worker)
+      throw new Error("Cannot change an OMP Team Worker's configuration");
     if (featureId === OMP_FAST_MODE_FEATURE_ID) {
       await this.runModelControl(() => this.setFastModeFeature(value));
       return;
@@ -2759,6 +2833,10 @@ export class OmpAgentSession implements AgentSession {
         };
         this.refreshFeatures();
         return;
+      }
+      this.assertToolPresentationReady();
+      if (this.isDesktopTeamSession()) {
+        throw new Error("Exit Team before pinning an OMP OAuth account");
       }
       if (typeof value !== "string" || !/^\d+$/.test(value)) {
         throw new Error(`Invalid OMP OAuth account '${String(value)}'`);
@@ -2804,6 +2882,31 @@ export class OmpAgentSession implements AgentSession {
     if (feature?.type !== "select") {
       throw new Error("OMP workflow feature is unavailable");
     }
+    if (selection === "team" && !this.teamAvailableForLead)
+      throw new Error(OMP_TEAM_BACKEND_REQUIRED);
+    const teamTransition = selection === "team" || this.isDesktopTeamSession();
+    if (
+      teamTransition &&
+      (this.activeTurnId || this.pendingTurnAdmission || this.resolvingPlanApproval)
+    ) {
+      throw new Error("Wait for the current turn or review decision before changing Team mode");
+    }
+    this.teamWorkflowChanging = teamTransition;
+    try {
+      await this.applyWorkflowSelection(selection, feature);
+      if (teamTransition) this.commandCache = null;
+    } catch (error) {
+      if (teamTransition) this.invalidateToolPresentation();
+      throw error;
+    } finally {
+      this.teamWorkflowChanging = false;
+    }
+  }
+
+  private async applyWorkflowSelection(
+    selection: OmpWorkflowSelection,
+    feature: Extract<AgentFeature, { type: "select" }>,
+  ): Promise<void> {
     if (selection === "plan" || this.activeWorkflowMode === "plan") {
       const plan = this.runtimeSession.plan;
       if (!plan) throw new Error("OMP Plan requires an updated Desktop SDK backend");
@@ -2811,7 +2914,7 @@ export class OmpAgentSession implements AgentSession {
         if (this.activeTurnId || this.pendingTurnAdmission || this.resolvingPlanApproval)
           throw new Error("Wait for the current turn or review decision before changing Plan mode");
         if (selection === "plan") {
-          await this.syncChatToolRestriction(false);
+          await this.syncToolPresentation("default");
           if (this.activeWorkflowMode === "goal") await this.disableActiveWorkflowMode();
           await plan.setMode(true);
           this.activeWorkflowMode = "plan";
@@ -2823,7 +2926,9 @@ export class OmpAgentSession implements AgentSession {
       await this.disableActiveWorkflowMode();
     }
     if (!this.activeTurnId && !this.pendingTurnAdmission) {
-      await this.syncChatToolRestriction(selection === "chat");
+      await this.syncToolPresentation(
+        selection === "team" ? "team-lead" : selection === "chat" ? "chat" : "default",
+      );
     }
     if (selection === "goal" && feature.value !== "goal" && this.goalStart?.confirmed)
       this.goalStart = null;
@@ -2832,7 +2937,8 @@ export class OmpAgentSession implements AgentSession {
       ...this.config.featureValues,
       [OMP_WORKFLOW_FEATURE_ID]: selection,
     };
-    this.workflowModePending = selection === this.activeWorkflowMode ? null : selection;
+    this.workflowModePending =
+      selection === this.activeWorkflowMode || selection === "team" ? null : selection;
     if (selection !== "chat" && this.chatTurnActive && !isOmpNativeWorkflowMode(selection)) {
       this.chatTurnActive = false;
       this.chatContextResetPending = true;
@@ -2843,10 +2949,14 @@ export class OmpAgentSession implements AgentSession {
     promptText: string,
     nativeCommand: string | undefined,
     signal: AbortSignal,
+    desktopTeamBrief?: string,
   ): Promise<string | null> {
+    if (this.isDesktopTeamSession()) {
+      return await this.prepareDesktopTeamTurnPrompt(promptText, desktopTeamBrief, signal);
+    }
     if (nativeCommand !== undefined) {
-      if (this.chatToolsActive) {
-        await this.syncChatToolRestriction(false);
+      if (this.toolPresentation === "chat") {
+        await this.syncToolPresentation("default");
         if (signal.aborted) return null;
       }
       this.chatTurnActive = false;
@@ -2856,8 +2966,8 @@ export class OmpAgentSession implements AgentSession {
     if (selectedWorkflowMode === "chat") {
       return await this.prepareChatTurnPrompt(promptText, signal);
     }
-    if (this.chatToolsActive) {
-      await this.syncChatToolRestriction(false);
+    if (this.toolPresentation === "chat") {
+      await this.syncToolPresentation("default");
       if (signal.aborted) return null;
     }
     if (this.chatTurnActive) {
@@ -2875,6 +2985,21 @@ export class OmpAgentSession implements AgentSession {
     return this.withToolIntentLocale(nextText);
   }
 
+  private async prepareDesktopTeamTurnPrompt(
+    promptText: string,
+    brief: string | undefined,
+    signal: AbortSignal,
+  ): Promise<string | null> {
+    if (this.purpose === "history" || !brief?.trim()) {
+      throw new Error("OMP Team turns require trusted Desktop admission");
+    }
+    await this.syncToolPresentation(this.desktopTeam?.worker ? "team-worker" : "team-lead");
+    if (signal.aborted) return null;
+    this.chatTurnActive = false;
+    this.chatContextResetPending = false;
+    return this.withToolIntentLocale(buildOmpTeamTurnPrompt(promptText, brief));
+  }
+
   private async prepareChatTurnPrompt(
     promptText: string,
     signal: AbortSignal,
@@ -2883,7 +3008,7 @@ export class OmpAgentSession implements AgentSession {
       await this.runGoalControl(() => this.disableActiveWorkflowMode(signal));
       if (signal.aborted) return null;
     }
-    await this.syncChatToolRestriction(true);
+    await this.syncToolPresentation("chat");
     if (signal.aborted) return null;
     this.workflowModePending = null;
     this.chatContextResetPending = false;
@@ -2917,17 +3042,93 @@ export class OmpAgentSession implements AgentSession {
     return text;
   }
 
-  private async syncChatToolRestriction(enabled: boolean): Promise<void> {
-    if (this.config.sandbox || this.chatToolsActive === enabled) return;
-    if (!this.runtimeSession.setActiveTools) {
-      if (!enabled) {
-        this.chatToolsActive = false;
-        return;
-      }
+  private invalidateToolPresentation(): void {
+    this.toolPresentation = null;
+    this.activeHostTools = undefined;
+  }
+
+  private async syncToolPresentation(next: OmpToolPresentation): Promise<void> {
+    const previous = this.toolPresentation;
+    const team = isOmpTeamToolPresentation(next);
+    if (!team && (this.config.sandbox || previous === next)) return;
+
+    if (team || isOmpTeamToolPresentation(previous) || previous === null) {
+      await this.setTeamToolPresentation(next);
+      return;
+    }
+    if (!this.runtimeSession.setActiveTools && next === "chat") {
       throw new Error("OMP Chat workflow requires an OMP runtime with set_active_tools support");
     }
-    await this.runtimeSession.setActiveTools(enabled ? OMP_CHAT_TOOL_NAMES : null);
-    this.chatToolsActive = enabled;
+    await this.runtimeSession.setActiveTools?.(next === "chat" ? OMP_CHAT_TOOL_NAMES : null);
+    this.toolPresentation = next;
+  }
+
+  /** Team mutations revoke host routing until both registration and native activation are proven. */
+  private async setTeamToolPresentation(next: OmpToolPresentation): Promise<void> {
+    const previous = this.toolPresentation;
+    const team = isOmpTeamToolPresentation(next);
+    const catalog = team ? this.desktopTeam?.tools : this.paseoTools;
+    this.invalidateToolPresentation();
+
+    if (!this.runtimeSession.setActiveTools) throw new Error(OMP_TEAM_BACKEND_REQUIRED);
+    const required = team ? await this.readDesktopTeamToolNames(next) : [];
+    if (next !== previous) {
+      const registered = await setOmpHostTools(this.runtimeSession, catalog, team);
+      const expected = catalog?.tools;
+      if (
+        registered.some((name) => !expected?.has(name)) ||
+        (expected && [...expected.keys()].some((name) => !registered.includes(name)))
+      ) {
+        throw new Error("OMP did not register the selected Desktop host tools");
+      }
+    }
+    const available = team ? [...this.desktopTeamBuiltInTools(next), ...required] : undefined;
+    const active = await this.runtimeSession.setActiveTools(
+      available ?? (next === "chat" ? OMP_CHAT_TOOL_NAMES : null),
+      next === "team-lead" ? "lead" : next === "team-worker" ? "worker" : undefined,
+    );
+    if (
+      available &&
+      (active.some((name) => !available.includes(name)) ||
+        required.some((name) => !active.includes(name)))
+    ) {
+      throw new Error("OMP did not activate the required Team tool allowlist");
+    }
+    this.activeHostTools = catalog;
+    this.toolPresentation = next;
+  }
+
+  private async readDesktopTeamToolNames(role: OmpTeamToolPresentation): Promise<string[]> {
+    const team = this.desktopTeam;
+    if (
+      !team?.available ||
+      !team.tools.tools.size ||
+      this.config.sandbox ||
+      this.config.internal ||
+      (role === "team-worker" ? !team.worker : !this.teamAvailableForLead)
+    ) {
+      throw new Error(OMP_TEAM_BACKEND_REQUIRED);
+    }
+    const state = await this.runtimeSession.getState();
+    if (
+      role === "team-worker" &&
+      (state.approvalMode !== "yolo" || state.desktopTeamWorkerApproval !== true)
+    ) {
+      throw new Error(OMP_TEAM_BACKEND_REQUIRED);
+    }
+    const goal = readGoalSnapshot(state.goal?.goal);
+    if (this.activeWorkflowMode || goal?.status === "active") {
+      throw new Error("Exit native OMP Plan and Goal modes before using Team");
+    }
+    return [...team.tools.tools.keys()];
+  }
+
+  private desktopTeamBuiltInTools(role: OmpTeamToolPresentation): string[] {
+    const toolNames =
+      role === "team-worker" && this.desktopTeam?.worker?.readOnly === false
+        ? OMP_TEAM_WORKER_TOOL_NAMES
+        : OMP_TEAM_LEAD_TOOL_NAMES;
+    return toolNames.filter((name) => !this.disabledBuiltInTools.includes(name));
   }
 
   private async setFastModeFeature(value: unknown): Promise<void> {
@@ -3129,11 +3330,14 @@ export class OmpAgentSession implements AgentSession {
     }
     if (deferredWorkflow !== undefined) {
       await this.setFeature(OMP_WORKFLOW_FEATURE_ID, deferredWorkflow);
-    } else if (
-      this.purpose !== "history" &&
-      normalizeOmpWorkflowSelection(this.features[0]?.value) === "chat"
-    ) {
-      await this.syncChatToolRestriction(true);
+    } else if (this.purpose !== "history") {
+      if (this.isDesktopTeamSession()) {
+        await this.disableActiveWorkflowMode();
+        await this.syncToolPresentation(this.desktopTeam?.worker ? "team-worker" : "team-lead");
+        this.workflowModePending = null;
+      } else if (normalizeOmpWorkflowSelection(this.features[0]?.value) === "chat") {
+        await this.syncToolPresentation("chat");
+      }
     }
     // Capture dynamic metadata while activation is already explicit. Cold UI reads
     // subsequently use this durable snapshot without starting another runtime.
@@ -3180,13 +3384,16 @@ export class OmpAgentSession implements AgentSession {
 
   controlGoal(action: "start" | "pause" | "delete"): Promise<AgentGoalSnapshot | null> {
     return this.runGoalControl(async () => {
+      if (this.isDesktopTeamSession())
+        throw new Error("Native Goal is unavailable in OMP Team mode");
+      this.assertToolPresentationReady();
       if (action === "start") {
         const objective =
           optionalString(this.config.featureValues?.goal_objective)?.trim() || this.goalStart?.objective;
         if (this.features[0]?.value !== "goal" && (!objective || this.goalStart?.objective !== objective)) {
           throw new Error("OMP goal mode is not selected");
         }
-        await this.syncChatToolRestriction(false);
+        await this.syncToolPresentation("default");
         return await this.startNativeGoal(objective);
       }
       if (action === "pause") {
@@ -3590,6 +3797,9 @@ export class OmpAgentSession implements AgentSession {
   }
 
   async revertConversation(input: { messageId: string }): Promise<void> {
+    if (this.isDesktopTeamSession())
+      throw new Error("Exit Team before rewinding an OMP conversation");
+    this.assertToolPresentationReady();
     if (this.closed || this.runtimeUnloading || this.backgroundOwnershipTransition)
       throw new Error("OMP conversation cannot rewind during another lifecycle transition");
     if (this.activeTurnId || this.pendingTurnAdmission) {
@@ -3707,18 +3917,29 @@ export class OmpAgentSession implements AgentSession {
   }
 
   async listCommands(): Promise<AgentSlashCommand[]> {
+    if (this.isDesktopTeamSession() || this.teamWorkflowChanging) return [];
     if (this.commandCache) {
       return this.commandCache;
     }
     const commands = await this.runtimeSession.getCommands();
+    if (this.isDesktopTeamSession() || this.teamWorkflowChanging) return [];
     this.commandCache = mapOmpRuntimeSlashCommands(commands);
     return this.commandCache;
+  }
+
+  private assertNativeCommandsAllowed(): void {
+    this.assertRuntimeWorkAllowed();
+    this.assertToolPresentationReady();
+    if (this.isDesktopTeamSession())
+      throw new Error("Native commands are unavailable in OMP Team mode");
   }
 
   tryHandleOutOfBand(prompt: AgentPromptInput, options?: AgentRunOptions): {
     run(ctx: { emit: (event: AgentStreamEvent) => void }): Promise<void>;
   } | null {
     this.assertRuntimeWorkAllowed();
+    if (this.isDesktopTeamSession()) return null;
+    this.assertToolPresentationReady();
     const promptText = readPlainTextPromptInput(prompt);
     if (promptText === null) {
       return null;
@@ -3732,7 +3953,7 @@ export class OmpAgentSession implements AgentSession {
     if (commandName === "compact") {
       return {
         run: async ({ emit }) => {
-          this.assertRuntimeWorkAllowed();
+          this.assertNativeCommandsAllowed();
           await this.executeCompactCommand(parsed.args, emit);
         },
       };
@@ -3740,7 +3961,7 @@ export class OmpAgentSession implements AgentSession {
     if (commandName === "autocompact") {
       return {
         run: async ({ emit }) => {
-          this.assertRuntimeWorkAllowed();
+          this.assertNativeCommandsAllowed();
           await this.executeAutoCompactCommand(parsed.args, emit);
         },
       };
@@ -3755,7 +3976,7 @@ export class OmpAgentSession implements AgentSession {
         : undefined;
       return {
         run: async () => {
-          this.assertRuntimeWorkAllowed();
+          this.assertNativeCommandsAllowed();
           if (commandName === "steer") {
             this.runtimeSession.steer(this.withToolIntentLocale(message), undefined, inputOptions);
           } else {
@@ -3767,7 +3988,7 @@ export class OmpAgentSession implements AgentSession {
     if (commandName === "handoff") {
       return {
         run: async ({ emit }) => {
-          this.assertRuntimeWorkAllowed();
+          this.assertNativeCommandsAllowed();
           await this.executeHandoffCommand(parsed.args, emit);
         },
       };
@@ -3794,12 +4015,12 @@ export class OmpAgentSession implements AgentSession {
     if (toolUseCommand) {
       return {
         run: async ({ emit }) => {
-          this.assertRuntimeWorkAllowed();
+          this.assertNativeCommandsAllowed();
           const commands = await this.listCommands();
           if (!commands.some((command) => command.name.toLowerCase() === toolUseCommand.name)) {
             throw new Error(`OMP command /${toolUseCommand.name} is unavailable`);
           }
-          this.assertRuntimeWorkAllowed();
+          this.assertNativeCommandsAllowed();
           const acknowledgement = await this.runtimeSession.prompt(toolUseCommand.prompt);
           if (acknowledgement.agentInvoked === true) {
             await this.runtimeSession.abort();
@@ -3817,6 +4038,7 @@ export class OmpAgentSession implements AgentSession {
   }
 
   async setModel(modelId: string | null): Promise<void> {
+    if (this.desktopTeam?.worker) throw new Error("Cannot change an OMP Team Worker's model");
     await this.runModelControl(() => this.setModelSelection(modelId));
   }
 
@@ -3864,6 +4086,8 @@ export class OmpAgentSession implements AgentSession {
   }
 
   async setThinkingOption(thinkingOptionId: string | null): Promise<void> {
+    if (this.desktopTeam?.worker)
+      throw new Error("Cannot change an OMP Team Worker's thinking level");
     await this.runModelControl(() => this.setThinkingSelection(thinkingOptionId));
   }
 
@@ -4251,6 +4475,28 @@ export class OmpAgentSession implements AgentSession {
       }
       return;
     }
+    if (event.method === "team_approval") {
+      const parsed = OmpTeamApprovalRequestSchema.safeParse(event);
+      if (
+        !parsed.success ||
+        !this.desktopTeam?.worker ||
+        this.state.desktopTeamWorkerApproval !== true ||
+        this.state.approvalMode !== "yolo"
+      ) {
+        if (typeof event.id === "string")
+          this.runtimeSession.respondToExtensionUiRequest(event.id, { value: "deny" });
+        return;
+      }
+      const request = mapOmpTeamApprovalRequest(parsed.data, this.provider);
+      this.pendingExtensionUiRequests.set(request.id, request);
+      this.emit({
+        type: "permission_requested",
+        provider: this.provider,
+        request,
+        turnId: this.currentTurnIdForEvent(),
+      });
+      return;
+    }
 
     const message = optionalString(event.message);
     if (event.method === "notify" && message) {
@@ -4397,12 +4643,13 @@ export class OmpAgentSession implements AgentSession {
         ? feature.value
         : this.config.featureValues?.[OMP_WORKFLOW_FEATURE_ID],
     );
+    this.activeWorkflowMode = mode;
+    if (this.isDesktopTeamSession()) return;
     const nextSelection =
       mode ??
       (previousSelection === "enhanced" || previousSelection === "chat"
         ? previousSelection
         : "standard");
-    this.activeWorkflowMode = mode;
     if (feature?.type === "select") {
       feature.value = nextSelection;
     }
@@ -4450,14 +4697,23 @@ export class OmpAgentSession implements AgentSession {
       return;
     }
     if (
-      this.chatToolsActive ||
+      this.toolPresentation === "chat" ||
+      this.isDesktopTeamSession() ||
+      this.teamWorkflowChanging ||
+      this.toolPresentation === null ||
       normalizeOmpWorkflowSelection(this.features[0]?.value) === "chat"
     ) {
       this.runtimeSession.sendPluginPromptResult?.(requestId, []);
       return;
     }
     void (this.paseoTools?.pluginPrompt?.() ?? Promise.resolve([])).then(
-      (contributions) => this.runtimeSession.sendPluginPromptResult?.(requestId, contributions),
+      (contributions) =>
+        this.runtimeSession.sendPluginPromptResult?.(
+          requestId,
+          this.isDesktopTeamSession() || this.teamWorkflowChanging || this.toolPresentation === null
+            ? []
+            : contributions,
+        ),
       (error) =>
         this.runtimeSession.sendPluginPromptResult?.(
           requestId,
@@ -4477,17 +4733,24 @@ export class OmpAgentSession implements AgentSession {
       return true;
     }
     if (event.type === "plan_review") {
+      if (this.isDesktopTeamSession()) return true;
       if (this.activeTurnId) this.deferredPlanReview = event.review;
       else this.emitPlanApprovalRequest(event.review, "live");
       return true;
     }
     if (this.queueDeferredSubagentRuntimeEvent(event)) return true;
     this.updateWorkflowModeFromRuntimeEvent(event);
-    if (handleOmpHostToolRuntimeEvent(event, {
-      runtimeSession: this.runtimeSession,
-      paseoTools: this.paseoTools,
-      logger: this.logger,
-    })) return true;
+    if (
+      handleOmpHostToolRuntimeEvent(event, {
+        runtimeSession: this.runtimeSession,
+        paseoTools:
+          this.teamWorkflowChanging || (this.isDesktopTeamSession() && !this.activeTurnId)
+            ? undefined
+            : this.activeHostTools,
+        logger: this.logger,
+      })
+    )
+      return true;
     if (event.type === "subagent_lifecycle") {
       const payload = (event as Extract<OmpRuntimeEvent, { type: "subagent_lifecycle" }>).payload;
       this.subagentCardTracker.handleLifecycle(payload, (toolCallId) =>
@@ -4525,6 +4788,7 @@ export class OmpAgentSession implements AgentSession {
       return true;
     }
     if (event.type === "available_commands_update") {
+      if (this.isDesktopTeamSession() || this.teamWorkflowChanging) return true;
       const commands = mapOmpAvailableCommandsUpdate(event);
       if (commands) {
         this.commandCache = commands;
@@ -5131,6 +5395,7 @@ export class OmpAgentSession implements AgentSession {
         const selectedWorkflowMode = normalizeOmpWorkflowSelection(this.features[0]?.value);
         if (
           (selectedWorkflowMode === "standard" || selectedWorkflowMode === "enhanced") &&
+          !this.isDesktopTeamSession() &&
           !this.activeInterrupt &&
           terminalAssistant?.stopReason === "length" &&
           !terminalAssistant.errorMessage?.trim()
@@ -6005,6 +6270,8 @@ export class OmpAgentClient implements AgentClient {
         runtimeProviderParams.disabledBuiltInTools,
         options.localModelBridge,
       );
+    this.capabilities.supportsDesktopTeamWorkflow =
+      this.runtime.supportsDesktopTeamWorkflow === true;
     if (!(this.runtime instanceof OmpSdkRuntime)) {
       ensureManagedOmpOnPath();
     }
@@ -6046,6 +6313,31 @@ export class OmpAgentClient implements AgentClient {
     }
     await setOmpHostTools(runtimeSession, catalog);
   }
+
+  private resolveDesktopTeamContext(
+    config: AgentSessionConfig,
+    team: AgentLaunchContext["desktopTeam"],
+    history = false,
+  ): AgentLaunchContext["desktopTeam"] {
+    if (history) return team;
+    const worker = team?.worker !== undefined;
+    const selection = normalizeOmpWorkflowSelection(
+      config.featureValues?.[OMP_WORKFLOW_FEATURE_ID],
+    );
+    const supported =
+      this.capabilities.supportsDesktopTeamWorkflow === true &&
+      team?.available === true &&
+      team.tools.tools.size > 0 &&
+      !config.internal &&
+      !config.sandbox &&
+      !!config.cwd.trim();
+    if (!supported && (worker || selection === "team")) throw new Error(OMP_TEAM_BACKEND_REQUIRED);
+    if (worker && (selection !== "standard" || config.modeId !== "full")) {
+      throw new Error("OMP Team Workers require the Standard workflow and Full approval mode");
+    }
+    return supported ? team : undefined;
+  }
+
   private readOAuthAccounts(launchEnv?: Record<string, string>): StoredOmpOAuthAccount[] {
     if (this.oauthAccountsOverride !== undefined) {
       return [...this.oauthAccountsOverride];
@@ -6321,6 +6613,14 @@ export class OmpAgentClient implements AgentClient {
         sandbox: AgentSandboxSchema.parse(config.sandbox),
       };
     const launchMode = this.resolveLaunchMode(config.modeId);
+    const desktopTeam = this.resolveDesktopTeamContext(config, launchContext?.desktopTeam);
+    const isTeam =
+      !!desktopTeam?.worker || config.featureValues?.[OMP_WORKFLOW_FEATURE_ID] === "team";
+    if (isTeam && options?.persistSession === false) {
+      throw new Error("OMP Team requires a persistent Desktop session");
+    }
+    const paseoTools = config.sandbox ? undefined : launchContext?.paseoTools;
+    const initialHostTools = isTeam ? undefined : paseoTools;
     const backgroundOwnerId = launchContext?.agentId
       ? `desktop:${launchContext.agentId}`
       : undefined;
@@ -6338,6 +6638,7 @@ export class OmpAgentClient implements AgentClient {
       noSession: config.internal === true || options?.persistSession === false,
       autoTitle: config.internal !== true && options?.persistSession !== false,
       modeId: launchMode.modeId,
+      ...(desktopTeam?.worker ? { desktopTeamWorker: desktopTeam.worker } : {}),
       extraArgs: launchMode.extraArgs,
       systemPrompt: config.sandbox
         ? config.systemPrompt
@@ -6350,8 +6651,7 @@ export class OmpAgentClient implements AgentClient {
       getImageGenerationConfig: launchContext?.getImageGenerationConfig,
     });
     try {
-      if (!config.sandbox)
-        await this.configureNativePaseoTools(runtimeSession, launchContext?.paseoTools);
+      await this.configureNativePaseoTools(runtimeSession, initialHostTools);
       const initialState = await runtimeSession.getState();
       const oauthAccounts = this.readOAuthAccounts(launchEnv);
       const automaticCredentialId = await this.resolveAutomaticCredentialId(
@@ -6382,7 +6682,10 @@ export class OmpAgentClient implements AgentClient {
           noTurnScheduler: this.noTurnScheduler,
           automaticCredentialScheduler: this.automaticCredentialScheduler,
           usagePollScheduler: this.usagePollScheduler,
-          paseoTools: config.sandbox ? undefined : launchContext?.paseoTools,
+          paseoTools,
+          initialHostTools,
+          desktopTeam,
+          disabledBuiltInTools: this.providerParams.disabledBuiltInTools,
           backgroundDaemons: this.createBackgroundDaemons(config.cwd, launchEnv),
           blobDir: join(
             dirname(
@@ -6440,6 +6743,17 @@ export class OmpAgentClient implements AgentClient {
 
     const persistenceMetadata = parsePersistenceMetadata(handle.metadata);
     const resumeConfig = buildResumeConfig(persistenceMetadata, overrides, this.provider);
+    const history = options?.purpose === "history";
+    const desktopTeam = this.resolveDesktopTeamContext(
+      resumeConfig.config,
+      launchContext?.desktopTeam,
+      history,
+    );
+    const isTeam =
+      !!desktopTeam?.worker ||
+      resumeConfig.config.featureValues?.[OMP_WORKFLOW_FEATURE_ID] === "team";
+    const paseoTools = resumeConfig.config.sandbox ? undefined : launchContext?.paseoTools;
+    const initialHostTools = isTeam ? undefined : paseoTools;
     const values = resumeConfig.config.featureValues;
     const previousWorkflow = values?.[OMP_WORKFLOW_RESUME_FROM];
     let deferredWorkflow: OmpWorkflowSelection | undefined;
@@ -6447,7 +6761,7 @@ export class OmpAgentClient implements AgentClient {
       deferredWorkflow = parseOmpWorkflowSelection(values[OMP_WORKFLOW_FEATURE_ID]);
       const restoredValues: Record<string, unknown> = {
         ...values,
-        [OMP_WORKFLOW_FEATURE_ID]: previousWorkflow,
+        [OMP_WORKFLOW_FEATURE_ID]: previousWorkflow === "team" ? "standard" : previousWorkflow,
       };
       delete restoredValues[OMP_WORKFLOW_RESUME_FROM];
       resumeConfig.config.featureValues = restoredValues;
@@ -6464,25 +6778,23 @@ export class OmpAgentClient implements AgentClient {
       ...launchContext?.env,
       OMP_DESKTOP_SERVICE_OWNER: backgroundOwnerId ?? "",
     };
-    const runtimeSession = await this.startConversationRuntimeSession(
-      {
-        ...buildResumeStartInput({
-          resumeConfig,
-          sessionFile,
-          launchContext: { ...launchContext, env: launchEnv },
-          launchMode,
-          purpose: options?.purpose,
-        }),
-        onActivity: (phase, durationMs) =>
-          this.logger.debug(
-            { agentId: launchContext?.agentId, phase, durationMs },
-            "agent.omp.runtime.startup",
-          ),
-      },
-    );
+    const runtimeSession = await this.startConversationRuntimeSession({
+      ...buildResumeStartInput({
+        resumeConfig,
+        sessionFile,
+        launchContext: { ...launchContext, env: launchEnv },
+        launchMode,
+        purpose: options?.purpose,
+      }),
+      ...(desktopTeam?.worker && !history ? { desktopTeamWorker: desktopTeam.worker } : {}),
+      onActivity: (phase, durationMs) =>
+        this.logger.debug(
+          { agentId: launchContext?.agentId, phase, durationMs },
+          "agent.omp.runtime.startup",
+        ),
+    });
     try {
-      if (!resumeConfig.config.sandbox)
-        await this.configureNativePaseoTools(runtimeSession, launchContext?.paseoTools);
+      await this.configureNativePaseoTools(runtimeSession, initialHostTools);
       const initialState = await runtimeSession.getState();
       const oauthAccounts = this.readOAuthAccounts(launchEnv);
       const automaticCredentialResolver = (state: OmpSessionState) =>
@@ -6515,7 +6827,10 @@ export class OmpAgentClient implements AgentClient {
           noTurnScheduler: this.noTurnScheduler,
           automaticCredentialScheduler: this.automaticCredentialScheduler,
           usagePollScheduler: this.usagePollScheduler,
-          paseoTools: resumeConfig.config.sandbox ? undefined : launchContext?.paseoTools,
+          paseoTools,
+          initialHostTools,
+          desktopTeam,
+          disabledBuiltInTools: this.providerParams.disabledBuiltInTools,
           backgroundDaemons: this.createBackgroundDaemons(resumeConfig.config.cwd, launchEnv),
           blobDir: join(
             dirname(
@@ -6623,6 +6938,7 @@ export class OmpAgentClient implements AgentClient {
   }
 
   async listCommands(config: AgentSessionConfig): Promise<AgentSlashCommand[]> {
+    if (config.featureValues?.[OMP_WORKFLOW_FEATURE_ID] === "team") return [];
     const pending = this.featureProbeQueue.then(async () => {
       if (this.featureMetadataStopped) throw new Error("OMP provider is shutting down");
       await this.retireFeatureProbes();
@@ -7033,7 +7349,19 @@ export class OmpAgentClient implements AgentClient {
     return importSessionFromPersistence({
       provider: this.provider,
       request: input,
-      context,
+      context: {
+        config: {
+          ...context.config,
+          featureValues: stripOmpDesktopTeamFeatureValues(context.config.featureValues),
+        },
+        storedConfig: {
+          ...context.storedConfig,
+          featureValues: stripOmpDesktopTeamFeatureValues(context.storedConfig.featureValues),
+        },
+        launchContext: context.launchContext
+          ? { ...context.launchContext, desktopTeam: undefined }
+          : undefined,
+      },
       resumeSession: this.resumeSession.bind(this),
       config: { ...importConfig, ...(modeId !== undefined ? { modeId } : {}) },
     });

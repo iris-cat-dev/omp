@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { resolveOmpRuntimeHelperPath } from "./sdk-host-command.js";
+import { OMP_SDK_TEAM_APPROVAL_REQUIRED } from "./sdk-host-protocol.js";
 import { z } from "zod";
 import {
   BackgroundProcessSchema,
@@ -252,6 +253,9 @@ export class OmpCliRuntime implements OmpRuntime {
 
 
   async startSession(input: OmpStartSessionInput): Promise<OmpRuntimeSession> {
+    if (input.desktopTeamWorker) {
+      throw new Error(OMP_SDK_TEAM_APPROVAL_REQUIRED);
+    }
     input.signal?.throwIfAborted();
     const preparationStartedAt = performance.now();
     const launch = buildOmpLaunch({
@@ -376,6 +380,8 @@ export interface OmpRpcSessionOptions {
   /** SDK hosts must enable grouped ask before exposing a usable session. */
   enableAskDialog?: boolean;
   enableNativePlan?: boolean;
+  /** Only the Desktop SDK runtime supplies this private role capability. */
+  desktopTeam?: "lead-capable" | "worker";
   spawnProcess?: (launch: OmpRuntimeLaunch) => ChildProcessWithoutNullStreams;
   signal?: AbortSignal;
   onRetirementCreated?: (retirement: OmpRuntimeRetirement) => void;
@@ -410,6 +416,7 @@ export async function startOmpRpcSession(
     options.localModelBridge,
     options.localModelsEnabled ?? false,
     options.serviceTierToken,
+    options.desktopTeam,
   );
   if (options.cleanup) {
     let cleanupPromise: Promise<void> | undefined;
@@ -576,6 +583,7 @@ class OmpCliRuntimeSession implements OmpRuntimeSession {
     private readonly localModelBridge?: LocalModelBridge,
     private readonly usesLocalModels = false,
     private readonly serviceTierToken?: string,
+    private readonly desktopTeam?: OmpRpcSessionOptions["desktopTeam"],
   ) {
     process.onMessage((message) => {
       if (message.type === "desktop_service_tier_ready") {
@@ -630,6 +638,17 @@ class OmpCliRuntimeSession implements OmpRuntimeSession {
         return;
       }
       const event = OmpRuntimeEventSchema.safeParse(message);
+      if (message.type === "extension_ui_request" && message.method === "team_approval") {
+        if (this.desktopTeam !== "worker") return;
+        if (
+          !event.success &&
+          typeof message.id === "string" &&
+          message.id.length > 0 &&
+          Buffer.byteLength(message.id, "utf8") <= 256
+        ) {
+          this.respondToExtensionUiRequest(message.id, { value: "deny" });
+        }
+      }
       if (event.success) {
         this.emit(event.data);
       }
@@ -1173,11 +1192,21 @@ class OmpCliRuntimeSession implements OmpRuntimeSession {
     return data.toolNames ?? [];
   }
 
-  async setActiveTools(tools: readonly string[] | null): Promise<string[]> {
+  async setActiveTools(
+    tools: readonly string[] | null,
+    desktopTeamRole?: "lead" | "worker",
+  ): Promise<string[]> {
+    if (
+      desktopTeamRole &&
+      this.desktopTeam !== (desktopTeamRole === "lead" ? "lead-capable" : "worker")
+    ) {
+      throw new Error(OMP_SDK_TEAM_APPROVAL_REQUIRED);
+    }
     const data = OmpActiveToolsResultSchema.parse(
       await this.request({
         type: "set_active_tools",
         tools: tools === null ? null : [...tools],
+        ...(desktopTeamRole ? { desktopTeamRole } : {}),
       }),
     );
     return data.toolNames ?? [];

@@ -2,9 +2,14 @@ import type pino from "pino";
 import { v4 as uuidv4 } from "uuid";
 import { getErrorMessage, getErrorMessageOr } from "@omp-desktop/protocol/error-utils";
 import type { AgentConfigApply, AgentGoalSnapshot } from "@omp-desktop/protocol/messages";
+import { TEAM_SETUP_FEATURE_ID } from "@omp-desktop/protocol/agent-team";
 import type { ProxyPolicy } from "@omp-desktop/protocol/provider-config";
 import type { AgentProviderNotice } from "../../agent/agent-sdk-types.js";
-import { isOmpWorkflowFeature } from "../../agent/providers/omp/workflow-config.js";
+import {
+  isOmpWorkflowFeature,
+  OMP_WORKFLOW_FEATURE_ID,
+  OMP_WORKFLOW_RESUME_FROM,
+} from "../../agent/providers/omp/workflow-config.js";
 import type { SessionInboundMessage, SessionOutboundMessage } from "../../messages.js";
 
 /**
@@ -139,9 +144,12 @@ export class AgentConfigSession {
       logLabel: "set_agent_feature_request",
       logFields: { agentId, featureId, value, requestId },
       failureText: "Failed to set agent feature",
-      tryBeforeLoad: isOmpWorkflowFeature(featureId)
-        ? () => this.operations.trySetOmpWorkflow(agentId, { [featureId]: value })
-        : undefined,
+      tryBeforeLoad: async () => {
+        this.assertWritableFeature(featureId);
+        return (
+          isOmpWorkflowFeature(featureId) && this.tryApplyWorkflow(agentId, { [featureId]: value })
+        );
+      },
       run: async () => {
         await this.operations.setFeature(agentId, featureId, value);
         return undefined;
@@ -229,13 +237,35 @@ export class AgentConfigSession {
       logLabel: "agent.config.apply.request",
       logFields: { agentId, requestId, config },
       failureText: "Failed to apply agent config",
-      tryBeforeLoad:
-        onlyWorkflow && featureValues
-          ? () => this.operations.trySetOmpWorkflow(agentId, featureValues)
-          : undefined,
+      tryBeforeLoad: featureValues
+        ? async () => {
+            for (const featureId of featureIds) this.assertWritableFeature(featureId);
+            return onlyWorkflow && this.tryApplyWorkflow(agentId, featureValues);
+          }
+        : undefined,
       run: () => this.applyBundle(agentId, config),
       emitResponse: (payload) => this.host.emit({ type: "agent.config.apply.response", payload }),
     });
+  }
+
+  private assertWritableFeature(featureId: string): void {
+    if (featureId === TEAM_SETUP_FEATURE_ID) {
+      throw new Error("Team configuration must be changed through the Team setup operation");
+    }
+    if (featureId === OMP_WORKFLOW_RESUME_FROM) {
+      throw new Error("The OMP workflow restore marker is managed by the daemon");
+    }
+  }
+
+  private async tryApplyWorkflow(
+    agentId: string,
+    values: Record<string, unknown>,
+  ): Promise<boolean> {
+    const applied = await this.operations.trySetOmpWorkflow(agentId, values);
+    if (!applied && values[OMP_WORKFLOW_FEATURE_ID] === "team") {
+      throw new Error("The Team workflow is not available for this conversation");
+    }
+    return applied;
   }
 
   /**
@@ -278,6 +308,12 @@ export class AgentConfigSession {
       notice ??= thinkingNotice;
     }
     for (const [featureId, value] of Object.entries(config.featureValues ?? {})) {
+      if (
+        isOmpWorkflowFeature(featureId) &&
+        (await this.tryApplyWorkflow(agentId, { [featureId]: value }))
+      ) {
+        continue;
+      }
       await this.operations.setFeature(agentId, featureId, value);
     }
 

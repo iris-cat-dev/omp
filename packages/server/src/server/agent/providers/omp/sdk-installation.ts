@@ -1,9 +1,10 @@
+import { readFileSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { z } from "zod";
 import type { ProviderRuntimeSettings } from "../../provider-launch-config.js";
-import { OMP_SDK_ROOT_ENV } from "./sdk-host-protocol.js";
+import { OMP_SDK_ROOT_ENV, OMP_SDK_TEAM_APPROVAL_VERSION } from "./sdk-host-protocol.js";
 
 const sdkMetadata = z.object({
   name: z.literal("@oh-my-pi/pi-coding-agent"),
@@ -13,6 +14,14 @@ const sdkMetadata = z.object({
       profile: z.enum(["core", "full"]).optional(),
     })
     .optional(),
+});
+const desktopSdkMetadata = sdkMetadata.extend({
+  ompNodeSdk: z.object({ target: z.literal("desktop") }),
+});
+const desktopTeamModules = z.object({
+  version: z.literal(1),
+  buildTarget: z.literal("desktop"),
+  desktopTeamApprovalVersion: z.literal(OMP_SDK_TEAM_APPROVAL_VERSION),
 });
 const sdkIpcModule = z.object({
   ipcEndpoint: z.custom<(dir: string, name: string) => string>(
@@ -30,6 +39,24 @@ export interface OmpSdkInstallation {
   workerEntry: string;
 }
 
+/** Read capability metadata without evaluating the SDK (which initializes process-wide hooks). */
+export function hasOmpSdkTeamApproval(root: string): boolean {
+  try {
+    const nodeDir = path.join(root, "dist", "node");
+    return (
+      desktopSdkMetadata.safeParse(
+        JSON.parse(readFileSync(path.join(root, "package.json"), "utf8")),
+      ).success &&
+      desktopTeamModules.safeParse(
+        JSON.parse(readFileSync(path.join(nodeDir, "modules.json"), "utf8")),
+      ).success &&
+      statSync(path.join(nodeDir, "rpc.mjs")).isFile()
+    );
+  } catch {
+    return false;
+  }
+}
+
 const sdkRequire = createRequire(import.meta.url);
 
 function resolveInstalledSdkRoot(): string | undefined {
@@ -44,6 +71,32 @@ function resolveInstalledSdkRoot(): string | undefined {
     )
       throw error;
     return undefined;
+  }
+}
+
+/** Do not let provider or per-session overrides opt a different SDK or CLI into Team. */
+export function supportsOmpDesktopTeamSdk(
+  settings?: ProviderRuntimeSettings,
+  env: Readonly<Record<string, string | undefined>> = process.env,
+): boolean {
+  const bundledRoot = process.env[OMP_SDK_ROOT_ENV];
+  if (
+    process.env.PASEO_DESKTOP_MANAGED !== "1" ||
+    process.env.OMP_COMMAND?.trim() ||
+    env[OMP_SDK_ROOT_ENV] !== bundledRoot ||
+    settings?.ompSdkPath !== undefined ||
+    settings?.env?.[OMP_SDK_ROOT_ENV] !== undefined ||
+    settings?.ompBackend === "cli" ||
+    (settings?.command && settings.command.mode !== "default")
+  ) {
+    return false;
+  }
+  try {
+    // Desktop-managed remote installations resolve their co-installed SDK via Node.
+    const root = bundledRoot ?? resolveInstalledSdkRoot();
+    return !!root && path.isAbsolute(root) && hasOmpSdkTeamApproval(root);
+  } catch {
+    return false;
   }
 }
 

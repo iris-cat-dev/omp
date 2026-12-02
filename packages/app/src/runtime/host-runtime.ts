@@ -7,6 +7,8 @@ import {
   type ConnectionState,
   type FetchAgentsOptions,
 } from "@omp-desktop/client/internal/daemon-client";
+import { TEAM_WORKER_LABEL } from "@omp-desktop/protocol/agent-team";
+import { WORKFLOW_MODE_FEATURE_ID } from "@/hooks/feature-preferences";
 import {
   connectionFromListen,
   normalizeStoredHostProfile,
@@ -2385,6 +2387,13 @@ export class HostRuntimeStore {
     if (
       !next ||
       next.requiresManualRetry === true ||
+      Boolean(agent?.labels[TEAM_WORKER_LABEL]) ||
+      agent?.features?.some(
+        (feature) =>
+          feature.id === WORKFLOW_MODE_FEATURE_ID &&
+          feature.type === "select" &&
+          feature.value === "team",
+      ) === true ||
       selectAgentTurnPresentation(session, agentId).isCancelling ||
       session.messageSubmissions.get(agentId)?.some((submission) => !submission.rpcSettled) ||
       session.initializingAgents.get(agentId) === true ||

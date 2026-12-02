@@ -9,6 +9,7 @@ Run, steer, queue, organize, and stop conversations, manage independent agents, 
 - [Context analysis](#context-analysis)
 - [Turn usage and speed](#turn-usage-and-speed)
 - [Workflow and approval modes](#workflow-and-approval-modes)
+  - [Team workflow](#team-workflow)
 - [Steering and stopping](#steering-and-stopping)
 - [Queued messages](#queued-messages)
 - [Questions and background processes](#questions-and-background-processes)
@@ -67,7 +68,7 @@ Desktop instructs OMP to write tool-call intent labels, including the live worki
 
 ## Workflow and approval modes
 
-**Standard**, **Chat**, **Enhanced**, **Plan**, and **Goal** have hover descriptions localized in all nine supported interface languages. **Chat** (`对话` in Chinese) restricts active OMP tools to read-only file inspection (`read`, `glob`, `grep`), suppresses plugin prompt injections, and restores the full toolset when switching back to another workflow. **Enhanced** uses the same Sparkles icon in the workflow menu and current-mode control, whether in the toolbar or compact settings sheet.
+**Standard**, **Chat**, **Enhanced**, **Plan**, **Goal**, and **Team** have localized hover descriptions. **Chat** (`对话` in Chinese) restricts active OMP tools to read-only file inspection (`read`, `glob`, `grep`), suppresses plugin prompt injections, and restores the full toolset when switching back to another workflow. **Enhanced** uses the same Sparkles icon in the workflow menu and current-mode control, whether in the toolbar or compact settings sheet.
 
 In iPad browsers, switching workflows leaves the keyboard closed when you aren't typing. When you tap the message field, the composer stays above the docked keyboard.
 
@@ -78,6 +79,18 @@ Both modes still continue responses that hit the model's output-length limit so 
 Plan cards use accent colors for section headings and numbered steps. Inline code, such as file paths and identifiers, uses a tinted monospace style. Fenced blocks use the configured syntax theme when their language is supported.
 
 **Continue planning** closes the review and keeps Plan mode on. The next message you send starts a new read-only planning turn. Use the normal send action, including **Enter** in the desktop chat composer.
+
+### Team workflow
+
+In a top-level OMP Desktop conversation, choose **Workflow → Team**. The leader reads and coordinates work without editing files or running commands. It starts Workers only when it dispatches work. Each Worker has its own conversation and shares the workspace checkout. Declared write paths keep overlapping assignments from running together within that Team; they do not isolate the file system or other tools using the checkout.
+
+Open **Team configuration** in the same workflow menu to choose Worker models, a concurrency limit, and optional score-based routing. No preset is required: the default Worker configuration inherits the leader's model and can be reused for up to three concurrent assignments. **Save as preset** saves a named copy of the form. Selecting a preset fills the form; **Apply to this conversation** is a separate action. Changing a preset does not affect conversations that already loaded it. Presets contain model configuration, not members, permissions, or history.
+
+Score-based routing matches routine, standard, and complex tasks to low, middle, and high scores among the available models you chose explicitly. Manual choices take priority. Models without scores can still be selected manually; a Worker keeps the model it was assigned, even on retry or resume.
+
+The **Team** pill above the composer shows progress and approval status without replacing the ordinary **Subagents** pill. Open it to inspect members, open Worker transcripts, read team messages and shared notes, or view past rounds. **Pause** retains unfinished work; **Stop** cancels it. After a daemon restart, use **Resume** to continue interrupted work. Completed results are retained and previous file changes are not undone. Stop unfinished work before switching workflows.
+
+Workers do not inherit the leader's approvals. Ordinary reads and edits to regular files within the checkout can proceed automatically; read-only Workers cannot edit or execute commands. The leader can decide on a single call only for commands explicitly allowed by OMP's command patterns. Other commands and restricted changes require you to decide in the leader's conversation. A denial cannot be overridden, and approval is not remembered for future calls. Team execution requires Desktop's bundled OMP SDK with Team approval support; saved rounds remain readable when that capability is unavailable.
 
 ### Approval changes during a session
 

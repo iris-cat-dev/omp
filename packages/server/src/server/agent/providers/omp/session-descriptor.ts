@@ -10,6 +10,7 @@ import type {
 import type { ProviderRuntimeSettings } from "../../provider-launch-config.js";
 import { resolveCreateAgentTitles } from "../../create-agent-title.js";
 import { createRealpathAwarePathMatcher } from "../../../../utils/path.js";
+import { getOmpWorkflowDisplayText } from "./workflow-prompt.js";
 
 const OMP_CONFIG_DIR_NAME = ".omp";
 const OMP_AGENT_DIR_ENV = "OMP_AGENT_DIR";
@@ -516,7 +517,7 @@ function parseDate(value: unknown): Date | null {
 
 function extractMessageText(content: unknown): string | null {
   if (typeof content === "string") {
-    return content.trim() || null;
+    return getOmpWorkflowDisplayText(content).trim() || null;
   }
   if (!Array.isArray(content)) {
     return null;
@@ -525,7 +526,6 @@ function extractMessageText(content: unknown): string | null {
     .flatMap((part) =>
       isRecord(part) && part.type === "text" && typeof part.text === "string" ? [part.text] : [],
     )
-    .join("\n\n")
-    .trim();
-  return text || null;
+    .join("\n\n");
+  return getOmpWorkflowDisplayText(text).trim() || null;
 }

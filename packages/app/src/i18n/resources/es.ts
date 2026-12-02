@@ -6,7 +6,11 @@ import { ompMemorySettings } from "./omp-memory-settings";
 import { providerUsage } from "./provider-usage";
 import { wallpaperLibrary } from "./wallpaper-library";
 
+import { teamWorkflowStrings } from "./team-workflow";
+
 export const es: TranslationResources = {
+  teamSetup: teamWorkflowStrings.es.setup,
+  teamTrack: teamWorkflowStrings.es.track,
   authenticationError: authenticationError.es,
   plugins: en.plugins,
   nativePlugin: en.nativePlugin,
@@ -285,6 +289,7 @@ export const es: TranslationResources = {
         unsupported: "La selección de velocidad no es compatible",
       },
       workflow: {
+        ...teamWorkflowStrings.es.workflow,
         title: "Flujo de trabajo",
         standard: "Estándar",
         standardDescription: "Ejecuta tareas directamente con el flujo de trabajo predeterminado.",

@@ -24,7 +24,6 @@ interface PendingOmpHostToolCall {
 
 interface OmpHostToolRouterInput {
   runtimeSession: OmpRuntimeSession;
-  catalog: PaseoToolCatalog;
   logger: Logger;
 }
 
@@ -46,12 +45,18 @@ const HOST_TOOL_ENTRY_POINTS: Readonly<Record<string, readonly string[]>> = {
   list_pending_permissions: ["respond_to_permission"],
 };
 
-export function serializeOmpHostTools(catalog: PaseoToolCatalog): OmpRpcHostToolDefinition[] {
+export function serializeOmpHostTools(
+  catalog: PaseoToolCatalog,
+  essential = false,
+): OmpRpcHostToolDefinition[] {
   return [...catalog.tools.values()].map((tool) => {
     const definition: OmpRpcHostToolDefinition = {
       name: tool.name,
       description: tool.description,
-      loadMode: Object.hasOwn(HOST_TOOL_ENTRY_POINTS, tool.name) ? "essential" : "discoverable",
+      loadMode:
+        essential || Object.hasOwn(HOST_TOOL_ENTRY_POINTS, tool.name)
+          ? "essential"
+          : "discoverable",
       parameters: serializePaseoToolInputParameters(tool),
     };
     if (tool.title) {
@@ -63,9 +68,12 @@ export function serializeOmpHostTools(catalog: PaseoToolCatalog): OmpRpcHostTool
 
 export async function setOmpHostTools(
   runtimeSession: OmpRuntimeSession,
-  catalog: PaseoToolCatalog,
+  catalog: PaseoToolCatalog | undefined,
+  essential = false,
 ): Promise<string[]> {
-  return await runtimeSession.setHostTools(serializeOmpHostTools(catalog));
+  return await runtimeSession.setHostTools(
+    catalog ? serializeOmpHostTools(catalog, essential) : [],
+  );
 }
 
 export function handleOmpHostToolRuntimeEvent(
@@ -82,18 +90,17 @@ export function handleOmpHostToolRuntimeEvent(
 
   const call = OmpRpcHostToolCallRequestSchema.safeParse(event);
   if (call.success) {
-    const router = getRouter(input);
-    if (!router) {
+    if (!input.paseoTools?.tools.has(call.data.toolName)) {
       sendMissingCatalogResult(input.runtimeSession, call.data);
       return true;
     }
-    router.handleCall(call.data);
+    getRouter(input).handleCall(call.data, input.paseoTools);
     return true;
   }
 
   const cancel = OmpRpcHostToolCancelRequestSchema.safeParse(event);
   if (cancel.success) {
-    getRouter(input)?.handleCancel(cancel.data.targetId);
+    routersByRuntimeSession.get(input.runtimeSession)?.handleCancel(cancel.data.targetId);
     return true;
   }
 
@@ -129,19 +136,14 @@ export function abortOmpHostTools(runtimeSession: OmpRuntimeSession): void {
 
 function getRouter(input: {
   runtimeSession: OmpRuntimeSession;
-  paseoTools?: PaseoToolCatalog;
   logger: Logger;
-}): OmpHostToolRouter | null {
-  if (!input.paseoTools) {
-    return null;
-  }
+}): OmpHostToolRouter {
   const existing = routersByRuntimeSession.get(input.runtimeSession);
   if (existing) {
     return existing;
   }
   const router = new OmpHostToolRouter({
     runtimeSession: input.runtimeSession,
-    catalog: input.paseoTools,
     logger: input.logger,
   });
   routersByRuntimeSession.set(input.runtimeSession, router);
@@ -155,7 +157,7 @@ function sendMissingCatalogResult(
   runtimeSession.sendHostToolResult(
     toOmpHostToolErrorResult(
       request.id,
-      `Host tool "${request.toolName}" was called before Paseo tools were registered`,
+      `Host tool "${request.toolName}" is not registered for this OMP session`,
     ),
   );
 }
@@ -166,24 +168,22 @@ function isOmpHostToolEventType(type: string): boolean {
 
 class OmpHostToolRouter {
   private readonly runtimeSession: OmpRuntimeSession;
-  private readonly catalog: PaseoToolCatalog;
   private readonly logger: Logger;
   private readonly pendingCalls = new Map<string, PendingOmpHostToolCall>();
   private readonly idleWaiters = new Set<() => void>();
 
   constructor(input: OmpHostToolRouterInput) {
     this.runtimeSession = input.runtimeSession;
-    this.catalog = input.catalog;
     this.logger = input.logger;
   }
 
-  handleCall(request: OmpRpcHostToolCallRequest): void {
+  handleCall(request: OmpRpcHostToolCallRequest, catalog: PaseoToolCatalog): void {
     const entry: PendingOmpHostToolCall = {
       controller: new AbortController(),
       canceled: false,
     };
     this.pendingCalls.set(request.id, entry);
-    void this.executeCall(request, entry).catch((error: unknown) => {
+    void this.executeCall(request, entry, catalog).catch((error: unknown) => {
       this.logger.warn({ err: error, toolName: request.toolName }, "OMP host tool call failed");
     });
   }
@@ -212,9 +212,10 @@ class OmpHostToolRouter {
   private async executeCall(
     request: OmpRpcHostToolCallRequest,
     entry: PendingOmpHostToolCall,
+    catalog: PaseoToolCatalog,
   ): Promise<void> {
     try {
-      const result = await this.catalog.executeTool(request.toolName, request.arguments, {
+      const result = await catalog.executeTool(request.toolName, request.arguments, {
         signal: entry.controller.signal,
         sendUpdate: (update) => {
           if (entry.canceled || entry.controller.signal.aborted) {
@@ -229,7 +230,7 @@ class OmpHostToolRouter {
       const response = toOmpHostToolResult(request.id, result);
       if (!result.isError) {
         const followUps = Object.hasOwn(HOST_TOOL_ENTRY_POINTS, request.toolName)
-          ? HOST_TOOL_ENTRY_POINTS[request.toolName].filter((name) => this.catalog.tools.has(name))
+          ? HOST_TOOL_ENTRY_POINTS[request.toolName].filter((name) => catalog.tools.has(name))
           : undefined;
         if (followUps?.length) {
           response.result.content.push({

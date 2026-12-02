@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AgentFeature } from "@omp-desktop/protocol/agent-types";
+import { defaultTeamSetup } from "@omp-desktop/protocol/agent-team";
 
 import {
   applyFeatureValues,
@@ -227,5 +228,31 @@ describe("feature-preferences", () => {
       goal_objective: "Ship the goal bar",
       workflow_locale: "zh-CN",
     });
+  });
+
+  it("keeps a Team setup only for an explicitly selected and advertised Team workflow", () => {
+    const workflow: AgentFeature = {
+      id: "workflow_mode",
+      label: "Workflow",
+      type: "select",
+      value: "standard",
+      options: [
+        { id: "standard", label: "Standard" },
+        { id: "team", label: "Team" },
+      ],
+    };
+    const team = { workflow_mode: "team", team_setup: defaultTeamSetup() };
+    expect(pruneFeatureValues(team, [workflow])).toBe(team);
+    expect(retainDraftWorkflowValues(team, false)).toEqual({});
+    expect(
+      pruneFeatureValues(team, [{ ...workflow, options: workflow.options.slice(0, 1) }]),
+    ).toEqual({});
+    expect(
+      resolveFeatureValues({
+        features: [workflow],
+        persistedFeatureValues: { team_setup: team.team_setup },
+        localFeatureValues: { ...team, workflow_mode: "standard" },
+      }),
+    ).toEqual({ workflow_mode: "standard" });
   });
 });

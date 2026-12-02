@@ -1,3 +1,4 @@
+import { TEAM_SETUP_FEATURE_ID } from "@omp-desktop/protocol/agent-team";
 import type { AgentFeature } from "../../agent-sdk-types.js";
 
 export const OMP_WORKFLOW_FEATURE_ID = "workflow_mode";
@@ -6,7 +7,7 @@ export const OMP_WORKFLOW_LOCALE_FEATURE_ID = "workflow_locale";
 export const OMP_WORKFLOW_RESUME_FROM = "omp_workflow_resume_from";
 
 export type OmpWorkflowMode = "plan" | "goal";
-export type OmpWorkflowSelection = "standard" | "chat" | "enhanced" | OmpWorkflowMode;
+export type OmpWorkflowSelection = "standard" | "chat" | "enhanced" | "team" | OmpWorkflowMode;
 
 export const OMP_CONTINUATION_BY_LOCALE = {
   ar: "تابع",
@@ -31,7 +32,8 @@ export function isOmpWorkflowSelection(value: unknown): value is OmpWorkflowSele
     value === "chat" ||
     value === "enhanced" ||
     value === "plan" ||
-    value === "goal"
+    value === "goal" ||
+    value === "team"
   );
 }
 
@@ -44,6 +46,21 @@ export function parseOmpWorkflowSelection(value: unknown): OmpWorkflowSelection 
   return value;
 }
 
+/** Native imports and forks don't inherit a Desktop Team or its cold transition. */
+export function stripOmpDesktopTeamFeatureValues(
+  values: Record<string, unknown> | undefined,
+): Record<string, unknown> | undefined {
+  if (!values) return values;
+  const selected = values[OMP_WORKFLOW_FEATURE_ID] === "team";
+  const resuming = values[OMP_WORKFLOW_RESUME_FROM] === "team";
+  if (!selected && !resuming && !Object.hasOwn(values, TEAM_SETUP_FEATURE_ID)) return values;
+  const next = { ...values };
+  if (selected) next[OMP_WORKFLOW_FEATURE_ID] = "standard";
+  if (selected || resuming) delete next[OMP_WORKFLOW_RESUME_FROM];
+  delete next[TEAM_SETUP_FEATURE_ID];
+  return next;
+}
+
 export function parseOmpWorkflowLocale(value: unknown): OmpWorkflowLocale {
   if (typeof value !== "string" || !Object.hasOwn(OMP_CONTINUATION_BY_LOCALE, value)) {
     throw new Error(`Invalid OMP workflow locale '${String(value)}'`);
@@ -54,6 +71,7 @@ export function parseOmpWorkflowLocale(value: unknown): OmpWorkflowLocale {
 export function createOmpWorkflowFeature(
   value: unknown,
   nativePlanAvailable: boolean,
+  teamAvailable = false,
 ): Extract<AgentFeature, { type: "select" }> {
   return {
     type: "select",
@@ -69,6 +87,7 @@ export function createOmpWorkflowFeature(
       { id: "enhanced", label: "Enhanced" },
       ...(nativePlanAvailable ? [{ id: "plan", label: "Plan" }] : []),
       { id: "goal", label: "Goal" },
+      ...(teamAvailable ? [{ id: "team", label: "Team" }] : []),
     ],
   };
 }

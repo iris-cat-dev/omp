@@ -3,10 +3,19 @@ import type { AgentSandbox } from '@omp-desktop/protocol/messages';
 import { OMP_SDK_LAUNCH_ENV } from "./sdk-host-protocol.js";
 import { runOmpSdkHost } from "./sdk-host.js";
 
-const mocks = vi.hoisted(() => ({ load: vi.fn(), start: vi.fn() }));
+const mocks = vi.hoisted(() => ({ load: vi.fn(), start: vi.fn(), hasTeam: vi.fn() }));
 vi.mock("node:module", () => ({ createRequire: () => mocks.load }));
-vi.mock("./sdk-installation.js", () => ({ resolveOmpSdkInstallation: async () => ({ root: "/sdk", version: "old", rpcEntry: "/sdk/rpc.mjs" }) }));
-vi.mock("./cli-runtime.js", () => ({ resolveOmpCodexCatalogPreloadPath: () => "/trusted-preload" }));
+vi.mock("./sdk-installation.js", () => ({
+  hasOmpSdkTeamApproval: mocks.hasTeam,
+  resolveOmpSdkInstallation: async () => ({
+    root: "/sdk",
+    version: "old",
+    rpcEntry: "/sdk/rpc.mjs",
+  }),
+}));
+vi.mock("./cli-runtime.js", () => ({
+  resolveOmpCodexCatalogPreloadPath: () => "/trusted-preload",
+}));
 const originalArgv = process.argv;
 const originalFetch = globalThis.fetch;
 beforeEach(() => {
@@ -14,6 +23,7 @@ beforeEach(() => {
   globalThis.fetch = originalFetch;
   mocks.load.mockReset(); mocks.start.mockReset();
   mocks.start.mockRejectedValue(new Error("Reached SDK startup"));
+  mocks.hasTeam.mockReset();
 });
 afterEach(() => { process.argv = originalArgv; globalThis.fetch = originalFetch; vi.unstubAllEnvs(); });
 function configure(sandbox: boolean | AgentSandbox, version?: number) {
@@ -66,5 +76,52 @@ describe("mandatory SDK sandbox capability handshake", () => {
       globalThis.fetch("https://chatgpt.com/backend-api/models?client_version=0.169.1"),
     ).rejects.toThrow("The generic ChatGPT model catalog is not a Codex discovery endpoint");
     expect(underlyingCalls).toBe(0);
+  });
+});
+
+describe("mandatory Desktop SDK Team Worker capability", () => {
+  function configureWorker(metadata: boolean, sdkVersion?: number) {
+    vi.stubEnv(
+      OMP_SDK_LAUNCH_ENV,
+      JSON.stringify({
+        cwd: process.cwd(),
+        protocolMode: "rpc-ui",
+        desktopTeamWorker: { readOnly: true },
+      }),
+    );
+    mocks.hasTeam.mockReturnValue(metadata);
+    mocks.load.mockImplementation((entry: string) =>
+      entry === "/trusted-preload"
+        ? undefined
+        : {
+            startNodeRpcHost: mocks.start,
+            NODE_RPC_DESKTOP_TEAM_APPROVAL_VERSION: sdkVersion,
+          },
+    );
+  }
+
+  it.each([
+    [false, 1],
+    [true, undefined],
+    [true, 2],
+  ] as const)(
+    "rejects Worker startup with package capability %s and native version %s",
+    async (metadata, version) => {
+      configureWorker(metadata, version);
+      await expect(runOmpSdkHost()).rejects.toThrow(
+        "requires an OMP Desktop SDK with Team approval support",
+      );
+      expect(mocks.start).not.toHaveBeenCalled();
+    },
+  );
+
+  it("forwards the trusted Worker field to the actual supported entrypoint", async () => {
+    configureWorker(true, 1);
+    await expect(runOmpSdkHost()).rejects.toThrow("Reached SDK startup");
+    expect(mocks.start).toHaveBeenCalledWith(
+      expect.objectContaining({
+        desktopTeamWorker: { readOnly: true },
+      }),
+    );
   });
 });

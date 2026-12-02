@@ -17,6 +17,7 @@ import {
   Sparkles,
   Zap,
   Target,
+  Users,
 } from "lucide-react-native";
 import {
   getModeVisuals,
@@ -103,6 +104,8 @@ export function getAgentFeatureOptionIcon(
       return ListTodo;
     case "goal":
       return Target;
+    case "team":
+      return Users;
     default:
       return SlidersHorizontal;
   }

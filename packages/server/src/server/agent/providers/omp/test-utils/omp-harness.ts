@@ -5,6 +5,7 @@ import { setImmediate as waitForImmediate } from "node:timers/promises";
 import pino from "pino";
 
 import type {
+  AgentLaunchContext,
   AgentPersistenceHandle,
   AgentPermissionResponse,
   AgentPermissionResult,
@@ -96,8 +97,12 @@ export class OmpHarness {
       usagePollScheduler?: OmpUsagePollScheduler;
       initialStats?: OmpSessionStats;
       initialPlanState?: OmpPlanState;
+      teamAvailable?: boolean;
+      teamWorkerApproval?: boolean;
     } = {},
   ) {
+    this.omp.supportsDesktopTeamWorkflow = options.teamAvailable ?? false;
+    this.omp.desktopTeamWorkerApproval = options.teamWorkerApproval ?? true;
     this.omp.setFastModeSupported(options.fastModeSupported ?? true);
     this.omp.setUltrafastSupported(options.ultrafastSupported ?? false);
     this.omp.setInitialFastModeTier(options.initialFastModeTier);
@@ -130,10 +135,11 @@ export class OmpHarness {
   async start(
     config: Partial<AgentSessionConfig> = {},
     paseoTools?: PaseoToolCatalog,
+    desktopTeam?: AgentLaunchContext["desktopTeam"],
   ): Promise<void> {
     const session = await this.client.createSession(
       { provider: "omp", cwd: CWD, ...config },
-      paseoTools ? { paseoTools } : undefined,
+      paseoTools || desktopTeam ? { paseoTools, desktopTeam } : undefined,
     );
     if (!(session instanceof OmpAgentSession)) {
       throw new Error("OMP client returned a non-OMP session");

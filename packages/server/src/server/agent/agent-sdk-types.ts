@@ -248,6 +248,9 @@ export interface AgentRunOptions {
   sourceKind?: "user" | "service" | "agent";
   /** Validated Desktop UI locale of this specific submission, not session preferences. */
   workflowLocale?: string;
+  /** Trusted daemon Team orchestration; never part of public run input. */
+  desktopTeamBrief?: string;
+  desktopTeamTicket?: object;
 }
 
 export type AgentInterruptReason = "user" | "replacement" | "reload" | "rewind";
@@ -697,6 +700,12 @@ export interface AgentLaunchContext {
    * AgentSessionConfig; providers may adapt it to their native tool surface.
    */
   paseoTools?: PaseoToolCatalog;
+  /** Runtime-only Team tool and role configuration from the Desktop daemon. */
+  desktopTeam?: {
+    available: boolean;
+    worker?: { readOnly: boolean };
+    tools: PaseoToolCatalog;
+  };
 }
 
 export interface AgentCreateSessionOptions {

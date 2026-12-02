@@ -27,6 +27,11 @@ import {
   isOpenAgentTabLabel,
   PARENT_AGENT_ID_LABEL,
 } from "@omp-desktop/protocol/agent-labels";
+import {
+  TEAM_SETUP_FEATURE_ID,
+  TEAM_WORKER_LABEL,
+  TeamSetupSchema,
+} from "@omp-desktop/protocol/agent-team";
 import type { Logger } from "pino";
 import type {
   AgentUserMessageRewindStatus,
@@ -98,6 +103,8 @@ import { AgentRewindError, invokeRewindCapability, type RewindMode } from "./rew
 import { isSystemInjectedEnvelope, restorePromptSource } from "./agent-prompt.js";
 import { stripInternalPaseoMcpServer, withRuntimePaseoMcpServer } from "./runtime-mcp-config.js";
 import { resolveCreateAgentTitles } from "./create-agent-title.js";
+import { ensureAgentLoaded } from "./agent-loading.js";
+import { startAgentRun } from "./agent-prompt.js";
 import type { PaseoToolCatalogFactory } from "./tools/types.js";
 import { inspectOmpSessionHistoryAvailability } from "./providers/omp/session-descriptor.js";
 import {
@@ -117,6 +124,9 @@ import {
   type ProviderSubagentInputEvent,
   type ProviderSubagentStoreEvent,
 } from "./provider-subagents/store.js";
+import { TEAM_SDK_REQUIRED, TEAM_WORKER_MANAGED, type TeamService } from "./team/service.js";
+import { createTeamToolCatalog } from "./team/tools.js";
+import type { PermissionOrigin } from "./team/approvals.js";
 
 const RELOAD_SESSION_CLOSE_TIMEOUT_MS = 3_000;
 const INTERRUPT_SESSION_TIMEOUT_MS = 15_000;
@@ -335,6 +345,8 @@ export interface CreateAgentOptions {
   // undefined is an explicit decision: the agent never appears in the sidebar.
   workspaceId: string | undefined;
   owner?: AgentOwner;
+  sourceKind?: AgentRunOptions["sourceKind"];
+  desktopTeamTicket?: object;
 }
 
 export class WorkspaceRootConflictError extends Error {
@@ -843,6 +855,7 @@ export class AgentManager {
   private mcpBaseUrl: string | null;
   private readonly mcpAuthToken: string | null;
   private paseoToolsEnabled = true;
+  private teamService: TeamService | undefined;
   private paseoToolCatalogFactory: PaseoToolCatalogFactory | null = null;
   private readonly getImageGenerationConfig?: AgentManagerOptions["getImageGenerationConfig"];
   private appendSystemPrompt: string;
@@ -900,6 +913,116 @@ export class AgentManager {
   private configurePaseoTools(options: AgentManagerOptions): void {
     this.paseoToolsEnabled = options.paseoToolsEnabled ?? true;
     this.paseoToolCatalogFactory = options.paseoToolCatalogFactory ?? null;
+  }
+
+  bindTeamService(service: TeamService): void {
+    this.teamService = service;
+    service.bindRuntime({
+      leaderModel: async (id) => {
+        const lead = this.getAgent(id);
+        return (
+          lead?.runtimeInfo?.model ??
+          lead?.config.model ??
+          (await this.registry?.get(id))?.config?.model ??
+          null
+        );
+      },
+      openWorker: async (ticket, worker) => {
+        const registry = this.requireRegistry();
+        const lead = this.getAgent(ticket.leadId) ?? (await registry.get(ticket.leadId));
+        if (
+          !lead?.workspaceId ||
+          lead.provider !== "omp" ||
+          lead.config?.featureValues?.[OMP_WORKFLOW_FEATURE_ID] !== "team"
+        )
+          throw new Error("Team leader is no longer eligible");
+        if (!service.hasWorkerTicket(worker.id, ticket))
+          throw new Error("Team Worker launch expired");
+        const existing = this.getAgent(worker.id) ?? (await registry.get(worker.id));
+        if (
+          existing &&
+          (existing.labels?.[TEAM_WORKER_LABEL] !== ticket.leadId ||
+            existing.labels?.[PARENT_AGENT_ID_LABEL] !== ticket.leadId ||
+            existing.workspaceId !== lead.workspaceId ||
+            existing.cwd !== lead.cwd ||
+            existing.config?.model !== worker.modelId ||
+            existing.provider !== "omp")
+        ) {
+          throw new Error("Worker persistence does not match the Team assignment");
+        }
+        if (!service.hasWorkerTicket(worker.id, ticket))
+          throw new Error("Team Worker launch expired");
+        const agent = existing
+          ? await ensureAgentLoaded(worker.id, {
+              agentManager: this,
+              agentStorage: registry,
+              logger: this.logger,
+            })
+          : await this.createAgent(
+              {
+                provider: "omp",
+                cwd: lead.cwd,
+                modeId: "full",
+                model: worker.modelId,
+                proxyPolicy: lead.config?.proxyPolicy,
+              },
+              worker.id,
+              {
+                labels: {
+                  [PARENT_AGENT_ID_LABEL]: ticket.leadId,
+                  [TEAM_WORKER_LABEL]: ticket.leadId,
+                },
+                workspaceId: lead.workspaceId,
+                persistSession: true,
+                initialTitle: worker.name,
+                desktopTeamTicket: ticket,
+              },
+            );
+        if (agent.runtimeInfo?.model !== worker.modelId)
+          throw new Error(`Worker did not start with its assigned model: ${worker.modelId}`);
+      },
+      streamWorker: (ticket, assignment, brief) =>
+        this.streamAgent(ticket.workerId, assignment, {
+          sourceKind: "service",
+          desktopTeamTicket: ticket,
+          desktopTeamBrief: brief,
+        }),
+      busy: (id) => this.hasInFlightRun(id),
+      review: async (id, prompt, ticket) => {
+        await ensureAgentLoaded(id, {
+          agentManager: this,
+          agentStorage: this.requireRegistry(),
+          logger: this.logger,
+        });
+        await startAgentRun(this, id, prompt, this.logger, {
+          requireIdle: true,
+          outOfBandCommands: false,
+          runOptions: { sourceKind: "service", desktopTeamTicket: ticket },
+        });
+      },
+      cancelTree: async (id) => (await this.cancelManagedRunTree(id, "user")).status,
+    });
+  }
+
+  getTeamService(): TeamService | undefined {
+    return this.teamService;
+  }
+
+  supportsOmpTeamWorkflow(): boolean {
+    const client = this.clients.get("omp");
+    return (
+      !!this.teamService &&
+      this.paseoToolsEnabled &&
+      !!this.paseoToolCatalogFactory &&
+      this.providerEnabled.get("omp") !== false &&
+      client?.capabilities.supportsNativePaseoTools === true &&
+      client.capabilities.supportsDesktopTeamWorkflow === true
+    );
+  }
+
+  private async assertNotTeamWorker(agentId: string): Promise<void> {
+    const agent = this.agents.get(agentId) ?? (await this.registry?.get(agentId));
+    if (agent?.labels?.[TEAM_WORKER_LABEL]) throw new Error(TEAM_WORKER_MANAGED);
   }
 
   registerClient(provider: AgentProvider, client: AgentClient): void {
@@ -1189,14 +1312,35 @@ export class AgentManager {
     );
   }
 
-  async listDraftFeatures(config: AgentSessionConfig): Promise<AgentFeature[]> {
+  async listDraftFeatures(
+    config: AgentSessionConfig,
+    options?: { allowTeam?: boolean },
+  ): Promise<AgentFeature[]> {
     const normalizedConfig = await this.normalizeConfig(config, { resolveDefaultModel: false });
     const client = this.requireClient(normalizedConfig.provider);
     if (normalizedConfig.provider !== "omp") {
       const stored = await this.findStoredInspection(normalizedConfig, "features");
       if (stored?.features) return stored.features;
     }
-    if (client.listFeatures) return client.listFeatures(normalizedConfig);
+    if (client.listFeatures) {
+      const features = await client.listFeatures(normalizedConfig);
+      if (
+        !options?.allowTeam ||
+        !this.supportsOmpTeamWorkflow() ||
+        normalizedConfig.sandbox ||
+        normalizedConfig.internal
+      )
+        return features;
+      return features.map((feature) =>
+        feature.type === "select" && feature.id === OMP_WORKFLOW_FEATURE_ID
+          ? createOmpWorkflowFeature(
+              normalizedConfig.featureValues?.[OMP_WORKFLOW_FEATURE_ID],
+              feature.options.some(({ id }) => id === "plan"),
+              true,
+            )
+          : feature,
+      );
+    }
     throw new Error(
       `Feature metadata is unavailable for ${normalizedConfig.provider}. Start or resume a session explicitly to refresh capabilities.`,
     );
@@ -1311,6 +1455,7 @@ export class AgentManager {
     return agent.session.getBackgroundProcessOutput(processId, cursor);
   }
   async stopBackgroundProcess(agentId: string, processId: string): Promise<boolean> {
+    await this.assertNotTeamWorker(agentId);
     const agent = this.requirePublicAgent(agentId);
     if (!agent.session?.stopBackgroundProcess) {
       throw new Error("Background process cannot be stopped");
@@ -1319,6 +1464,7 @@ export class AgentManager {
   }
 
   async stopAllBackgroundProcesses(agentId: string): Promise<number> {
+    await this.assertNotTeamWorker(agentId);
     const agent = this.requirePublicAgent(agentId);
     return (await agent.session?.stopAllBackgroundProcesses?.()) ?? 0;
   }
@@ -1553,6 +1699,62 @@ export class AgentManager {
     this.assertAcceptingAgentRegistrations();
     this.assertRunAdmission(admission, getParentAgentIdFromLabels(options.labels));
     const resolvedAgentId = validateAgentId(agentId ?? this.idFactory(), "createAgent");
+    const features = config.featureValues;
+    if (features && Object.hasOwn(features, OMP_WORKFLOW_RESUME_FROM)) {
+      throw new Error("Cannot set an internal workflow resume marker on creation");
+    }
+    const teamSelected = features?.[OMP_WORKFLOW_FEATURE_ID] === "team";
+    const workerLead = options.labels?.[TEAM_WORKER_LABEL];
+    const existing =
+      this.agents.get(resolvedAgentId) ?? (await this.registry?.get(resolvedAgentId));
+    if (workerLead !== undefined) {
+      if (
+        !this.teamService?.hasWorkerTicket(resolvedAgentId, options.desktopTeamTicket) ||
+        options.desktopTeamTicket.leadId !== workerLead ||
+        options.labels?.[PARENT_AGENT_ID_LABEL] !== workerLead ||
+        existing ||
+        config.provider !== "omp" ||
+        config.sandbox ||
+        config.internal ||
+        config.modeId !== "full" ||
+        !options.workspaceId ||
+        options.persistSession !== true
+      ) {
+        throw new Error(TEAM_WORKER_MANAGED);
+      }
+    } else if (
+      existing?.labels?.[TEAM_WORKER_LABEL] ||
+      existing?.config?.featureValues?.[OMP_WORKFLOW_FEATURE_ID] === "team"
+    ) {
+      throw new Error("Cannot replace a Team session through the create API");
+    }
+    if (!teamSelected && features && Object.hasOwn(features, TEAM_SETUP_FEATURE_ID)) {
+      throw new Error("Initial Team setup requires the Team workflow");
+    }
+    if (teamSelected) {
+      if (
+        options.sourceKind !== "user" ||
+        workerLead !== undefined ||
+        !options.workspaceId ||
+        getParentAgentIdFromLabels(options.labels) ||
+        config.internal ||
+        config.sandbox ||
+        config.provider !== "omp" ||
+        options.persistSession === false ||
+        existing
+      ) {
+        throw new Error("Team workflow requires a new top-level Desktop OMP conversation");
+      }
+      if (!this.teamService || !this.supportsOmpTeamWorkflow()) throw new Error(TEAM_SDK_REQUIRED);
+      const setup = features?.[TEAM_SETUP_FEATURE_ID];
+      await this.teamService.configure(
+        resolvedAgentId,
+        setup === undefined ? undefined : TeamSetupSchema.parse(setup),
+      );
+      const featureValues = { ...features };
+      delete featureValues[TEAM_SETUP_FEATURE_ID];
+      config = { ...config, featureValues };
+    }
     await this.deleteAgentState(resolvedAgentId);
     const { storedConfig, launchConfig } = await this.prepareSessionConfig(
       config,
@@ -1568,6 +1770,8 @@ export class AgentManager {
       client,
       storedConfig,
       options?.env,
+      options.labels,
+      options.workspaceId,
     );
     const providerLaunchConfig = this.resolveProviderLaunchConfig(launchConfig, launchContext);
     const createOptions = this.buildCreateSessionOptions(options);
@@ -1648,6 +1852,37 @@ export class AgentManager {
       sandbox: metadata.sandbox ?? overrides?.sandbox,
       provider: handle.provider,
     } as AgentSessionConfig;
+    const saved = await this.registry?.get(resolvedAgentId);
+    const isSavedResume =
+      saved?.persistence?.sessionId === handle.sessionId && saved.provider === handle.provider;
+    if (
+      !isSavedResume &&
+      (mergedConfig.featureValues?.[OMP_WORKFLOW_FEATURE_ID] === "team" ||
+        mergedConfig.featureValues?.[OMP_WORKFLOW_RESUME_FROM] === "team" ||
+        Object.hasOwn(mergedConfig.featureValues ?? {}, TEAM_SETUP_FEATURE_ID))
+    ) {
+      const featureValues = { ...mergedConfig.featureValues };
+      if (featureValues[OMP_WORKFLOW_FEATURE_ID] === "team")
+        featureValues[OMP_WORKFLOW_FEATURE_ID] = "standard";
+      if (featureValues[OMP_WORKFLOW_RESUME_FROM] === "team")
+        delete featureValues[OMP_WORKFLOW_RESUME_FROM];
+      delete featureValues[TEAM_SETUP_FEATURE_ID];
+      mergedConfig.featureValues = featureValues;
+    } else if (
+      isSavedResume &&
+      saved?.config?.featureValues?.[OMP_WORKFLOW_FEATURE_ID] === "team" &&
+      resumeOptions?.purpose !== "history" &&
+      mergedConfig.featureValues?.[OMP_WORKFLOW_FEATURE_ID] !== "team"
+    ) {
+      throw new Error("A persisted Team workflow cannot be changed while resuming");
+    }
+    if (
+      options?.labels &&
+      Object.hasOwn(options.labels, TEAM_WORKER_LABEL) &&
+      (!isSavedResume || options.labels[TEAM_WORKER_LABEL] !== saved?.labels?.[TEAM_WORKER_LABEL])
+    ) {
+      throw new Error(TEAM_WORKER_MANAGED);
+    }
     const { storedConfig, launchConfig } = await this.prepareSessionConfig(
       mergedConfig,
       resolvedAgentId,
@@ -1660,7 +1895,20 @@ export class AgentManager {
         `Provider '${handle.provider}' is not available. Please ensure the CLI is installed.`,
       );
     }
-    const launchContext = await this.buildLaunchContext(resolvedAgentId, client, storedConfig);
+    const isTeamHistory =
+      resumeOptions?.purpose === "history" &&
+      (mergedConfig.featureValues?.[OMP_WORKFLOW_FEATURE_ID] === "team" ||
+        saved?.labels?.[TEAM_WORKER_LABEL]);
+    const launchContext = isTeamHistory
+      ? { agentId: resolvedAgentId }
+      : await this.buildLaunchContext(
+          resolvedAgentId,
+          client,
+          storedConfig,
+          undefined,
+          saved?.labels ?? options?.labels,
+          options?.workspaceId ?? saved?.workspaceId ?? undefined,
+        );
     const providerLaunchConfig = this.resolveProviderLaunchConfig(launchConfig, launchContext);
     const session = await client.resumeSession(
       handle,
@@ -1711,6 +1959,8 @@ export class AgentManager {
     admission: ReadonlyMap<string, number>,
   ): Promise<ManagedAgent> {
     this.assertAcceptingAgentRegistrations();
+    if (input.labels && Object.hasOwn(input.labels, TEAM_WORKER_LABEL))
+      throw new Error(TEAM_WORKER_MANAGED);
     const resolvedAgentId = validateAgentId(this.idFactory(), "importProviderSession");
     this.requireEnabledProvider(input.provider);
 
@@ -1794,6 +2044,14 @@ export class AgentManager {
   ): Promise<ManagedAgent> {
     this.assertAcceptingAgentRegistrations();
     let existing = this.requireSessionAgent(agentId);
+    await this.assertNotTeamWorker(agentId);
+    if (
+      existing.config.featureValues?.[OMP_WORKFLOW_FEATURE_ID] === "team" ||
+      overrides?.featureValues?.[OMP_WORKFLOW_FEATURE_ID] === "team" ||
+      Object.hasOwn(overrides?.featureValues ?? {}, TEAM_SETUP_FEATURE_ID)
+    ) {
+      throw new Error("Stop the Team and change the workflow before reloading");
+    }
     if (this.hasInFlightRun(agentId)) {
       await this.cancelAgentRunBefore(agentId, "reload");
       existing = this.requireSessionAgent(agentId);
@@ -1812,7 +2070,14 @@ export class AgentManager {
       provider,
     } as AgentSessionConfig;
     const { storedConfig, launchConfig } = await this.prepareSessionConfig(refreshConfig, agentId);
-    const launchContext = await this.buildLaunchContext(agentId, client, storedConfig);
+    const launchContext = await this.buildLaunchContext(
+      agentId,
+      client,
+      storedConfig,
+      undefined,
+      existing.labels,
+      existing.workspaceId ?? undefined,
+    );
     const providerLaunchConfig = this.resolveProviderLaunchConfig(launchConfig, launchContext);
 
     const session = handle
@@ -1921,7 +2186,14 @@ export class AgentManager {
     }
   }
 
-  closeAgent(agentId: string, options?: { requireCancellation?: boolean }): Promise<void> {
+  async closeAgent(
+    agentId: string,
+    options?: { requireCancellation?: boolean; teamCleanup?: boolean },
+  ): Promise<void> {
+    if (!options?.teamCleanup && this.teamService) {
+      await this.assertNotTeamWorker(agentId);
+      await this.stopSelectedTeam(agentId);
+    }
     return this.beginAgentClose(
       agentId,
       options?.requireCancellation ? "unload" : "close",
@@ -1929,11 +2201,31 @@ export class AgentManager {
     );
   }
 
-  unloadAgentRuntime(agentId: string): Promise<void> {
+  async unloadAgentRuntime(agentId: string): Promise<void> {
+    if (this.teamService) {
+      await this.assertNotTeamWorker(agentId);
+      await this.stopSelectedTeam(agentId);
+    }
     return this.beginAgentClose(agentId, "unload");
   }
 
   recoverAgentRuntime(agentId: string): Promise<void> {
+    const agent = this.getAgent(agentId);
+    const teamLead =
+      agent?.labels?.[TEAM_WORKER_LABEL] ??
+      (agent?.config.featureValues?.[OMP_WORKFLOW_FEATURE_ID] === "team" ? agentId : undefined);
+    if (teamLead && this.teamService) {
+      return this.teamService.store.read(teamLead).then((state) => {
+        if (state?.cycle?.phase !== "pausing" || !state.cycle.error) {
+          throw new Error("Recovery is available only after Team cancellation was refused");
+        }
+        return this.recoverAgentRuntimeNow(agentId);
+      });
+    }
+    return this.recoverAgentRuntimeNow(agentId);
+  }
+
+  private recoverAgentRuntimeNow(agentId: string): Promise<void> {
     const existing = this.inFlightAgentCloses.get(agentId);
     if (existing) return existing;
     const agent = this.requireSessionAgent(agentId);
@@ -2300,6 +2592,10 @@ export class AgentManager {
   }
 
   async archiveAgent(agentId: string): Promise<{ archivedAt: string }> {
+    if (this.teamService) {
+      await this.assertNotTeamWorker(agentId);
+      await this.stopSelectedTeam(agentId);
+    }
     return this.runLifecycleMutation(agentId, () => this.archiveAgentUnlocked(agentId));
   }
 
@@ -2319,7 +2615,7 @@ export class AgentManager {
 
     const { archivedAt } = await this.markRecordArchived(stored);
     agent.updatedAt = new Date(archivedAt);
-    await this.closeAgent(agentId);
+    await this.closeAgent(agentId, { teamCleanup: true });
     this.discardRetainedAgentState(agentId);
 
     await this.cascadeArchiveChildren(agentId);
@@ -2361,12 +2657,17 @@ export class AgentManager {
         ) {
           return;
         }
-        if (shouldDetachFromArchivedParent(parent, currentChild)) {
+        if (
+          !currentChild.labels?.[TEAM_WORKER_LABEL] &&
+          shouldDetachFromArchivedParent(parent, currentChild)
+        ) {
           await this.detachAgentUnlocked(currentChild.id);
         } else if (this.agents.has(currentChild.id)) {
           await this.archiveAgentUnlocked(currentChild.id);
         } else {
-          await this.archiveSnapshot(currentChild.id, new Date().toISOString());
+          await this.archiveSnapshot(currentChild.id, new Date().toISOString(), {
+            teamCleanup: true,
+          });
         }
       });
     }
@@ -2447,6 +2748,7 @@ export class AgentManager {
   }
 
   async setAgentMode(agentId: string, modeId: string): Promise<AgentProviderNotice | null> {
+    await this.assertNotTeamWorker(agentId);
     const agent = this.requireSessionAgent(agentId);
     const notice = (await agent.session.setMode(modeId)) ?? null;
     await this.drainSessionEvents(agentId);
@@ -2463,6 +2765,7 @@ export class AgentManager {
   }
 
   async setAgentModel(agentId: string, modelId: string | null): Promise<void> {
+    await this.assertNotTeamWorker(agentId);
     const agent = this.requireSessionAgent(agentId);
     const normalizedModelId =
       typeof modelId === "string" && modelId.trim().length > 0 ? modelId : null;
@@ -2490,6 +2793,7 @@ export class AgentManager {
   }
 
   async setAgentProxyPolicy(agentId: string, policy: ProxyPolicy | null): Promise<void> {
+    await this.assertNotTeamWorker(agentId);
     const agent = this.requireSessionAgent(agentId);
     if (!agent.session.setProxyPolicy) {
       throw new Error(
@@ -2508,6 +2812,7 @@ export class AgentManager {
     agentId: string,
     thinkingOptionId: string | null,
   ): Promise<AgentProviderNotice | null> {
+    await this.assertNotTeamWorker(agentId);
     const agent = this.requireSessionAgent(agentId);
     const normalizedThinkingOptionId =
       typeof thinkingOptionId === "string" && thinkingOptionId.trim().length > 0
@@ -2533,6 +2838,16 @@ export class AgentManager {
   }
 
   async setAgentFeature(agentId: string, featureId: string, value: unknown): Promise<void> {
+    await this.assertNotTeamWorker(agentId);
+    if (featureId === TEAM_SETUP_FEATURE_ID || featureId === OMP_WORKFLOW_RESUME_FROM) {
+      throw new Error("Use the Team configuration controls");
+    }
+    if (
+      featureId === OMP_WORKFLOW_FEATURE_ID &&
+      (value === "team" || this.getAgent(agentId)?.config.featureValues?.[featureId] === "team")
+    ) {
+      throw new Error("Use the Desktop Workflow menu to change the Team workflow");
+    }
     const agent = this.requireAgent(agentId);
 
     if (!agent.session.setFeature) {
@@ -2546,7 +2861,11 @@ export class AgentManager {
     this.emitState(agent);
   }
 
-  async trySetOmpWorkflow(agentId: string, values: Record<string, unknown>): Promise<boolean> {
+  async trySetOmpWorkflow(
+    agentId: string,
+    values: Record<string, unknown>,
+    options?: { allowTeam?: boolean },
+  ): Promise<boolean> {
     return this.runLifecycleMutation(
       agentId,
       async () => {
@@ -2554,6 +2873,17 @@ export class AgentManager {
         const registry = this.requireRegistry();
         const record = await registry.get(agentId);
         const agent = this.agents.get(agentId);
+        const runtimeConfig = agent?.config ?? record?.config;
+        const labels = agent?.labels ?? record?.labels;
+        if (labels?.[TEAM_WORKER_LABEL]) throw new Error(TEAM_WORKER_MANAGED);
+        if (Object.hasOwn(values, TEAM_SETUP_FEATURE_ID))
+          throw new Error("Use the Team configuration controls");
+        if (
+          values[OMP_WORKFLOW_FEATURE_ID] === "team" &&
+          (agent?.provider ?? record?.provider) !== "omp"
+        ) {
+          throw new Error("Team workflow requires OMP");
+        }
         if ((agent?.provider ?? record?.provider) !== "omp") return false;
         if (record?.archivedAt) throw new Error(`Agent is archived: ${agentId}`);
 
@@ -2563,6 +2893,31 @@ export class AgentManager {
         const locale = Object.hasOwn(values, OMP_WORKFLOW_LOCALE_FEATURE_ID)
           ? parseOmpWorkflowLocale(values[OMP_WORKFLOW_LOCALE_FEATURE_ID])
           : undefined;
+        const previousMode = runtimeConfig?.featureValues?.[OMP_WORKFLOW_FEATURE_ID];
+        if (
+          mode !== undefined &&
+          (mode === "team" || previousMode === "team") &&
+          mode !== previousMode
+        ) {
+          if (!options?.allowTeam)
+            throw new Error("Change the Team workflow from the Desktop Workflow menu");
+          if (this.hasInFlightRun(agentId) || agent?.activeTurnId)
+            throw new Error("Stop the active turn before changing the Team workflow");
+          await this.teamService?.assertSwitchable(agentId);
+          if (mode === "team") {
+            if (!this.teamService || !this.supportsOmpTeamWorkflow())
+              throw new Error(TEAM_SDK_REQUIRED);
+            if (
+              !(agent?.workspaceId ?? record?.workspaceId) ||
+              (agent?.internal ?? record?.internal) ||
+              runtimeConfig?.sandbox ||
+              getParentAgentIdFromLabels(labels)
+            ) {
+              throw new Error("Team workflow requires a top-level Desktop OMP conversation");
+            }
+            await this.teamService.configure(agentId);
+          }
+        }
 
         const currentLocale = (agent?.config ?? record?.config)?.featureValues?.[
           OMP_WORKFLOW_LOCALE_FEATURE_ID
@@ -2618,10 +2973,11 @@ export class AgentManager {
               delete featureValues[OMP_WORKFLOW_RESUME_FROM];
             }
             featureValues[OMP_WORKFLOW_FEATURE_ID] = mode;
-            const nextWorkflow =
-              workflow?.type === "select"
-                ? { ...workflow, value: mode }
-                : createOmpWorkflowFeature(mode, false);
+            const nextWorkflow = createOmpWorkflowFeature(
+              mode,
+              workflow?.type === "select" && workflow.options.some(({ id }) => id === "plan"),
+              this.supportsOmpTeamWorkflow(),
+            );
             features = [
               nextWorkflow,
               ...(features ?? []).filter((feature) => feature.id !== OMP_WORKFLOW_FEATURE_ID),
@@ -2704,6 +3060,16 @@ export class AgentManager {
 
   private async writeLabels(agentId: string, patch: AgentLabelPatch): Promise<WriteLabelsResult> {
     const liveAgent = this.agents.get(agentId);
+    if (Object.hasOwn(patch, TEAM_WORKER_LABEL)) throw new Error(TEAM_WORKER_MANAGED);
+    if (Object.hasOwn(patch, PARENT_AGENT_ID_LABEL)) {
+      const agent = liveAgent ?? (await this.registry?.get(agentId));
+      if (
+        agent?.labels?.[TEAM_WORKER_LABEL] ||
+        agent?.config?.featureValues?.[OMP_WORKFLOW_FEATURE_ID] === "team"
+      ) {
+        throw new Error("Team roles cannot be changed through labels");
+      }
+    }
     if (liveAgent) {
       liveAgent.labels = applyLabelPatch(liveAgent.labels, patch);
       this.touchUpdatedAt(liveAgent);
@@ -2746,6 +3112,7 @@ export class AgentManager {
     const registry = this.requireRegistry();
     const liveAgent = this.agents.get(agentId);
     if (liveAgent) {
+      if (liveAgent.labels?.[TEAM_WORKER_LABEL]) throw new Error(TEAM_WORKER_MANAGED);
       const previousParentAgentId = getParentAgentIdFromLabels(liveAgent.labels);
       if (!previousParentAgentId) {
         await this.persistSnapshot(liveAgent);
@@ -2767,6 +3134,7 @@ export class AgentManager {
     if (!record) {
       throw new Error(`Agent not found: ${agentId}`);
     }
+    if (record.labels?.[TEAM_WORKER_LABEL]) throw new Error(TEAM_WORKER_MANAGED);
     const previousParentAgentId = getParentAgentIdFromLabels(record.labels);
     if (!previousParentAgentId) {
       return { record, live: false, previousParentAgentId: null };
@@ -2835,7 +3203,15 @@ export class AgentManager {
     }
   }
 
-  async archiveSnapshot(agentId: string, archivedAt: string): Promise<StoredAgentRecord> {
+  async archiveSnapshot(
+    agentId: string,
+    archivedAt: string,
+    options?: { teamCleanup?: boolean },
+  ): Promise<StoredAgentRecord> {
+    if (this.teamService && !options?.teamCleanup) {
+      await this.assertNotTeamWorker(agentId);
+      await this.stopSelectedTeam(agentId);
+    }
     const registry = this.requireRegistry();
     const liveAgent = this.getAgent(agentId);
     if (liveAgent) {
@@ -2877,6 +3253,12 @@ export class AgentManager {
     const record = await registry.get(agentId);
     if (!record || !record.archivedAt) {
       return false;
+    }
+    if (
+      record.labels?.[TEAM_WORKER_LABEL] ||
+      Object.hasOwn(updates?.labels ?? {}, TEAM_WORKER_LABEL)
+    ) {
+      throw new Error(TEAM_WORKER_MANAGED);
     }
 
     await this.unarchiveNativeSession(record.provider, record.persistence);
@@ -2940,7 +3322,8 @@ export class AgentManager {
       return;
     }
 
-    await this.writeStoredMetadata(agentId, updates);
+    if (updates.labels) await this.writeLabels(agentId, updates.labels);
+    if (updates.title) await this.writeStoredMetadata(agentId, { title: updates.title });
   }
 
   captureRunAdmission(agentId: string | null): ReadonlyMap<string, number> {
@@ -3067,6 +3450,11 @@ export class AgentManager {
    */
   tryRunOutOfBand(agentId: string, prompt: AgentPromptInput, options?: AgentRunOptions): boolean {
     const agent = this.requireSessionAgent(agentId);
+    if (
+      agent.labels?.[TEAM_WORKER_LABEL] ||
+      agent.config.featureValues?.[OMP_WORKFLOW_FEATURE_ID] === "team"
+    )
+      return false;
     const handler = agent.session.tryHandleOutOfBand?.(prompt, options);
     if (!handler) {
       return false;
@@ -3162,9 +3550,34 @@ export class AgentManager {
         throw new Error(`Agent ${agentId} run was canceled before its turn started`);
       }
       this.startingForegroundRunTokens.add(pendingRun.token);
+      const team = this.teamService;
+      const workerLead = agent.labels?.[TEAM_WORKER_LABEL];
+      const isLead = agent.config.featureValues?.[OMP_WORKFLOW_FEATURE_ID] === "team";
+      let runOptions = options;
       let result: { turnId: string };
       try {
-        result = await agent.session.startTurn(prompt, options);
+        if (workerLead) {
+          if (
+            !team?.hasWorkerTicket(agentId, options?.desktopTeamTicket) ||
+            options?.desktopTeamTicket?.leadId !== workerLead ||
+            !options.desktopTeamBrief
+          )
+            throw new Error(TEAM_WORKER_MANAGED);
+        } else if (isLead) {
+          if (!team || !this.supportsOmpTeamWorkflow()) throw new Error(TEAM_SDK_REQUIRED);
+          const desktopTeamBrief = await team.admitLead(
+            agentId,
+            pendingRun.token,
+            submittedPromptText(prompt) || "Attachment",
+            options,
+          );
+          if (team.getLeadToken(agentId) !== pendingRun.token)
+            throw new AgentRunAdmissionCancelledError(agentId);
+          runOptions = { ...options, desktopTeamBrief };
+        }
+        this.assertRunAdmission(admission, agentId);
+        if (pendingRun.settled) throw new AgentRunAdmissionCancelledError(agentId);
+        result = await agent.session.startTurn(prompt, runOptions);
       } finally {
         this.startingForegroundRunTokens.delete(pendingRun.token);
       }
@@ -3173,6 +3586,11 @@ export class AgentManager {
       }
       return result.turnId;
     } catch (error) {
+      await this.teamService?.settleLead(
+        agentId,
+        pendingRun.token,
+        error instanceof Error ? error.message : "Failed to start Team turn",
+      );
       if (error instanceof AgentRunAdmissionCancelledError) {
         this.runs.settleForegroundRun(agentId, pendingRun.token);
         throw error;
@@ -3200,6 +3618,12 @@ export class AgentManager {
     workingStartedAt?: Date,
   ): AsyncGenerator<AgentStreamEvent> {
     const existingAgent = this.requireSessionAgent(agentId);
+    if (
+      existingAgent.labels?.[TEAM_WORKER_LABEL] &&
+      !this.teamService?.hasWorkerTicket(agentId, options?.desktopTeamTicket)
+    ) {
+      throw new Error(TEAM_WORKER_MANAGED);
+    }
     const admission = this.captureRunAdmission(agentId);
     this.logger.trace(
       {
@@ -3330,6 +3754,8 @@ export class AgentManager {
           this.runs.deleteWaiter(agent, turnStream.waiter);
         }
         this.runs.settleForegroundRun(agentId, pendingRun.token);
+        if (agent.config.featureValues?.[OMP_WORKFLOW_FEATURE_ID] === "team")
+          this.teamService?.kick(agentId);
         if (!agent.activeForegroundTurnId) {
           await this.refreshRuntimeInfo(agent);
         }
@@ -3419,6 +3845,9 @@ export class AgentManager {
     }
 
     const agent = this.requireSessionAgent(agentId);
+    if (agent.labels?.[TEAM_WORKER_LABEL]) throw new Error(TEAM_WORKER_MANAGED);
+    if (agent.config.featureValues?.[OMP_WORKFLOW_FEATURE_ID] === "team")
+      throw new Error("Use steer or stop for an active Team turn");
     agent.pendingReplacement = true;
     agent.lifecycle = "running";
     this.touchUpdatedAt(agent);
@@ -3460,6 +3889,13 @@ export class AgentManager {
     options?: AgentSteerOptions,
   ): Promise<SteerResult> {
     const agent = this.requireSessionAgent(agentId);
+    if (agent.labels?.[TEAM_WORKER_LABEL]) throw new Error(TEAM_WORKER_MANAGED);
+    if (
+      agent.config.featureValues?.[OMP_WORKFLOW_FEATURE_ID] === "team" &&
+      options?.sourceKind !== "user"
+    ) {
+      throw new Error("Only a Desktop user can steer an active Team leader");
+    }
     const expectedTurnId = agent.activeForegroundTurnId ?? agent.activeTurnId;
     if (!expectedTurnId) {
       return { status: "unavailable", reason: "no_active_turn" };
@@ -3491,6 +3927,10 @@ export class AgentManager {
     options?: ActiveTurnSteerDispatchOptions,
   ): Promise<ActiveTurnSteerDispatchResult> {
     const agent = this.requireSessionAgent(agentId);
+    if (agent.labels?.[TEAM_WORKER_LABEL]) throw new Error(TEAM_WORKER_MANAGED);
+    const isTeamLead = agent.config.featureValues?.[OMP_WORKFLOW_FEATURE_ID] === "team";
+    if (isTeamLead && options?.sourceKind !== "user")
+      throw new Error("Only a Desktop user can steer an active Team leader");
     const expectedTurnId = agent.activeForegroundTurnId ?? agent.activeTurnId;
     if (!expectedTurnId) {
       return { status: "inactive" };
@@ -3514,7 +3954,7 @@ export class AgentManager {
     if (result.reason !== "unsupported") {
       return result;
     }
-    if (options?.replaceOnUnavailable === false) {
+    if (isTeamLead || options?.replaceOnUnavailable === false) {
       return result;
     }
 
@@ -3764,8 +4204,20 @@ export class AgentManager {
     agentId: string,
     requestId: string,
     response: AgentPermissionResponse,
+    origin: PermissionOrigin = "agent",
   ): Promise<AgentPermissionResult | void> {
     const agent = this.requireAgent(agentId);
+    if (!agent.labels?.[TEAM_WORKER_LABEL])
+      return this.deliverPermissionResponse(agent, requestId, response);
+    if (!this.teamService) throw new Error(TEAM_WORKER_MANAGED);
+    return this.teamService.approvals.humanDecision(agentId, requestId, response, origin);
+  }
+
+  private async deliverPermissionResponse(
+    agent: LiveManagedAgent,
+    requestId: string,
+    response: AgentPermissionResponse,
+  ): Promise<AgentPermissionResult | void> {
     agent.inFlightPermissionResponses.add(requestId);
 
     try {
@@ -3795,11 +4247,35 @@ export class AgentManager {
     }
   }
 
+  private async stopSelectedTeam(agentId: string): Promise<boolean> {
+    if (!this.teamService) return false;
+    const agent = this.agents.get(agentId) ?? (await this.registry?.get(agentId));
+    if (agent?.config?.featureValues?.[OMP_WORKFLOW_FEATURE_ID] !== "team") return false;
+    await this.teamService.control(agentId, "stop");
+    return true;
+  }
+
   async cancelAgentRun(
     agentId: string,
     reason: AgentInterruptReason = "user",
   ): Promise<AgentRunCancellationResult> {
+    if (this.teamService) {
+      await this.assertNotTeamWorker(agentId);
+      try {
+        if (await this.stopSelectedTeam(agentId)) return { status: "settled" };
+      } catch (error) {
+        this.logger.warn({ agentId, error }, "Team stop did not settle");
+        return { status: "refused" };
+      }
+    }
     this.requireSessionAgent(agentId, true);
+    return this.cancelManagedRunTree(agentId, reason);
+  }
+
+  private async cancelManagedRunTree(
+    agentId: string,
+    reason: AgentInterruptReason,
+  ): Promise<AgentRunCancellationResult> {
     if (reason === "user") {
       this.stoppingAgentIds.set(agentId, (this.stoppingAgentIds.get(agentId) ?? 0) + 1);
       this.stopEpochs.set(agentId, (this.stopEpochs.get(agentId) ?? 0) + 1);
@@ -4187,6 +4663,12 @@ export class AgentManager {
   async rewind(agentId: string, messageId: string, mode: RewindMode): Promise<void> {
     const admission = this.captureRunAdmission(agentId);
     const agent = this.requireSessionAgent(agentId);
+    if (
+      agent.labels?.[TEAM_WORKER_LABEL] ||
+      agent.config.featureValues?.[OMP_WORKFLOW_FEATURE_ID] === "team"
+    ) {
+      throw new Error("Rewind is unavailable for Team workers or while Team is selected");
+    }
     let providerMessageId = messageId;
     this.logger.info({ agentId, provider: agent.provider, messageId, mode }, "agent.rewind.start");
     try {
@@ -4337,6 +4819,7 @@ export class AgentManager {
 
   async deleteAgent(
     agentId: string,
+    options?: { teamParentId?: string },
   ): Promise<{ agentId: string; status: "deleted" | "not_found" }> {
     const storage = this.registry;
     if (!storage) {
@@ -4347,6 +4830,21 @@ export class AgentManager {
     if (!agent && !record) {
       return { agentId, status: "not_found" };
     }
+    const workerLead = (agent?.labels ?? record?.labels)?.[TEAM_WORKER_LABEL];
+    if (workerLead && workerLead !== options?.teamParentId) throw new Error(TEAM_WORKER_MANAGED);
+    if (!workerLead && this.teamService) {
+      await this.stopSelectedTeam(agentId);
+      if (await this.teamService.store.read(agentId)) {
+        for (const child of await storage.list()) {
+          if (
+            child.labels?.[TEAM_WORKER_LABEL] === agentId &&
+            child.labels?.[PARENT_AGENT_ID_LABEL] === agentId
+          ) {
+            await this.deleteAgent(child.id, { teamParentId: agentId });
+          }
+        }
+      }
+    }
     const workspaceId = agent?.workspaceId ?? record?.workspaceId ?? null;
     const internal = agent?.internal ?? record?.internal ?? false;
 
@@ -4355,11 +4853,12 @@ export class AgentManager {
     storage.beginDelete(agentId);
     try {
       if (agent) {
-        await this.closeAgent(agentId);
+        await this.closeAgent(agentId, { teamCleanup: true });
       }
       await this.flush();
       await this.deleteAgentState(agentId);
       await storage.remove(agentId);
+      await this.teamService?.store.remove(agentId);
     } catch (error) {
       storage.cancelDelete(agentId);
       throw error;
@@ -5160,7 +5659,15 @@ export class AgentManager {
 
     try {
       const pending = agent.session.getPendingPermissions();
-      agent.pendingPermissions = new Map(pending.map((request) => [request.id, request]));
+      agent.pendingPermissions = new Map(
+        pending
+          .filter(
+            (request) =>
+              !agent.labels?.[TEAM_WORKER_LABEL] ||
+              this.teamService?.approvals.isVisible(agent.id, request.id),
+          )
+          .map((request) => [request.id, request]),
+      );
     } catch {
       agent.pendingPermissions.clear();
     }
@@ -5481,6 +5988,9 @@ export class AgentManager {
 
     let terminalDisposition: ActiveTurnTerminalDisposition = "untracked";
     if (isTurnTerminalEvent(event)) {
+      if (!options?.fromHistory && isForegroundEvent && agent.labels?.[TEAM_WORKER_LABEL]) {
+        await this.teamService?.approvals.remove(agent.id);
+      }
       terminalDisposition = this.applyActiveTurnTerminal(
         agent,
         eventTurnId,
@@ -5508,6 +6018,12 @@ export class AgentManager {
         if (terminalDisposition !== "stale") {
           this.markUnresolvedSubmittedPromptsUnavailable(agent, eventTurnId);
         }
+        const leadToken =
+          isForegroundEvent &&
+          terminalDisposition !== "stale" &&
+          agent.config.featureValues?.[OMP_WORKFLOW_FEATURE_ID] === "team"
+            ? this.runs.getPendingRun(agent.id)?.token
+            : undefined;
         this.runs.settleTerminalRun(agent.id, eventTurnId);
         if (isForegroundEvent) {
           this.finalizeForegroundTurn(
@@ -5515,6 +6031,15 @@ export class AgentManager {
             eventTurnId,
             event.type === "turn_completed" && terminalDisposition !== "stale",
           );
+        }
+        if (leadToken) {
+          const error =
+            event.type === "turn_failed"
+              ? event.error
+              : event.type === "turn_canceled"
+                ? event.reason
+                : null;
+          await this.teamService?.settleLead(agent.id, leadToken, error);
         }
       }
 
@@ -5543,7 +6068,10 @@ export class AgentManager {
         lifecycle: agent.lifecycle,
         activeForegroundTurnId: agent.activeForegroundTurnId,
         isForegroundEvent,
-        event,
+        event:
+          agent.labels?.[TEAM_WORKER_LABEL] && event.type === "permission_requested"
+            ? event.type
+            : event,
       },
       "agent.manager.handle_stream_event.start",
     );
@@ -5582,7 +6110,10 @@ export class AgentManager {
         activeForegroundTurnId: agent.activeForegroundTurnId,
         shouldDispatchEvent: flags.shouldDispatchEvent,
         shouldNotifyWaiters: flags.shouldNotifyWaiters,
-        event,
+        event:
+          agent.labels?.[TEAM_WORKER_LABEL] && event.type === "permission_requested"
+            ? event.type
+            : event,
       },
       "agent.manager.handle_stream_event.end",
     );
@@ -5659,9 +6190,27 @@ export class AgentManager {
         return undefined;
       }
       case "permission_requested":
+        if (agent.labels?.[TEAM_WORKER_LABEL]) {
+          flags.shouldDispatchEvent = false;
+          flags.shouldNotifyWaiters = false;
+          if (!options?.fromHistory)
+            return this.handleTeamWorkerPermission(agent, event, eventTurnId);
+          return undefined;
+        }
         this.onStreamPermissionRequested(agent, event, options);
         return undefined;
       case "permission_resolved":
+        if (agent.labels?.[TEAM_WORKER_LABEL] && !options?.fromHistory) {
+          const wasVisible =
+            agent.pendingPermissions.has(event.requestId) ||
+            agent.inFlightPermissionResponses.has(event.requestId);
+          if (!wasVisible) {
+            flags.shouldDispatchEvent = false;
+            flags.shouldNotifyWaiters = false;
+          }
+          this.onStreamPermissionResolved({ agent, event, options, flags });
+          return this.teamService?.approvals.remove(agent.id, event.requestId);
+        }
         this.onStreamPermissionResolved({ agent, event, options, flags });
         return undefined;
       default:
@@ -5948,6 +6497,51 @@ export class AgentManager {
     }
     agent.lifecycle = "running";
     this.emitState(agent);
+  }
+
+  private async handleTeamWorkerPermission(
+    agent: ActiveManagedAgent,
+    event: Extract<AgentStreamEvent, { type: "permission_requested" }>,
+    turnId: string | undefined,
+  ): Promise<void> {
+    const service = this.teamService;
+    const ticket = service?.getWorkerTicket(agent.id);
+    const isActive = () =>
+      this.agents.get(agent.id) === agent && agent.activeForegroundTurnId === turnId;
+    const { request } = event;
+    const risk =
+      request.metadata?.extensionUiMethod === "team_approval" ? request.metadata.risk : undefined;
+    const stage =
+      risk === "lead" || risk === "human"
+        ? risk
+        : request.kind === "question"
+          ? "human"
+          : undefined;
+    try {
+      if (!service || !ticket || !turnId || !stage || !isActive()) {
+        throw new Error("Team Worker approval is not associated with a current execution");
+      }
+      await service.approvals.register({
+        ticket,
+        turnId,
+        request,
+        stage,
+        isActive,
+        showHuman: () => {
+          this.onStreamPermissionRequested(agent, event, undefined);
+          this.dispatchStream(agent.id, event, { timestamp: new Date().toISOString() });
+        },
+        respond: (response) => this.deliverPermissionResponse(agent, request.id, response),
+      });
+    } catch (error) {
+      this.logger.warn(
+        { error, workerId: agent.id, requestId: request.id },
+        "Rejecting invalid Team Worker approval",
+      );
+      await this.deliverPermissionResponse(agent, request.id, { behavior: "deny" }).catch(
+        () => undefined,
+      );
+    }
   }
 
   private onStreamPermissionRequested(
@@ -6770,6 +7364,8 @@ export class AgentManager {
     client: AgentClient,
     config: AgentSessionConfig,
     env?: Record<string, string>,
+    labels?: Record<string, string>,
+    workspaceId?: string,
   ): Promise<AgentLaunchContext> {
     const context: AgentLaunchContext = {
       agentId,
@@ -6788,6 +7384,42 @@ export class AgentManager {
       this.paseoToolCatalogFactory
     ) {
       context.paseoTools = await this.paseoToolCatalogFactory({ callerAgentId: agentId });
+    }
+    const workerLead =
+      labels?.[TEAM_WORKER_LABEL] ?? this.agents.get(agentId)?.labels?.[TEAM_WORKER_LABEL];
+    const teamSelected = config.featureValues?.[OMP_WORKFLOW_FEATURE_ID] === "team";
+    if ((teamSelected || workerLead) && !this.supportsOmpTeamWorkflow())
+      throw new Error(TEAM_SDK_REQUIRED);
+    const eligible =
+      workspaceId !== undefined &&
+      !config.sandbox &&
+      !config.internal &&
+      (workerLead !== undefined || !getParentAgentIdFromLabels(labels));
+    if ((teamSelected || workerLead) && !eligible)
+      throw new Error("Team workflow requires a workspace-backed conversation");
+    if (
+      client.provider === "omp" &&
+      context.paseoTools &&
+      this.teamService &&
+      this.supportsOmpTeamWorkflow() &&
+      eligible
+    ) {
+      const worker = workerLead ? await this.teamService.workerRole(workerLead, agentId) : null;
+      if (
+        workerLead &&
+        (!worker ||
+          labels?.[PARENT_AGENT_ID_LABEL] !== workerLead ||
+          config.modeId !== "full" ||
+          config.model !== worker.modelId)
+      )
+        throw new Error(TEAM_WORKER_MANAGED);
+      if (teamSelected && !(await this.teamService.store.read(agentId)))
+        throw new Error("Team configuration not found");
+      context.desktopTeam = {
+        available: true,
+        ...(worker ? { worker: { readOnly: worker.readOnly } } : {}),
+        tools: createTeamToolCatalog(this.teamService, workerLead ?? agentId, agentId),
+      };
     }
     return context;
   }

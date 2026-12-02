@@ -11,6 +11,8 @@ Chat mode active for this turn. Answer questions and discuss directly using only
 const OMP_CHAT_EXIT_TURN_PREFIX = `<system-directive>
 Chat mode is inactive for this turn. All earlier per-turn Chat mode directives have expired. Full tools are restored; follow the current user request normally subject to the active tool-approval policy.
 </system-directive>\n\n`;
+const OMP_TEAM_TURN_PREFIX =
+  /^<desktop-team-context>"(?:[^"\\\r\n]|\\.)*"<\/desktop-team-context>(?:\n\n|$)/;
 
 const OMP_TOOL_INTENT_LANGUAGES = {
   ar: "Arabic",
@@ -69,9 +71,17 @@ export function buildOmpChatExitTurnPrompt(prompt: string): string {
   return `${OMP_CHAT_EXIT_TURN_PREFIX}${prompt}`;
 }
 
+export function buildOmpTeamTurnPrompt(prompt: string, brief = ""): string {
+  // A fixed opening prevents native slash-command dispatch. Encode the brief so
+  // data in it cannot make the display parser consume any of the user prompt.
+  return `<desktop-team-context>${JSON.stringify(brief)}</desktop-team-context>\n\n${prompt}`;
+}
+
 export function getOmpWorkflowDisplayText(prompt: string): string {
   let text = prompt;
   for (;;) {
+    const teamPrefix = OMP_TEAM_TURN_PREFIX.exec(text);
+    if (teamPrefix) return text.slice(teamPrefix[0].length);
     const prefix = OMP_WORKFLOW_DISPLAY_PREFIXES.find((candidate) => text.startsWith(candidate));
     if (prefix) {
       text = text.slice(prefix.length);

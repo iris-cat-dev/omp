@@ -7,7 +7,11 @@ import { wallpaperLibrary } from "./wallpaper-library";
 import { visualFeedback } from "./visual-feedback";
 import { unifiedPluginSettings, nativePluginDetails } from "./unified-plugin-settings";
 
+import { teamWorkflowStrings } from "./team-workflow";
+
 export const en = {
+  teamSetup: teamWorkflowStrings.en.setup,
+  teamTrack: teamWorkflowStrings.en.track,
   authenticationError: authenticationError.en,
   plugins: unifiedPluginSettings.en,
   nativePlugin: { details: nativePluginDetails.en },
@@ -394,6 +398,7 @@ export const en = {
         unsupported: "Speed selection is not supported",
       },
       workflow: {
+        ...teamWorkflowStrings.en.workflow,
         title: "Workflow",
         standard: "Standard",
         standardDescription: "Run tasks directly using the default workflow.",

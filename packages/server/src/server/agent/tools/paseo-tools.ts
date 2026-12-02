@@ -36,6 +36,7 @@ import {
 } from "../../workspace-archive-service.js";
 import { createAgentCommand, type CreateAgentFromMcpInput } from "../create-agent/create.js";
 import type { FirstAgentContext } from "../../messages.js";
+import { TEAM_SETUP_FEATURE_ID, TEAM_WORKER_LABEL } from "@omp-desktop/protocol/agent-team";
 import { getParentAgentIdFromLabels } from "@omp-desktop/protocol/agent-labels";
 import { expandUserPath, isSameOrDescendantPath, resolvePathFromBase } from "../../path-utils.js";
 import type { TerminalManager } from "../../../terminal/terminal-manager.js";
@@ -54,6 +55,10 @@ import {
 } from "../mcp-shared.js";
 import { sendPromptToAgent, setupFinishNotification } from "../agent-prompt.js";
 import { respondToAgentPermission } from "../permission-response.js";
+import {
+  OMP_WORKFLOW_FEATURE_ID,
+  OMP_WORKFLOW_RESUME_FROM,
+} from "../providers/omp/workflow-config.js";
 import {
   archiveAgentCommand,
   cancelAgentRunCommand,
@@ -1960,6 +1965,9 @@ export function createPaseoToolCatalog(options: PaseoToolHostDependencies): Pase
           snapshot,
           childLogger,
         );
+        if (Object.hasOwn(snapshot.labels, TEAM_WORKER_LABEL)) {
+          structuredSnapshot.pendingPermissions = [];
+        }
         return {
           content: [],
           structuredContent: ensureValidJson({
@@ -2189,6 +2197,14 @@ export function createPaseoToolCatalog(options: PaseoToolHostDependencies): Pase
     },
     async ({ agentId, name, labels, settings }) => {
       const { goal_objective: goalObjective, ...features } = settings?.features ?? {};
+      if (
+        features[OMP_WORKFLOW_FEATURE_ID] === "team" ||
+        Object.hasOwn(features, TEAM_SETUP_FEATURE_ID) ||
+        Object.hasOwn(features, OMP_WORKFLOW_RESUME_FROM) ||
+        Object.hasOwn(labels ?? {}, TEAM_WORKER_LABEL)
+      ) {
+        throw new Error("update_agent cannot change Team workflow or membership");
+      }
       if (goalObjective !== undefined) {
         await ensureUnarchivedAgentLoaded(agentId, { agentManager, agentStorage, logger: childLogger });
       }
@@ -2758,7 +2774,7 @@ export function createPaseoToolCatalog(options: PaseoToolHostDependencies): Pase
     {
       title: "List pending permissions",
       description:
-        "Return all pending permission requests across all agents with the normalized payloads.",
+        "Return pending permission requests available to MCP. Team Worker approvals are handled in the Team conversation.",
       inputSchema: {},
       outputSchema: {
         permissions: z.array(
@@ -2772,6 +2788,7 @@ export function createPaseoToolCatalog(options: PaseoToolHostDependencies): Pase
     },
     async () => {
       const permissions = agentManager.listAgents().flatMap((agent) => {
+        if (Object.hasOwn(agent.labels, TEAM_WORKER_LABEL)) return [];
         const payload = toAgentPayload(agent);
         return payload.pendingPermissions.map((request) => ({
           agentId: agent.id,
@@ -2808,6 +2825,7 @@ export function createPaseoToolCatalog(options: PaseoToolHostDependencies): Pase
         agentId,
         requestId,
         response,
+        origin: "agent",
         logger: childLogger,
       });
       return {

@@ -142,13 +142,13 @@ class ManualUsagePollScheduler implements OmpUsagePollScheduler {
   }
 }
 
-function createToolCatalog(): PaseoToolCatalog {
+function createToolCatalog(name = "create_agent"): PaseoToolCatalog {
   return {
     tools: new Map([
       [
-        "create_agent",
+        name,
         {
-          name: "create_agent",
+          name,
           description: "Create a Paseo agent.",
           handler: async () => ({ content: [] }),
         },
@@ -1508,6 +1508,116 @@ describe("OMP agent client and session", () => {
 
     omp.runtime().emit({ type: "desktop_plugin_prompt_request", id: "plugin-req-1" });
     expect(omp.runtime().pluginPromptResults).toEqual([{ id: "plugin-req-1", contributions: [] }]);
+  });
+
+  test("switches native Plan to Team and exposes only trusted lead tools until exit", async () => {
+    const omp = new OmpHarness({ teamAvailable: true });
+    const ordinary = createToolCatalog();
+    const team = createToolCatalog("team_list");
+    const executeTeamTool = vi.spyOn(team, "executeTool");
+    await omp.start(
+      { modeId: "ask", featureValues: { workflow_mode: "plan", workflow_locale: "en" } },
+      ordinary,
+      { available: true, tools: team },
+    );
+    const runtime = omp.runtime();
+    expect(runtime.hostToolSetRequests.flat().map((tool) => tool.name)).toEqual(["create_agent"]);
+
+    await omp.setFeature("workflow_mode", "team");
+    expect(runtime.planModeChanges).toEqual([true, false]);
+    expect(runtime.hostToolSetRequests.at(-1)).toEqual([
+      expect.objectContaining({ name: "team_list", loadMode: "essential" }),
+    ]);
+    expect(runtime.activeToolSetRequests.at(-1)).toEqual([
+      "read",
+      "glob",
+      "grep",
+      "ask",
+      "team_list",
+    ]);
+    expect(runtime.activeToolRoles.at(-1)).toBe("lead");
+    await expect(omp.commands()).resolves.toEqual([]);
+    await expect(omp.runOutOfBand("/compact")).rejects.toThrow("did not recognize");
+    await expect(omp.startTurn("not admitted")).rejects.toThrow("trusted Desktop admission");
+
+    const prompt = "/skill:review keep this as user text";
+    await omp.requireStartTurn(prompt, { desktopTeamBrief: "Lead-only team instructions" });
+    const nativePrompt = omp.recordedPrompts()[0]!.message;
+    expect(nativePrompt).not.toMatch(/^\s*\//);
+    expect(nativePrompt).toContain("Lead-only team instructions");
+    expect(getOmpWorkflowDisplayText(nativePrompt)).toBe(prompt);
+
+    runtime.emit({ type: "desktop_plugin_prompt_request", id: "team-plugin" });
+    expect(runtime.pluginPromptResults).toEqual([{ id: "team-plugin", contributions: [] }]);
+    const invokeHostTool = (toolName: string) => {
+      const result = runtime.nextHostToolResult();
+      runtime.emit({
+        type: "host_tool_call",
+        id: toolName,
+        toolCallId: toolName,
+        toolName,
+        arguments: {},
+      });
+      return result;
+    };
+    await expect(invokeHostTool("create_agent")).resolves.toMatchObject({ isError: true });
+    await expect(invokeHostTool("team_list")).resolves.toMatchObject({ id: "team_list" });
+    expect(executeTeamTool).toHaveBeenCalledOnce();
+
+    runtime.beginTurn();
+    runtime.acceptPrompt(nativePrompt, "team-user");
+    runtime.finishTurn({
+      role: "assistant",
+      content: [{ type: "text", text: "done" }],
+      responseId: "team-assistant",
+    });
+    await vi.waitFor(() => expect(omp.completedTurnCount()).toBe(1));
+    await omp.setFeature("workflow_mode", "chat");
+    expect(runtime.hostToolSetRequests.at(-1)?.map((tool) => tool.name)).toEqual(["create_agent"]);
+    expect(runtime.activeToolSetRequests.at(-1)).toEqual(["read", "glob", "grep"]);
+    expect(runtime.activeToolRoles.at(-1)).toBeUndefined();
+    await expect(invokeHostTool("team_list")).resolves.toMatchObject({ isError: true });
+  });
+
+  test("requires a confirmed native Worker gate and rechecks it before prompting", async () => {
+    const context = {
+      available: true,
+      worker: { readOnly: true },
+      tools: createToolCatalog("team_list"),
+    };
+    const unsupported = new OmpHarness({ teamAvailable: true, teamWorkerApproval: false });
+    await expect(unsupported.start({ modeId: "full" }, undefined, context)).rejects.toThrow(
+      "Team approval support",
+    );
+    expect(unsupported.runtime().prompts).toEqual([]);
+    expect(unsupported.runtime().hostToolSetRequests).toEqual([]);
+
+    const omp = new OmpHarness({ teamAvailable: true });
+    await omp.start({ modeId: "full" }, createToolCatalog(), context);
+    const runtime = omp.runtime();
+    expect(runtime.activeToolRoles).toEqual(["worker"]);
+    expect(runtime.activeToolSetRequests).toEqual([["read", "glob", "grep", "ask", "team_list"]]);
+    expect(runtime.hostToolSetRequests.flat().map((tool) => tool.name)).toEqual(["team_list"]);
+    await expect(omp.setMode("ask")).rejects.toThrow("Worker's approval mode");
+    runtime.state.desktopTeamWorkerApproval = false;
+    await expect(omp.startTurn("read", { desktopTeamBrief: "Inspect only" })).rejects.toThrow(
+      "Team approval support",
+    );
+    expect(runtime.prompts).toEqual([]);
+  });
+
+  test("does not admit a Team prompt when native activation reports an extra tool", async () => {
+    const omp = new OmpHarness({ teamAvailable: true });
+    await omp.start({ featureValues: { workflow_mode: "team" } }, undefined, {
+      available: true,
+      tools: createToolCatalog("team_list"),
+    });
+    const runtime = omp.runtime();
+    vi.spyOn(runtime, "setActiveTools").mockResolvedValueOnce(["read", "team_list", "task"]);
+    await expect(omp.startTurn("dispatch", { desktopTeamBrief: "Lead" })).rejects.toThrow(
+      "Team tool allowlist",
+    );
+    expect(runtime.prompts).toEqual([]);
   });
 
   test("steers a running turn without aborting it", async () => {
@@ -3876,33 +3986,37 @@ describe("OMP agent client and session", () => {
     expect(omp.pendingPermissions()).toEqual([]);
   });
 
-  test("exposes OMP modes and commands through the domain session", async () => {
-    const omp = new OmpHarness();
-    omp.queueCommands([{ name: "review", description: "Review changes", source: "skill" }]);
-    await omp.start();
+  test.each([false, true])(
+    "exposes OMP modes and commands (Team backend: %s)",
+    async (teamAvailable) => {
+      const omp = new OmpHarness({ teamAvailable });
+      omp.queueCommands([{ name: "review", description: "Review changes", source: "skill" }]);
+      await omp.start({}, undefined, { available: true, tools: createToolCatalog("team_list") });
 
-    expect(omp.features()).toEqual([
-      expect.objectContaining({
-        id: "workflow_mode",
-        type: "select",
-        options: [
-          { id: "standard", label: "Standard" },
-          { id: "chat", label: "Chat" },
-          { id: "enhanced", label: "Enhanced" },
-          { id: "plan", label: "Plan" },
-          { id: "goal", label: "Goal" },
-        ],
-        value: "standard",
-      }),
-    ]);
-    await expect(omp.commands()).resolves.toEqual(
-      expect.arrayContaining([
-        expect.objectContaining({ name: "handoff" }),
-        expect.objectContaining({ name: "review", kind: "skill" }),
-      ]),
-    );
-    await expect(omp.setMode("ask")).resolves.toBeUndefined();
-  });
+      expect(omp.features()).toEqual([
+        expect.objectContaining({
+          id: "workflow_mode",
+          type: "select",
+          options: [
+            { id: "standard", label: "Standard" },
+            { id: "chat", label: "Chat" },
+            { id: "enhanced", label: "Enhanced" },
+            { id: "plan", label: "Plan" },
+            { id: "goal", label: "Goal" },
+            ...(teamAvailable ? [{ id: "team", label: "Team" }] : []),
+          ],
+          value: "standard",
+        }),
+      ]);
+      await expect(omp.commands()).resolves.toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ name: "handoff" }),
+          expect.objectContaining({ name: "review", kind: "skill" }),
+        ]),
+      );
+      await expect(omp.setMode("ask")).resolves.toBeUndefined();
+    },
+  );
 
   test("rewinds natively, interrupts, and shuts down", async () => {
     const omp = new OmpHarness();

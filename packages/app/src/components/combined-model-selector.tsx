@@ -50,6 +50,7 @@ interface CombinedModelSelectorProps {
   disabled?: boolean;
   /** Open the active provider's models directly; provider switching is owned by another surface. */
   browseProviders?: boolean;
+  presentation?: ComboboxProps["presentation"];
   desktopPlacement?: ComboboxProps["desktopPlacement"];
   desktopMinWidth?: number;
   /**
@@ -85,6 +86,7 @@ export function CombinedModelSelector({
   isRetryingProvider = false,
   disabled = false,
   browseProviders = true,
+  presentation,
   desktopPlacement,
   desktopMinWidth,
   triggerFill = false,
@@ -277,6 +279,7 @@ export function CombinedModelSelector({
         open={isOpen}
         onOpenChange={handleOpenChange}
         anchorRef={anchorRef}
+        presentation={presentation}
         desktopPlacement={desktopPlacement}
         desktopMinWidth={desktopMinWidth}
         desktopLockWidth

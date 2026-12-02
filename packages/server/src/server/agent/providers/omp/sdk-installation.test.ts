@@ -2,7 +2,11 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { resolveOmpBackend, resolveOmpSdkInstallation } from "./sdk-installation.js";
+import {
+  resolveOmpBackend,
+  resolveOmpSdkInstallation,
+  supportsOmpDesktopTeamSdk,
+} from "./sdk-installation.js";
 
 const mocks = vi.hoisted(() => ({ resolve: vi.fn() }));
 vi.mock("node:module", () => ({ createRequire: () => ({ resolve: mocks.resolve }) }));
@@ -56,6 +60,42 @@ describe("OMP SDK runtime selection", () => {
     expect(resolveOmpBackend(undefined, { OMP_DESKTOP_SDK_ROOT: "/selected/sdk" })).toBe("sdk");
     expect(resolveOmpBackend({ ompSdkPath: "/custom/sdk" }, {})).toBe("sdk");
     expect(resolveOmpBackend({ env: { OMP_DESKTOP_SDK_ROOT: "/provider/sdk" } }, {})).toBe("sdk");
+  });
+
+  it("advertises Team only for a Desktop-managed SDK with the compiled Desktop capability", async () => {
+    const root = await makeSdk("core");
+    const modules = path.join(root, "dist", "node", "modules.json");
+    await writeFile(
+      path.join(root, "package.json"),
+      JSON.stringify({
+        name: "@oh-my-pi/pi-coding-agent",
+        version: "19.2.3",
+        ompNodeSdk: { profile: "core", target: "desktop" },
+      }),
+    );
+    vi.stubEnv("OMP_DESKTOP_SDK_ROOT", root);
+    vi.stubEnv("OMP_COMMAND", "");
+    vi.stubEnv("PASEO_DESKTOP_MANAGED", "1");
+    await writeFile(modules, JSON.stringify({ version: 1, buildTarget: "desktop" }));
+    expect(supportsOmpDesktopTeamSdk()).toBe(false);
+
+    await writeFile(
+      modules,
+      JSON.stringify({
+        version: 1,
+        buildTarget: "desktop",
+        desktopTeamApprovalVersion: 1,
+      }),
+    );
+    expect(supportsOmpDesktopTeamSdk()).toBe(true);
+    expect(supportsOmpDesktopTeamSdk({ ompSdkPath: root })).toBe(false);
+    expect(supportsOmpDesktopTeamSdk({ ompBackend: "cli" })).toBe(false);
+    expect(supportsOmpDesktopTeamSdk(undefined, { OMP_DESKTOP_SDK_ROOT: "/external" })).toBe(false);
+    vi.stubEnv("OMP_DESKTOP_SDK_ROOT", undefined);
+    mocks.resolve.mockReturnValue(path.join(root, "package.json"));
+    expect(supportsOmpDesktopTeamSdk()).toBe(true);
+    vi.stubEnv("PASEO_DESKTOP_MANAGED", "0");
+    expect(supportsOmpDesktopTeamSdk()).toBe(false);
   });
 
   it("preserves explicit SDK path precedence over provider and launch environments", async () => {

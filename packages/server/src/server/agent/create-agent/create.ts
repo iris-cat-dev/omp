@@ -1,4 +1,5 @@
 import type { Logger } from "pino";
+import { TEAM_SETUP_FEATURE_ID, TEAM_WORKER_LABEL } from "@omp-desktop/protocol/agent-team";
 
 import type { TerminalManager } from "../../../terminal/terminal-manager.js";
 import type { CreatePaseoWorktreeInput } from "../../paseo-worktree-service.js";
@@ -21,6 +22,7 @@ import { resolveCreateAgentTitles } from "../create-agent-title.js";
 import { buildAgentPrompt } from "../prompt-attachments.js";
 import { normalizeClientMessageId, resolveClientMessageId } from "../../client-message-id.js";
 import { resolveRequiredProviderModel, type ResolvedProviderModel } from "../mcp-shared.js";
+import { OMP_WORKFLOW_FEATURE_ID } from "../providers/omp/workflow-config.js";
 import {
   appendTimelineItemIfAgentKnown,
   emitLiveTimelineItemIfAgentKnown,
@@ -55,6 +57,8 @@ export type EnsureWorkspaceForCreate = (
 
 export interface CreateAgentFromSessionInput {
   kind: "session";
+  /** Trusted transport origin, assigned by the Session, never decoded from the request. */
+  sourceKind?: "user" | "service";
   config: AgentSessionConfig;
   workspaceId: string;
   worktreeName?: string;
@@ -169,6 +173,20 @@ interface ResolvedCreateAgent {
   createdWorktree?: CreatePaseoWorktreeWorkflowResult;
 }
 
+export function assertAgentCreateTeamFeatures(
+  features: Record<string, unknown> | undefined,
+  allowTeam: boolean,
+): void {
+  if (!features) return;
+  const teamSelected = features[OMP_WORKFLOW_FEATURE_ID] === "team";
+  if (teamSelected && !allowTeam) {
+    throw new Error("Only an interactive OMP conversation can create a team");
+  }
+  if (Object.hasOwn(features, TEAM_SETUP_FEATURE_ID) && !teamSelected) {
+    throw new Error("team_setup requires an explicit Team workflow selection");
+  }
+}
+
 export async function createAgentCommand(
   dependencies: CreateAgentCommandDependencies,
   input: CreateAgentCommandInput,
@@ -226,6 +244,15 @@ async function resolveSessionCreateAgent(
   dependencies: CreateAgentCommandDependencies,
   input: CreateAgentFromSessionInput,
 ): Promise<ResolvedCreateAgent> {
+  assertAgentCreateTeamFeatures(
+    input.config.featureValues,
+    input.sourceKind === "user" &&
+      input.config.provider === "omp" &&
+      !input.config.internal &&
+      !input.config.sandbox &&
+      !input.callerAgentId &&
+      !input.unattended,
+  );
   const trimmedPrompt = input.initialPrompt?.trim();
   const {
     sessionConfig: builtSessionConfig,
@@ -266,10 +293,13 @@ async function resolveSessionCreateAgent(
   const hasPromptContent = Array.isArray(prompt) ? prompt.length > 0 : prompt.length > 0;
   const clientMessageId = normalizeClientMessageId(input.clientMessageId);
   const workflowLocale =
-    sessionConfig.provider === "omp" ? input.firstAgentContext.locale : undefined;
+    input.sourceKind === "user" && sessionConfig.provider === "omp"
+      ? input.firstAgentContext.locale
+      : undefined;
   const runOptions: AgentRunOptions | undefined =
-    input.outputSchema || clientMessageId || workflowLocale
+    input.sourceKind || input.outputSchema || clientMessageId
       ? {
+          ...(input.sourceKind ? { sourceKind: input.sourceKind } : {}),
           ...(input.outputSchema ? { outputSchema: input.outputSchema } : {}),
           ...(clientMessageId ? { clientMessageId } : {}),
           ...(workflowLocale ? { workflowLocale } : {}),
@@ -280,6 +310,7 @@ async function resolveSessionCreateAgent(
   return {
     config: sessionConfig,
     createOptions: {
+      ...(input.sourceKind ? { sourceKind: input.sourceKind } : {}),
       labels: input.labels,
       initialPrompt: trimmedPrompt,
       env: input.env,
@@ -304,6 +335,11 @@ async function resolveMcpCreateAgent(
   dependencies: CreateAgentCommandDependencies,
   input: CreateAgentFromMcpInput,
 ): Promise<ResolvedCreateAgent> {
+  assertAgentCreateTeamFeatures(input.features, false);
+  assertAgentCreateTeamFeatures(input.config?.featureValues, false);
+  if (input.labels && Object.hasOwn(input.labels, TEAM_WORKER_LABEL)) {
+    throw new Error("Team Worker membership is managed by the daemon");
+  }
   const resolvedProviderModel = resolveProviderModel(input.provider);
   const provider = resolvedProviderModel.provider;
   const parentAgent = input.callerAgentId

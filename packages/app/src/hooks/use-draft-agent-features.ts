@@ -6,6 +6,8 @@ import type {
   AgentProvider,
   AgentSessionConfig,
 } from "@omp-desktop/protocol/agent-types";
+import { TEAM_SETUP_FEATURE_ID } from "@omp-desktop/protocol/agent-team";
+import { useHostFeature } from "@/runtime/host-features";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { mergeProviderPreferences, useFormPreferences } from "./use-form-preferences";
 import {
@@ -15,9 +17,12 @@ import {
 import {
   applyWorkflowLocale,
   applyFeatureValues,
+  hasTeamWorkflowOption,
   pruneFeatureValues,
+  retainDraftTeamValues,
   retainDraftWorkflowValues,
   resolveFeatureValues,
+  withoutTeamWorkflowOption,
   WORKFLOW_MODE_FEATURE_ID,
 } from "./feature-preferences";
 import type { SupportedLocale } from "@/i18n/locales";
@@ -65,6 +70,7 @@ export function useDraftAgentFeatures(input: {
   });
   const client = useHostRuntimeClient(serverId ?? "");
   const isConnected = useHostRuntimeIsConnected(serverId ?? "");
+  const hostSupportsTeam = useHostFeature(serverId, "ompTeamWorkflow");
   const { preferences, updatePreferences } = useFormPreferences();
   const normalizedCwd = cwd?.trim() || "";
   const normalizedProvider = provider ?? null;
@@ -129,6 +135,7 @@ export function useDraftAgentFeatures(input: {
       thinkingOptionId ?? null,
       account,
       modelCapabilities,
+      hostSupportsTeam,
     ],
     enabled: Boolean(serverId && client && isConnected && draftConfig),
     staleTime: PROVIDER_FEATURES_STALE_TIME_MS,
@@ -147,25 +154,46 @@ export function useDraftAgentFeatures(input: {
       return payload.features ?? [];
     },
   });
-  const availableFeaturesRaw = useMemo(
-    () =>
-      featuresQuery.isSuccess
-        ? featuresQuery.data
-        : getModelDraftFeatures(selectedModel, featuresQuery.data),
-    [featuresQuery.data, featuresQuery.isSuccess, selectedModel],
-  );
+  const hostCanTeam = provider === "omp" && hostSupportsTeam;
+  const featureResponse = featuresQuery.data;
+  const availableFeaturesRaw = useMemo(() => {
+    if (featureResponse !== undefined) {
+      return hostCanTeam ? featureResponse : withoutTeamWorkflowOption(featureResponse);
+    }
+    const fallback = getModelDraftFeatures(selectedModel);
+    return fallback ? withoutTeamWorkflowOption(fallback) : undefined;
+  }, [featureResponse, hostCanTeam, selectedModel]);
   const availableFeatures = useMemo(() => availableFeaturesRaw ?? [], [availableFeaturesRaw]);
-  const featureValues = useMemo(
-    () =>
+  const supportsTeam = availableFeatures.some(hasTeamWorkflowOption);
+  const teamMetadataPending = hostCanTeam && featureResponse === undefined;
+  const featureValues = useMemo(() => {
+    const resolved =
       availableFeaturesRaw === undefined
-        ? { ...persistedFeatureValues, ...localFeatureValues }
+        ? retainDraftTeamValues({ ...persistedFeatureValues, ...localFeatureValues }, false)
         : resolveFeatureValues({
             features: availableFeatures,
             persistedFeatureValues,
             localFeatureValues,
-          }),
-    [availableFeatures, availableFeaturesRaw, localFeatureValues, persistedFeatureValues],
-  );
+          });
+    // Changing models can briefly switch the metadata query. Never send a draft
+    // explicitly configured as Team as Standard merely because that lookup is pending.
+    if (teamMetadataPending && localFeatureValues[WORKFLOW_MODE_FEATURE_ID] === "team") {
+      return {
+        ...resolved,
+        [WORKFLOW_MODE_FEATURE_ID]: "team",
+        ...(Object.hasOwn(localFeatureValues, TEAM_SETUP_FEATURE_ID)
+          ? { [TEAM_SETUP_FEATURE_ID]: localFeatureValues[TEAM_SETUP_FEATURE_ID] }
+          : {}),
+      };
+    }
+    return resolved;
+  }, [
+    availableFeatures,
+    availableFeaturesRaw,
+    localFeatureValues,
+    persistedFeatureValues,
+    teamMetadataPending,
+  ]);
 
   const features = useMemo(() => {
     const applied = applyFeatureValues(availableFeatures, featureValues);
@@ -187,7 +215,9 @@ export function useDraftAgentFeatures(input: {
       return;
     }
     if (previousProvider !== normalizedProvider) {
-      setLocalFeatureValues((current) => retainDraftWorkflowValues(current));
+      setLocalFeatureValues((current) =>
+        retainDraftWorkflowValues(current, normalizedProvider === "omp"),
+      );
     }
   }, [normalizedProvider]);
 
@@ -226,6 +256,13 @@ export function useDraftAgentFeatures(input: {
   const setFeatureValue = useCallback(
     (featureId: string, value: unknown) => {
       if (
+        ((featureId === WORKFLOW_MODE_FEATURE_ID && value === "team") ||
+          featureId === TEAM_SETUP_FEATURE_ID) &&
+        !supportsTeam
+      ) {
+        return;
+      }
+      if (
         featureId === "fast_mode" &&
         (!isConnected ||
           !featuresQuery.isSuccess ||
@@ -234,11 +271,14 @@ export function useDraftAgentFeatures(input: {
       )
         return;
       setLocalFeatureValues((current) => {
-        if (Object.is(current[featureId], value)) {
+        if (featureId === TEAM_SETUP_FEATURE_ID && current[WORKFLOW_MODE_FEATURE_ID] !== "team") {
           return current;
         }
-
-        return { ...current, [featureId]: value };
+        if (Object.is(current[featureId], value)) return current;
+        return retainDraftTeamValues(
+          { ...current, [featureId]: value },
+          supportsTeam || teamMetadataPending,
+        );
       });
       if (
         input.persistPreferences === false ||
@@ -265,6 +305,8 @@ export function useDraftAgentFeatures(input: {
       provider,
       updatePreferences,
       input.persistPreferences,
+      supportsTeam,
+      teamMetadataPending,
       features,
       isConnected,
       featuresQuery.isFetching,

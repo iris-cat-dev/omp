@@ -130,6 +130,8 @@ import { createPaseoWorktreeWorkflow } from "./worktree-session.js";
 import { DownloadTokenStore } from "./file-download/token-store.js";
 import { AgentManager } from "./agent/agent-manager.js";
 import { AgentStorage } from "./agent/agent-storage.js";
+import { TeamStore } from "./agent/team/store.js";
+import { TeamService } from "./agent/team/service.js";
 import { attachAgentStoragePersistence } from "./persistence-hooks.js";
 import { createAgentMcpServer } from "./agent/mcp-server.js";
 import {
@@ -1017,6 +1019,22 @@ export async function createPaseoDaemon(
     agentStorage,
   );
   await agentStorage.initialize();
+  const teamStore = new TeamStore(config.paseoHome);
+  const teams = new TeamService(
+    teamStore,
+    () => providerSnapshotManager.listModels({ provider: "omp", wait: true }),
+    logger,
+  );
+  await teamStore.recover(
+    new Set(
+      (await agentStorage.list())
+        .filter((record) => !record.internal && record.provider === "omp")
+        .map((record) => record.id),
+    ),
+    (leadId, error) =>
+      logger.error({ leadId, error }, "Could not recover Team state; the Team cannot start"),
+  );
+  agentManager.bindTeamService(teams);
   logger.info({ elapsed: elapsed() }, "Agent storage initialized");
   await bootstrapWorkspaceRegistries({
     serverId,
@@ -1638,6 +1656,7 @@ export async function createPaseoDaemon(
     wsServer?.prepareForShutdown();
     await pluginService.stopAllPlugins();
     agentManager.prepareForShutdown();
+    teams.shutdown();
     visualFeedbackService.close();
     const relayStopped = relayRuntime?.stop().catch((error) => {
       logger.warn({ err: error }, "Failed to stop relay transport");
@@ -1689,7 +1708,7 @@ async function closeAllAgents(logger: Logger, agentManager: AgentManager): Promi
   await Promise.all(
     agents.map(async (agent) => {
       try {
-        await agentManager.closeAgent(agent.id);
+        await agentManager.closeAgent(agent.id, { teamCleanup: true });
       } catch (err) {
         logger.error({ err, agentId: agent.id }, "Failed to close agent");
       }

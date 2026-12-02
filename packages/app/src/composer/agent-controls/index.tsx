@@ -46,7 +46,20 @@ import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { resolveProviderDefinition } from "@/utils/provider-definitions";
 import { mergeProviderPreferences, useFormPreferences } from "@/hooks/use-form-preferences";
 import { shouldPersistAgentFeatureValue } from "@/create-agent-preferences/preferences";
-import { WORKFLOW_LOCALE_FEATURE_ID, WORKFLOW_MODE_FEATURE_ID } from "@/hooks/feature-preferences";
+import {
+  hasTeamWorkflowOption,
+  withoutTeamWorkflowOption,
+  WORKFLOW_LOCALE_FEATURE_ID,
+  WORKFLOW_MODE_FEATURE_ID,
+} from "@/hooks/feature-preferences";
+import { useHostFeature } from "@/runtime/host-features";
+import { TEAM_WORKER_LABEL } from "@omp-desktop/protocol/agent-team";
+import {
+  TeamSetupForm,
+  type DraftTeamSetup,
+  type LiveTeamSetup,
+  type TeamSetupSource,
+} from "@/team/team-setup-form";
 import type { SupportedLocale } from "@/i18n/locales";
 import { Combobox, ComboboxItem, type ComboboxOption } from "@/components/ui/combobox";
 import {
@@ -167,6 +180,9 @@ interface ControlledAgentControlsProps {
   modeControl?: AgentModeControlValue | null;
   modelSelectorServerId?: string | null;
   isCompactLayout?: boolean;
+  teamSetup?: TeamSetupSource;
+  teamSetupKey?: string;
+  teamLeadRunning?: boolean;
 }
 
 export interface DraftAgentControlsProps {
@@ -196,6 +212,7 @@ export interface DraftAgentControlsProps {
   disabled?: boolean;
   modelSelectorServerId?: string | null;
   isCompactLayout?: boolean;
+  teamSetup?: DraftTeamSetup;
 }
 
 interface AgentControlsProps {
@@ -203,6 +220,7 @@ interface AgentControlsProps {
   serverId: string;
   onDropdownClose?: () => void;
   isCompactLayout?: boolean;
+  teamSetup?: LiveTeamSetup;
 }
 
 function AgentControlCommandCenterRegistration({
@@ -405,7 +423,9 @@ type AgentControlsSlice = {
   features: AgentFeature[] | undefined;
   thinkingOptionId: string | null | undefined;
   status: string;
+  hasActiveTurn: boolean;
   lastUsage: unknown;
+  canLeadTeam: boolean;
 } | null;
 
 function selectAgentControlsSlice(
@@ -426,7 +446,14 @@ function selectAgentControlsSlice(
     features: currentAgent.features,
     thinkingOptionId: currentAgent.thinkingOptionId,
     status: currentAgent.status,
+    hasActiveTurn: Boolean(currentAgent.activeTurn),
     lastUsage: currentAgent.lastUsage,
+    canLeadTeam: Boolean(
+      currentAgent.workspaceId &&
+      !currentAgent.archivedAt &&
+      !currentAgent.parentAgentId &&
+      !currentAgent.labels?.[TEAM_WORKER_LABEL],
+    ),
   };
 }
 
@@ -504,6 +531,9 @@ function ControlledAgentControls({
   modelSelectorServerId = null,
   isCompactLayout,
   workflowQuotaAccounts,
+  teamSetup,
+  teamSetupKey,
+  teamLeadRunning,
 }: ControlledAgentControlsProps) {
   const { t } = useTranslation();
   const isCompactFormFactor = useIsCompactFormFactor();
@@ -552,6 +582,16 @@ function ControlledAgentControls({
     formattedThinkingOptions[0]?.label ?? t("agentControls.thinking.unknown"),
   );
   const partitionedFeatures = useMemo(() => partitionModelFeatures(features), [features]);
+  const teamSetupContent = teamSetup ? (
+    <TeamSetupForm
+      key={teamSetupKey}
+      source={teamSetup}
+      providers={modelSelectorProviders ?? []}
+      running={teamLeadRunning}
+      disabled={disabled}
+      onOpenModels={onModelSelectorOpen}
+    />
+  ) : null;
 
   const hasAnyControl = resolveHasAnyControl({
     providerOptions,
@@ -854,6 +894,7 @@ function ControlledAgentControls({
             selectedProviderId={selectedProviderId}
             selectedModelId={selectedModelId}
             features={partitionedFeatures.remaining}
+            teamSetupContent={teamSetupContent}
             onSetFeature={onSetFeature}
             onDropdownClose={handleModelSelectorClosed}
             onModelSelectorOpen={handleModelSelectorOpened}
@@ -896,6 +937,7 @@ function ControlledAgentControls({
             provider={provider}
             selectedModelId={selectedModelId}
             features={partitionedFeatures.remaining}
+            teamSetupContent={teamSetupContent}
             oauthAccounts={workflowQuotaAccounts}
             onSetFeature={onSetFeature}
             onDropdownClose={handleModelSelectorClosed}
@@ -931,6 +973,7 @@ interface DesktopAgentControlsContentProps {
   selectedProviderId?: string;
   selectedModelId?: string;
   features?: AgentFeature[];
+  teamSetupContent: ReactNode;
   onSetFeature?: (featureId: string, value: unknown) => void;
   onDropdownClose?: () => void;
   onModelSelectorOpen?: () => void;
@@ -980,6 +1023,7 @@ function DesktopAgentControlsContent(props: DesktopAgentControlsContentProps) {
     selectedProviderId,
     selectedModelId,
     features,
+    teamSetupContent,
     onSetFeature,
     onDropdownClose,
     onModelSelectorOpen,
@@ -1141,6 +1185,7 @@ function DesktopAgentControlsContent(props: DesktopAgentControlsContentProps) {
               <SheetFeatureItem
                 key={`feature-${feature.id}`}
                 feature={feature}
+                teamSetupContent={feature.id === WORKFLOW_MODE_FEATURE_ID ? teamSetupContent : null}
                 oauthAccounts={workflowQuotaAccounts}
                 disabled={
                   disabled ||
@@ -1158,6 +1203,7 @@ function DesktopAgentControlsContent(props: DesktopAgentControlsContentProps) {
           <DesktopFeatureItem
             key={`feature-${feature.id}`}
             feature={feature}
+            teamSetupContent={feature.id === WORKFLOW_MODE_FEATURE_ID ? teamSetupContent : null}
             oauthAccounts={workflowQuotaAccounts}
             disabled={
               disabled || (accountSelectionDisabled && feature.id === OMP_OAUTH_ACCOUNT_FEATURE_ID)
@@ -1210,6 +1256,7 @@ interface SheetAgentControlsContentProps {
   provider: string;
   selectedModelId?: string;
   features?: AgentFeature[];
+  teamSetupContent: ReactNode;
   oauthAccounts?: OmpWorkflowQuotaDisplayAccount[];
   onSetFeature?: (featureId: string, value: unknown) => void;
   onDropdownClose?: () => void;
@@ -1239,6 +1286,7 @@ function SheetAgentControlsContent(props: SheetAgentControlsContentProps) {
     provider,
     selectedModelId,
     features,
+    teamSetupContent,
     oauthAccounts,
     onSetFeature,
     onDropdownClose,
@@ -1271,6 +1319,7 @@ function SheetAgentControlsContent(props: SheetAgentControlsContentProps) {
         <SheetFeatureItem
           key={`feature-${feature.id}`}
           feature={feature}
+          teamSetupContent={feature.id === WORKFLOW_MODE_FEATURE_ID ? teamSetupContent : null}
           oauthAccounts={oauthAccounts}
           disabled={
             disabled || (accountSelectionDisabled && feature.id === OMP_OAUTH_ACCOUNT_FEATURE_ID)
@@ -1325,6 +1374,10 @@ const WORKFLOW_OPTION_TRANSLATIONS = {
   goal: {
     label: "agentControls.features.workflow.goal",
     description: "agentControls.features.workflow.goalDescription",
+  },
+  team: {
+    label: "agentControls.features.workflow.team",
+    description: "agentControls.features.workflow.teamDescription",
   },
 } as const;
 
@@ -1382,6 +1435,11 @@ function FeatureSelectComboboxOption({
       active={active}
       onPress={workflowTranslations ? handlePress : onPress}
       leadingSlot={leadingSlot}
+      testID={
+        featureId === WORKFLOW_MODE_FEATURE_ID && option.id === "team"
+          ? "agent-workflow-team"
+          : undefined
+      }
     />
   );
   if (!workflowTranslations) return item;
@@ -1413,6 +1471,7 @@ function DesktopFeatureItem({
   handleOpenChange,
   onSetFeature,
   onActionComplete,
+  teamSetupContent,
 }: {
   feature: AgentFeature;
   disabled: boolean;
@@ -1421,11 +1480,17 @@ function DesktopFeatureItem({
   handleOpenChange: (selector: AgentControlSelector) => (nextOpen: boolean) => void;
   onSetFeature?: (featureId: string, value: unknown) => void;
   onActionComplete?: () => void;
+  teamSetupContent?: ReactNode;
 }) {
   const { theme } = useUnistyles();
   const featureSelector: AgentControlSelector = `feature-${feature.id}`;
   const featureAnchorRef = useRef<View>(null);
   const featureLabel = formatAgentFeatureLabel(feature);
+  const hasTeamSetup = Boolean(
+    teamSetupContent &&
+    feature.type === "select" &&
+    feature.options.some(({ id }) => id === "team"),
+  );
 
   const handleFeatureOpenChange = useMemo(
     () => handleOpenChange(featureSelector),
@@ -1446,8 +1511,9 @@ function DesktopFeatureItem({
   const handleSelectOption = useCallback(
     (optionId: string) => {
       onSetFeature?.(feature.id, optionId);
+      if (hasTeamSetup && optionId !== "team") handleFeatureOpenChange(false);
     },
-    [feature.id, onSetFeature],
+    [feature.id, handleFeatureOpenChange, hasTeamSetup, onSetFeature],
   );
   const comboboxOptions = useMemo<ComboboxOption[]>(
     () =>
@@ -1575,6 +1641,9 @@ function DesktopFeatureItem({
           desktopPlacement="top-start"
           searchable={false}
           renderOption={renderSelectOption}
+          keepOpenOnSelect={hasTeamSetup}
+          desktopMinWidth={hasTeamSetup && feature.value === "team" ? 360 : undefined}
+          afterOptions={hasTeamSetup && feature.value === "team" ? teamSetupContent : null}
         />
       </>
     );
@@ -1590,6 +1659,7 @@ function SheetFeatureItem({
   openSelector,
   handleOpenChange,
   onSetFeature,
+  teamSetupContent,
 }: {
   feature: AgentFeature;
   disabled: boolean;
@@ -1597,6 +1667,7 @@ function SheetFeatureItem({
   openSelector: AgentControlSelector | null;
   handleOpenChange: (selector: AgentControlSelector) => (nextOpen: boolean) => void;
   onSetFeature?: (featureId: string, value: unknown) => void;
+  teamSetupContent?: ReactNode;
 }) {
   const { theme } = useUnistyles();
   const { t } = useTranslation();
@@ -1604,6 +1675,11 @@ function SheetFeatureItem({
   const featureSelector: AgentControlSelector = `feature-${feature.id}`;
   const featureAnchorRef = useRef<View>(null);
 
+  const hasTeamSetup = Boolean(
+    teamSetupContent &&
+    feature.type === "select" &&
+    feature.options.some(({ id }) => id === "team"),
+  );
   const handleFeatureOpenChange = useMemo(
     () => handleOpenChange(featureSelector),
     [handleOpenChange, featureSelector],
@@ -1617,8 +1693,9 @@ function SheetFeatureItem({
   const handleSelectOption = useCallback(
     (optionId: string) => {
       onSetFeature?.(feature.id, feature.type === "toggle" ? optionId === "true" : optionId);
+      if (hasTeamSetup && optionId !== "team") handleFeatureOpenChange(false);
     },
-    [feature.id, feature.type, onSetFeature],
+    [feature.id, feature.type, handleFeatureOpenChange, hasTeamSetup, onSetFeature],
   );
   const comboboxOptions = useMemo<ComboboxOption[]>(() => {
     if (feature.type === "select") {
@@ -1739,6 +1816,9 @@ function SheetFeatureItem({
           header={sheetHeader}
           searchable={false}
           renderOption={renderSelectOption}
+          keepOpenOnSelect={hasTeamSetup}
+          desktopMinWidth={hasTeamSetup && feature.value === "team" ? 360 : undefined}
+          afterOptions={hasTeamSetup && feature.value === "team" ? teamSetupContent : null}
         />
       </>
     );
@@ -1754,6 +1834,7 @@ export const AgentControls = memo(function AgentControls({
   serverId,
   onDropdownClose,
   isCompactLayout,
+  teamSetup,
 }: AgentControlsProps) {
   const { t, i18n } = useTranslation();
   const { updatePreferences } = useFormPreferences();
@@ -1761,6 +1842,17 @@ export const AgentControls = memo(function AgentControls({
     useShallow((state) => selectAgentControlsSlice(state, serverId, agentId)),
   );
   const client = useSessionStore((state) => state.sessions[serverId]?.client ?? null);
+  const hostSupportsTeam = useHostFeature(serverId, "ompTeamWorkflow");
+  const canUseTeam =
+    agent?.provider === "omp" &&
+    agent.canLeadTeam &&
+    hostSupportsTeam &&
+    agent.features?.some(hasTeamWorkflowOption);
+  const features = useMemo(
+    () =>
+      canUseTeam || !agent?.features ? agent?.features : withoutTeamWorkflowOption(agent.features),
+    [agent?.features, canUseTeam],
+  );
   const supportsConfigApply = useSessionStore(
     (state) => state.sessions[serverId]?.serverInfo?.features?.agentConfigApply === true,
   );
@@ -1894,6 +1986,7 @@ export const AgentControls = memo(function AgentControls({
       if (!client || !agentProvider) {
         return;
       }
+      if (featureId === WORKFLOW_MODE_FEATURE_ID && value === "team" && !canUseTeam) return;
       if (featureId === OMP_OAUTH_ACCOUNT_FEATURE_ID && agent?.status === "running") {
         toast.error(t("agentControls.quota.switchAfterTurn"));
         return;
@@ -1936,6 +2029,7 @@ export const AgentControls = memo(function AgentControls({
     [
       agent?.status,
       agentId,
+      canUseTeam,
       agentProvider,
       client,
       supportsConfigApply,
@@ -2012,13 +2106,13 @@ export const AgentControls = memo(function AgentControls({
       },
       modes: commandCenterModes,
       features: {
-        list: agent?.features,
+        list: features,
         set: handleSetFeature,
       },
     }),
     [
       activeModelId,
-      agent?.features,
+      features,
       agentId,
       agent?.status,
       agentModelSelectorProviders,
@@ -2071,7 +2165,10 @@ export const AgentControls = memo(function AgentControls({
         selectedThinkingOptionId={modelSelection.selectedThinkingId ?? undefined}
         onSelectThinkingOption={handleSelectThinkingOption}
         onApplyModelConfiguration={handleApplyModelConfiguration}
-        features={agent.features}
+        features={features}
+        teamSetup={canUseTeam ? teamSetup : undefined}
+        teamSetupKey={`${serverId}:${agentId}`}
+        teamLeadRunning={agent.status === "running" || agent.hasActiveTurn}
         featureMetadataStatus={agent.provider === "omp" ? featureMetadataStatus : undefined}
         onSetFeature={handleSetFeature}
         isModelLoading={snapshotIsLoading || selectedProviderIsLoading}
@@ -2117,9 +2214,16 @@ export function DraftAgentControls({
   disabled = false,
   modelSelectorServerId = null,
   isCompactLayout,
+  teamSetup,
 }: DraftAgentControlsProps) {
   const activeControlSourceId = useId();
   const { isActiveComposer } = useComposerKeyboardScope();
+  const supportsTeam = useHostFeature(modelSelectorServerId, "ompTeamWorkflow");
+  const canUseTeam = selectedProvider === "omp" && Boolean(teamSetup) && supportsTeam;
+  const visibleFeatures = useMemo(
+    () => (canUseTeam || !features ? features : withoutTeamWorkflowOption(features)),
+    [canUseTeam, features],
+  );
   const mappedThinkingOptions = useMemo<AgentControlOption[]>(
     () => toThinkingControlOptions(thinkingOptions),
     [thinkingOptions],
@@ -2180,13 +2284,13 @@ export function DraftAgentControls({
         select: onSelectMode,
       },
       features: {
-        list: features,
+        list: visibleFeatures,
         set: onSetFeature,
       },
     }),
     [
       activeControlSourceId,
-      features,
+      visibleFeatures,
       modeOptions,
       modelSelectorProviders,
       modelSelectorServerId,
@@ -2223,7 +2327,8 @@ export function DraftAgentControls({
       thinkingOptions={mappedThinkingOptions.length > 0 ? mappedThinkingOptions : undefined}
       selectedThinkingOptionId={effectiveSelectedThinkingOption}
       onSelectThinkingOption={onSelectThinkingOption}
-      features={features}
+      features={visibleFeatures}
+      teamSetup={canUseTeam ? teamSetup : undefined}
       featureMetadataStatus={selectedProvider === "omp" ? featureMetadataStatus : undefined}
       onSetFeature={onSetFeature}
       onDropdownClose={onDropdownClose}

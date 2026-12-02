@@ -2,8 +2,10 @@ import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import type { DaemonClient } from "@omp-desktop/client/internal/daemon-client";
+import { TEAM_WORKER_LABEL, TeamAgentIdSchema } from "@omp-desktop/protocol/agent-team";
 import type { AgentHistoryUnavailable } from "@omp-desktop/protocol/messages";
 import type { TFunction } from "i18next";
+import equal from "fast-deep-equal";
 import { SquarePen } from "lucide-react-native";
 import React, {
   memo,
@@ -16,6 +18,7 @@ import React, {
 } from "react";
 import { useTranslation } from "react-i18next";
 import { StyleSheet as RNStyleSheet, Text, View } from "react-native";
+import type { LayoutChangeEvent } from "react-native";
 import ReanimatedAnimated from "react-native-reanimated";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
@@ -104,6 +107,7 @@ import {
   selectAgentTimelineState,
   selectAgentTurnPresentation,
   type Agent,
+  type SessionState,
   useSessionStore,
   retainAgentTimelineVisibility,
 } from "@/stores/session-store";
@@ -114,6 +118,9 @@ import type { Theme } from "@/styles/theme";
 import type { PendingPermission } from "@/types/shared";
 import type { StreamItem, TodoEntry } from "@/types/stream";
 import { useArchiveFinishedSubagents, useSubagentsForParent } from "@/subagents";
+import type { LiveTeamSetup } from "@/team/team-setup-form";
+import type { TeamMemberPresentation, TeamTrackProps } from "@/team/team-track";
+import { useAgentTeam } from "@/team/use-agent-team";
 import { getInitDeferred, getInitKey } from "@/utils/agent-initialization";
 import { planTimelineTailFetch } from "@/timeline/timeline-sync-plan";
 import { derivePendingPermissionKey, normalizeAgentSnapshot } from "@/utils/agent-snapshots";
@@ -149,6 +156,8 @@ interface ChatAgentSelectedState extends ChatAgentStateShape {
   archivedAt: Date | null;
   requiresAttention: boolean;
   attentionReason: Agent["attentionReason"] | null;
+  parentAgentId?: string | null;
+  teamWorkerLeadId?: string;
 }
 
 function resolveChatAgentFromSession(
@@ -159,6 +168,18 @@ function resolveChatAgentFromSession(
   if (!agentId) return null;
   const session = state.sessions[serverId];
   return session?.agents?.get(agentId) ?? session?.agentDetails?.get(agentId) ?? null;
+}
+
+const NO_TEAM_MEMBERS: ReadonlyMap<string, TeamMemberPresentation> = new Map();
+
+function presentTeamMember(session: SessionState, agent: Agent): TeamMemberPresentation {
+  const turn = selectAgentTurnPresentation(session, agent.id);
+  return {
+    modelId: agent.runtimeInfo?.model ?? agent.model,
+    workingIntent: turn.isActive ? (turn.workingIntent ?? null) : null,
+    startedAt: turn.isActive ? turn.startedAt : null,
+    canOpen: !session.agentHistoryUnavailable.has(agent.id),
+  };
 }
 
 const EMPTY_CHAT_AGENT_STATE: ChatAgentSelectedState = {
@@ -196,6 +217,8 @@ function selectChatAgentState(
     archivedAt: agent.archivedAt ?? null,
     requiresAttention: agent.requiresAttention ?? false,
     attentionReason: agent.attentionReason ?? null,
+    parentAgentId: agent.parentAgentId,
+    teamWorkerLeadId: agent.labels[TEAM_WORKER_LABEL],
   };
 }
 
@@ -1270,10 +1293,177 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
   onOpenWorkspaceFile?: (request: WorkspaceFileOpenRequest) => void;
 }) {
   const { t } = useTranslation();
-  const { onLayout: onPaneLayout, isBelow: isPaneTooNarrowForTaskPanel } = useContainerWidthBelow(
-    AGENT_TASK_PANEL_MIN_PANE_WIDTH,
+  const { onLayout: onTaskPaneLayout, isBelow: isPaneTooNarrowForTaskPanel } =
+    useContainerWidthBelow(AGENT_TASK_PANEL_MIN_PANE_WIDTH);
+  const compactFormFactor = useIsCompactFormFactor();
+  const { onLayout: onTeamPaneLayout, isBelow: compactTeamTrack } = useContainerWidthBelow(480, {
+    initialIsBelow: compactFormFactor,
+  });
+  const onPaneLayout = useCallback(
+    (event: LayoutChangeEvent) => {
+      onTaskPaneLayout(event);
+      onTeamPaneLayout(event);
+    },
+    [onTaskPaneLayout, onTeamPaneLayout],
   );
   const client = useHostRuntimeClient(serverId);
+  const [teamSupported, teamHistorySupported] = useSessionStore(
+    useShallow((state) => {
+      const features = state.sessions[serverId]?.serverInfo?.features;
+      const workflow = features?.ompTeamWorkflow === true;
+      return [workflow, workflow || features?.ompTeamHistory === true] as const;
+    }),
+  );
+  const teamWorkerLeadId = agentState.teamWorkerLeadId;
+  const isTeamWorker = Boolean(teamWorkerLeadId);
+  const canBeTeamLead =
+    Boolean(agentState.workspaceId) &&
+    agentState.provider === "omp" &&
+    !agentState.parentAgentId &&
+    !isTeamWorker;
+  const teamSelected =
+    canBeTeamLead &&
+    agentState.features?.some(
+      (feature) =>
+        feature.type === "select" && feature.id === "workflow_mode" && feature.value === "team",
+    ) === true;
+  const possibleLeadId = teamHistorySupported
+    ? (teamWorkerLeadId ?? (canBeTeamLead ? agentId : null))
+    : null;
+  const teamLeadId =
+    possibleLeadId && TeamAgentIdSchema.safeParse(possibleLeadId).success ? possibleLeadId : null;
+  const team = useAgentTeam({ client, serverId, leadId: teamLeadId });
+  const teamPhase = team.view?.cycle?.phase;
+  const teamReady = team.connection === "ready";
+  const leadTurnActive = useSessionStore((state) => {
+    if (!teamSelected) return false;
+    const turn = selectAgentTurnPresentation(state.sessions[serverId], agentId);
+    return turn.isActive && !turn.isCancelling;
+  });
+  const teamSendBlocked =
+    teamSelected &&
+    (!teamSupported ||
+      !teamReady ||
+      !team.view ||
+      (teamPhase !== undefined &&
+        teamPhase !== "ready" &&
+        teamPhase !== "completed" &&
+        teamPhase !== "stopped" &&
+        !(teamPhase === "running" && leadTurnActive)));
+  const showTeamTrack =
+    teamHistorySupported && (teamSelected || (canBeTeamLead && Boolean(team.view?.cycle)));
+  const teamMembers = useStoreWithEqualityFn(
+    useSessionStore,
+    (state): [string, TeamMemberPresentation][] | null => {
+      if (!showTeamTrack) return null;
+      const session = state.sessions[serverId];
+      if (!session) return null;
+      const members: [string, TeamMemberPresentation][] = [];
+      const lead = session.agents.get(agentId) ?? session.agentDetails.get(agentId);
+      if (lead) members.push([agentId, presentTeamMember(session, lead)]);
+      for (const worker of session.agents.values()) {
+        if (worker.labels[TEAM_WORKER_LABEL] === agentId) {
+          members.push([worker.id, presentTeamMember(session, worker)]);
+        }
+      }
+      for (const worker of session.agentDetails.values()) {
+        if (!session.agents.has(worker.id) && worker.labels[TEAM_WORKER_LABEL] === agentId) {
+          members.push([worker.id, presentTeamMember(session, worker)]);
+        }
+      }
+      return members;
+    },
+    equal,
+  );
+  const liveWorkers = useMemo(
+    () => (teamMembers ? new Map(teamMembers) : NO_TEAM_MEMBERS),
+    [teamMembers],
+  );
+  const teamSetup = useMemo<LiveTeamSetup | undefined>(
+    () =>
+      teamSupported && canBeTeamLead
+        ? {
+            client,
+            view: team.view,
+            ready: teamReady,
+            onRefresh: team.onRetry,
+          }
+        : undefined,
+    [client, team.view, team.onRetry, canBeTeamLead, teamReady, teamSupported],
+  );
+  const loadWorkerTranscripts = useCallback(
+    async (leadId: string, workerIds: readonly string[], signal: AbortSignal) => {
+      if (!client?.isConnected) return;
+      const socket = client.getConnectionState();
+      const session = useSessionStore.getState().sessions[serverId];
+      const missingIds = workerIds.filter(
+        (id) => !session?.agents.has(id) && !session?.agentDetails.has(id),
+      );
+      const resolved = new Map<string, Agent>();
+      // Old or archived Worker sessions may be absent from the active directory. Fetch just
+      // their metadata; loading a model is not part of opening a history row.
+      for (let index = 0; index < missingIds.length; index += 8) {
+        const results = await Promise.allSettled(
+          missingIds.slice(index, index + 8).map((agentId) => client.fetchAgent({ agentId })),
+        );
+        if (signal.aborted || client.getConnectionState() !== socket) return;
+        for (const result of results) {
+          if (result.status !== "fulfilled" || !result.value) continue;
+          const { agent, project } = result.value;
+          if (agent.labels[TEAM_WORKER_LABEL] !== leadId) continue;
+          const normalized = normalizeAgentSnapshot(agent, serverId);
+          resolved.set(
+            agent.id,
+            applyLegacyDaemonWorkspaceOwnership({
+              serverId,
+              agent: { ...normalized, projectPlacement: project },
+            }),
+          );
+        }
+      }
+      if (resolved.size === 0) return;
+      useSessionStore.getState().setAgentDetails(serverId, (previous) => {
+        const next = new Map(previous);
+        for (const [id, member] of resolved) if (!next.has(id)) next.set(id, member);
+        return next;
+      });
+    },
+    [client, serverId],
+  );
+  const teamTrack: Omit<TeamTrackProps, "onOpenWorker"> | null = showTeamTrack
+    ? {
+        ...team,
+        selected:
+          teamSelected && !agentState.archivedAt && !isArchivingCurrentAgent && !historyUnavailable,
+        runtimeAvailable: teamSupported,
+        archived: Boolean(agentState.archivedAt),
+        onLoadTranscripts: loadWorkerTranscripts,
+        compact: compactTeamTrack,
+        lead: liveWorkers.get(agentId) ?? {
+          modelId: effectiveAgent.runtimeInfo?.model ?? effectiveAgent.model ?? null,
+          workingIntent: null,
+          startedAt: null,
+          canOpen: false,
+        },
+        liveWorkers,
+      }
+    : null;
+  const invitedPermissionSources = useMemo(() => {
+    if (!teamSupported || !teamSelected || !teamReady || agentState.archivedAt) return undefined;
+    const waiting = team.view?.cycle?.workers.filter((worker) => worker.approvalStage === "human");
+    return waiting?.length ? new Map(waiting.map((worker) => [worker.id, worker.name])) : undefined;
+  }, [agentState.archivedAt, team.view, teamReady, teamSelected, teamSupported]);
+  const workerApprovalStage = team.view?.cycle?.workers.find(
+    (worker) => worker.id === agentId,
+  )?.approvalStage;
+  const hasNativeWorkerPermission = useSessionStore((state) => {
+    if (!isTeamWorker) return false;
+    const permissions = state.sessions[serverId]?.pendingPermissions;
+    if (!permissions) return false;
+    for (const permission of permissions.values()) if (permission.agentId === agentId) return true;
+    return false;
+  });
+  const approvalStage = workerApprovalStage ?? (hasNativeWorkerPermission ? "human" : null);
   const { tabId } = usePaneContext();
   const { config: daemonConfig } = useDaemonConfig(serverId);
   const quickAskModel = daemonConfig?.quickAsk?.providers?.[0];
@@ -1324,14 +1514,14 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
   const subagentRows = useSubagentsForParent({
     serverId,
     parentAgentId: agentId,
-    enabled: hasAppliedAuthoritativeHistory && !historyUnavailable,
+    enabled: !isTeamWorker && hasAppliedAuthoritativeHistory && !historyUnavailable,
   });
   const tasks = useSessionStore((state): TodoEntry[] | undefined =>
     state.sessions[serverId]?.agentTasks.get(agentId),
   );
   const { content: taskPanelContent, spacer: taskPanelSpacer } = useAgentTaskPanel(
     tasks,
-    !isPaneTooNarrowForTaskPanel,
+    !isTeamWorker && !isPaneTooNarrowForTaskPanel,
   );
   const archiveFinishedSubagents = useArchiveFinishedSubagents({
     serverId,
@@ -1339,7 +1529,7 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
     rows: subagentRows,
   });
   const hasActiveComposer =
-    !agentState.archivedAt && !isArchivingCurrentAgent && !historyUnavailable;
+    !isTeamWorker && !agentState.archivedAt && !isArchivingCurrentAgent && !historyUnavailable;
   const { isWorkspaceFocused } = usePaneFocus();
   const backgroundProcesses = useBackgroundProcesses(
     serverId,
@@ -1350,6 +1540,7 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
   const hasVisibleAgentTracks = hasAgentTracks({
     subagentRows,
     archiveFinishedStatus: archiveFinishedSubagents.status,
+    hasTeamTrack: teamTrack !== null,
   });
   const rawAgentInputDraft = useAgentInputDraft({
     draftKey: buildDraftStoreKey({
@@ -1428,7 +1619,7 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
         </Button>
       </Alert>
     </View>
-  ) : (
+  ) : isTeamWorker ? null : (
     <RenderProfile id={`AgentComposerSection:${agentId}`}>
       <AgentComposerSection
         agentId={agentId}
@@ -1443,6 +1634,8 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
         onAttentionPromptSend={onAttentionPromptSend}
         onComposerHeightChange={handleComposerHeightChange}
         onMessageSent={handleMessageSent}
+        teamSetup={teamSetup}
+        teamSendBlocked={teamSendBlocked}
       />
     </RenderProfile>
   );
@@ -1458,17 +1651,20 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
           routeBottomAnchorRequest={routeBottomAnchorRequest}
           hasAppliedAuthoritativeHistory={hasAppliedAuthoritativeHistory}
           hasActiveComposer={hasActiveComposer}
-          readOnly={Boolean(historyUnavailable)}
+          readOnly={Boolean(historyUnavailable) || isTeamWorker}
+          suppressOwnPermissions={isTeamWorker}
+          invitedPermissionSources={invitedPermissionSources}
           emptyText={
             historyUnavailable ? t("agentPanel.states.historyUnavailableEmpty") : undefined
           }
           hasVisibleAgentTracks={hasVisibleAgentTracks}
+          hasTeamTrack={teamTrack !== null}
           hasVisibleBackgroundProcesses={hasVisibleBackgroundProcesses}
           toast={toastApi}
           onOpenWorkspaceFile={onOpenWorkspaceFile}
         />
       </RenderProfile>
-      {hasActiveComposer ? (
+      {hasActiveComposer || teamTrack ? (
         <AgentTracks
           serverId={serverId}
           workspaceId={workspaceId}
@@ -1478,6 +1674,8 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
           subagentRows={subagentRows}
           archiveFinishedStatus={archiveFinishedSubagents.status}
           onArchiveFinished={archiveFinishedSubagents.archiveFinished}
+          teamTrack={teamTrack}
+          teamOnly={!hasActiveComposer}
         />
       ) : null}
     </ReanimatedAnimated.View>
@@ -1560,7 +1758,14 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
     },
     [agentId, quickAskModel, serverId, t, tabId, toastApi, workspaceId],
   );
-  const streamContainer = <View style={styles.contentContainer}>{streamContent}</View>;
+  const streamContainer = (
+    <View
+      style={styles.contentContainer}
+      testID={isTeamWorker ? "team-worker-transcript" : undefined}
+    >
+      {streamContent}
+    </View>
+  );
   const contentContainer = hasActiveComposer ? (
     <QuotedSelectionContextMenu onQuote={handleQuoteSelection} onAsk={handleAskSelection}>
       {streamContainer}
@@ -1603,13 +1808,21 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
 
           <View style={styles.composerRail}>
             <View style={styles.composerStack}>
-              {goalModeEnabled && !historyUnavailable ? (
+              {goalModeEnabled && !historyUnavailable && !isTeamWorker ? (
                 <GoalBar
                   goal={goal}
                   disabled={!client}
                   onSave={saveGoalObjective}
                   onAction={controlGoal}
                 />
+              ) : null}
+              {isTeamWorker && approvalStage ? (
+                <View
+                  style={styles.historyUnavailableContainer}
+                  testID="team-worker-approval-status"
+                >
+                  <Alert variant="warning" title={t(`teamTrack.approval.${approvalStage}`)} />
+                </View>
               ) : null}
               {hasActiveComposer ? (
                 composerSection
@@ -1651,11 +1864,14 @@ const AgentStreamSection = memo(function AgentStreamSection({
   hasAppliedAuthoritativeHistory,
   hasActiveComposer,
   hasVisibleAgentTracks,
+  hasTeamTrack,
   hasVisibleBackgroundProcesses,
   toast,
   onOpenWorkspaceFile,
   readOnly,
   emptyText,
+  suppressOwnPermissions,
+  invitedPermissionSources,
 }: {
   streamViewRef: React.RefObject<AgentStreamViewHandle | null>;
   serverId: string;
@@ -1666,10 +1882,13 @@ const AgentStreamSection = memo(function AgentStreamSection({
   hasAppliedAuthoritativeHistory: boolean;
   hasActiveComposer: boolean;
   hasVisibleAgentTracks: boolean;
+  hasTeamTrack: boolean;
   hasVisibleBackgroundProcesses: boolean;
   toast: ReturnType<typeof useToastHost>["api"];
   readOnly: boolean;
   emptyText?: string;
+  suppressOwnPermissions: boolean;
+  invitedPermissionSources?: ReadonlyMap<string, string>;
   onOpenWorkspaceFile?: (request: WorkspaceFileOpenRequest) => void;
 }) {
   const isCompactFormFactor = useIsCompactFormFactor();
@@ -1681,11 +1900,12 @@ const AgentStreamSection = memo(function AgentStreamSection({
   const hasWorkspaceDiffStat = useWorkspaceHasDiffStat(serverId, workspaceId);
   const hasWorkspaceBranch = useWorkspaceHasBranch(serverId, workspaceId);
   const hasVisibleComposerTracks =
-    hasActiveComposer &&
-    (hasVisibleAgentTracks ||
-      hasVisibleBackgroundProcesses ||
-      hasWorkspaceDiffStat ||
-      hasWorkspaceBranch);
+    hasTeamTrack ||
+    (hasActiveComposer &&
+      (hasVisibleAgentTracks ||
+        hasVisibleBackgroundProcesses ||
+        hasWorkspaceDiffStat ||
+        hasWorkspaceBranch));
   const bottomOverlayTailClearance = hasVisibleComposerTracks
     ? resolveComposerTrackTailClearance(isCompactFormFactor)
     : 0;
@@ -1722,7 +1942,10 @@ const AgentStreamSection = memo(function AgentStreamSection({
       }
       const filtered: PendingPermission[] = [];
       for (const permission of allPendingPermissions.values()) {
-        if (permission.agentId === agentId) {
+        if (
+          (!suppressOwnPermissions && permission.agentId === agentId) ||
+          invitedPermissionSources?.has(permission.agentId)
+        ) {
           filtered.push(permission);
         }
       }
@@ -1745,8 +1968,9 @@ const AgentStreamSection = memo(function AgentStreamSection({
       context={agent}
       streamItems={streamItems}
       pendingPermissions={pendingPermissions}
+      invitedPermissionSources={invitedPermissionSources}
       routeBottomAnchorRequest={routeBottomAnchorRequest}
-      isAuthoritativeHistoryReady={hasAppliedAuthoritativeHistory || readOnly}
+      isAuthoritativeHistoryReady={hasAppliedAuthoritativeHistory || emptyText !== undefined}
       readOnly={readOnly}
       emptyText={emptyText}
       bottomOverlayTailClearance={bottomOverlayTailClearance}
@@ -1772,6 +1996,8 @@ const AgentComposerSection = memo(function AgentComposerSection({
   onAttentionPromptSend,
   onComposerHeightChange,
   onMessageSent,
+  teamSetup,
+  teamSendBlocked,
 }: {
   agentId?: string;
   serverId: string;
@@ -1785,6 +2011,8 @@ const AgentComposerSection = memo(function AgentComposerSection({
   onAttentionPromptSend: () => void;
   onComposerHeightChange: (height: number) => void;
   onMessageSent: () => void;
+  teamSetup?: LiveTeamSetup;
+  teamSendBlocked: boolean;
 }) {
   if (!agentId) {
     return null;
@@ -1808,6 +2036,8 @@ const AgentComposerSection = memo(function AgentComposerSection({
       onAttentionPromptSend={onAttentionPromptSend}
       onComposerHeightChange={onComposerHeightChange}
       onMessageSent={onMessageSent}
+      teamSetup={teamSetup}
+      teamSendBlocked={teamSendBlocked}
     />
   );
 });
@@ -1823,6 +2053,8 @@ function ActiveAgentComposer({
   onAttentionPromptSend,
   onComposerHeightChange,
   onMessageSent,
+  teamSetup,
+  teamSendBlocked,
 }: {
   agentId: string;
   serverId: string;
@@ -1834,6 +2066,8 @@ function ActiveAgentComposer({
   onAttentionPromptSend: () => void;
   onComposerHeightChange: (height: number) => void;
   onMessageSent: () => void;
+  teamSetup?: LiveTeamSetup;
+  teamSendBlocked: boolean;
 }) {
   const insets = useSafeAreaInsets();
   const isCompactFormFactor = useIsCompactFormFactor();
@@ -1953,6 +2187,8 @@ function ActiveAgentComposer({
         onOpenPromptAnalysis={handleOpenPromptAnalysis}
         onMessageSent={onMessageSent}
         onClientSlashCommand={handleClientSlashCommand}
+        teamSetup={teamSetup}
+        teamSendBlocked={teamSendBlocked}
         isCompactLayout={isCompactComposerLayout}
       />
     </ReanimatedAnimated.View>

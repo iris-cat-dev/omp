@@ -1,0 +1,234 @@
+import {
+  TeamAgentIdSchema,
+  type TeamActivity,
+  type TeamMessage,
+} from "@omp-desktop/protocol/agent-team";
+import { z } from "zod";
+import type { TeamService } from "./service.js";
+import type { TeamCycle, TeamState } from "./store.js";
+
+const MAX_MESSAGES = 256;
+const MAX_NOTES = 64;
+const MAX_PAGE_SIZE = 20;
+const KeySchema = z.string().min(1).max(80);
+const PageSchema = z
+  .object({
+    after: z.int().nonnegative().optional(),
+    limit: z.int().min(1).max(MAX_PAGE_SIZE).optional(),
+  })
+  .strict();
+
+export const TeamSendMessageSchema = z
+  .object({
+    key: z.string().trim().min(1).max(80),
+    to: z.union([z.literal("lead"), z.literal("all"), TeamAgentIdSchema]),
+    text: z
+      .string()
+      .trim()
+      .min(1)
+      .refine((value) => Buffer.byteLength(value) <= 2048, {
+        message: "A Team message may contain at most 2048 UTF-8 bytes",
+      }),
+  })
+  .strict();
+
+export const TeamReadMailboxSchema = PageSchema;
+
+export const TeamNotesSchema = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("list") }).strict(),
+  z.object({ action: z.literal("get"), key: KeySchema }).strict(),
+  z
+    .object({
+      action: z.literal("set"),
+      key: KeySchema,
+      value: z
+        .string()
+        .min(1)
+        .refine((value) => Buffer.byteLength(value) <= 4096, {
+          message: "A Team note may contain at most 4096 UTF-8 bytes",
+        }),
+    })
+    .strict(),
+  z.object({ action: z.literal("delete"), key: KeySchema }).strict(),
+]);
+
+type StoredMessage = TeamCycle["messages"][number];
+type PageInput = z.output<typeof PageSchema>;
+
+/** Keep persisted idempotency keys out of both model responses and Desktop activity. */
+function projectMessage({ seq, senderId, to, recipients, text }: StoredMessage): TeamMessage {
+  return { seq, senderId, to, recipients, text };
+}
+
+function pageMessages(
+  messages: readonly StoredMessage[],
+  { after = 0, limit = MAX_PAGE_SIZE }: PageInput,
+  recipientId?: string,
+): Pick<TeamActivity, "messages" | "nextCursor" | "hasMore"> {
+  const page: TeamMessage[] = [];
+  let hasMore = false;
+  for (const message of messages) {
+    if (
+      message.seq <= after ||
+      (recipientId !== undefined && !message.recipients.includes(recipientId))
+    )
+      continue;
+    if (page.length === limit) {
+      hasMore = true;
+      break;
+    }
+    page.push(projectMessage(message));
+  }
+  return { messages: page, nextCursor: page.at(-1)?.seq ?? null, hasMore };
+}
+
+function orderedNotes(cycle: TeamCycle): TeamCycle["notes"] {
+  return [...cycle.notes].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+}
+
+/** Bind authorization before any filesystem wait; an old call must not inherit a new turn. */
+function bindActor(service: TeamService, leadId: string, agentId: string, signal?: AbortSignal) {
+  signal?.throwIfAborted();
+  const isLead = leadId === agentId;
+  const leadToken = isLead ? service.getLeadToken(leadId) : undefined;
+  const ticket = isLead ? undefined : service.getWorkerTicket(agentId);
+  if (isLead ? !leadToken : !ticket || ticket.leadId !== leadId) {
+    throw new Error("This Team member does not have an active turn");
+  }
+  return (state: TeamState | null): TeamCycle => {
+    signal?.throwIfAborted();
+    if (
+      isLead
+        ? service.getLeadToken(leadId) !== leadToken
+        : !service.hasWorkerTicket(agentId, ticket)
+    ) {
+      throw new Error("This Team turn is no longer active");
+    }
+    const cycle = service.authorizeActor(state?.cycle ?? null, leadId, agentId);
+    if (
+      !isLead &&
+      !cycle.workers.some(
+        (worker) =>
+          worker.id === agentId &&
+          worker.attempt === ticket?.attempt &&
+          (worker.phase === "starting" || worker.phase === "running"),
+      )
+    )
+      throw new Error("This Team attempt is no longer active");
+    return cycle;
+  };
+}
+
+function resolveRecipients(
+  cycle: TeamCycle,
+  leadId: string,
+  senderId: string,
+  to: TeamMessage["to"],
+): string[] {
+  if (to === "all") {
+    const recipients = senderId === leadId ? [] : [leadId];
+    for (const worker of cycle.workers) {
+      if (worker.id !== senderId && worker.phase !== "canceled") recipients.push(worker.id);
+    }
+    if (recipients.length === 0)
+      throw new Error("No teammates are available to receive this message");
+    return recipients;
+  }
+  const recipient = to === "lead" ? leadId : to;
+  if (recipient === senderId) throw new Error("A Team message cannot be sent to yourself");
+  if (to !== "lead" && !cycle.workers.some(({ id, phase }) => id === to && phase !== "canceled")) {
+    throw new Error("The recipient is not available in this Team cycle");
+  }
+  return [recipient];
+}
+
+export async function sendTeamMessage(
+  service: TeamService,
+  leadId: string,
+  agentId: string,
+  input: z.output<typeof TeamSendMessageSchema>,
+  signal?: AbortSignal,
+): Promise<{ message: TeamMessage }> {
+  const authorize = bindActor(service, leadId, agentId, signal);
+  const { key, to, text } = input;
+  let message!: StoredMessage;
+  await service.update(leadId, (draft) => {
+    const cycle = authorize(draft);
+    const existing = cycle.messages.find(
+      (message) => message.senderId === agentId && message.key === key,
+    );
+    if (existing) {
+      if (existing.to !== to || existing.text !== text)
+        throw new Error("Team message key already used with different content");
+      message = existing;
+      return false;
+    }
+    if (cycle.messages.length >= MAX_MESSAGES) throw new Error("Team message limit reached");
+    const recipients = resolveRecipients(cycle, leadId, agentId, to);
+    const seq = (cycle.messages.at(-1)?.seq ?? 0) + 1;
+    message = { key, seq, senderId: agentId, to, recipients, text };
+    cycle.messages.push(message);
+    return true;
+  });
+  return { message: projectMessage(message) };
+}
+
+export async function readTeamMailbox(
+  service: TeamService,
+  leadId: string,
+  agentId: string,
+  input: z.output<typeof TeamReadMailboxSchema>,
+  signal?: AbortSignal,
+) {
+  const authorize = bindActor(service, leadId, agentId, signal);
+  const cycle = authorize(await service.store.read(leadId));
+  return { cycle: cycle.number, ...pageMessages(cycle.messages, input, agentId) };
+}
+
+export async function readWriteTeamNotes(
+  service: TeamService,
+  leadId: string,
+  agentId: string,
+  input: z.output<typeof TeamNotesSchema>,
+  signal?: AbortSignal,
+) {
+  const authorize = bindActor(service, leadId, agentId, signal);
+  if (input.action === "list" || input.action === "get") {
+    const cycle = authorize(await service.store.read(leadId));
+    if (input.action === "list") return { notes: orderedNotes(cycle) };
+    return { note: cycle.notes.find(({ key }) => key === input.key) ?? null };
+  }
+  let deleted = false;
+  await service.update(leadId, (draft) => {
+    const cycle = authorize(draft);
+    const index = cycle.notes.findIndex(({ key }) => key === input.key);
+    if (input.action === "delete") {
+      if (index < 0) return false;
+      cycle.notes.splice(index, 1);
+      deleted = true;
+      return true;
+    }
+    if (index >= 0) {
+      if (cycle.notes[index].value === input.value) return false;
+      cycle.notes[index].value = input.value;
+      return true;
+    }
+    if (cycle.notes.length >= MAX_NOTES) throw new Error("Team note limit reached");
+    cycle.notes.push({ key: input.key, value: input.value });
+    return true;
+  });
+  return input.action === "delete" ? { deleted } : { note: { key: input.key, value: input.value } };
+}
+
+/** Desktop activity can read all recipients, but only for its requested current or historical cycle. */
+export async function getTeamActivity(
+  service: TeamService,
+  leadId: string,
+  cycleNumber: number,
+  page: PageInput,
+): Promise<TeamActivity> {
+  const state = await service.store.read(leadId);
+  if (!state) throw new Error("Unknown Team cycle");
+  const cycle = await service.store.readCycle(state, cycleNumber);
+  return { cycle: cycle.number, ...pageMessages(cycle.messages, page), notes: orderedNotes(cycle) };
+}

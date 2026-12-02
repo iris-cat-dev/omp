@@ -38,13 +38,14 @@ import {
   DraftAgentControls,
   type DraftAgentControlsProps,
 } from "@/composer/agent-controls";
+import type { LiveTeamSetup } from "@/team/team-setup-form";
 import { ContextWindowMeter } from "@/components/context-window-meter";
 import { QueuedMessageTrack } from "@/composer/queued-message-track";
 import { resolveModelBrowserProviderNamespaceId } from "@/composer/agent-controls/model-sheet-flow";
 import { resolveOmpAccountFeatureSelection } from "@/components/omp-provider-accounts";
 import { useImageAttachmentPicker } from "@/hooks/use-image-attachment-picker";
 import { selectAgentTurnPresentation, useSessionStore } from "@/stores/session-store";
-import { WORKFLOW_LOCALE_FEATURE_ID } from "@/hooks/feature-preferences";
+import { WORKFLOW_LOCALE_FEATURE_ID, WORKFLOW_MODE_FEATURE_ID } from "@/hooks/feature-preferences";
 import { useFilePicker } from "@/hooks/use-file-picker";
 import { FileDropZone } from "@/components/file-drop/file-drop-zone";
 import { useFileDrop } from "@/components/file-drop/use-file-drop";
@@ -267,6 +268,13 @@ function buildAgentStateSelector(serverId: string, agentId: string) {
       usage,
       model: agent?.model ?? null,
       provider: agent?.provider ?? null,
+      teamSelected:
+        agent?.features?.some(
+          (feature) =>
+            feature.id === WORKFLOW_MODE_FEATURE_ID &&
+            feature.type === "select" &&
+            feature.value === "team",
+        ) === true,
       canPrepareRuntime:
         agent?.provider === "omp" &&
         !agent.archivedAt &&
@@ -281,6 +289,7 @@ function buildAgentStateSelector(serverId: string, agentId: string) {
 
 interface RenderLeftContentArgs {
   agentControls: DraftAgentControlsProps | undefined;
+  teamSetup?: LiveTeamSetup;
   agentId: string;
   serverId: string;
   focusInput: () => void;
@@ -289,7 +298,7 @@ interface RenderLeftContentArgs {
 }
 
 function renderLeftContent(args: RenderLeftContentArgs): ReactElement | null {
-  const { agentControls, agentId, serverId, focusInput, isCompactLayout } = args;
+  const { agentControls, teamSetup, agentId, serverId, focusInput, isCompactLayout } = args;
   if (!args.showAgentControls) return null;
   if (resolveAgentControlsMode(agentControls) === "draft" && agentControls) {
     return <DraftAgentControls {...agentControls} isCompactLayout={isCompactLayout} />;
@@ -300,6 +309,7 @@ function renderLeftContent(args: RenderLeftContentArgs): ReactElement | null {
       serverId={serverId}
       onDropdownClose={focusInput}
       isCompactLayout={isCompactLayout}
+      teamSetup={teamSetup}
     />
   );
 }
@@ -919,6 +929,9 @@ interface ComposerProps {
   onOpenPromptAnalysis?: () => void;
   /** Controlled agent controls rendered in input area (draft flows). */
   agentControls?: DraftAgentControlsProps;
+  teamSetup?: LiveTeamSetup;
+  /** Team states can preserve the editable draft while rejecting new foreground submissions. */
+  teamSendBlocked?: boolean;
   /** Extra styles merged onto the message input wrapper (e.g. elevated background). */
   inputWrapperStyle?: import("react-native").ViewStyle;
   /** When true, a parent wrapper owns the keyboard shift, so the composer skips its own. */
@@ -1051,6 +1064,8 @@ function ComposerContentImpl({
   onAttentionPromptSend,
   onOpenPromptAnalysis,
   agentControls,
+  teamSetup,
+  teamSendBlocked = false,
   inputWrapperStyle,
   externalKeyboardShift,
   isCompactLayout: isCompactLayoutOverride,
@@ -1073,6 +1088,7 @@ function ComposerContentImpl({
   const { settings: appSettings } = useAppSettings();
 
   const agentState = useSessionStore(useShallow(buildAgentStateSelector(serverId, agentId)));
+  const { teamSelected } = agentState;
   const supportsRuntimePreparation = useHostFeature(serverId, "agentRuntimePreparation");
 
   const queuedMessagesRaw = useSessionStore((state) =>
@@ -1167,6 +1183,7 @@ function ComposerContentImpl({
         !agentState.canPrepareRuntime ||
         onSubmitMessage ||
         readOnly ||
+        teamSelected ||
         inputMode !== "chat" ||
         processingTargetRef.current === composerTarget ||
         !text.trim()
@@ -1205,6 +1222,7 @@ function ComposerContentImpl({
       readOnly,
       setUserInput,
       supportsRuntimePreparation,
+      teamSelected,
     ],
   );
   const [isUploadingFile, setIsUploadingFile] = useState(false);
@@ -1252,7 +1270,7 @@ function ComposerContentImpl({
 
   const runClientSlashCommand = useCallback(
     (command: ClientSlashCommand): boolean => {
-      if (processingTargetRef.current === composerTarget) return false;
+      if (teamSelected || processingTargetRef.current === composerTarget) return false;
       if (command.execution !== "immediate" || !onClientSlashCommand) {
         return false;
       }
@@ -1286,6 +1304,7 @@ function ComposerContentImpl({
       replaceUserInput,
       setSendError,
       setIsProcessing,
+      teamSelected,
     ],
   );
 
@@ -1296,7 +1315,8 @@ function ComposerContentImpl({
     serverId,
     agentId,
     draftConfig: commandDraftConfig,
-    canExecuteClientSlashCommand: buildOutgoingAttachments(attachments).length === 0,
+    canExecuteClientSlashCommand:
+      !teamSelected && buildOutgoingAttachments(attachments).length === 0,
     onClientSlashCommand: runClientSlashCommand,
     onAutocompleteApplied: () => {
       messageInputRef.current?.focus();
@@ -1442,7 +1462,8 @@ function ComposerContentImpl({
         await onSubmitMessage({ text, attachments: submitAttachments, cwd });
         return;
       }
-      const activeTurnBehavior = appSettings.sendBehavior === "steer" ? "steer" : "interrupt";
+      const activeTurnBehavior =
+        teamSelected || appSettings.sendBehavior === "steer" ? "steer" : "interrupt";
       const store = useSessionStore.getState();
       const cancellationRequestId =
         activeTurnBehavior === "interrupt" &&
@@ -1471,6 +1492,7 @@ function ComposerContentImpl({
       onSubmitMessage,
       sendAgentMessage,
       serverId,
+      teamSelected,
     ],
   );
 
@@ -1504,14 +1526,15 @@ function ComposerContentImpl({
     }
     return false;
   });
-  const activeSendBehavior = resolveActiveSendBehavior(
-    appSettings.sendBehavior,
-    hasPendingPermission,
-  );
+  const activeSendBehavior = teamSelected
+    ? "steer"
+    : resolveActiveSendBehavior(appSettings.sendBehavior, hasPendingPermission);
   const hasAgent = agentState.status !== null;
 
   const supportsOmpToolCommands =
-    inputMode === "chat" && (agentState.provider ?? commandDraftConfig?.provider ?? null) === "omp";
+    !teamSelected &&
+    inputMode === "chat" &&
+    (agentState.provider ?? commandDraftConfig?.provider ?? null) === "omp";
   const canRunOmpToolCommand =
     supportsOmpToolCommands &&
     isConnected &&
@@ -1589,7 +1612,8 @@ function ComposerContentImpl({
       outgoingAttachments: ComposerAttachment[],
       forceSend?: boolean,
     ) => {
-      if (processingTargetRef.current === composerTarget || isCancellingAgent) return "noop";
+      if (teamSendBlocked || processingTargetRef.current === composerTarget || isCancellingAgent)
+        return "noop";
       const submittedDraftText =
         messageInputRef.current?.getInputSnapshot().text ?? draftContentRef.current.text;
       const expectedDraftText = submitBehavior === "preserve-and-lock" ? submittedDraftText : "";
@@ -1600,7 +1624,7 @@ function ComposerContentImpl({
           attachments: outgoingAttachments,
           hasExternalContent,
           allowEmptySubmit,
-          forceSend,
+          forceSend: teamSelected || forceSend,
           snapshot: {
             isCurrentTarget: () => currentTargetRef.current === composerTarget,
             isInputUnchanged: () =>
@@ -1664,13 +1688,20 @@ function ComposerContentImpl({
       replaceUserInput,
       submitBehavior,
       submitMessage,
+      teamSelected,
+      teamSendBlocked,
       t,
     ],
   );
 
   const handleSubmit = useCallback(
     (payload: MessagePayload) => {
-      if (processingTargetRef.current === composerTarget || isCancellingAgent || isSubmitLoading)
+      if (
+        teamSendBlocked ||
+        processingTargetRef.current === composerTarget ||
+        isCancellingAgent ||
+        isSubmitLoading
+      )
         return;
       const outgoingAttachments = buildOutgoingAttachments(attachments);
       const clientSlashCommand = resolveClientSlashCommand({
@@ -1695,6 +1726,7 @@ function ComposerContentImpl({
       buildOutgoingAttachments,
       runClientSlashCommand,
       sendMessageWithContent,
+      teamSendBlocked,
     ],
   );
 
@@ -2033,6 +2065,7 @@ function ComposerContentImpl({
   const handleSendQueuedNow = useCallback(
     async (id: string) => {
       if (
+        teamSendBlocked ||
         processingTargetRef.current === composerTarget ||
         isCancellingAgent ||
         isSubmitLoading ||
@@ -2070,13 +2103,19 @@ function ComposerContentImpl({
       setIsProcessing,
       setSendError,
       submitMessage,
+      teamSendBlocked,
       t,
     ],
   );
 
   const handleQueue = useCallback(
     (payload: MessagePayload) => {
-      if (processingTargetRef.current === composerTarget || isCancellingAgent || isSubmitLoading)
+      if (
+        teamSelected ||
+        processingTargetRef.current === composerTarget ||
+        isCancellingAgent ||
+        isSubmitLoading
+      )
         return;
       const outgoingAttachments = buildOutgoingAttachments(attachments);
       const clientSlashCommand = resolveClientSlashCommand({
@@ -2096,6 +2135,7 @@ function ComposerContentImpl({
       isSubmitLoading,
       queueMessage,
       runClientSlashCommand,
+      teamSelected,
     ],
   );
 
@@ -2375,13 +2415,22 @@ function ComposerContentImpl({
     () =>
       renderLeftContent({
         agentControls,
+        teamSetup,
         agentId,
         serverId,
         focusInput,
         isCompactLayout,
         showAgentControls: mode.showAgentControls,
       }),
-    [agentControls, agentId, focusInput, isCompactLayout, mode.showAgentControls, serverId],
+    [
+      agentControls,
+      teamSetup,
+      agentId,
+      focusInput,
+      isCompactLayout,
+      mode.showAgentControls,
+      serverId,
+    ],
   );
 
   const handleAttachButtonRef = useCallback((node: View | null) => {
@@ -2488,7 +2537,9 @@ function ComposerContentImpl({
     isUploadingFile ||
     pendingNativeImagePastes > 0;
   const isSubmitDisabled =
-    isSubmitLoadingVisible || (waitForGithubAutoAttachOnSubmit && githubAutoAttach.isResolving);
+    teamSendBlocked ||
+    isSubmitLoadingVisible ||
+    (waitForGithubAutoAttachOnSubmit && githubAutoAttach.isResolving);
 
   const messageInputAutoFocus = autoFocus && isDesktopWebBreakpoint;
   const submitLoadingPressHandler =
@@ -2496,7 +2547,7 @@ function ComposerContentImpl({
   let queuedSendKey = "composer.input.sendMessage";
   if (isAgentRunning) {
     queuedSendKey =
-      appSettings.sendBehavior === "steer"
+      teamSelected || appSettings.sendBehavior === "steer"
         ? "composer.input.sendAndSteer"
         : "composer.input.sendAndInterrupt";
   }
@@ -2643,7 +2694,7 @@ function ComposerContentImpl({
                   activeActionContent={activeActionContent}
                   isAgentRunning={isAgentRunning}
                   defaultSendBehavior={activeSendBehavior}
-                  onQueue={handleQueue}
+                  onQueue={teamSelected ? undefined : handleQueue}
                   onSubmitLoadingPress={submitLoadingPressHandler}
                   onKeyPress={handleCommandKeyPress}
                   onSelectionChange={handleSelectionChange}

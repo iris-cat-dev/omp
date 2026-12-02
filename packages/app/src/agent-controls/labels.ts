@@ -140,6 +140,8 @@ export function formatAgentFeatureOptionLabel(
       return translate("agentControls.features.workflow.plan");
     case "goal":
       return translate("agentControls.features.workflow.goal");
+    case "team":
+      return translate("agentControls.features.workflow.team");
     default:
       return option.label ?? option.id;
   }
@@ -159,6 +161,9 @@ export function formatAgentFeatureOptionDescription(
       case "ultrafast":
         return translate("agentControls.features.fast.ultrafastDescription");
     }
+  }
+  if (featureId === "workflow_mode" && option.id === "team") {
+    return translate("agentControls.features.workflow.teamDescription");
   }
   return option.description;
 }

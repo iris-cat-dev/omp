@@ -323,9 +323,12 @@ export function AnchoredSurface({
   useEffect(() => {
     if (!isWeb || !open || !contentSize || typeof document === "undefined") return undefined;
     const frame = requestAnimationFrame(() => {
-      document
-        .getElementById(surfaceNativeID)
-        ?.querySelector<HTMLElement>('[data-menu-item="true"]:not([data-menu-disabled="true"])')
+      const surface = document.getElementById(surfaceNativeID);
+      // A live menu can change height as its rows update. Treat that as a layout change,
+      // not a new open, while the user already has a focused control inside the surface.
+      if (!surface || surface.contains(document.activeElement)) return;
+      surface
+        .querySelector<HTMLElement>('[data-menu-item="true"]:not([data-menu-disabled="true"])')
         ?.focus();
     });
     return () => cancelAnimationFrame(frame);

@@ -6,7 +6,11 @@ import { ompMemorySettings } from "./omp-memory-settings";
 import { providerUsage } from "./provider-usage";
 import { wallpaperLibrary } from "./wallpaper-library";
 
+import { teamWorkflowStrings } from "./team-workflow";
+
 export const ru: TranslationResources = {
+  teamSetup: teamWorkflowStrings.ru.setup,
+  teamTrack: teamWorkflowStrings.ru.track,
   authenticationError: authenticationError.ru,
   plugins: en.plugins,
   nativePlugin: en.nativePlugin,
@@ -285,6 +289,7 @@ export const ru: TranslationResources = {
         unsupported: "Выбор скорости не поддерживается",
       },
       workflow: {
+        ...teamWorkflowStrings.ru.workflow,
         title: "Рабочий процесс",
         standard: "Стандартный",
         standardDescription: "Выполняйте задачи напрямую, используя рабочий процесс по умолчанию.",

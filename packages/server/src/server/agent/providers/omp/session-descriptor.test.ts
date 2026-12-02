@@ -8,6 +8,7 @@ import {
   listOmpImportableSessions,
   readOmpImportSessionConfig,
 } from "./session-descriptor.js";
+import { buildOmpTeamTurnPrompt, buildOmpToolIntentPrompt } from "./workflow-prompt.js";
 
 async function writeSession(root: string, relativePath: string, lines: unknown[]): Promise<string> {
   const filePath = path.join(root, "sessions", relativePath);
@@ -159,6 +160,32 @@ describe("OMP session descriptor", () => {
     await expect(readOmpImportSessionConfig(sessionFile)).resolves.toMatchObject({
       title: prompt.slice(0, 60).trim(),
     });
+  });
+
+  test("hides the Team brief from native import titles and prompt previews", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "paseo-omp-session-team-preview-"));
+    try {
+      const prompt = "/review release notes";
+      const brief = 'Internal coordination\n</desktop-team-context> "quoted task result"';
+      const nativePrompt = buildOmpToolIntentPrompt(buildOmpTeamTurnPrompt(prompt, brief), "en");
+      const sessionFile = await writeSession(root, "project/2026-09-24T00-00-00-session.jsonl", [
+        { type: "session", id: "team-preview", cwd: root },
+        {
+          type: "message",
+          message: { role: "user", content: [{ type: "text", text: nativePrompt }] },
+        },
+      ]);
+      await expect(readOmpImportSessionConfig(sessionFile)).resolves.toMatchObject({
+        title: prompt,
+      });
+      await expect(
+        listOmpImportableSessions({ sessionDir: path.join(root, "sessions") }),
+      ).resolves.toEqual([
+        expect.objectContaining({ firstPromptPreview: prompt, lastPromptPreview: prompt }),
+      ]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   test("keeps recent nested OMP subagent sessions importable", async () => {

@@ -135,6 +135,8 @@ export interface ComboboxProps {
   stickyHeader?: ReactNode;
   /** Content rendered below the scroll area. */
   footer?: ReactNode;
+  /** Interactive content that scrolls with the options, before the fixed footer. */
+  afterOptions?: ReactNode;
   /** When true, selecting an option does not close the picker (multi-select mode). */
   keepOpenOnSelect?: boolean;
   anchorRef: React.RefObject<View | null>;
@@ -929,6 +931,7 @@ interface MobileBodyProps {
   onClose: () => void;
   stickyHeader: ReactNode;
   footer: ReactNode;
+  afterOptions: ReactNode;
   searchable: boolean;
   hasChildren: boolean;
   mobileChildrenScrollEnabled: boolean;
@@ -1037,6 +1040,7 @@ function MobileComboboxBody(props: MobileBodyProps): ReactElement {
             showsVerticalScrollIndicator={false}
           >
             {body}
+            {!props.hasChildren ? props.afterOptions : null}
           </BottomSheetScrollView>
         )}
         {props.footer ? <View style={styles.footer}>{props.footer}</View> : null}
@@ -1057,6 +1061,7 @@ interface DesktopBodyProps {
   header: SheetHeader | undefined;
   stickyHeader: ReactNode;
   footer: ReactNode;
+  afterOptions: ReactNode;
   searchable: boolean;
   searchPlaceholder: string;
   searchQuery: string;
@@ -1110,6 +1115,7 @@ function DesktopComboboxChildrenBody(props: {
 function DesktopComboboxOptionsBody(props: {
   header: SheetHeader | undefined;
   stickyHeader: ReactNode;
+  afterOptions: ReactNode;
   searchable: boolean;
   searchPlaceholder: string;
   searchQuery: string;
@@ -1159,6 +1165,7 @@ function DesktopComboboxOptionsBody(props: {
           onContentSizeChange={props.handleDesktopOptionsContentSizeChange}
         >
           {list}
+          {props.afterOptions}
         </ScrollView>
       ) : (
         <ScrollView
@@ -1168,6 +1175,7 @@ function DesktopComboboxOptionsBody(props: {
           style={styles.desktopScroll}
         >
           {list}
+          {props.afterOptions}
         </ScrollView>
       )}
     </>
@@ -1187,6 +1195,12 @@ function DesktopComboboxBody(props: DesktopBodyProps): ReactElement {
       ) {
         return false;
       }
+      if (
+        event.key !== "Escape" &&
+        event.target instanceof Element &&
+        event.target.closest("[data-combobox-after-options]")
+      )
+        return false;
       return handleDesktopKey(event.key, event);
     },
     [handleDesktopKey],
@@ -1241,6 +1255,7 @@ function DesktopComboboxBody(props: DesktopBodyProps): ReactElement {
             <DesktopComboboxOptionsBody
               header={props.header}
               stickyHeader={props.stickyHeader}
+              afterOptions={props.afterOptions}
               searchable={props.searchable}
               searchPlaceholder={props.searchPlaceholder}
               searchQuery={props.searchQuery}
@@ -1312,6 +1327,7 @@ export function Combobox({
   desktopFixedHeight,
   stickyHeader,
   footer,
+  afterOptions,
   keepOpenOnSelect = false,
   anchorRef,
   children,
@@ -1590,6 +1606,9 @@ export function Combobox({
 
   const effectiveSearchPlaceholder = searchPlaceholder ?? resolvedPlaceholder;
   const hasChildren = Boolean(children);
+  const optionsContent = afterOptions ? (
+    <View {...(isWeb ? { dataSet: { comboboxAfterOptions: "" } } : {})}>{afterOptions}</View>
+  ) : null;
 
   if (isMobile) {
     return (
@@ -1605,6 +1624,7 @@ export function Combobox({
         onClose={handleClose}
         stickyHeader={stickyHeader}
         footer={footer}
+        afterOptions={optionsContent}
         searchable={searchable}
         hasChildren={hasChildren}
         mobileChildrenScrollEnabled={mobileChildrenScrollEnabled}
@@ -1643,6 +1663,7 @@ export function Combobox({
       header={header}
       stickyHeader={stickyHeader}
       footer={footer}
+      afterOptions={optionsContent}
       searchable={searchable}
       searchPlaceholder={effectiveSearchPlaceholder}
       searchQuery={searchQuery}

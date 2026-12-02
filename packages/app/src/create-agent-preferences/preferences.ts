@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { AgentProvider } from "@omp-desktop/protocol/agent-types";
+import { TEAM_SETUP_FEATURE_ID } from "@omp-desktop/protocol/agent-team";
 
 const featureValuesSchema = z.record(z.string(), z.union([z.boolean(), z.string(), z.null()]));
 const TRANSIENT_FEATURE_IDS: Record<string, true> = {
@@ -8,6 +9,7 @@ const TRANSIENT_FEATURE_IDS: Record<string, true> = {
   oauth_account_credential: true,
   goal_objective: true,
   goal_status: true,
+  [TEAM_SETUP_FEATURE_ID]: true,
 };
 
 export function shouldPersistAgentFeatureValue(featureId: string): boolean {

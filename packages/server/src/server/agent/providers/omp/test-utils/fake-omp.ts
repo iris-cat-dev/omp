@@ -50,8 +50,8 @@ export interface FakeOmpLoginFlow {
   instructions?: string;
 }
 
-function getDraftModel(input: OmpStartSessionInput): OmpModel | null {
-  if (!input.noSession || !input.model) return null;
+function getRequestedModel(input: OmpStartSessionInput): OmpModel | null {
+  if ((!input.noSession && !input.desktopTeamWorker) || !input.model) return null;
   const separator = input.model.indexOf("/");
   if (separator <= 0) return null;
   return { provider: input.model.slice(0, separator), id: input.model.slice(separator + 1) };
@@ -59,6 +59,8 @@ function getDraftModel(input: OmpStartSessionInput): OmpModel | null {
 
 export class FakeOmp implements OmpRuntime {
   readonly recordedLaunches: OmpRuntimeLaunch[] = [];
+  supportsDesktopTeamWorkflow = false;
+  desktopTeamWorkerApproval = true;
   private readonly sessions: FakeOmpSession[] = [];
   private readonly command: [string, ...string[]];
   private readonly queuedCommands: OmpRpcSlashCommand[][] = [];
@@ -93,7 +95,13 @@ export class FakeOmp implements OmpRuntime {
     if (input.proxyPolicy) await session.setProxyPolicy(input.proxyPolicy);
     session.state = {
       ...session.state,
-      model: this.initialModel ?? getDraftModel(input),
+      model: this.initialModel ?? getRequestedModel(input),
+      ...(input.desktopTeamWorker
+        ? {
+            desktopTeamWorkerApproval:
+              this.supportsDesktopTeamWorkflow && this.desktopTeamWorkerApproval,
+          }
+        : {}),
       activeCredential: this.initialActiveCredential,
       ...this.initialSessionTitle,
       sessionFile: input.session ?? this.initialSessionFile ?? session.state.sessionFile,
@@ -281,6 +289,7 @@ export class FakeOmpSession implements OmpRuntimeSession {
   setApprovalModeError: Error | null = null;
   setActiveToolsError: Error | null = null;
   readonly activeToolSetRequests: Array<readonly string[] | null> = [];
+  readonly activeToolRoles: Array<"lead" | "worker" | undefined> = [];
   readonly pluginPromptResults: Array<{ id: string; contributions: unknown[]; error?: string }> =
     [];
   promptAck: OmpPromptAck = {};
@@ -616,9 +625,13 @@ export class FakeOmpSession implements OmpRuntimeSession {
     return tools.map((tool) => tool.name);
   }
 
-  async setActiveTools(tools: readonly string[] | null): Promise<string[]> {
+  async setActiveTools(
+    tools: readonly string[] | null,
+    desktopTeamRole?: "lead" | "worker",
+  ): Promise<string[]> {
     if (this.setActiveToolsError) throw this.setActiveToolsError;
     this.activeToolSetRequests.push(tools === null ? null : [...tools]);
+    this.activeToolRoles.push(desktopTeamRole);
     return tools === null ? [] : [...tools];
   }
 

@@ -1,4 +1,5 @@
 import type { AgentFeature } from "@omp-desktop/protocol/agent-types";
+import { TEAM_SETUP_FEATURE_ID } from "@omp-desktop/protocol/agent-team";
 import { FAST_MODE_FEATURE_ID, normalizeFastModeFeatureValue } from "@/agent-controls/policy";
 import type { SupportedLocale } from "@/i18n/locales";
 
@@ -10,10 +11,43 @@ const DRAFT_FEATURE_COMPANION_IDS: Record<string, true> = {
   [WORKFLOW_LOCALE_FEATURE_ID]: true,
   goal_objective: true,
   goal_status: true,
+  [TEAM_SETUP_FEATURE_ID]: true,
 };
+
+export function hasTeamWorkflowOption(feature: AgentFeature): boolean {
+  return (
+    feature.id === WORKFLOW_MODE_FEATURE_ID &&
+    feature.type === "select" &&
+    feature.options.some(({ id }) => id === "team")
+  );
+}
+
+export function withoutTeamWorkflowOption(features: AgentFeature[]): AgentFeature[] {
+  if (!features.some(hasTeamWorkflowOption)) return features;
+  return features.map((feature) =>
+    feature.id === WORKFLOW_MODE_FEATURE_ID && feature.type === "select"
+      ? { ...feature, options: feature.options.filter(({ id }) => id !== "team") }
+      : feature,
+  );
+}
+
+export function retainDraftTeamValues(
+  values: Record<string, unknown>,
+  supportsTeam: boolean,
+): Record<string, unknown> {
+  const selected = values[WORKFLOW_MODE_FEATURE_ID] === "team";
+  const removeWorkflow = selected && !supportsTeam;
+  const removeSetup = (!selected || !supportsTeam) && Object.hasOwn(values, TEAM_SETUP_FEATURE_ID);
+  if (!removeWorkflow && !removeSetup) return values;
+  const next = { ...values };
+  if (removeWorkflow) delete next[WORKFLOW_MODE_FEATURE_ID];
+  if (removeSetup) delete next[TEAM_SETUP_FEATURE_ID];
+  return next;
+}
 
 export function retainDraftWorkflowValues(
   featureValues: Record<string, unknown>,
+  supportsTeam = true,
 ): Record<string, unknown> {
   const retained: Record<string, unknown> = {};
   for (const featureId of Object.keys(DRAFT_FEATURE_COMPANION_IDS)) {
@@ -21,7 +55,7 @@ export function retainDraftWorkflowValues(
       retained[featureId] = featureValues[featureId];
     }
   }
-  return retained;
+  return retainDraftTeamValues(retained, supportsTeam);
 }
 
 export function pruneFeatureValues(
@@ -52,7 +86,10 @@ export function pruneFeatureValues(
     next[featureId] = retainedValue;
   }
 
-  return changed ? next : featureValues;
+  return retainDraftTeamValues(
+    changed ? next : featureValues,
+    features.some(hasTeamWorkflowOption),
+  );
 }
 
 export function applyWorkflowLocale(
@@ -140,5 +177,5 @@ export function resolveFeatureValues(args: {
     }
   }
 
-  return next;
+  return retainDraftTeamValues(next, args.features.some(hasTeamWorkflowOption));
 }

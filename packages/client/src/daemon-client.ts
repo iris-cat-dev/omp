@@ -1,4 +1,5 @@
 import type { ProxyPolicy } from "@omp-desktop/protocol/provider-config";
+import type { TeamRequest, TeamResult } from "@omp-desktop/protocol/agent-team";
 import {
   IMAGE_GENERATION_TIMEOUT_MS,
   type GeneratedImage,
@@ -4223,6 +4224,27 @@ export class DaemonClient {
       throw new Error("The daemon did not confirm a native goal; update OMP Desktop");
     }
     return payload.goal;
+  }
+
+  async requestAgentTeam(input: TeamRequest): Promise<TeamResult> {
+    const requestId = this.createRequestId();
+    const message = SessionInboundMessageSchema.parse({
+      type: "agent.team.request",
+      requestId,
+      input,
+    });
+    const { result, error } = await this.sendRequest({
+      requestId,
+      message,
+      options: { skipQueue: true },
+      select: (msg) =>
+        msg.type === "agent.team.response" && msg.payload.requestId === requestId
+          ? msg.payload
+          : null,
+    });
+    if (error !== null || result === null)
+      throw new Error(error ?? "The daemon did not confirm the Team request");
+    return result;
   }
 
   async setAgentThinkingOption(

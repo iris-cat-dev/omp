@@ -38,6 +38,11 @@ import {
 import type { AgentCapabilityFlags } from "@omp-desktop/protocol/agent-types";
 import type { AgentSnapshotPayload } from "@omp-desktop/protocol/messages";
 import type { DaemonClient } from "@omp-desktop/client/internal/daemon-client";
+import {
+  TEAM_SETUP_FEATURE_ID,
+  TeamSetupSchema,
+  type TeamSetup,
+} from "@omp-desktop/protocol/agent-team";
 import type { WorkspaceComposerAttachment } from "@/attachments/types";
 import {
   useDraftWorkspaceAttachmentScopeKey,
@@ -656,13 +661,35 @@ export function WorkspaceDraftAgentTab({
     focusInputRef.current?.();
   }, []);
   const importPillPress = resolveImportPillPress(onOpenImportSheet, isSubmitting);
+  const draftTeamSetup = useMemo(
+    () => TeamSetupSchema.safeParse(composerState.featureValues?.[TEAM_SETUP_FEATURE_ID]).data,
+    [composerState.featureValues],
+  );
+  const applyDraftTeamSetup = useCallback(
+    (setup: TeamSetup) => draftOnSetFeature?.(TEAM_SETUP_FEATURE_ID, setup),
+    [draftOnSetFeature],
+  );
   const composerAgentControls = useMemo(
     () => ({
       ...composerState.agentControls,
       onDropdownClose: handleDropdownCloseFocus,
       disabled: isSubmitting,
+      teamSetup:
+        workspaceDirectory && draftOnSetFeature
+          ? { client, ready: isConnected, setup: draftTeamSetup, onApply: applyDraftTeamSetup }
+          : undefined,
     }),
-    [composerState.agentControls, handleDropdownCloseFocus, isSubmitting],
+    [
+      applyDraftTeamSetup,
+      client,
+      composerState.agentControls,
+      draftOnSetFeature,
+      draftTeamSetup,
+      handleDropdownCloseFocus,
+      isConnected,
+      isSubmitting,
+      workspaceDirectory,
+    ],
   );
   let draftGoalEnabled = false;
   let draftGoalObjective = "";

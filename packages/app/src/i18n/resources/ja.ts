@@ -6,7 +6,11 @@ import { ompMemorySettings } from "./omp-memory-settings";
 import { providerUsage } from "./provider-usage";
 import { wallpaperLibrary } from "./wallpaper-library";
 
+import { teamWorkflowStrings } from "./team-workflow";
+
 export const ja: TranslationResources = {
+  teamSetup: teamWorkflowStrings.ja.setup,
+  teamTrack: teamWorkflowStrings.ja.track,
   authenticationError: authenticationError.ja,
   plugins: en.plugins,
   nativePlugin: en.nativePlugin,
@@ -285,6 +289,7 @@ export const ja: TranslationResources = {
         unsupported: "速度の選択には対応していません",
       },
       workflow: {
+        ...teamWorkflowStrings.ja.workflow,
         title: "ワークフロー",
         standard: "標準",
         standardDescription: "デフォルトのワークフローでタスクを直接実行します。",

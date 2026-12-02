@@ -1,5 +1,5 @@
 import { useCallback, useMemo, useState, type ReactElement, type ReactNode } from "react";
-import { Pressable, Text, View } from "react-native";
+import { Pressable, ScrollView, Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import {
   MenuRoot,
@@ -20,22 +20,36 @@ import type { SidebarStateBucket } from "@/utils/sidebar-agent-state";
 import { COMPOSER_PILL_CLEARANCE, composerPillStyles } from "./pill-styles";
 
 /**
- * The strip of pills where a pane's ambient trackers live — subagents and tasks today.
- *
- * Everything in it is a pill: a count you can read without opening anything, and a panel behind
- * it for the detail. Trackers used to be stacked cards, so every one of them pushed the composer
- * further down the pane. The bar has at most one subagent pill and one task pill, so it remains
- * one line and has deterministic geometry on every platform.
+ * The strip of pills where a pane's ambient trackers live. The pills share one line and a
+ * consistent height; when the team is visible their rail can scroll instead of wrapping.
  *
  * The bar floats over the transcript with no background, so content remains visible underneath.
  * Its host gives the scroll viewport a small bottom inset only when the bar exists; that keeps
  * the final footer clear without turning the overlay into a layout band.
  */
-export function ComposerTrackBar({ children }: { children: ReactNode }): ReactElement {
+export function ComposerTrackBar({
+  children,
+  horizontalScroll = false,
+}: {
+  children: ReactNode;
+  horizontalScroll?: boolean;
+}): ReactElement {
   return (
     <View style={styles.bar} pointerEvents="box-none">
       <View style={styles.track} pointerEvents="box-none">
-        {children}
+        {horizontalScroll ? (
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            style={styles.horizontalScroll}
+            contentContainerStyle={styles.horizontalContent}
+            testID="composer-track-scroll"
+          >
+            {children}
+          </ScrollView>
+        ) : (
+          children
+        )}
       </View>
     </View>
   );
@@ -57,12 +71,14 @@ export interface ComposerTrackPillProps {
   segments: readonly ComposerTrackPillSegment[];
   /** Sheet header on compact. Popovers never show one. */
   panelTitle: string;
+  panelMaxWidth?: number;
   panelMaxHeight?: number;
   testID: string;
   /** Spell out anything the segments abbreviate — a bare count reads as nothing out loud. */
   accessibilityLabel?: string;
   /** Leads the status counts; the panel title becomes the pill's hover hint. */
   icon?: ReactNode;
+  tooltip?: string;
   /** Panel body. Rendered into a popover on wide screens and a sheet on compact ones. */
   children: ReactNode;
 }
@@ -86,10 +102,12 @@ const PANEL_OFFSET = 12;
 export function ComposerTrackPill({
   segments,
   panelTitle,
+  panelMaxWidth = PANEL_MAX_WIDTH,
   panelMaxHeight = PANEL_MAX_HEIGHT,
   testID,
   accessibilityLabel,
   icon,
+  tooltip = panelTitle,
   children,
 }: ComposerTrackPillProps): ReactElement {
   return (
@@ -99,7 +117,7 @@ export function ComposerTrackPill({
         testID={testID}
         accessibilityLabel={accessibilityLabel ?? segments.map((segment) => segment.text).join(" ")}
         icon={icon}
-        tooltip={panelTitle}
+        tooltip={tooltip}
       />
       <MenuSurface
         side="top"
@@ -107,7 +125,7 @@ export function ComposerTrackPill({
         offset={PANEL_OFFSET}
         sheetTitle={panelTitle}
         minWidth={PANEL_MIN_WIDTH}
-        maxWidth={PANEL_MAX_WIDTH}
+        maxWidth={panelMaxWidth}
         maxHeight={panelMaxHeight}
         scrollable
         testID={`${testID}-panel`}
@@ -272,7 +290,11 @@ export function ComposerTrackRow({
   );
 
   if (!onPress) {
-    return <View accessibilityLabel={accessibilityLabel}>{renderRow(false)}</View>;
+    return (
+      <View accessibilityLabel={accessibilityLabel} testID={testID}>
+        {renderRow(false)}
+      </View>
+    );
   }
 
   return (
@@ -354,6 +376,13 @@ const styles = StyleSheet.create((theme) => {
     track: {
       width: "100%",
       maxWidth: MAX_CONTENT_WIDTH,
+      flexDirection: "row",
+      alignItems: "center",
+      gap: theme.spacing[1],
+    },
+    horizontalScroll: { width: "100%", flexGrow: 0, flexShrink: 1 },
+    horizontalContent: {
+      minWidth: "100%",
       flexDirection: "row",
       alignItems: "center",
       gap: theme.spacing[1],

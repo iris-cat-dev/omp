@@ -25,6 +25,7 @@ import {
 } from "./image-settings.js";
 import { startOmpLocalModelGateway, type OmpLocalModelGatewaySource } from "./local-model-gateway.js";
 import {
+  supportsOmpDesktopTeamSdk,
   resolveOmpSdkInstallation,
   resolveOmpSdkBrokerEndpoint,
   type OmpSdkInstallation,
@@ -38,6 +39,7 @@ import {
 import {
   OMP_SDK_ROOT_ENV,
   OMP_SDK_LAUNCH_ENV,
+  OMP_SDK_TEAM_APPROVAL_REQUIRED,
   OmpSdkHostLaunchSchema,
 } from "./sdk-host-protocol.js";
 import type {
@@ -59,6 +61,10 @@ export interface OmpSdkRuntimeOptions {
 /** SDK state stays in a Node child while all Desktop RPC/event contracts remain shared. */
 export class OmpSdkRuntime implements OmpRuntime {
   constructor(readonly options: OmpSdkRuntimeOptions) {}
+
+  get supportsDesktopTeamWorkflow(): boolean {
+    return supportsOmpDesktopTeamSdk(this.options.runtimeSettings);
+  }
 
   getInstallation(): Promise<OmpSdkInstallation> {
     return resolveOmpSdkInstallation(this.options.runtimeSettings);
@@ -107,6 +113,16 @@ export class OmpSdkRuntime implements OmpRuntime {
     if (major < 24) throw new Error("OMP SDK backend requires Node.js 24 or newer");
     const runtimeSettings = this.options.runtimeSettings;
     const env = this.createSdkSessionEnv(runtimeSettings, input);
+    const enableDesktopTeamWorkflow =
+      !input.sandbox &&
+      !input.noSession &&
+      !input.providerApiKeyManagement &&
+      !input.localModelGateway &&
+      input.protocolMode === "rpc-ui" &&
+      supportsOmpDesktopTeamSdk(runtimeSettings, env);
+    if (input.desktopTeamWorker && (!enableDesktopTeamWorkflow || input.modeId !== "full")) {
+      throw new Error(OMP_SDK_TEAM_APPROVAL_REQUIRED);
+    }
     const installation = await resolveOmpSdkInstallation(runtimeSettings, env);
     const command = await resolveOmpSdkHostCommand();
     const serviceTierToken = randomUUID();
@@ -190,7 +206,12 @@ export class OmpSdkRuntime implements OmpRuntime {
       const session = await startOmpRpcSession({
         launch,
         enableAskDialog: !input.sandbox,
-        enableNativePlan: !input.sandbox && !input.noSession,
+        enableNativePlan: !input.sandbox && !input.noSession && !input.desktopTeamWorker,
+        desktopTeam: input.desktopTeamWorker
+          ? "worker"
+          : enableDesktopTeamWorkflow
+            ? "lead-capable"
+            : undefined,
         // This is our Node host, not an external provider command. The shared
         // transport's default spawn strips ELECTRON_RUN_AS_NODE, which makes a
         // packaged Desktop executable re-enter its GUI/CLI dispatch instead.
@@ -222,12 +243,24 @@ export class OmpSdkRuntime implements OmpRuntime {
         const worker = credentialWorker;
         session.manageProviderApiKeys = (operation) => requestProviderApiKeyOperation(worker, operation);
       }
-      if (input.sandbox) {
+      if (input.sandbox || input.desktopTeamWorker) {
         try {
           input.signal?.throwIfAborted();
           const state = await session.getState();
-          if (!state.model || (launch.model && `${state.model.provider}/${state.model.id}` !== launch.model)) {
-            throw new Error(`Sandbox model is unavailable: ${launch.model ?? "saved or configured model"}`);
+          if (
+            input.desktopTeamWorker &&
+            (state.desktopTeamWorkerApproval !== true || state.approvalMode !== "yolo")
+          ) {
+            throw new Error(OMP_SDK_TEAM_APPROVAL_REQUIRED);
+          }
+          if (
+            input.sandbox &&
+            (!state.model ||
+              (launch.model && `${state.model.provider}/${state.model.id}` !== launch.model))
+          ) {
+            throw new Error(
+              `Sandbox model is unavailable: ${launch.model ?? "saved or configured model"}`,
+            );
           }
           input.signal?.throwIfAborted();
         } catch (error) {
@@ -298,8 +331,9 @@ export class OmpSdkRuntime implements OmpRuntime {
       proxyPolicy: input.proxyPolicy ?? runtimeSettings?.proxyPolicy,
       protocolMode: launch.protocolMode,
       model: launch.model,
-      desktopPluginPrompts: !input.sandbox,
-      desktopPlanMode: !input.sandbox && !input.noSession,
+      desktopPluginPrompts: !input.sandbox && !input.desktopTeamWorker,
+      desktopPlanMode: !input.sandbox && !input.noSession && !input.desktopTeamWorker,
+      desktopTeamWorker: input.desktopTeamWorker,
       thinkingOptionId: input.thinkingOptionId,
       session: input.session,
       noSession: input.noSession,

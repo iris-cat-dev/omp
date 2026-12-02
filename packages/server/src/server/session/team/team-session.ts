@@ -1,0 +1,177 @@
+import type { TeamRequest, TeamResult } from "@omp-desktop/protocol/agent-team";
+import { getTeamActivity } from "../../agent/team/communication.js";
+import type { TeamService } from "../../agent/team/service.js";
+import type { SessionInboundMessage, SessionOutboundMessage } from "../../messages.js";
+
+type Request = Extract<SessionInboundMessage, { type: "agent.team.request" }>;
+type Response = Extract<
+  SessionOutboundMessage,
+  { type: "agent.team.response" | "agent.team.changed" }
+>;
+type Leader = { id: string; archived: boolean; selected: boolean };
+type Watch = { leadId?: string };
+
+type TeamSessionOptions = {
+  getService: () => TeamService | undefined;
+  supportsWorkflow: () => boolean;
+  resolveLead: (identifier: string) => Promise<Leader>;
+  emit: (message: Response, source?: object) => void;
+  serviceOrigin: boolean;
+};
+
+export class TeamSession {
+  private readonly watches = new Map<object | undefined, Map<string, Watch>>();
+  private readonly disconnected = new WeakSet<object>();
+  private unsubscribe: (() => void) | undefined;
+  private disposed = false;
+
+  constructor(private readonly options: TeamSessionOptions) {}
+
+  async handle({ requestId, input }: Request, source?: object): Promise<void> {
+    if (!this.isAttached(source)) return;
+    let result: TeamResult | null = null;
+    let error: string | null = null;
+    try {
+      result = await this.request(input, source);
+    } catch (cause) {
+      error = cause instanceof Error ? cause.message : String(cause);
+    }
+    if (this.isAttached(source)) {
+      this.options.emit(
+        { type: "agent.team.response", payload: { requestId, result, error } },
+        source,
+      );
+    }
+  }
+
+  disconnect(source: object): void {
+    this.disconnected.add(source);
+    this.watches.delete(source);
+    this.releaseUnusedSubscription();
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    this.watches.clear();
+    this.releaseUnusedSubscription();
+  }
+
+  private isAttached(source: object | undefined): boolean {
+    return !this.disposed && (source === undefined || !this.disconnected.has(source));
+  }
+
+  private releaseUnusedSubscription(): void {
+    if (this.watches.size !== 0) return;
+    this.unsubscribe?.();
+    this.unsubscribe = undefined;
+  }
+
+  private async request(input: TeamRequest, source: object | undefined): Promise<TeamResult> {
+    const { op } = input;
+    if (
+      this.options.serviceOrigin &&
+      op !== "get" &&
+      op !== "watch" &&
+      op !== "unwatch" &&
+      op !== "presets"
+    ) {
+      throw new Error("This Team operation requires an interactive session");
+    }
+    if (op === "unwatch") {
+      const watches = this.watches.get(source);
+      if (watches) {
+        for (const [identifier, watch] of watches) {
+          if (identifier === input.leadId || watch.leadId === input.leadId)
+            watches.delete(identifier);
+        }
+        if (watches.size === 0) this.watches.delete(source);
+        this.releaseUnusedSubscription();
+      }
+      return { kind: "team", team: null };
+    }
+    const service = this.options.getService();
+    if (!service) throw new Error("Team workflow is unavailable on this daemon");
+    switch (op) {
+      case "presets":
+        return service.store.presets();
+      case "savePreset":
+        return service.store.savePreset(input, (setup, prior) =>
+          service.validateSetup(setup, prior),
+        );
+      case "deletePreset":
+        return service.store.deletePreset(input.id, input.expectedRevision);
+      case "watch":
+        return this.watch(service, input.leadId, source);
+    }
+
+    const lead = await this.options.resolveLead(input.leadId);
+    switch (op) {
+      case "get":
+        return { kind: "team", team: await service.get(lead.id, input.cycle) };
+      case "activity":
+        return {
+          kind: "activity",
+          activity: await getTeamActivity(service, lead.id, input.cycle, input),
+        };
+    }
+    if (lead.archived) throw new Error("An archived Team leader cannot be changed");
+    if (!lead.selected) throw new Error("This session is not using the Team workflow");
+    if ((op === "setup" || op === "resume") && !this.options.supportsWorkflow()) {
+      throw new Error("Team workflow requires a Desktop OMP SDK with Team approval support");
+    }
+    switch (op) {
+      case "setup":
+        return {
+          kind: "team",
+          team: await service.setSetup(lead.id, input.setup, input.expectedRevision),
+        };
+      case "cancelWorker":
+        await service.cancelWorker(lead.id, input.workerId);
+        break;
+      case "pause":
+      case "resume":
+      case "stop":
+        await service.control(lead.id, op);
+        break;
+    }
+    return { kind: "team", team: await service.get(lead.id) };
+  }
+
+  private async watch(
+    service: TeamService,
+    identifier: string,
+    source: object | undefined,
+  ): Promise<TeamResult> {
+    let watches = this.watches.get(source);
+    if (!watches) this.watches.set(source, (watches = new Map()));
+    // Register a placeholder before resolving the identifier so an in-flight watch cannot outlive unwatch.
+    const watch: Watch = { leadId: watches.get(identifier)?.leadId };
+    watches.set(identifier, watch);
+    try {
+      const lead = await this.options.resolveLead(identifier);
+      if (this.watches.get(source)?.get(identifier) === watch) {
+        watch.leadId = lead.id;
+        this.unsubscribe ??= service.subscribe((leadId, revision) => {
+          for (const [target, current] of this.watches) {
+            for (const watched of current.values()) {
+              if (watched.leadId !== leadId) continue;
+              this.options.emit(
+                { type: "agent.team.changed", payload: { leadId, revision } },
+                target,
+              );
+              break;
+            }
+          }
+        });
+      }
+      return { kind: "team", team: await service.get(lead.id) };
+    } catch (error) {
+      if (this.watches.get(source)?.get(identifier) === watch) {
+        watches.delete(identifier);
+        if (watches.size === 0) this.watches.delete(source);
+        this.releaseUnusedSubscription();
+      }
+      throw error;
+    }
+  }
+}

@@ -6,7 +6,11 @@ import { ompMemorySettings } from "./omp-memory-settings";
 import { providerUsage } from "./provider-usage";
 import { wallpaperLibrary } from "./wallpaper-library";
 
+import { teamWorkflowStrings } from "./team-workflow";
+
 export const ko: TranslationResources = {
+  teamSetup: teamWorkflowStrings.ko.setup,
+  teamTrack: teamWorkflowStrings.ko.track,
   authenticationError: authenticationError.ko,
   plugins: en.plugins,
   nativePlugin: en.nativePlugin,
@@ -285,6 +289,7 @@ export const ko: TranslationResources = {
         unsupported: "속도 선택을 지원하지 않습니다",
       },
       workflow: {
+        ...teamWorkflowStrings.ko.workflow,
         title: "워크플로",
         standard: "표준",
         standardDescription: "기본 워크플로로 작업을 바로 실행합니다.",

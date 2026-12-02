@@ -8,9 +8,12 @@ import type {
 import {
   OmpAskAnswerSchema,
   OmpAskQuestionSchema,
+  OmpTeamApprovalRequestSchema,
   type OmpAskQuestion,
   type OmpExtensionUiResponse,
   type OmpRuntimeEvent,
+  type OmpTeamApprovalRequest,
+  type OmpTeamApprovalResponse,
 } from "./rpc-types.js";
 
 const OMP_PROVIDER = "omp";
@@ -36,6 +39,16 @@ export function classifyOmpRpcUiPermissionRequest(
   event: ExtensionUiRequestEvent,
   options: { provider?: AgentProvider } = {},
 ): OmpRpcUiPermissionClassification {
+  if (event.method === "team_approval") {
+    return {
+      kind: "tool",
+      request: mapOmpTeamApprovalRequest(
+        OmpTeamApprovalRequestSchema.parse(event),
+        options.provider,
+      ),
+    };
+  }
+
   const descriptor = parseToolApprovalDescriptor(event);
   if (!descriptor) {
     return { kind: "passthrough" };
@@ -79,6 +92,42 @@ export function classifyOmpRpcUiPermissionRequest(
   };
 }
 
+export function mapOmpTeamApprovalRequest(
+  event: OmpTeamApprovalRequest,
+  provider: AgentProvider = OMP_PROVIDER,
+): AgentPermissionRequest {
+  return {
+    id: event.id,
+    provider,
+    name: event.toolName,
+    kind: "tool",
+    title: `Allow tool: ${event.toolName}`,
+    description: `${event.reason}\n\n${event.detail}`,
+    actions: [
+      {
+        id: "deny",
+        label: TOOL_APPROVAL_DENY_VALUE,
+        behavior: "deny",
+        variant: "danger",
+        intent: "dismiss",
+      },
+      {
+        id: "approve",
+        label: TOOL_APPROVAL_APPROVE_VALUE,
+        behavior: "allow",
+        variant: "primary",
+      },
+    ],
+    metadata: {
+      extensionUiMethod: event.method,
+      toolCallId: event.toolCallId,
+      risk: event.risk,
+      reason: event.reason,
+      detail: event.detail,
+    },
+  };
+}
+
 export function mapOmpRpcUiPermissionRequest(
   event: ExtensionUiRequestEvent,
   options: { provider?: AgentProvider } = {},
@@ -116,6 +165,15 @@ export function buildOmpRpcUiPermissionResponse(
   request: AgentPermissionRequest,
   response: AgentPermissionResponse,
 ): OmpExtensionUiResponse | null {
+  if (request.kind === "tool" && request.metadata?.extensionUiMethod === "team_approval") {
+    const approve =
+      response.behavior === "allow" &&
+      (response.selectedActionId === undefined || response.selectedActionId === "approve") &&
+      response.updatedInput === undefined &&
+      response.updatedPermissions === undefined;
+    return { value: approve ? "approve" : "deny" } satisfies OmpTeamApprovalResponse;
+  }
+
   if (request.kind === "question" && request.metadata?.extensionUiMethod === "ask") {
     return buildGroupedAskResponse(request.metadata.questions as OmpAskQuestion[], response);
   }

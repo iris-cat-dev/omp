@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { defaultTeamSetup } from "@omp-desktop/protocol/agent-team";
 import { CreateAgentPreferencesService } from "./service";
 import { mergeProviderPreferences, parseFormPreferences } from "./preferences";
 import { FakeCreateAgentPreferenceStorage } from "./test-utils/fake-preference-storage";
@@ -216,6 +217,7 @@ describe("create agent preferences", () => {
         updates: {
           featureValues: {
             workflow_mode: "plan",
+            team_setup: defaultTeamSetup(),
           },
         },
       }),
