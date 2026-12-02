@@ -40,7 +40,8 @@ vi.mock("@/hooks/use-providers-snapshot", () => ({
 vi.mock("@react-native-async-storage/async-storage", () => ({
   default: { getItem: vi.fn(async () => null) },
 }));
-vi.mock("react-i18next", () => ({
+vi.mock("react-i18next", async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
   useTranslation: () => ({ t: (key: string) => key, i18n: { language: "en" } }),
 }));
 vi.mock("expo-clipboard", () => ({ setStringAsync: vi.fn() }));
@@ -171,9 +172,9 @@ describe("OMP provider forms", () => {
       fireEvent.click(screen.getByTestId("omp-gateway-fetch-models"));
       await screen.findByText("settings.providers.omp.gatewayForm.discoveryFailed");
       expect(getInput(modelId).value).toBe("team/model-v2");
-      fireEvent.click(
-        screen.getByRole("button", { name: "settings.providers.omp.custom.addWithCount" }),
-      );
+      const saveButton = screen.getByRole("button", { name: "settings.providers.omp.custom.addWithCount" });
+      await waitFor(() => expect(saveButton.getAttribute("aria-disabled")).not.toBe("true"));
+      fireEvent.click(saveButton);
 
       await waitFor(() => expect(screen.queryByTestId("omp-gateway-endpoint")).toBeNull());
       expect(addProvider).toHaveBeenCalledExactlyOnceWith(

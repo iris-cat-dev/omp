@@ -80,7 +80,6 @@ export interface UseAgentFormStateResult {
   refreshProviderModels: (provider?: AgentProvider) => void;
   refetchProviderModelsIfStale: () => void;
   setProviderAndModelFromUser: (provider: AgentProvider, modelId: string) => void;
-  setProviderFromUser: (provider: AgentProvider) => void;
   clearProviderSelectionFromUser: () => void;
   workingDirIsEmpty: boolean;
   persistFormPreferences: () => Promise<void>;
@@ -314,7 +313,7 @@ export function useAgentFormState(options: UseAgentFormStateOptions = {}): UseAg
     [snapshotEntries],
   );
   const snapshotModelSelectorProviders = useMemo(
-    () => buildSelectableProviderSelectorProviders(snapshotEntries),
+    () => buildSelectableProviderSelectorProviders(snapshotEntries, { forNewConversation: true }),
     [snapshotEntries],
   );
   const snapshotSelectedEntry = useMemo(
@@ -431,7 +430,7 @@ export function useAgentFormState(options: UseAgentFormStateOptions = {}): UseAg
 
   const setProviderAndModelFromUser = useCallback(
     (provider: AgentProvider, modelId: string) => {
-      if (provider === "antigravity" || !selectableProviderDefinitionMap.has(provider)) {
+      if (!selectableProviderDefinitionMap.has(provider)) {
         return;
       }
       const providerDef = selectableProviderDefinitionMap.get(provider);
@@ -459,37 +458,6 @@ export function useAgentFormState(options: UseAgentFormStateOptions = {}): UseAg
       );
     },
     [allProviderModels, selectableProviderDefinitionMap, updateCurrentPreferences],
-  );
-
-  const setProviderFromUser = useCallback(
-    (provider: AgentProvider) => {
-      if (provider === formState.provider) return;
-      if (provider === "antigravity") {
-        const providerDef = selectableProviderDefinitionMap.get(provider);
-        if (!providerDef) return;
-        dispatch({
-          type: "SET_PROVIDER_AND_MODEL_FROM_USER",
-          provider,
-          modelId: "",
-          providerDef,
-          providerModels: null,
-        });
-        return;
-      }
-      const preferredModel =
-        preferenceOverlayRef.current.current().providerPreferences?.[provider]?.model;
-      const models = allProviderModels.get(provider) ?? null;
-      setProviderAndModelFromUser(
-        provider,
-        resolveEffectiveModel(models, preferredModel ?? "")?.id ?? "",
-      );
-    },
-    [
-      allProviderModels,
-      formState.provider,
-      selectableProviderDefinitionMap,
-      setProviderAndModelFromUser,
-    ],
   );
 
   const clearProviderSelectionFromUser = useCallback(() => {
@@ -589,7 +557,7 @@ export function useAgentFormState(options: UseAgentFormStateOptions = {}): UseAg
   }, [formState.provider, refetchSnapshotIfStale]);
 
   const persistFormPreferences = useCallback(async () => {
-    if (!formState.provider || formState.provider === "antigravity") {
+    if (!formState.provider) {
       return;
     }
     await persistProviderPreferences({
@@ -645,7 +613,6 @@ export function useAgentFormState(options: UseAgentFormStateOptions = {}): UseAg
       refreshProviderModels,
       refetchProviderModelsIfStale,
       setProviderAndModelFromUser,
-      setProviderFromUser,
       clearProviderSelectionFromUser,
       workingDirIsEmpty,
       persistFormPreferences,
@@ -680,7 +647,6 @@ export function useAgentFormState(options: UseAgentFormStateOptions = {}): UseAg
       refreshProviderModels,
       refetchProviderModelsIfStale,
       setProviderAndModelFromUser,
-      setProviderFromUser,
       clearProviderSelectionFromUser,
       workingDirIsEmpty,
       persistFormPreferences,

@@ -250,19 +250,17 @@ export const ru: TranslationResources = {
       fallback: "Провайдер",
       select: "Выбрать провайдера агента",
     },
-    engine: {
-      title: "Движок агента",
-      select: "Выбрать движок агента ({{engine}})",
-      antigravity: {
-        checking: "Проверяем наличие Antigravity на этом хосте…",
-        unavailable: "Antigravity недоступен на этом хосте.",
-        notInstalled:
-          "Antigravity CLI (agy) не найден. Установите его на этом хосте и убедитесь, что agy доступен через PATH службы.",
-        officialInstall: "Официальное руководство по установке Antigravity CLI",
-        signIn:
-          "Чтобы войти, запустите agy в терминале на этом же хосте и следуйте инструкциям Google.",
-        refresh: "Проверить ещё раз",
-      },
+    antigravity: {
+      defaultModel: "Модель Antigravity CLI по умолчанию",
+      checking: "Проверяем наличие Antigravity на этом хосте…",
+      installed: "На этом хосте обнаружен Antigravity CLI.",
+      unavailable: "Antigravity недоступен на этом хосте.",
+      notInstalled:
+        "Antigravity CLI (agy) не найден. Установите его на этом хосте и убедитесь, что agy доступен через PATH службы.",
+      officialInstall: "Официальное руководство по установке Antigravity CLI",
+      signIn:
+        "Чтобы войти, запустите {{command}} в терминале на этом же хосте и следуйте инструкциям Google.",
+      refresh: "Проверить ещё раз",
     },
     thinking: {
       title: "Рассуждения",

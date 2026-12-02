@@ -250,19 +250,17 @@ export const ja: TranslationResources = {
       fallback: "プロバイダー",
       select: "エージェントプロバイダーを選択",
     },
-    engine: {
-      title: "エージェントエンジン",
-      select: "エージェントエンジンを選択（{{engine}}）",
-      antigravity: {
-        checking: "このホストで Antigravity を確認しています…",
-        unavailable: "このホストでは Antigravity を利用できません。",
-        notInstalled:
-          "Antigravity CLI（agy）が見つかりません。このホストにインストールし、デーモンの PATH で agy を利用できるようにしてください。",
-        officialInstall: "Antigravity CLI の公式セットアップガイド",
-        signIn:
-          "ログインするには、同じホストのターミナルで agy を実行し、Google の案内に従ってください。",
-        refresh: "再確認",
-      },
+    antigravity: {
+      defaultModel: "Antigravity CLI のデフォルトモデル",
+      checking: "このホストで Antigravity を確認しています…",
+      installed: "このホストで Antigravity CLI が見つかりました。",
+      unavailable: "このホストでは Antigravity を利用できません。",
+      notInstalled:
+        "Antigravity CLI（agy）が見つかりません。このホストにインストールし、デーモンの PATH で agy を利用できるようにしてください。",
+      officialInstall: "Antigravity CLI の公式セットアップガイド",
+      signIn:
+        "ログインするには、同じホストのターミナルで {{command}} を実行し、Google の案内に従ってください。",
+      refresh: "再確認",
     },
     thinking: {
       title: "思考",

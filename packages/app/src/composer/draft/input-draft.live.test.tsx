@@ -38,7 +38,6 @@ vi.mock("@/hooks/use-agent-form-state", () => ({
     setSelectedServerId: () => undefined,
     setSelectedServerIdFromUser: () => undefined,
     selectedProvider: "codex",
-    setProviderFromUser: () => undefined,
     selectedMode: "auto",
     setModeFromUser: () => undefined,
     selectedModel: "",

@@ -1459,15 +1459,18 @@ function SidebarProviderAccountPanelContent({
   }, [controls.isRunning, detailsExpanded]);
 
   const accountSwitchHint = t("agentControls.quota.switchAfterTurn");
+  const selectedProviderLabel =
+    selectedProvider?.label ??
+    controls.providerDefinitions.find((definition) => definition.id === selectedProviderId)?.label;
   const selector =
-    providers.length === 0 ? null : (
+    providers.length === 0 && !selectedProviderLabel ? null : (
       <SidebarProviderSelector
         compact={!detailsExpanded}
         anchorRef={providerAnchorRef}
         canSwitch={canSwitchProvider}
         onToggle={handleProviderToggle}
         triggerStyle={providerTriggerStyle}
-        label={selectedProvider?.label ?? t("agentControls.provider.fallback")}
+        label={selectedProviderLabel ?? t("agentControls.provider.fallback")}
         theme={theme}
         options={providerOptions}
         value={selectedProviderId}

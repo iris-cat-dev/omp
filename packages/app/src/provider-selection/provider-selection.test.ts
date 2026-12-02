@@ -198,23 +198,18 @@ describe("combined model selector data", () => {
     ).toEqual(["omp"]);
   });
 
-  it("does not present Antigravity as a catalog model, even with a creation mode", () => {
+  it("offers the Antigravity CLI default only for new conversations on a ready host", () => {
     const antigravity = snapshotEntry({ provider: "antigravity", models: [] });
     expect(buildSelectableProviderSelectorProviders([antigravity])).toEqual([]);
     expect(
       getAllProviderModelRows(
-        buildProviderSelectorProviders({
-          providerDefinitions: [
-            {
-              id: "antigravity",
-              label: "Antigravity",
-              description: "",
-              defaultModeId: null,
-              modes: [],
-            },
-          ],
-          modelsByProvider: new Map([["antigravity", []]]),
-        }),
+        buildSelectableProviderSelectorProviders([antigravity], { forNewConversation: true }),
+      ),
+    ).toMatchObject([{ provider: "antigravity", modelId: "", isDefault: true }]);
+    expect(
+      buildSelectableProviderSelectorProviders(
+        [{ ...antigravity, status: "unavailable" }],
+        { forNewConversation: true },
       ),
     ).toEqual([]);
   });

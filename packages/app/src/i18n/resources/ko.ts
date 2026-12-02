@@ -250,18 +250,16 @@ export const ko: TranslationResources = {
       fallback: "프로바이더",
       select: "에이전트 프로바이더 선택",
     },
-    engine: {
-      title: "에이전트 엔진",
-      select: "에이전트 엔진 선택({{engine}})",
-      antigravity: {
-        checking: "이 호스트에서 Antigravity를 확인하는 중…",
-        unavailable: "이 호스트에서는 Antigravity를 사용할 수 없습니다.",
-        notInstalled:
-          "Antigravity CLI(agy)를 찾을 수 없습니다. 이 호스트에 설치하고 데몬의 PATH에 agy가 있는지 확인하세요.",
-        officialInstall: "Antigravity CLI 공식 설치 안내",
-        signIn: "로그인하려면 같은 호스트의 터미널에서 agy를 실행하고 Google의 안내를 따르세요.",
-        refresh: "다시 확인",
-      },
+    antigravity: {
+      defaultModel: "Antigravity CLI 기본 모델",
+      checking: "이 호스트에서 Antigravity를 확인하는 중…",
+      installed: "이 호스트에서 Antigravity CLI를 찾았습니다.",
+      unavailable: "이 호스트에서는 Antigravity를 사용할 수 없습니다.",
+      notInstalled:
+        "Antigravity CLI(agy)를 찾을 수 없습니다. 이 호스트에 설치하고 데몬의 PATH에 agy가 있는지 확인하세요.",
+      officialInstall: "Antigravity CLI 공식 설치 안내",
+      signIn: "로그인하려면 같은 호스트의 터미널에서 {{command}}를 실행하고 Google의 안내를 따르세요.",
+      refresh: "다시 확인",
     },
     thinking: {
       title: "사고",

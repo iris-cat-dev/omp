@@ -60,7 +60,7 @@ export const AGENT_PROVIDER_DEFINITIONS: AgentProviderDefinition[] = [
   },
   {
     id: "antigravity",
-    label: "Antigravity",
+    label: "Antigravity CLI",
     description: "Google Antigravity as an external agent via the official agy CLI",
     enabledByDefault: true,
     defaultModeId: null,

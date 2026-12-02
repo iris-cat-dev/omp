@@ -177,13 +177,14 @@ export function buildProviderSelectorProviders(input: {
 
 export function buildSelectableProviderSelectorProviders(
   entries: ProviderSnapshotEntry[] | undefined,
+  options?: { forNewConversation: boolean },
 ): ProviderSelectorProvider[] {
   return (entries ?? [])
     .filter(
       (entry) =>
         entry.enabled &&
-        // Antigravity is selected as an engine, not as a catalog model.
-        entry.provider !== "antigravity" &&
+        (entry.provider !== "antigravity" ||
+          (options?.forNewConversation && entry.status === "ready")) &&
         (isCreateCapableProvider(entry.provider) || (entry.modes?.length ?? 0) > 0),
     )
     .map((entry) => {
@@ -191,7 +192,19 @@ export function buildSelectableProviderSelectorProviders(
       return {
         id: entry.provider,
         label,
-        modelSelection: buildEntryModelSelection(entry, label),
+        modelSelection:
+          entry.provider === "antigravity"
+            ? {
+                kind: "models",
+                // Empty ID starts the CLI with its own default, not a catalog model.
+                rows: [
+                  {
+                    ...buildSyntheticDefaultRow(entry.provider, label),
+                    modelLabel: i18n.t("agentControls.antigravity.defaultModel"),
+                  },
+                ],
+              }
+            : buildEntryModelSelection(entry, label),
       };
     });
 }
@@ -199,16 +212,16 @@ export function buildSelectableProviderSelectorProviders(
 export function resolveAntigravityCreateError(
   entry: ProviderSnapshotEntry | undefined,
 ): string | null {
-  if (!entry?.enabled) return i18n.t("agentControls.engine.antigravity.unavailable");
+  if (!entry?.enabled) return i18n.t("agentControls.antigravity.unavailable");
   switch (entry.status) {
     case "ready":
       return null;
     case "loading":
-      return i18n.t("agentControls.engine.antigravity.checking");
+      return i18n.t("agentControls.antigravity.checking");
     case "unavailable":
-      return i18n.t("agentControls.engine.antigravity.notInstalled");
+      return i18n.t("agentControls.antigravity.notInstalled");
     case "error":
-      return entry.error ?? i18n.t("agentControls.engine.antigravity.unavailable");
+      return entry.error ?? i18n.t("agentControls.antigravity.unavailable");
   }
 }
 

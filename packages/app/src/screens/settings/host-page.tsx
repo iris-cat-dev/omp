@@ -242,9 +242,11 @@ export function HostProvidersPage({ serverId }: { serverId: string }) {
   return (
     <View>
       <HostModelSourceSection serverId={serverId} />
-      {!shouldUseDesktopDaemon() || isLocalDaemon || host.modelSource !== "local" ? (
-        <OmpProviderConfigurationPanel key={serverId} serverId={serverId} />
-      ) : null}
+      <OmpProviderConfigurationPanel
+        key={serverId}
+        serverId={serverId}
+        showOmpProviders={!shouldUseDesktopDaemon() || isLocalDaemon || host.modelSource !== "local"}
+      />
     </View>
   );
 }

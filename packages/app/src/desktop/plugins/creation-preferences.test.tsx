@@ -62,6 +62,7 @@ const entries: ProviderSnapshotEntry[] = [
       defaultThinkingOptionId: "low",
     })),
   },
+  { provider: "antigravity", status: "ready", enabled: true, models: [], modes: [] },
 ];
 vi.mock("@/hooks/use-providers-snapshot", () => ({
   useProvidersSnapshot: () => ({
@@ -95,6 +96,25 @@ afterEach(async () => {
   await act(async () => root.unmount());
   query.clear();
   vi.unstubAllGlobals();
+});
+
+it("reuses a sidebar-selected Antigravity CLI supplier for the next draft", async () => {
+  let form: ReturnType<typeof useAgentFormState> | undefined;
+  function Probe() {
+    form = useAgentFormState({ initialServerId: "pet-host" });
+    return null;
+  }
+
+  await act(async () => root.render(<Probe key="first" />));
+  expect(form).toMatchObject({ selectedProvider: "omp", selectedModel: "normal" });
+  await act(async () => form!.setProviderAndModelFromUser("antigravity", ""));
+
+  await act(async () => root.render(<Probe key="next" />));
+  expect(form).toMatchObject({
+    selectedProvider: "antigravity",
+    selectedModel: "",
+    selectedThinkingOptionId: "",
+  });
 });
 
 describe("pet authoring preference isolation", () => {

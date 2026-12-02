@@ -83,7 +83,6 @@ import type {
   AgentMode,
   AgentModelDefinition,
   AgentProvider,
-  ProviderSnapshotEntry,
 } from "@omp-desktop/protocol/agent-types";
 import type { AgentProviderDefinition } from "@omp-desktop/protocol/provider-manifest";
 import {
@@ -116,7 +115,6 @@ import {
 import { ComposerControlLayoutProvider } from "@/composer/agent-controls/layout-context";
 import { ComposerToolbarGlyph } from "@/composer/agent-controls/glyph";
 import { AgentControlTrigger } from "@/composer/agent-controls/control";
-import { DraftEngineSelector } from "@/composer/agent-controls/draft-engine-selector";
 import { CompactModelSheet } from "@/composer/agent-controls/model-sheet";
 import { ModelSettingsPanel } from "@/composer/agent-controls/model-settings-panel";
 import { partitionModelFeatures } from "@/composer/agent-controls/utils";
@@ -151,8 +149,6 @@ function formatFeatureOptionLabel(
 }
 
 type AgentControlSelector = "provider" | "mode" | "model" | `feature-${string}`;
-
-const EMPTY_AGENT_PROVIDER_DEFINITIONS: AgentProviderDefinition[] = [];
 
 interface ControlledAgentControlsProps {
   provider: string;
@@ -200,8 +196,6 @@ export interface DraftAgentControlsProps {
   modelSelectorProviders: ProviderSelectorProvider[];
   isAllModelsLoading: boolean;
   onSelectProviderAndModel: (provider: AgentProvider, modelId: string) => void;
-  onSelectEngine?: (provider: AgentProvider) => void;
-  engineEntries?: ProviderSnapshotEntry[];
   thinkingOptions: NonNullable<AgentModelDefinition["thinkingOptions"]>;
   selectedThinkingOptionId: string;
   onSelectThinkingOption: (thinkingOptionId: string) => void;
@@ -264,10 +258,6 @@ function toCommandCenterModes(modeControl: AgentModeControlValue | null) {
     selectedId: modeControl.selectedModeId,
     select: modeControl.onSelectMode,
   };
-}
-
-function getModeProviderDefinitions(modeControl: AgentModeControlValue | null) {
-  return modeControl?.providerDefinitions ?? EMPTY_AGENT_PROVIDER_DEFINITIONS;
 }
 
 function getFeatureIconColor(
@@ -1841,7 +1831,6 @@ export const AgentControls = memo(function AgentControls({
   const toast = useToast();
   const modeControl = useLiveAgentModeControl(serverId, agentId);
   const commandCenterModes = toCommandCenterModes(modeControl);
-  const modeProviderDefinitions = getModeProviderDefinitions(modeControl);
 
   const {
     entries: snapshotEntries,
@@ -1866,6 +1855,7 @@ export const AgentControls = memo(function AgentControls({
     () => buildAgentProviderDefinitions(agent?.provider, snapshotEntries),
     [agent?.provider, snapshotEntries],
   );
+  const controlProviderDefinitions = modeControl?.providerDefinitions ?? agentProviderDefinitions;
 
   const agentProviderModels = useMemo(
     () => buildAgentProviderModels(agent?.provider, models),
@@ -2077,7 +2067,7 @@ export const AgentControls = memo(function AgentControls({
       serverId,
       ownerKey: agentId,
       provider: agentProvider,
-      providerDefinitions: modeProviderDefinitions,
+      providerDefinitions: controlProviderDefinitions,
       isRunning: agent?.status === "running",
       models: {
         providers: agentModelSelectorProviders,
@@ -2107,7 +2097,7 @@ export const AgentControls = memo(function AgentControls({
       handleSelectCommandCenterModel,
       handleSelectThinkingOption,
       handleSetFeature,
-      modeProviderDefinitions,
+      controlProviderDefinitions,
       modelSelection.selectedThinkingId,
       modelSelection.thinkingOptions,
       serverId,
@@ -2188,8 +2178,6 @@ export function DraftAgentControls({
   modelSelectorProviders,
   isAllModelsLoading,
   onSelectProviderAndModel,
-  onSelectEngine,
-  engineEntries,
   thinkingOptions,
   selectedThinkingOptionId,
   onSelectThinkingOption,
@@ -2210,7 +2198,6 @@ export function DraftAgentControls({
   const { isActiveComposer } = useComposerKeyboardScope();
   const supportsTeam = useHostFeature(modelSelectorServerId, "ompTeamWorkflow");
   const canUseTeam = selectedProvider === "omp" && Boolean(teamSetup) && supportsTeam;
-  const usesSessionModelControls = selectedProvider === "antigravity";
   const visibleFeatures = useMemo(
     () => (canUseTeam || !features ? features : withoutTeamWorkflowOption(features)),
     [canUseTeam, features],
@@ -2259,7 +2246,7 @@ export function DraftAgentControls({
       provider: selectedProvider,
       providerDefinitions,
       models: {
-        providers: usesSessionModelControls ? [] : modelSelectorProviders,
+        providers: modelSelectorProviders,
         selectedProvider,
         selectedModelId: selectedModel,
         select: onSelectProviderAndModel,
@@ -2295,7 +2282,6 @@ export function DraftAgentControls({
       selectedProvider,
       selectedThinkingOptionId,
       thinkingOptions,
-      usesSessionModelControls,
     ],
   );
   useActiveAgentControlRegistration({
@@ -2307,13 +2293,13 @@ export function DraftAgentControls({
     onModelSelectorOpen?.();
     onEnsureFeatureMetadata?.();
   }, [onModelSelectorOpen, onEnsureFeatureMetadata]);
-  const controls = (
+  return (
     <ControlledAgentControls
       provider={selectedProvider ?? ""}
-      modelSelectorProviders={usesSessionModelControls ? undefined : modelSelectorProviders}
+      modelSelectorProviders={modelSelectorProviders}
       modelOptions={modelOptions}
       selectedModelId={selectedModel}
-      onSelectModel={usesSessionModelControls ? undefined : onSelectModel}
+      onSelectModel={onSelectModel}
       onSelectProviderAndModel={onSelectProviderAndModel}
       isModelLoading={isAllModelsLoading}
       thinkingOptions={mappedThinkingOptions.length > 0 ? mappedThinkingOptions : undefined}
@@ -2334,27 +2320,6 @@ export function DraftAgentControls({
       workflowQuotaAccounts={workflowQuotaAccounts}
       isCompactLayout={isCompactLayout}
     />
-  );
-  const antigravityEntry = engineEntries?.find((entry) => entry.provider === "antigravity");
-  if (!antigravityEntry || !onSelectEngine) return controls;
-
-  return (
-    <View style={styles.container}>
-      <DraftEngineSelector
-        antigravity={antigravityEntry}
-        omp={engineEntries?.find((entry) => entry.provider === "omp")}
-        selectedProvider={selectedProvider}
-        selectedLabel={
-          providerDefinitions.find((definition) => definition.id === selectedProvider)?.label
-        }
-        onSelect={onSelectEngine}
-        onRefresh={onRetryModelProvider}
-        onClose={onDropdownClose}
-        refreshing={isRetryingModelProvider}
-        disabled={disabled}
-      />
-      {controls}
-    </View>
   );
 }
 

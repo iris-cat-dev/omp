@@ -562,7 +562,7 @@ export function WorkspaceDraftAgentTab({
       provider: draftProvider,
       providerDefinitions: draftProviderDefinitions,
       models: {
-        providers: draftProvider === "antigravity" ? [] : composerState.modelSelectorProviders,
+        providers: composerState.modelSelectorProviders,
         selectedProvider: draftProvider,
         selectedModelId: composerState.effectiveModelId,
         select: composerState.setProviderAndModelFromUser,

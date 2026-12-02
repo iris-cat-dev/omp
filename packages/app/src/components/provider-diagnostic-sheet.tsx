@@ -46,6 +46,7 @@ import {
 import { ModelProviderBrandIcon } from "@/components/icons/model-provider-brand-icon";
 import { OmpBuiltinApiKeyForm } from "@/components/omp-builtin-api-key-form";
 import { Button } from "@/components/ui/button";
+import { ExternalLink as SetupLink } from "@/components/ui/external-link";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -71,8 +72,9 @@ import {
   refreshOmpAccountQuotaManagement,
 } from "@/hooks/use-omp-account-quota";
 import { PROVIDER_USAGE_QUERY_PREFIX } from "@/provider-usage/use-provider-usage";
+import { resolveAntigravityCreateError } from "@/provider-selection/provider-selection";
 import { useOmpProviderAccountNotes } from "@/hooks/use-omp-provider-account-notes";
-import { useHostRuntimeClient } from "@/runtime/host-runtime";
+import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 import { settingsStyles } from "@/styles/settings";
 import { buildSettingsHostSectionRoute } from "@/utils/host-routes";
@@ -83,6 +85,7 @@ import { openExternalUrl } from "@/utils/open-external-url";
 import { compareMatchScores, scoreTextFields } from "@omp-desktop/protocol/search/text-match";
 import type { AgentModelDefinition } from "@omp-desktop/protocol/agent-types";
 import type { OmpProviderApi, OmpProviderManagement } from "@omp-desktop/protocol/messages";
+import { getAgentProviderDefinition } from "@omp-desktop/protocol/provider-manifest";
 import {
   createEmptyProviderDraft,
   configureDiscoveredProviderModels,
@@ -109,6 +112,17 @@ import {
   type OmpProviderSummary,
 } from "./omp-provider-directory";
 import { connectionStyles } from "./omp-provider-connection-styles";
+
+const ANTIGRAVITY_LABEL = getAgentProviderDefinition("antigravity").label;
+const ANTIGRAVITY_CONNECTION: OmpProviderSummary = {
+  id: "native:antigravity",
+  name: ANTIGRAVITY_LABEL,
+  brandId: "native:antigravity",
+  brand: ANTIGRAVITY_LABEL,
+  product: "Google · agy",
+  modelCount: 0,
+  custom: false,
+};
 
 interface ProviderDiagnosticSheetProps {
   provider: string;
@@ -1299,7 +1313,11 @@ function OmpProviderBrand({
   return (
     <View style={connectionStyles.brandIdentity}>
       <View style={connectionStyles.brandMark}>
-        <ModelProviderBrandIcon brandId={summary.brandId} size={24} color={theme.colors.foreground} />
+        <ModelProviderBrandIcon
+          brandId={summary === ANTIGRAVITY_CONNECTION ? "google" : summary.brandId}
+          size={24}
+          color={theme.colors.foreground}
+        />
       </View>
       <View style={connectionStyles.brandText}>
         <Text style={connectionStyles.brandName}>{title}</Text>
@@ -2356,6 +2374,68 @@ function OmpDirectoryBrandTrigger({
   );
 }
 
+function AntigravityConnectionCard({ serverId }: { serverId: string }) {
+  const { t } = useTranslation();
+  const [expanded, setExpanded] = useState(false);
+  const [refreshError, setRefreshError] = useState<string | null>(null);
+  const isConnected = useHostRuntimeIsConnected(serverId);
+  const { entries, supportsSnapshot, isFetching, isRefreshing, error, refresh } =
+    useProvidersSnapshot(serverId, { enabled: expanded });
+  const entry = entries?.find((provider) => provider.provider === "antigravity");
+  const checking = isConnected && (isFetching || isRefreshing || entry?.status === "loading");
+  let status: string;
+  if (!isConnected) {
+    status = t("workspace.terminal.hostDisconnected");
+  } else if (checking) {
+    status = t("agentControls.antigravity.checking");
+  } else {
+    status =
+      refreshError ?? error ?? resolveAntigravityCreateError(entry) ??
+      t("agentControls.antigravity.installed");
+  }
+  const toggle = useCallback(() => setExpanded((current) => !current), []);
+  const checkAgain = useCallback(() => {
+    setRefreshError(null);
+    void refresh(["antigravity"]).catch((failure: unknown) => {
+      setRefreshError(failure instanceof Error ? failure.message : String(failure));
+    });
+  }, [refresh]);
+
+  return (
+    <View style={connectionStyles.directoryCard}>
+      <OmpDirectoryBrandTrigger
+        summary={ANTIGRAVITY_CONNECTION}
+        expanded={expanded}
+        onToggle={toggle}
+      />
+      {expanded ? (
+        <View style={connectionStyles.directoryEntry}>
+          <Text accessibilityLiveRegion="polite" style={sheetStyles.mutedText}>{status}</Text>
+          <Text style={sheetStyles.mutedText} selectable>
+            {t("agentControls.antigravity.signIn", { command: "agy acp --login" })}
+          </Text>
+          <View style={connectionStyles.actions}>
+            <SetupLink
+              href="https://antigravity.google/docs/ide/extensions/acp#before-you-begin"
+              label={t("agentControls.antigravity.officialInstall")}
+              testID="antigravity-provider-setup"
+            />
+            <Button
+              variant="secondary"
+              size="sm"
+              onPress={checkAgain}
+              disabled={!isConnected || !supportsSnapshot || checking}
+              testID="antigravity-provider-refresh"
+            >
+              {t("agentControls.antigravity.refresh")}
+            </Button>
+          </View>
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
 function gatewayEntryStyle({ hovered, pressed }: PressableStateCallbackType) {
   return [connectionStyles.gateway, (hovered || pressed) && connectionStyles.gatewayActive];
 }
@@ -2774,11 +2854,14 @@ function OmpManagementPanel({
   );
   const providerSearch = providerSearchQuery.trim();
   const searchResults = useMemo(
-    () => providerSearch ? searchOmpProviderDirectory([...available, ...connected], providerSearch) : null,
+    () =>
+      providerSearch
+        ? searchOmpProviderDirectory([...available, ...connected, ANTIGRAVITY_CONNECTION], providerSearch)
+        : null,
     [available, connected, providerSearch],
   );
   const displayedDirectory = searchResults?.map(({ provider }) => provider) ??
-    (showAllProviders ? available : featured);
+    [...(showAllProviders ? available : featured), ANTIGRAVITY_CONNECTION];
   const contextProvider = connected.find((provider) => provider.id === contextProviderId);
   const handleDirectoryLayout = useCallback((event: LayoutChangeEvent) => {
     setCompactColumns(event.nativeEvent.layout.width < 600);
@@ -3022,6 +3105,9 @@ function OmpManagementPanel({
           <View key={row[0]?.[0]?.brandId} style={connectionStyles.directoryRow}>
             {row.map((entries) => {
               const first = entries[0]!;
+              if (first === ANTIGRAVITY_CONNECTION) {
+                return <AntigravityConnectionCard key={first.brandId} serverId={serverId} />;
+              }
               return (
                 <View key={first.brandId} style={connectionStyles.directoryCard}>
                   <OmpDirectoryBrandTrigger
@@ -3209,11 +3295,12 @@ function OmpManagementPanel({
   }
 
   function renderHome(): ReactElement | null {
-    if (!management) return null;
+    if (!management) return <AntigravityConnectionCard serverId={serverId} />;
     const showDirectory = directoryOpen || connected.length === 0;
     return (
       <>
         {showDirectory ? renderDirectory() : renderConnections()}
+        {!showDirectory ? <AntigravityConnectionCard serverId={serverId} /> : null}
         {showDirectory ? renderGateway() : null}
         {!directoryOpen ? (
           <OmpAdvancedYaml
@@ -3325,9 +3412,12 @@ function OmpManagementPanel({
   function renderPanel(): ReactElement {
     if (!supported) {
       return (
-        <SurfaceCard>
-          <Text style={sheetStyles.mutedText}>{t("settings.providers.omp.updateHost")}</Text>
-        </SurfaceCard>
+        <View style={connectionStyles.stack}>
+          <AntigravityConnectionCard serverId={serverId} />
+          <SurfaceCard>
+            <Text style={sheetStyles.mutedText}>{t("settings.providers.omp.updateHost")}</Text>
+          </SurfaceCard>
+        </View>
       );
     }
     if (loading && !management) {
@@ -3405,13 +3495,23 @@ function OmpManagementPanel({
 
   return renderPanel();
 }
-export function OmpProviderConfigurationPanel({ serverId }: { serverId: string }) {
+export function OmpProviderConfigurationPanel({
+  serverId,
+  showOmpProviders = true,
+}: {
+  serverId: string;
+  showOmpProviders?: boolean;
+}) {
   const { refresh } = useProvidersSnapshot(serverId, { enabled: false });
   const handleSaved = useCallback(() => {
     void refresh(["omp"]);
   }, [refresh]);
 
-  return <OmpManagementPanel serverId={serverId} visible onSaved={handleSaved} />;
+  return showOmpProviders ? (
+    <OmpManagementPanel serverId={serverId} visible onSaved={handleSaved} />
+  ) : (
+    <AntigravityConnectionCard serverId={serverId} />
+  );
 }
 
 function DiagnosticSubSheet({

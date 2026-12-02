@@ -359,18 +359,16 @@ export const en = {
       fallback: "Provider",
       select: "Select agent provider",
     },
-    engine: {
-      title: "Agent engine",
-      select: "Select agent engine ({{engine}})",
-      antigravity: {
-        checking: "Checking for Antigravity on this host…",
-        unavailable: "Antigravity is unavailable on this host.",
-        notInstalled:
-          "Antigravity CLI (agy) was not found. Install it on this host and make sure agy is on the daemon’s PATH.",
-        officialInstall: "Official Antigravity CLI setup",
-        signIn: "To sign in, run agy in a terminal on this same host and follow Google’s prompts.",
-        refresh: "Check again",
-      },
+    antigravity: {
+      defaultModel: "Antigravity CLI default",
+      checking: "Checking for Antigravity on this host…",
+      installed: "Antigravity CLI detected on this host.",
+      unavailable: "Antigravity is unavailable on this host.",
+      notInstalled:
+        "Antigravity CLI (agy) was not found. Install it on this host and make sure agy is on the daemon’s PATH.",
+      officialInstall: "Official Antigravity CLI setup",
+      signIn: "To sign in, run {{command}} in a terminal on this same host and follow Google’s prompts.",
+      refresh: "Check again",
     },
     thinking: {
       title: "Thinking",
