@@ -14,7 +14,6 @@ export interface PaseoSubagentRow {
   model: Agent["model"];
   /** Managed agents have a real title, so the union's task line is always absent for them. */
   description: null;
-  subtitle: null;
   status: Agent["status"];
   requiresAttention: Agent["requiresAttention"];
   createdAt: Agent["createdAt"];
@@ -31,8 +30,6 @@ export interface ProviderSubagentRow {
   title: string | null;
   description: string | null;
   model: string | null;
-  /** Compact provider-owned context. The app displays it without interpreting its contents. */
-  subtitle: string | null;
   status: ProviderSubagentDescriptorPayload["status"];
   requiresAttention: boolean;
   createdAt: Date;
@@ -61,7 +58,6 @@ function toSubagentRow(agent: Agent): SubagentRow {
     title: agent.title,
     model: agent.model,
     description: null,
-    subtitle: null,
     status: agent.status,
     requiresAttention: agent.requiresAttention,
     createdAt: agent.createdAt,
@@ -116,7 +112,6 @@ export function selectProviderSubagentsForParent(
       title: subagent.title,
       description: subagent.description,
       model: subagent.model?.trim() || null,
-      subtitle: subagent.subtitle ?? null,
       status: subagent.status,
       requiresAttention: subagent.status === "failed",
       createdAt: new Date(subagent.createdAt),

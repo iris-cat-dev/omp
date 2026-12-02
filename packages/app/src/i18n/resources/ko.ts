@@ -1966,6 +1966,8 @@ export const ko: TranslationResources = {
   subagents: {
     ...en.subagents,
     title: "하위 에이전트",
+    roles: { task: "실행", scout: "읽기 전용 조사", reviewer: "코드 검토" },
+    status: { working: "실행 중", completed: "완료", failed: "실패", canceled: "취소됨" },
     modelLabel: "모델: {{model}}",
     modelUnknown: "알 수 없음(보고되지 않음)",
     pillLabelOne: "하위 에이전트 1개",

@@ -3067,7 +3067,7 @@ export class AgentManager {
    */
   tryRunOutOfBand(agentId: string, prompt: AgentPromptInput, options?: AgentRunOptions): boolean {
     const agent = this.requireSessionAgent(agentId);
-    const handler = agent.session.tryHandleOutOfBand?.(prompt);
+    const handler = agent.session.tryHandleOutOfBand?.(prompt, options);
     if (!handler) {
       return false;
     }

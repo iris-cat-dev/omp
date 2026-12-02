@@ -252,7 +252,11 @@ Repeated finish subscriptions for the same target, caller, and ownership policy 
 
 Native `task` workers appear in the parent's subagent track as soon as OMP reports them, without waiting for the parent tool result. They are provider children, not independent Desktop conversations. Opening a child shows a read-only transcript with live text, reasoning, tool arguments, and tool output; nested children retain their dotted native IDs.
 
-The child's native progress owns its displayed model selector, including thinking level and fallback changes. Assistant-message metadata is used only until progress reports a model for that run; streaming text cannot toggle the model label between selector and response-model forms. Missing description fields preserve an existing task label rather than replacing it with the full assignment.
+The collapsed track counts children by state. In the wide popup, each row puts the task (up to two lines) and status on the left, with a role badge and short model name aligned on the right. The compact sheet puts those details below the task instead. Short model names omit provider prefixes and recognized OMP thinking suffixes; the full selector remains in the child's transcript panel.
+
+New OMP task titles are generated in the Desktop interface language captured for the submitted message, including when it waits in the composer queue. A language change does not rewrite existing titles or translate the assignment. Until a short title is available, the track previews the useful prose of the original assignment.
+
+The child's native progress owns its full model selector, including thinking level and fallback changes. Assistant-message metadata is used only until progress reports a model for that run; streaming text cannot toggle the model label between selector and response-model forms. Missing description fields preserve an existing task label rather than replacing it with the full assignment.
 
 An idle child can resume under the same ID. A new native `started` event begins that run; delayed progress or metadata cannot reopen a completed or canceled run. The existing transcript remains available across continuation and reconnection.
 

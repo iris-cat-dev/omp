@@ -1177,7 +1177,7 @@ describe("sendQueuedComposerMessageNow", () => {
 
   it("retains a cancellation-rejected message and attachments for manual retry without touching another agent", async () => {
     const image = { kind: "image" as const, metadata: imageMetadata };
-    const first = { id: "msg-1", text: "interrupt", attachments: [image] };
+    const first = { id: "msg-1", text: "interrupt", attachments: [image], workflowLocale: "zh-CN" };
     const second = { id: "msg-2", text: "next", attachments: [] };
     const independent = { id: "root-message", text: "other root", attachments: [] };
     const queue = createFakeQueue(

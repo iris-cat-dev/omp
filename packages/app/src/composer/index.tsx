@@ -12,6 +12,7 @@ import {
   type ReactNode,
 } from "react";
 import { useTranslation } from "react-i18next";
+import { getCurrentInterfaceLocale } from "@/i18n/i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useShallow } from "zustand/shallow";
@@ -1059,7 +1060,7 @@ function ComposerContentImpl({
   placeholder,
 }: ComposerContentProps) {
   const mode = resolveComposerInputMode(inputMode);
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
   const buttonIconSize = resolveComposerButtonIconSize();
   const client = useHostRuntimeClient(serverId);
   const isConnected = useHostRuntimeIsConnected(serverId);
@@ -1383,6 +1384,7 @@ function ComposerContentImpl({
       text: string,
       sendAttachments: ComposerAttachment[],
       activeTurnBehavior: "interrupt" | "steer",
+      queuedWorkflowLocale?: string,
     ) => {
       if (!client) {
         throw new Error(t("workspace.terminal.hostDisconnected"));
@@ -1391,7 +1393,9 @@ function ComposerContentImpl({
       const targetAgent =
         session?.agents.get(targetAgentId) ?? session?.agentDetails.get(targetAgentId);
       const workflowLocale =
-        targetAgent?.provider === "omp" ? (i18n.resolvedLanguage ?? i18n.language) : undefined;
+        targetAgent?.provider === "omp"
+          ? (queuedWorkflowLocale ?? getCurrentInterfaceLocale())
+          : undefined;
       const sendIncludesWorkflowLocale =
         session?.serverInfo?.features?.sendAgentMessageWorkflowLocale === true;
       await dispatchComposerAgentMessage({
@@ -1424,11 +1428,15 @@ function ComposerContentImpl({
       });
       if (currentTargetRef.current === composerTarget) onAttentionPromptSend?.();
     },
-    [client, composerTarget, cwd, i18n, onAttentionPromptSend, serverId, supportsForgeSearch, t],
+    [client, composerTarget, cwd, onAttentionPromptSend, serverId, supportsForgeSearch, t],
   );
 
   const submitMessage = useCallback(
-    async (text: string, submitAttachments: ComposerAttachment[]) => {
+    async (
+      text: string,
+      submitAttachments: ComposerAttachment[],
+      queuedWorkflowLocale?: string,
+    ) => {
       onMessageSent?.();
       if (onSubmitMessage) {
         await onSubmitMessage({ text, attachments: submitAttachments, cwd });
@@ -1442,7 +1450,13 @@ function ComposerContentImpl({
           ? store.beginAgentCancellation(serverId, agentId)
           : null;
       try {
-        await sendAgentMessage(agentId, text, submitAttachments, activeTurnBehavior);
+        await sendAgentMessage(
+          agentId,
+          text,
+          submitAttachments,
+          activeTurnBehavior,
+          queuedWorkflowLocale,
+        );
       } finally {
         if (cancellationRequestId !== null) {
           store.settleAgentCancellation(serverId, agentId, cancellationRequestId);
@@ -1548,6 +1562,7 @@ function ComposerContentImpl({
         agentId,
         text: queuedMessage,
         attachments: queuedAttachments,
+        workflowLocale: agentState.provider === "omp" ? getCurrentInterfaceLocale() : undefined,
         queue: queueWriter,
       });
       if (!result.queued) return;
@@ -1559,6 +1574,7 @@ function ComposerContentImpl({
     },
     [
       agentId,
+      agentState.provider,
       clearSentAttachments,
       queueWriter,
       resetSuppression,
@@ -2030,9 +2046,9 @@ function ComposerContentImpl({
           agentId,
           messageId: id,
           queue: queueWriter,
-          submitMessage: ({ text, attachments: queuedAttachments }) =>
+          submitMessage: ({ text, attachments: queuedAttachments, workflowLocale }) =>
             withRetainedComposerImages(queuedAttachments, () =>
-              submitMessage(text, queuedAttachments),
+              submitMessage(text, queuedAttachments, workflowLocale),
             ),
           failedToSendMessage: t("composer.errors.failedToSend"),
         });

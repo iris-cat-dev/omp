@@ -4,7 +4,7 @@ import { selectProviderSubagentsForParent, selectSubagentsForParent } from "./se
 import { useProviderSubagentStore } from "./provider-store";
 import { useSessionStore, type Agent } from "@/stores/session-store";
 import { i18n } from "@/i18n/i18next";
-import { buildSubagentMetadata } from "./track-presentation";
+import { buildSubagentRowPresentationData } from "./track-presentation";
 
 const SERVER_ID = "server-1";
 const AGENT_TIMESTAMP = new Date("2026-03-08T10:00:00.000Z");
@@ -129,10 +129,6 @@ describe("selectSubagentsForParent", () => {
         (row) => row.id,
       ),
     ).toEqual(["provider-child"]);
-    expect(
-      selectProviderSubagentsForParent(useProviderSubagentStore.getState(), params, true)[0]
-        ?.subtitle,
-    ).toBe("Codex worker · 4.2k tokens");
     expect(
       selectProviderSubagentsForParent(useProviderSubagentStore.getState(), params, true)[0]?.model,
     ).toBe("openai-codex/gpt-5.5");
@@ -271,7 +267,7 @@ describe("selectSubagentsForParent", () => {
     expect(rows.map((row) => row.id)).toEqual(["first", "second", "third"]);
   });
 
-  it("displays the child's reported model and follows changes without inheriting the parent's", () => {
+  it("shows the child's changing model in the capsule without inheriting the parent's", () => {
     const parent = makeAgent({ id: "parent", model: "parent-model" });
     const child = makeAgent({
       id: "child",
@@ -279,23 +275,23 @@ describe("selectSubagentsForParent", () => {
       title: "Review child",
       model: "anthropic/claude-opus-4-6",
     });
-    const metadata = () => {
+    const modelLabel = () => {
       const [row] = selectSubagentsForParent(
         useSessionStore.getState(),
         { serverId: SERVER_ID, parentAgentId: parent.id },
         EMPTY_PENDING_ARCHIVE_IDS,
       );
-      return buildSubagentMetadata(i18n.getFixedT("en"), row!.model, row!.subtitle);
+      return buildSubagentRowPresentationData(i18n.getFixedT("en"), row!).model;
     };
 
     setAgents([parent, child]);
-    expect(metadata()).toBe("Model: anthropic/claude-opus-4-6");
+    expect(modelLabel()).toBe("claude-opus-4-6");
 
     setAgents([parent, { ...child, model: "openai-codex/gpt-5.5" }]);
-    expect(metadata()).toBe("Model: openai-codex/gpt-5.5");
+    expect(modelLabel()).toBe("gpt-5.5");
 
     setAgents([parent, { ...child, model: null }]);
-    expect(metadata()).toBe("Model: Unknown (not reported)");
+    expect(modelLabel()).toBe("Unknown (not reported)");
   });
 
   it("moves a child when parentAgentId changes", () => {

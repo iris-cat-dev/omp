@@ -1950,6 +1950,8 @@ export const ar: TranslationResources = {
   subagents: {
     ...en.subagents,
     title: "الوكلاء الفرعيون",
+    roles: { task: "تنفيذ", scout: "استطلاع للقراءة فقط", reviewer: "مراجعة الشفرة" },
+    status: { working: "قيد التشغيل", completed: "مكتمل", failed: "فشل", canceled: "ملغى" },
     modelLabel: "النموذج: {{model}}",
     modelUnknown: "غير معروف (لم يُبلّغ عنه)",
     pillLabelOne: "وكيل فرعي واحد",

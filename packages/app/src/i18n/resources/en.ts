@@ -2168,6 +2168,8 @@ export const en = {
   },
   subagents: {
     title: "Subagents",
+    roles: { task: "Execution", scout: "Read-only research", reviewer: "Code review" },
+    status: { working: "Working", completed: "Completed", failed: "Failed", canceled: "Canceled" },
     modelLabel: "Model: {{model}}",
     modelUnknown: "Unknown (not reported)",
     pillLabelOne: "1 subagent",

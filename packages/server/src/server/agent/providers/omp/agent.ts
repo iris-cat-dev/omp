@@ -2366,6 +2366,7 @@ export class OmpAgentSession implements AgentSession {
       try {
         const ack = await this.runtimeSession.prompt(payload.text, payload.images, {
           clientMessageId,
+          ...(options?.workflowLocale ? { subagentTitleLocale: options.workflowLocale } : {}),
         });
         const correlatedResult = ack.requestId
           ? this.pendingPromptResults.get(ack.requestId)
@@ -2480,6 +2481,7 @@ export class OmpAgentSession implements AgentSession {
     try {
       await this.runtimeSession.steer(payload.text, payload.images, {
         clientMessageId: options.clientMessageId,
+        ...(options.workflowLocale ? { subagentTitleLocale: options.workflowLocale } : {}),
       });
     } catch (error) {
       const index = this.pendingSteeredUserMessages.indexOf(submittedMessage);
@@ -3713,7 +3715,7 @@ export class OmpAgentSession implements AgentSession {
     return this.commandCache;
   }
 
-  tryHandleOutOfBand(prompt: AgentPromptInput): {
+  tryHandleOutOfBand(prompt: AgentPromptInput, options?: AgentRunOptions): {
     run(ctx: { emit: (event: AgentStreamEvent) => void }): Promise<void>;
   } | null {
     this.assertRuntimeWorkAllowed();
@@ -3748,13 +3750,16 @@ export class OmpAgentSession implements AgentSession {
       if (!message) {
         return null;
       }
+      const inputOptions = options?.workflowLocale
+        ? { subagentTitleLocale: options.workflowLocale }
+        : undefined;
       return {
         run: async () => {
           this.assertRuntimeWorkAllowed();
           if (commandName === "steer") {
-            this.runtimeSession.steer(this.withToolIntentLocale(message));
+            this.runtimeSession.steer(this.withToolIntentLocale(message), undefined, inputOptions);
           } else {
-            this.runtimeSession.followUp(this.withToolIntentLocale(message));
+            this.runtimeSession.followUp(this.withToolIntentLocale(message), undefined, inputOptions);
           }
         },
       };

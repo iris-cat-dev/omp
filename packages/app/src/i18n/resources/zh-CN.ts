@@ -2126,7 +2126,9 @@ export const zhCN: TranslationResources = {
     backdrop: "菜单背景",
   },
   subagents: {
-    title: "子代理",
+    title: "子智能体",
+    roles: { task: "执行", scout: "只读调研", reviewer: "代码审查" },
+    status: { working: "运行中", completed: "已完成", failed: "失败", canceled: "已取消" },
     modelLabel: "模型：{{model}}",
     modelUnknown: "未知（未上报）",
     pillLabelOne: "1 个 subagent",
@@ -2145,7 +2147,7 @@ export const zhCN: TranslationResources = {
     detachTooltip: "分离 subagent",
     archiveAction: "归档 {{label}}",
     archiveTooltip: "归档 subagent",
-    archiveFinishedAction: "归档已完成的 subagent",
+    archiveFinishedAction: "归档已完成",
     archiveFinishedRetry: "重试 ({{failed}}/{{total}})",
   },
   panels: {

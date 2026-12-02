@@ -25,6 +25,7 @@ export interface QueuedComposerMessage {
   id: string;
   text: string;
   attachments: ComposerAttachment[];
+  workflowLocale?: string;
   /** A failed interrupt must never be resent by automatic queue dispatch. */
   requiresManualRetry?: boolean;
 }
@@ -262,6 +263,7 @@ export interface QueueComposerMessageInput {
   agentId: string;
   text: string;
   attachments: ComposerAttachment[];
+  workflowLocale?: string;
   queue: QueueWriter;
 }
 
@@ -278,6 +280,7 @@ export function queueComposerMessage(input: QueueComposerMessageInput): QueueCom
     id: generateMessageId(),
     text: trimmed,
     attachments: input.attachments,
+    ...(input.workflowLocale ? { workflowLocale: input.workflowLocale } : {}),
   };
   input.queue.write((prev) => {
     const next = new Map(prev);
@@ -346,7 +349,9 @@ export interface SendQueuedComposerMessageNowInput {
   agentId: string;
   messageId: string;
   queue: QueueWriter;
-  submitMessage: (input: { text: string; attachments: ComposerAttachment[] }) => Promise<void>;
+  submitMessage: (
+    input: Pick<QueuedComposerMessage, "text" | "attachments" | "workflowLocale">,
+  ) => Promise<void>;
   failedToSendMessage?: string;
 }
 
@@ -369,7 +374,11 @@ export async function sendQueuedComposerMessageNow(
     return next;
   });
   try {
-    await input.submitMessage({ text: item.text, attachments: item.attachments });
+    await input.submitMessage({
+      text: item.text,
+      attachments: item.attachments,
+      ...(item.workflowLocale ? { workflowLocale: item.workflowLocale } : {}),
+    });
     input.queue.write((prev) => {
       if ((prev.get(input.agentId)?.length ?? 0) > 0) return prev;
       const next = new Map(prev);

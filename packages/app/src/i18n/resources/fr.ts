@@ -2004,6 +2004,8 @@ export const fr: TranslationResources = {
   subagents: {
     ...en.subagents,
     title: "Sous-agents",
+    roles: { task: "Exécution", scout: "Recherche en lecture seule", reviewer: "Revue de code" },
+    status: { working: "En cours", completed: "Terminé", failed: "Échec", canceled: "Annulé" },
     modelLabel: "Modèle : {{model}}",
     modelUnknown: "Inconnu (non communiqué)",
     pillLabelOne: "1 sous-agent",

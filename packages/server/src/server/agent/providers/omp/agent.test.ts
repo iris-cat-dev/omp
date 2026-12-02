@@ -4305,11 +4305,12 @@ describe("OMP agent client and session", () => {
     await omp.close();
   });
 
-  test("updates only hidden tool intent locale while preserving live and stop-restored prompt correlation", async () => {
+  test("preserves per-input subagent title locale and stop-restored prompt correlation", async () => {
     const omp = new OmpHarness();
     await omp.start({ featureValues: { workflow_locale: "zh-CN" } });
     const turnId = await omp.requireStartTurn("Keep this English request", {
       clientMessageId: "initial-client",
+      workflowLocale: "zh-CN",
     });
     const runtime = omp.runtime();
     expect(getOmpWorkflowDisplayText(omp.recordedPrompts()[0]!.message)).toBe(
@@ -4317,9 +4318,18 @@ describe("OMP agent client and session", () => {
     );
     runtime.beginTurn();
     runtime.acceptPrompt("Keep this English request", "initial-native");
-    await omp.setFeature("workflow_locale", "en");
-    await omp.steerActiveTurn("继续检查", turnId, { clientMessageId: "queued-client" });
+    await omp.setFeature("workflow_locale", "ja");
+    await omp.steerActiveTurn("继续检查", turnId, {
+      clientMessageId: "queued-client",
+      workflowLocale: "en",
+    });
     expect(getOmpWorkflowDisplayText(runtime.steerRequests[0]!.message)).toBe("继续检查");
+    expect(runtime.promptUserMessageOptions).toEqual([
+      { clientMessageId: "initial-client", subagentTitleLocale: "zh-CN" },
+    ]);
+    expect(runtime.steerUserMessageOptions).toEqual([
+      { clientMessageId: "queued-client", subagentTitleLocale: "en" },
+    ]);
     runtime.restoredQueue = { steering: [{ text: "继续检查" }], followUp: [], truncated: true };
     await omp.interrupt();
     expect(omp.timeline().filter((item) => item.type === "user_message")).toEqual([

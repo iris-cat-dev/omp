@@ -746,6 +746,7 @@ class OmpCliRuntimeSession implements OmpRuntimeSession {
         message,
         ...(images?.length ? { images } : {}),
         ...(options?.clientMessageId ? { clientMessageId: options.clientMessageId } : {}),
+        ...(options?.subagentTitleLocale ? { subagentTitleLocale: options.subagentTitleLocale } : {}),
         // Steering admits queued input even while the preceding run is streaming.
         streamingBehavior: "steer",
       },

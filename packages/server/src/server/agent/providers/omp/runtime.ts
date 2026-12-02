@@ -92,6 +92,7 @@ export interface OmpServiceTierCapabilities {
 
 export interface OmpUserMessageOptions {
   clientMessageId?: string;
+  subagentTitleLocale?: string;
 }
 
 export interface OmpBranchMessage {

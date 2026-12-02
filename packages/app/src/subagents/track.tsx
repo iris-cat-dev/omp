@@ -3,21 +3,20 @@ import { Pressable, Text, View, type GestureResponderEvent } from "react-native"
 import { useTranslation } from "react-i18next";
 import { Archive, Bot, Square, Unlink } from "lucide-react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { getProviderIcon } from "@/components/provider-icons";
-import { ComposerTrackActions, ComposerTrackPill, ComposerTrackRow } from "@/composer/tracks";
+import {
+  ComposerTrackActions,
+  ComposerTrackMark,
+  ComposerTrackPill,
+  ComposerTrackRow,
+} from "@/composer/tracks";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { isNative } from "@/constants/platform";
-import {
-  WorkspaceTabIcon,
-  type WorkspaceTabPresentation,
-} from "@/screens/workspace/workspace-tab-presentation";
 import type { Theme } from "@/styles/theme";
 import type { SubagentRow } from "./select";
 import type { ArchiveFinishedStatus } from "./use-archive-finished";
 import {
   buildSubagentPillPresentation,
-  buildSubagentMetadata,
   buildSubagentRowPresentationData,
   countFinishedSubagents,
   sortWorkingSubagentsFirst,
@@ -47,18 +46,7 @@ export interface SubagentsTrackProps {
 
 const IDLE_ARCHIVE_FINISHED_STATUS: ArchiveFinishedStatus = { kind: "idle" };
 
-/** Leading and action glyphs share one size so rows keep a single icon column. */
 const ROW_ICON_SIZE = 14;
-
-function buildRowPresentation(row: SubagentRow): WorkspaceTabPresentation {
-  const data = buildSubagentRowPresentationData(row);
-  return {
-    ...data,
-    tooltip: data.label,
-    modified: false,
-    icon: getProviderIcon(row.provider),
-  };
-}
 
 export function SubagentsTrack({
   rows,
@@ -72,6 +60,7 @@ export function SubagentsTrack({
   onDetachSubagent,
 }: SubagentsTrackProps): ReactElement | null {
   const { t } = useTranslation();
+  const isCompact = useIsCompactFormFactor();
   const icon = useMemo(() => <ThemedBot size={16} uniProps={foregroundMutedColorMapping} />, []);
   const orderedRows = useMemo(() => sortWorkingSubagentsFirst(rows), [rows]);
 
@@ -84,6 +73,8 @@ export function SubagentsTrack({
   const pill = buildSubagentPillPresentation(t, rows);
   const finishedCount = countFinishedSubagents(rows);
   const showArchiveFinished = finishedCount > 0 || isArchivingFinished || isArchiveFinishedFailed;
+  const canArchiveFinished = showArchiveFinished && onArchiveFinished;
+  const actionSlots = rows.some((row) => row.kind === "paseo") ? (onDetachSubagent ? 3 : 2) : 1;
 
   return (
     <ComposerTrackPill
@@ -91,21 +82,33 @@ export function SubagentsTrack({
       segments={pill.segments}
       accessibilityLabel={pill.accessibilityLabel}
       panelTitle={t("subagents.title")}
+      panelMaxHeight={500}
       icon={icon}
     >
-      {showArchiveFinished && onArchiveFinished ? (
+      {!isCompact || canArchiveFinished ? (
         <ComposerTrackActions divided={rows.length > 0}>
-          <ArchiveFinishedRow
-            status={archiveFinishedStatus}
-            disabled={isArchivingFinished}
-            onPress={onArchiveFinished}
-          />
+          <View style={styles.panelHeader}>
+            {!isCompact ? (
+              <Text accessibilityRole="header" style={styles.panelTitle} numberOfLines={1}>
+                {t("subagents.title")}
+              </Text>
+            ) : null}
+            {canArchiveFinished ? (
+              <ArchiveFinishedRow
+                status={archiveFinishedStatus}
+                disabled={isArchivingFinished}
+                onPress={canArchiveFinished}
+              />
+            ) : null}
+          </View>
         </ComposerTrackActions>
       ) : null}
       {orderedRows.map((row) => (
         <SubagentsTrackRow
           key={row.kind === "provider" ? `provider:${row.parentAgentId}:${row.id}` : `paseo:${row.id}`}
           row={row}
+          isCompact={isCompact}
+          actionSlots={actionSlots}
           onOpenSubagent={onOpenSubagent}
           onOpenProviderSubagent={onOpenProviderSubagent}
           onStopSubagent={onStopSubagent}
@@ -119,8 +122,7 @@ export function SubagentsTrack({
 }
 
 /**
- * Bulk archive, as a row above the list rather than an icon next to the count. The pill has no
- * header to hang an icon off, and a destructive-ish action reads better with its name attached.
+ * Keep the bulk action in the header so selecting it cannot be mistaken for a task row.
  */
 function ArchiveFinishedRow({
   status,
@@ -140,7 +142,7 @@ function ArchiveFinishedRow({
           size={ROW_ICON_SIZE}
           uniProps={active ? foregroundColorMapping : foregroundMutedColorMapping}
         />
-        <Text style={styles.rowLabel} numberOfLines={1}>
+        <Text style={styles.metadataText} numberOfLines={1}>
           {t("subagents.archiveFinishedAction")}
         </Text>
         {status.kind === "archiving" ? (
@@ -178,6 +180,8 @@ function ArchiveFinishedRow({
 
 interface SubagentsTrackRowProps {
   row: SubagentRow;
+  isCompact: boolean;
+  actionSlots: 1 | 2 | 3;
   onOpenSubagent: (id: string) => void;
   onOpenProviderSubagent: (parentAgentId: string, subagentId: string) => void;
   onStopSubagent: (id: string) => Promise<void>;
@@ -188,6 +192,8 @@ interface SubagentsTrackRowProps {
 
 function SubagentsTrackRow({
   row,
+  isCompact,
+  actionSlots,
   onOpenSubagent,
   onOpenProviderSubagent,
   onStopSubagent,
@@ -196,11 +202,11 @@ function SubagentsTrackRow({
   onDetachSubagent,
 }: SubagentsTrackRowProps): ReactElement {
   const { t } = useTranslation();
-  const isCompact = useIsCompactFormFactor();
-  const presentation = useMemo(() => buildRowPresentation(row), [row]);
-  const metadata = buildSubagentMetadata(t, row.model, presentation.subtitle);
-  const displayLabel =
-    presentation.titleState === "loading" ? t("common.states.loading") : presentation.label;
+  const { label: displayLabel, status, statusBucket, role, model } = useMemo(
+    () => buildSubagentRowPresentationData(t, row),
+    [row, t],
+  );
+  const mark = row.status === "canceled" || row.status === "closed" ? null : statusBucket;
   const handlePress = useCallback(() => {
     if (row.kind === "provider") {
       onOpenProviderSubagent(row.parentAgentId, row.id);
@@ -249,49 +255,80 @@ function SubagentsTrackRow({
   const actionsAlwaysVisible = isNative || isCompact;
 
   const renderRow = useCallback(
-    ({ active }: { active: boolean }) => (
-      <>
-        <WorkspaceTabIcon presentation={presentation} backdrop={active ? "surface2" : "surface1"} />
-        <Text style={styles.rowLabel} numberOfLines={1}>
-          {displayLabel}
-        </Text>
-        <Text
-          style={styles.rowTrailing}
-          numberOfLines={1}
-          testID={`subagents-track-model-${row.id}`}
-        >
-          {metadata}
-        </Text>
-        <SubagentRowActions
-          rowId={row.id}
-          displayLabel={displayLabel}
-          visible={actionsAlwaysVisible || active}
-          onStopPress={row.status === "running" ? handleStopPress : undefined}
-          isStopping={isStopping}
-          onDetachPress={row.kind === "paseo" && onDetachSubagent ? handleDetachPress : undefined}
-          onArchivePress={row.kind === "paseo" ? handleArchivePress : undefined}
-        />
-      </>
-    ),
+    ({ active }: { active: boolean }) => {
+      const details = (
+        <View style={isCompact ? styles.detailsCompact : styles.detailsDesktop}>
+          {role ? (
+            <View style={isCompact ? styles.roleChipCompact : styles.roleChip}>
+              <Text style={styles.roleLabel} numberOfLines={1}>
+                {role}
+              </Text>
+            </View>
+          ) : null}
+          <Text style={styles.modelLabel} numberOfLines={1}>
+            {model}
+          </Text>
+        </View>
+      );
+      return (
+        <>
+          <View style={styles.rowContent}>
+            <View style={styles.rowCopy}>
+              <Text style={styles.rowTask} numberOfLines={2}>
+                {displayLabel}
+              </Text>
+              <View style={styles.rowSecondary}>
+                <View style={styles.rowStatus}>
+                  <ComposerTrackMark bucket={mark} />
+                  <Text style={styles.metadataText} numberOfLines={1}>
+                    {status}
+                  </Text>
+                </View>
+                {isCompact ? details : null}
+              </View>
+            </View>
+            {isCompact ? null : details}
+          </View>
+          <SubagentRowActions
+            rowId={row.id}
+            displayLabel={displayLabel}
+            visible={actionsAlwaysVisible || active}
+            actionSlots={isCompact ? undefined : actionSlots}
+            onStopPress={row.status === "running" ? handleStopPress : undefined}
+            isStopping={isStopping}
+            onDetachPress={row.kind === "paseo" && onDetachSubagent ? handleDetachPress : undefined}
+            onArchivePress={row.kind === "paseo" ? handleArchivePress : undefined}
+          />
+        </>
+      );
+    },
     [
+      actionSlots,
       actionsAlwaysVisible,
       displayLabel,
       handleArchivePress,
       handleStopPress,
+      isCompact,
+      mark,
       isStopping,
       handleDetachPress,
-      metadata,
+      model,
       onDetachSubagent,
-      presentation,
+      role,
       row.kind,
       row.id,
       row.status,
+      status,
     ],
   );
 
   return (
     <ComposerTrackRow
-      accessibilityLabel={`${displayLabel}, ${metadata}`}
+      accessibilityLabel={
+        role
+          ? `${displayLabel}, ${status}, ${role}, ${model}`
+          : `${displayLabel}, ${status}, ${model}`
+      }
       testID={`subagents-track-row-${row.id}`}
       onPress={handlePress}
     >
@@ -304,6 +341,7 @@ function SubagentRowActions({
   rowId,
   displayLabel,
   visible,
+  actionSlots,
   onStopPress,
   isStopping,
   onDetachPress,
@@ -312,6 +350,7 @@ function SubagentRowActions({
   rowId: string;
   displayLabel: string;
   visible: boolean;
+  actionSlots?: 1 | 2 | 3;
   onDetachPress?: () => void;
   onStopPress?: () => void;
   isStopping: boolean;
@@ -320,7 +359,16 @@ function SubagentRowActions({
   const { t } = useTranslation();
   return (
     <View
-      style={visible ? styles.actionClusterVisible : styles.actionClusterHidden}
+      style={[
+        styles.actionCluster,
+        actionSlots === 3
+          ? styles.threeActions
+          : actionSlots === 2
+            ? styles.twoActions
+            : actionSlots === 1
+              ? styles.oneAction
+              : undefined,
+      ]}
       pointerEvents={visible ? "auto" : "none"}
     >
       {onStopPress ? (
@@ -387,6 +435,7 @@ function SubagentActionButton({
   visible: boolean;
   onPress: () => void;
 }): ReactElement {
+  const [focused, setFocused] = useState(false);
   const handlePress = useCallback(
     (event: GestureResponderEvent) => {
       event.stopPropagation();
@@ -396,16 +445,18 @@ function SubagentActionButton({
   );
   return (
     <Tooltip delayDuration={0} enabledOnDesktop enabledOnMobile={false}>
-      <TooltipTrigger asChild disabled={!visible}>
+      <TooltipTrigger asChild>
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={accessibilityLabel}
           testID={testID}
           onPress={handlePress}
-          style={styles.actionButton}
+          onFocus={() => setFocused(true)}
+          onBlur={() => setFocused(false)}
+          style={[styles.actionButton, !visible && !focused && styles.actionHidden]}
           hitSlop={8}
         >
-          {({ hovered, pressed }) => renderSubagentActionIcon(icon, hovered || pressed)}
+          {({ hovered, pressed }) => renderSubagentActionIcon(icon, hovered || pressed || focused)}
         </Pressable>
       </TooltipTrigger>
       <TooltipContent side="top" align="center" offset={8}>
@@ -416,19 +467,93 @@ function SubagentActionButton({
 }
 
 const styles = StyleSheet.create((theme) => ({
-  // The task name owns the flexible space. It may be arbitrarily long, so it truncates before
-  // the model metadata on the trailing edge is allowed to disappear.
-  rowLabel: {
-    flexGrow: 1,
-    flexShrink: 1,
-    flexBasis: "auto",
+  panelHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "flex-end",
+    paddingStart: theme.spacing[4],
+    paddingEnd: theme.spacing[1],
+    minHeight: 36,
+  },
+  panelTitle: {
+    flex: 1,
     minWidth: 0,
     fontSize: theme.fontSize.base,
+    fontWeight: theme.fontWeight.semibold,
     color: theme.colors.foreground,
   },
-  // Reserve up to half the row for model/provider metadata. Inside that bound the text keeps its
-  // intrinsic width, forcing a long task name to yield first; exceptionally long metadata still
-  // ellipsizes rather than crowding the task out completely. Also used by short archive progress.
+  rowContent: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[4],
+    paddingStart: theme.spacing[1],
+    paddingVertical: theme.spacing[1],
+  },
+  rowCopy: {
+    flex: 1,
+    minWidth: 0,
+    gap: theme.spacing[1],
+  },
+  rowTask: {
+    fontSize: theme.fontSize.base,
+    fontWeight: theme.fontWeight.medium,
+    color: theme.colors.foreground,
+  },
+  rowSecondary: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[2],
+    minWidth: 0,
+  },
+  rowStatus: {
+    flexDirection: "row",
+    alignItems: "center",
+    flexShrink: 1,
+    gap: theme.spacing[1.5],
+  },
+  metadataText: {
+    fontSize: theme.fontSize.sm,
+    flexShrink: 1,
+    color: theme.colors.foregroundMuted,
+  },
+  detailsDesktop: {
+    alignItems: "flex-end",
+    gap: theme.spacing[0.5],
+    maxWidth: "38%",
+  },
+  detailsCompact: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[2],
+  },
+  roleChip: {
+    maxWidth: "100%",
+    backgroundColor: theme.colors.surface2,
+    borderRadius: theme.borderRadius.full,
+    paddingHorizontal: theme.spacing[2],
+    paddingVertical: theme.spacing[0.5],
+  },
+  roleChipCompact: {
+    maxWidth: "60%",
+    backgroundColor: theme.colors.surface2,
+    borderRadius: theme.borderRadius.full,
+    paddingHorizontal: theme.spacing[1.5],
+  },
+  roleLabel: {
+    fontSize: theme.fontSize.sm,
+    color: theme.colors.foreground,
+  },
+  modelLabel: {
+    flexShrink: 1,
+    minWidth: 0,
+    maxWidth: "100%",
+    fontSize: theme.fontSize.sm,
+    color: theme.colors.foregroundMuted,
+  },
   rowTrailing: {
     flexShrink: 0,
     maxWidth: "50%",
@@ -436,16 +561,18 @@ const styles = StyleSheet.create((theme) => ({
     fontSize: theme.fontSize.sm,
     color: theme.colors.foregroundMuted,
   },
-  actionClusterVisible: {
+  actionCluster: {
+    flexShrink: 0,
     flexDirection: "row",
+    justifyContent: "flex-end",
     alignItems: "center",
     gap: theme.spacing[1],
-    opacity: 1,
   },
-  actionClusterHidden: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: theme.spacing[1],
+  oneAction: { minWidth: ROW_ICON_SIZE + theme.spacing[1] * 2 },
+  twoActions: { minWidth: ROW_ICON_SIZE * 2 + theme.spacing[1] * 5 },
+  threeActions: { minWidth: ROW_ICON_SIZE * 3 + theme.spacing[1] * 8 },
+  // Opacity reserves the action slot and keeps it reachable by keyboard.
+  actionHidden: {
     opacity: 0,
   },
   actionButton: {

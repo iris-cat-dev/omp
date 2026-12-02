@@ -808,6 +808,7 @@ export const OmpRpcCommandSchema = z.discriminatedUnion("type", [
     images: z.array(OmpImageContentSchema).optional(),
     streamingBehavior: z.enum(["steer", "followUp"]).optional(),
     clientMessageId: z.string().optional(),
+    subagentTitleLocale: z.string().optional(),
   }),
   z.object({
     ...OmpCommandBase,
@@ -815,6 +816,7 @@ export const OmpRpcCommandSchema = z.discriminatedUnion("type", [
     message: z.string(),
     images: z.array(OmpImageContentSchema).optional(),
     clientMessageId: z.string().optional(),
+    subagentTitleLocale: z.string().optional(),
   }),
   z.object({
     ...OmpCommandBase,

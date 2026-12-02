@@ -1973,6 +1973,8 @@ export const ja: TranslationResources = {
   subagents: {
     ...en.subagents,
     title: "サブエージェント",
+    roles: { task: "実行", scout: "読み取り専用の調査", reviewer: "コードレビュー" },
+    status: { working: "実行中", completed: "完了", failed: "失敗", canceled: "キャンセル済み" },
     modelLabel: "モデル：{{model}}",
     modelUnknown: "不明（未報告）",
     pillLabelOne: "サブエージェント 1 件",

@@ -6,7 +6,6 @@ import {
   buildSubagentMetadata,
   buildSubagentRowPresentationData,
   countFinishedSubagents,
-  resolveRowLabel,
   sortWorkingSubagentsFirst,
 } from "./track-presentation";
 
@@ -20,7 +19,6 @@ function row(
     title: overrides.title ?? `Agent ${overrides.id}`,
     model: overrides.model ?? null,
     description: null,
-    subtitle: null,
     status: overrides.status ?? "idle",
     requiresAttention: overrides.requiresAttention ?? false,
     createdAt: overrides.createdAt ?? new Date("2026-04-20T00:00:00.000Z"),
@@ -53,7 +51,6 @@ describe("sortWorkingSubagentsFirst", () => {
       title: "task",
       description: null,
       model: null,
-      subtitle: null,
       status: "running",
       requiresAttention: false,
       createdAt: managed.createdAt,
@@ -134,7 +131,6 @@ describe("countFinishedSubagents", () => {
         title: "running",
         description: null,
         model: null,
-        subtitle: null,
         status: "running",
         requiresAttention: false,
         createdAt: new Date("2026-04-20T00:00:00.000Z"),
@@ -146,7 +142,6 @@ describe("countFinishedSubagents", () => {
         provider: "claude",
         title: "failed",
         description: null,
-        subtitle: null,
         model: null,
         status: "failed",
         requiresAttention: true,
@@ -174,131 +169,20 @@ describe("countFinishedSubagents", () => {
   });
 });
 
-describe("resolveRowLabel", () => {
-  it("returns null when title is not a string", () => {
-    expect(resolveRowLabel(null as unknown as SubagentRow["title"])).toBe(null);
+describe("subagent capsule rows", () => {
+  beforeAll(async () => {
+    if (!i18n.isInitialized) await i18n.init();
   });
 
-  it("returns null for whitespace-only titles", () => {
-    expect(resolveRowLabel("   ")).toBe(null);
-  });
-
-  it("returns null for the placeholder 'new agent' regardless of case", () => {
-    expect(resolveRowLabel("new agent")).toBe(null);
-    expect(resolveRowLabel("New Agent")).toBe(null);
-    expect(resolveRowLabel("  NEW AGENT  ")).toBe(null);
-  });
-
-  it("returns the trimmed title for real names", () => {
-    expect(resolveRowLabel("  Build the thing  ")).toBe("Build the thing");
-  });
-});
-
-describe("buildSubagentRowPresentationData", () => {
-  it("namespaces the key with a subagent prefix", () => {
-    expect(buildSubagentRowPresentationData(row({ id: "child-a" })).key).toBe(
-      "paseo_subagent_child-a",
-    );
-  });
-
-  it("marks the row ready when the title resolves to a real label", () => {
-    const presentation = buildSubagentRowPresentationData(row({ id: "a", title: "Build it" }));
-    expect(presentation.titleState).toBe("ready");
-    expect(presentation.label).toBe("Build it");
-  });
-
-  it("marks the row loading and blanks the label for the placeholder title", () => {
-    const presentation = buildSubagentRowPresentationData(row({ id: "a", title: "new agent" }));
-    expect(presentation.titleState).toBe("loading");
-    expect(presentation.label).toBe("");
-  });
-
-  it("maps a running row to the running status bucket so callers render the synced loader", () => {
-    expect(buildSubagentRowPresentationData(row({ id: "a", status: "running" })).statusBucket).toBe(
-      "running",
-    );
-  });
-
-  it("maps an idle row to the done status bucket so callers render the static provider icon", () => {
-    expect(buildSubagentRowPresentationData(row({ id: "a", status: "idle" })).statusBucket).toBe(
-      "done",
-    );
-  });
-
-  it("ignores requiresAttention on the source row when computing the bucket", () => {
-    expect(
-      buildSubagentRowPresentationData(row({ id: "a", status: "idle", requiresAttention: true }))
-        .statusBucket,
-    ).toBe("done");
-  });
-});
-
-describe("buildSubagentRowPresentationData for provider rows", () => {
   function providerRow(overrides: Partial<ProviderSubagentRow> = {}): ProviderSubagentRow {
     return {
       kind: "provider",
-      id: overrides.id ?? "toolu_1",
+      id: "child",
       parentAgentId: "parent",
-      provider: "claude",
-      title: "title" in overrides ? (overrides.title ?? null) : "general-purpose",
-      description: overrides.description ?? null,
-      model: overrides.model ?? null,
-      subtitle: overrides.subtitle ?? null,
-      status: overrides.status ?? "running",
-      requiresAttention: false,
-      createdAt: overrides.createdAt ?? new Date("2026-07-26T00:00:00.000Z"),
-    };
-  }
-
-  it("names the row after the task and demotes the subagent type", () => {
-    const presentation = buildSubagentRowPresentationData(
-      providerRow({ title: "general-purpose", description: "Reply with banana" }),
-    );
-    expect(presentation.label).toBe("Reply with banana");
-    expect(presentation.subtitle).toBe("general-purpose");
-  });
-
-  it("tells two siblings of the same type apart", () => {
-    const left = buildSubagentRowPresentationData(
-      providerRow({ id: "a", description: "Summarize the docs" }),
-    );
-    const right = buildSubagentRowPresentationData(
-      providerRow({ id: "b", description: "Reply with banana" }),
-    );
-    expect(left.label).not.toBe(right.label);
-  });
-
-  it("keeps type-as-label and an empty subtitle when a provider reports no task", () => {
-    const presentation = buildSubagentRowPresentationData(
-      providerRow({ title: "Provider child", description: null }),
-    );
-    expect(presentation.label).toBe("Provider child");
-    expect(presentation.subtitle).toBe("");
-  });
-
-  it("stays in the loading state when neither field is known", () => {
-    const presentation = buildSubagentRowPresentationData(
-      providerRow({ title: null, description: null }),
-    );
-    expect(presentation.titleState).toBe("loading");
-  });
-
-  it("leaves managed subagent rows with no subtitle", () => {
-    expect(buildSubagentRowPresentationData(row({ id: "a", title: "Managed" })).subtitle).toBe("");
-  });
-});
-
-describe("provider-owned row subtitles", () => {
-  function providerRow(overrides: Partial<ProviderSubagentRow> = {}): ProviderSubagentRow {
-    return {
-      kind: "provider",
-      id: "toolu_1",
-      parentAgentId: "parent",
-      provider: "claude",
-      title: "general-purpose",
-      description: "Reply with banana",
-      subtitle: null,
-      model: null,
+      provider: "omp",
+      title: "task",
+      description: "Summarize the docs",
+      model: "openai-codex/gpt-6.2-sol:high",
       status: "running",
       requiresAttention: false,
       createdAt: new Date("2026-07-26T00:00:00.000Z"),
@@ -306,24 +190,103 @@ describe("provider-owned row subtitles", () => {
     };
   }
 
-  it("displays provider context without interpreting it", () => {
-    expect(
-      buildSubagentRowPresentationData(
-        providerRow({ subtitle: "general-purpose · Opus 5 · High · 16.5k tokens" }),
-      ).subtitle,
-    ).toBe("general-purpose · Opus 5 · High · 16.5k tokens");
+  const present = (child: SubagentRow, language = "en") =>
+    buildSubagentRowPresentationData(i18n.getFixedT(language), child);
+
+  it("keeps the SDK task title while compacting the reported model", () => {
+    expect(present(providerRow())).toMatchObject({
+      label: "Summarize the docs",
+      status: "Working",
+      role: "Execution",
+      model: "gpt-6.2-sol",
+    });
   });
 
-  it("falls back to the type when an older provider sends no subtitle", () => {
-    expect(buildSubagentRowPresentationData(providerRow()).subtitle).toBe("general-purpose");
+  it.each([
+    ["task", "Execution", "执行"],
+    ["scout", "Read-only research", "只读调研"],
+    ["reviewer", "Code review", "代码审查"],
+  ])("localizes the built-in OMP role %s", (title, en, zh) => {
+    const child = providerRow({ title });
+    expect(present(child).role).toBe(en);
+    expect(present(child, "zh-CN").role).toBe(zh);
   });
 
-  it("does not duplicate the type when it is already the primary label", () => {
-    expect(
-      buildSubagentRowPresentationData(
-        providerRow({ description: null, subtitle: null, title: "general-purpose" }),
-      ).subtitle,
-    ).toBe("");
+  it("keeps custom OMP and other provider role identifiers unchanged", () => {
+    expect(present(providerRow({ title: "My-Reviewer" }), "zh-CN").role).toBe("My-Reviewer");
+    expect(present(providerRow({ provider: "claude", title: "task" }), "zh-CN").role).toBe("task");
+  });
+
+  it("reports no role for managed children or for providers missing a role", () => {
+    expect(present(row({ id: "a", title: "scout" }))).toMatchObject({
+      label: "scout",
+      role: null,
+      status: "Completed",
+      model: "Unknown (not reported)",
+    });
+    expect(present(providerRow({ title: null })).role).toBeNull();
+  });
+
+  it.each([
+    ["running", "Working"],
+    ["completed", "Completed"],
+    ["failed", "Failed"],
+    ["canceled", "Canceled"],
+  ] as const)("shows provider status %s as %s", (status, label) => {
+    expect(present(providerRow({ status })).status).toBe(label);
+  });
+
+  it.each([
+    ["  openai-codex/gpt-6.2-sol:med  ", "gpt-6.2-sol"],
+    ["openrouter/anthropic/claude-sonnet-4-6", "claude-sonnet-4-6"],
+    ["ollama-cloud/clef:27b", "clef:27b"],
+    ["openrouter/z-ai/glm-4.7:max", "glm-4.7:max"],
+    ["vendor/model:auto", "model:auto"],
+    ["vendor/model:nightly", "model:nightly"],
+    [null, "Unknown (not reported)"],
+    ["   ", "Unknown (not reported)"],
+  ])("uses the compact model for %s without guessing at literal tags", (model, label) => {
+    expect(present(providerRow({ model })).model).toBe(label);
+  });
+
+  it("does not interpret other providers' model tags as OMP effort syntax", () => {
+    expect(present(providerRow({ provider: "claude", model: "vendor/model:high" })).model).toBe(
+      "model:high",
+    );
+  });
+
+  it("distinguishes eight long same-role assignments by their work, not the shared scope", () => {
+    const tasks = [
+      "Repair the refresh timer",
+      "Document the retry policy",
+      "Trace the render loop",
+      "Compare the storage adapters",
+      "Check shortcuts in the composer",
+      "Cover the archival edge case",
+      "Remove unused exports",
+      "Review the workspace migration",
+    ];
+    const labels = tasks.map((task) =>
+      present(
+        providerRow({
+          description: `# Target\r\n\r\nOnly own the designated files. Don't change unrelated code.\r\n# Change\r\n\r\n## Implementation\r\n- ${task}\r\n# Acceptance\r\nReport what changed and which checks apply.`,
+        }),
+      ).label,
+    );
+    expect(labels).toEqual(tasks);
+  });
+
+  it("uses prose in the target section when there is no change section", () => {
+    const child = providerRow({
+      description: "# Target\n\n---\n\n1. Review the caching policy.\n\n# Acceptance\nWrite a report.",
+    });
+    expect(present(child).label).toBe("Review the caching policy.");
+  });
+
+  it("falls back to the provider role when the assignment has only scaffolding", () => {
+    expect(present(providerRow({ description: "# Target\n# Change\n# Acceptance" })).label).toBe(
+      "Execution",
+    );
   });
 });
 

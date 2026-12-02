@@ -1467,7 +1467,7 @@ describe("OMP CLI runtime", () => {
     await expect(session.prompt("hello")).resolves.toEqual({ requestId: "req_1" });
   });
 
-  test("sends prompts with steer streaming behavior so a busy session admits them", async () => {
+  test("sends each input's title locale over OMP RPC without changing the input", async () => {
     const child = createOmpChild();
     const commands: Record<string, unknown>[] = [];
     replyToCommands(child, (command) => {
@@ -1476,12 +1476,25 @@ describe("OMP CLI runtime", () => {
     });
     const session = await createRuntime(child).startSession({ cwd: "/workspace/project" });
 
-    await session.prompt("hello");
+    await session.prompt("hello", undefined, { subagentTitleLocale: "zh-CN" });
+    await session.steer("steering", undefined, { subagentTitleLocale: "en" });
+    session.followUp("follow-up", undefined, { subagentTitleLocale: "ja" });
 
     expect(commands.map(withoutRequestId)).toContainEqual({
       type: "prompt",
       message: "hello",
       streamingBehavior: "steer",
+      subagentTitleLocale: "zh-CN",
+    });
+    expect(commands.map(withoutRequestId)).toContainEqual({
+      type: "steer",
+      message: "steering",
+      subagentTitleLocale: "en",
+    });
+    expect(commands.map(withoutRequestId)).toContainEqual({
+      type: "follow_up",
+      message: "follow-up",
+      subagentTitleLocale: "ja",
     });
   });
 

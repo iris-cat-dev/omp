@@ -57,6 +57,7 @@ export interface ComposerTrackPillProps {
   segments: readonly ComposerTrackPillSegment[];
   /** Sheet header on compact. Popovers never show one. */
   panelTitle: string;
+  panelMaxHeight?: number;
   testID: string;
   /** Spell out anything the segments abbreviate — a bare count reads as nothing out loud. */
   accessibilityLabel?: string;
@@ -85,6 +86,7 @@ const PANEL_OFFSET = 12;
 export function ComposerTrackPill({
   segments,
   panelTitle,
+  panelMaxHeight = PANEL_MAX_HEIGHT,
   testID,
   accessibilityLabel,
   icon,
@@ -106,7 +108,7 @@ export function ComposerTrackPill({
         sheetTitle={panelTitle}
         minWidth={PANEL_MIN_WIDTH}
         maxWidth={PANEL_MAX_WIDTH}
-        maxHeight={PANEL_MAX_HEIGHT}
+        maxHeight={panelMaxHeight}
         scrollable
         testID={`${testID}-panel`}
       >
@@ -299,7 +301,7 @@ export function ComposerTrackRow({
  * knockout for marks that sit on top of an icon, and nothing sits under this one, so it comes off
  * too — leaving every mark's visible edge on the same rail whatever state it is in.
  */
-function ComposerTrackMark({ bucket }: { bucket: SidebarStateBucket | null }): ReactElement | null {
+export function ComposerTrackMark({ bucket }: { bucket: SidebarStateBucket | null }): ReactElement | null {
   if (!bucket) {
     return null;
   }

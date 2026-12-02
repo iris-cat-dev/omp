@@ -59,6 +59,7 @@ import { dispatchComposerAgentMessage, sendQueuedComposerMessageNow } from "@/co
 import { createMessageSubmissionWriter } from "@/composer/submission/writer";
 import { resolveComposerAttachmentSubmitFormat } from "@/composer/attachments/submit";
 import { encodeImages } from "@/utils/encode-images";
+import { getCurrentInterfaceLocale } from "@/i18n/i18next";
 import { DirectorySync, type RefreshAgentDirectoryResult } from "@/runtime/directory-sync";
 import { ReplicaCache } from "@/runtime/replica-cache";
 import { replicaCacheStorage } from "@/runtime/replica-cache/storage";
@@ -2410,19 +2411,22 @@ export class HostRuntimeStore {
           useSessionStore.getState().sessions[serverId]?.queuedMessages.get(queuedAgentId) ?? [],
         write: (update) => useSessionStore.getState().setQueuedMessages(serverId, update),
       },
-      submitMessage: async ({ text, attachments }) => {
-        const supportsForgeAttachments =
-          useSessionStore.getState().sessions[serverId]?.serverInfo?.features?.forgeSearch === true;
+      submitMessage: async ({ text, attachments, workflowLocale }) => {
+        const features = useSessionStore.getState().sessions[serverId]?.serverInfo?.features;
         await dispatchComposerAgentMessage({
           client,
           agentId,
           text,
           attachments,
           attachmentSubmitFormat: resolveComposerAttachmentSubmitFormat({
-            supportsForgeAttachments,
+            supportsForgeAttachments: features?.forgeSearch === true,
           }),
           encodeImages,
           submission: createMessageSubmissionWriter(serverId),
+          workflowLocale:
+            agent?.provider === "omp" && features?.sendAgentMessageWorkflowLocale === true
+              ? (workflowLocale ?? getCurrentInterfaceLocale())
+              : undefined,
         });
       },
     }).then((result) => {

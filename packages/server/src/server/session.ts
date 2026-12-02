@@ -61,7 +61,11 @@ import {
   generateWorkflowImage,
   WorkflowImageError,
 } from "./agent/providers/omp/generate-workflow-image.js";
-import { OMP_WORKFLOW_LOCALE_FEATURE_ID } from "./agent/providers/omp/workflow-config.js";
+import {
+  OMP_WORKFLOW_LOCALE_FEATURE_ID,
+  parseOmpWorkflowLocale,
+  type OmpWorkflowLocale,
+} from "./agent/providers/omp/workflow-config.js";
 import {
   sendPromptToAgent,
   waitForAgentRunStartWithTimeout,
@@ -8648,6 +8652,7 @@ export class Session {
   private async dispatchAgentMessage(
     msg: Extract<SessionInboundMessage, { type: "send_agent_message_request" | "run_agent_request" }>,
     agentId: string,
+    workflowLocale?: OmpWorkflowLocale,
   ) {
     if (msg.sourceKind && !this.serviceOrigin) {
       throw new Error("Service prompt origin requires a host-bound plugin service session");
@@ -8664,6 +8669,7 @@ export class Session {
       messageId: msg.messageId,
       outOfBandCommands: msg.type !== "run_agent_request",
       sourceKind: this.serviceOrigin ? "service" : "user",
+      ...(workflowLocale ? { runOptions: { workflowLocale } } : {}),
       requireIdle: msg.requireIdle,
       activeTurnBehavior: msg.activeTurnBehavior ?? (msg.sourceKind ? "steer" : "interrupt"),
       clearPendingPermissions: !msg.sourceKind,
@@ -8741,13 +8747,15 @@ export class Session {
 
     try {
       const agentId = resolved.agentId;
+      let workflowLocale: OmpWorkflowLocale | undefined;
       if (msg.workflowLocale !== undefined) {
         if (this.serviceOrigin || msg.sourceKind) {
           throw new Error("Workflow locale on send requires an interactive session");
         }
+        workflowLocale = parseOmpWorkflowLocale(msg.workflowLocale);
         const applied = await trySetOmpWorkflow(
           agentId,
-          { [OMP_WORKFLOW_LOCALE_FEATURE_ID]: msg.workflowLocale },
+          { [OMP_WORKFLOW_LOCALE_FEATURE_ID]: workflowLocale },
           this.agentManager,
         );
         if (!applied) throw new Error("Workflow locale on send requires an OMP conversation");
@@ -8756,7 +8764,7 @@ export class Session {
       let dispatchResult: { disposition: "out_of_band" | "steered" | "turn_started" };
       const dispatchStartedAt = performance.now();
       try {
-        dispatchResult = await this.dispatchAgentMessage(msg, agentId);
+        dispatchResult = await this.dispatchAgentMessage(msg, agentId, workflowLocale);
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         this.handleAgentRunError(agentId, error, "Failed to send agent message");

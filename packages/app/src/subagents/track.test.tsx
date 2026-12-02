@@ -1,14 +1,12 @@
 // @vitest-environment jsdom
 
 import React from "react";
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { i18n } from "@/i18n/i18next";
 import type { SubagentRow } from "./select";
 import { SubagentsTrack } from "./track";
 
-vi.mock("@/components/provider-icons", () => ({ getProviderIcon: () => null }));
-vi.mock("@/screens/workspace/workspace-tab-presentation", () => ({ WorkspaceTabIcon: () => null }));
 vi.mock("@/components/ui/tooltip", () => ({
   Tooltip: ({ children }: { children: React.ReactNode }) => children,
   TooltipTrigger: ({ children }: { children: React.ReactNode }) => children,
@@ -16,14 +14,17 @@ vi.mock("@/components/ui/tooltip", () => ({
 }));
 vi.mock("@/composer/tracks", () => ({
   ComposerTrackPill: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,
+  ComposerTrackMark: () => null,
   ComposerTrackRow: ({
+    accessibilityLabel,
     children,
     onPress,
   }: {
+    accessibilityLabel?: string;
     children: React.ReactNode | ((state: { active: boolean }) => React.ReactNode);
     onPress: () => void;
   }) => (
-    <div onClick={onPress}>
+    <div role="button" aria-label={accessibilityLabel} onClick={onPress}>
       {typeof children === "function" ? children({ active: true }) : children}
     </div>
   ),
@@ -37,7 +38,6 @@ const managed: SubagentRow = {
   title: "Managed task",
   description: null,
   model: null,
-  subtitle: null,
   status: "running",
   requiresAttention: false,
   createdAt: new Date("2026-09-01T00:00:00Z"),
@@ -50,7 +50,6 @@ const provider: SubagentRow = {
   title: "Explore",
   description: "Inspect code",
   model: null,
-  subtitle: null,
   status: "running",
   requiresAttention: false,
   createdAt: managed.createdAt,
@@ -64,6 +63,40 @@ beforeEach(async () => {
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+});
+
+it("shows the task and localized metadata and opens the matching child", async () => {
+  await i18n.changeLanguage("zh-CN");
+  const onOpenProviderSubagent = vi.fn();
+  render(
+    <SubagentsTrack
+      rows={[
+        { ...provider, title: "reviewer", model: "openai-codex/gpt-6.2-sol:high" },
+        {
+          ...provider,
+          id: "another-child",
+          title: "reviewer",
+          description: "Inspect another module",
+          model: "openai-codex/gpt-6.2-sol:high",
+        },
+      ]}
+      onOpenSubagent={vi.fn()}
+      onOpenProviderSubagent={onOpenProviderSubagent}
+      onStopSubagent={vi.fn(async () => {})}
+      onStopProviderSubagent={vi.fn(async () => {})}
+      onArchiveSubagent={vi.fn()}
+    />,
+  );
+
+  const child = screen.getByRole("button", {
+    name: "Inspect another module, 运行中, 代码审查, gpt-6.2-sol",
+  });
+  expect(within(child).getByText("Inspect another module")).toBeTruthy();
+  expect(within(child).getByText("运行中")).toBeTruthy();
+  expect(within(child).getByText("代码审查")).toBeTruthy();
+  expect(within(child).getByText("gpt-6.2-sol")).toBeTruthy();
+  fireEvent.click(child);
+  expect(onOpenProviderSubagent).toHaveBeenCalledExactlyOnceWith("parent", "another-child");
 });
 
 describe("SubagentsTrack stop controls", () => {

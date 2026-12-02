@@ -11,35 +11,112 @@ function presentationStatus(row: SubagentRow) {
   return providerSubagentLifecycleStatus(row.status);
 }
 
-export interface SubagentRowPresentationData {
-  key: string;
-  kind: "agent";
-  label: string;
-  subtitle: string;
-  titleState: "ready" | "loading";
-  statusBucket: SidebarStateBucket | null;
+function rowStatusBucket(row: SubagentRow): SidebarStateBucket {
+  return deriveSidebarStateBucket({ status: presentationStatus(row), requiresAttention: false });
 }
 
-export function buildSubagentRowPresentationData(row: SubagentRow): SubagentRowPresentationData {
-  // The task distinguishes siblings in a fan-out; provider context stays secondary.
-  const description = resolveRowLabel(row.description);
-  const title = resolveRowLabel(row.title);
-  const label = description ?? title;
-  const providerSubtitle = row.kind === "provider" ? resolveRowLabel(row.subtitle) : null;
-  const subtitle = providerSubtitle ?? (description ? title : null);
-  const status = presentationStatus(row);
+export function buildSubagentRowPresentationData(t: TFunction, row: SubagentRow) {
+  const role =
+    row.kind === "provider" ? providerRoleLabel(t, row.provider, row.title?.trim() || null) : null;
+  const label = resolveTaskLabel(row.description) ?? role ?? resolveRowLabel(row.title);
   return {
     key: `${row.kind}_subagent_${row.id}`,
     kind: "agent",
-    label: label ?? "",
-    subtitle: subtitle ?? "",
+    label: label ?? t("common.states.loading"),
     titleState: label ? "ready" : "loading",
-    statusBucket: deriveSidebarStateBucket({
-      status,
-      requiresAttention: false,
-    }),
-  };
+    statusBucket: rowStatusBucket(row),
+    status: rowStatusLabel(t, row),
+    role,
+    model: compactModelLabel(t, row),
+  } as const;
 }
+
+function providerRoleLabel(
+  t: TFunction,
+  provider: SubagentRow["provider"],
+  title: string | null,
+): string | null {
+  if (provider !== "omp") return title;
+  switch (title) {
+    case "task":
+      return t("subagents.roles.task");
+    case "scout":
+      return t("subagents.roles.scout");
+    case "reviewer":
+      return t("subagents.roles.reviewer");
+    default:
+      return title;
+  }
+}
+
+function rowStatusLabel(t: TFunction, row: SubagentRow): string {
+  if (row.status === "canceled") return t("subagents.status.canceled");
+  switch (presentationStatus(row)) {
+    case "initializing":
+      return t("agentList.status.initializing");
+    case "running":
+      return t("subagents.status.working");
+    case "error":
+      return t("subagents.status.failed");
+    case "closed":
+      return t("agentList.status.closed");
+    case "idle":
+      return t("subagents.status.completed");
+  }
+}
+
+const STRICT_OMP_EFFORTS = ["off", "minimal", "low", "medium", "high", "xhigh"];
+
+function compactModelLabel(t: TFunction, row: SubagentRow): string {
+  const reported = row.model?.trim();
+  if (!reported) return t("subagents.modelUnknown");
+  const model = reported.slice(reported.lastIndexOf("/") + 1) || reported;
+  if (row.provider !== "omp") return model;
+
+  const separator = model.lastIndexOf(":");
+  if (separator <= 0) return model;
+  const suffix = model.slice(separator + 1);
+  // OMP accepts unambiguous prefixes of two or more characters. :max and :auto
+  // can be literal model tags; this surface has no catalog to disambiguate them.
+  return suffix.length >= 2 && STRICT_OMP_EFFORTS.some((effort) => effort.startsWith(suffix))
+    ? model.slice(0, separator)
+    : model;
+}
+
+const MARKDOWN_HEADING = /^(#{1,6})(?:\s+|$)/;
+const ASSIGNMENT_SECTION = /^#{1,6}\s+(Target|Change|Acceptance)(?:\s+#+)?$/i;
+const MARKDOWN_STRUCTURE = /^(?:`{3,}|~{3,}|(?:(?:-\s*){3,}|(?:\*\s*){3,}|(?:_\s*){3,})$)/;
+
+function resolveTaskLabel(description: string | null): string | null {
+  const task = resolveRowLabel(description);
+  if (!task) return null;
+  // The SDK normally sends a compact title. Only derive a preview for a raw assignment.
+  if (!task.includes("\n")) return MARKDOWN_HEADING.test(task) ? null : task;
+
+  // Change names the work. Target often only lists scope, and Acceptance describes checks.
+  let changeHeadingDepth = 0;
+  let fallback: string | null = null;
+  for (const raw of task.split("\n")) {
+    const line = raw.trim();
+    const heading = MARKDOWN_HEADING.exec(line);
+    if (heading) {
+      const depth = heading[1]?.length ?? 0;
+      const section = ASSIGNMENT_SECTION.exec(line)?.[1]?.toLowerCase();
+      if (section === "change") {
+        changeHeadingDepth = depth;
+      } else if (section || depth <= changeHeadingDepth) {
+        changeHeadingDepth = 0;
+      }
+      continue;
+    }
+    if (!line || MARKDOWN_STRUCTURE.test(line)) continue;
+    const prose = line.replace(/^(?:[-*+]|\d+[.)])\s+/, "");
+    if (changeHeadingDepth) return prose;
+    fallback ??= prose;
+  }
+  return fallback;
+}
+
 /** Keep the source's chronological order within each group; only working children move first. */
 export function sortWorkingSubagentsFirst(rows: readonly SubagentRow[]): SubagentRow[] {
   return [...rows].sort(
@@ -49,7 +126,7 @@ export function sortWorkingSubagentsFirst(rows: readonly SubagentRow[]): Subagen
   );
 }
 
-/** The reported model is explicit even when a provider has not supplied one yet. */
+/** Full provider-owned metadata for the child detail surface, not the capsule. */
 export function buildSubagentMetadata(
   t: TFunction,
   model: string | null | undefined,
@@ -129,7 +206,7 @@ function totalLabel(t: TFunction, total: number): string {
 }
 
 function summarizeSubagentStatus(rows: readonly SubagentRow[]): SubagentStatusCount[] {
-  const buckets = rows.map((row) => buildSubagentRowPresentationData(row).statusBucket);
+  const buckets = rows.map(rowStatusBucket);
   return STATUS_BUCKET_ORDER.flatMap((bucket) => {
     const count = buckets.filter((candidate) => candidate === bucket).length;
     return count > 0 ? [{ bucket, count }] : [];
@@ -140,7 +217,7 @@ export function countFinishedSubagents(rows: readonly SubagentRow[]): number {
   return rows.filter(isFinishedSubagent).length;
 }
 
-export function resolveRowLabel(title: string | null | undefined): string | null {
+function resolveRowLabel(title: string | null): string | null {
   if (typeof title !== "string") {
     return null;
   }

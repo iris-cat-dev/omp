@@ -246,6 +246,8 @@ export interface AgentRunOptions {
   /** Sending agent for an agent-to-agent prompt; absent for direct user/tool input. */
   sourceAgentId?: string;
   sourceKind?: "user" | "service" | "agent";
+  /** Validated Desktop UI locale of this specific submission, not session preferences. */
+  workflowLocale?: string;
 }
 
 export type AgentInterruptReason = "user" | "replacement" | "reload" | "rewind";
@@ -784,7 +786,7 @@ export interface AgentSession {
    * (if any) is left untouched, so this is how mid-turn side-effect commands
    * (e.g. /goal pause) reach the provider without canceling the running turn.
    */
-  tryHandleOutOfBand?(prompt: AgentPromptInput): {
+  tryHandleOutOfBand?(prompt: AgentPromptInput, options?: AgentRunOptions): {
     run(ctx: { emit: (event: AgentStreamEvent) => void }): Promise<void>;
   } | null;
 }

@@ -1996,6 +1996,8 @@ export const ru: TranslationResources = {
   subagents: {
     ...en.subagents,
     title: "Субагенты",
+    roles: { task: "Выполнение", scout: "Исследование без изменений", reviewer: "Ревью кода" },
+    status: { working: "В работе", completed: "Завершено", failed: "Ошибка", canceled: "Отменено" },
     modelLabel: "Модель: {{model}}",
     modelUnknown: "Неизвестно (не сообщено)",
     pillLabelOne: "1 субагент",
