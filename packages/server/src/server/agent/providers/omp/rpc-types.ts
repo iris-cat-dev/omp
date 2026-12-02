@@ -174,7 +174,11 @@ export const OmpActiveCredentialSchema = z.object({
 
 const OmpGoalTimestampSchema = z.union([
   z.string(),
-  z.number().min(-8.64e15).max(8.64e15).transform((value) => new Date(value).toISOString()),
+  z
+    .number()
+    .min(-8.64e15)
+    .max(8.64e15)
+    .transform((value) => new Date(value).toISOString()),
 ]);
 
 export const OmpGoalSchema = z
@@ -782,12 +786,14 @@ export const OmpRuntimeEventSchema = z.discriminatedUnion("type", [
   OmpExtensionUiRequestSchema,
   z.object({ type: z.literal("desktop_plugin_prompt_request"), id: z.string() }),
   z.object({ type: z.literal("plan_review"), review: OmpPlanReviewSchema }),
-  z.object({
-    type: z.literal("session_info_update"),
-    sessionId: z.string(),
-    title: z.string().optional(),
-    titleSource: z.enum(["auto", "user"]).optional(),
-  }).passthrough(),
+  z
+    .object({
+      type: z.literal("session_info_update"),
+      sessionId: z.string(),
+      title: z.string().optional(),
+      titleSource: z.enum(["auto", "user"]).optional(),
+    })
+    .passthrough(),
   z.object({
     type: z.literal("extension_error"),
     extensionPath: z.string(),

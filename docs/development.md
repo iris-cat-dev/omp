@@ -467,6 +467,8 @@ Desktop/web status rings, synchronized loaders, and the homepage WebGPU poster s
 
 The dark homepage keeps the lower-left WebGPU particle arc inspired by [Tern](https://stencil.so/tern). Each new application window or full web reload has a 60% chance of using Tern's teal and periwinkle and a 30% chance of using the original OMP pink and blue. The other eight colorways share the remaining 10% equally. The choice stays fixed while navigating or toggling animations. The particle arc, logo, tiles, and static fallback share the chosen colorway. The renderer loads from `packages/app/public` without contacting Stencil. Light themes keep their theme colors, and plugin wallpapers take precedence over the built-in background.
 
+The static homepage fallback uses CSS radial gradients on Web and Desktop. Keep `backgroundImage` on the web-only style path; React Native's `ViewStyle` does not declare that CSS property. `src/screens/open-project-screen.browser.test.tsx` exercises the computed background with plugin wallpaper and animation preferences.
+
 Web Unistyles 3.3.0 uses the checked-in `react-native-unistyles+3.3.0.patch`
 to update individual CSSOM rules instead of rewriting the global stylesheet on
 every style registration/removal. Unchanged declarations and unrelated rules are

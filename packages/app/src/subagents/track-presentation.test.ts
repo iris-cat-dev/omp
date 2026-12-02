@@ -266,19 +266,21 @@ describe("subagent capsule rows", () => {
       "Remove unused exports",
       "Review the workspace migration",
     ];
-    const labels = tasks.map((task) =>
-      present(
-        providerRow({
-          description: `# Target\r\n\r\nOnly own the designated files. Don't change unrelated code.\r\n# Change\r\n\r\n## Implementation\r\n- ${task}\r\n# Acceptance\r\nReport what changed and which checks apply.`,
-        }),
-      ).label,
+    const labels = tasks.map(
+      (task) =>
+        present(
+          providerRow({
+            description: `# Target\r\n\r\nOnly own the designated files. Don't change unrelated code.\r\n# Change\r\n\r\n## Implementation\r\n- ${task}\r\n# Acceptance\r\nReport what changed and which checks apply.`,
+          }),
+        ).label,
     );
     expect(labels).toEqual(tasks);
   });
 
   it("uses prose in the target section when there is no change section", () => {
     const child = providerRow({
-      description: "# Target\n\n---\n\n1. Review the caching policy.\n\n# Acceptance\nWrite a report.",
+      description:
+        "# Target\n\n---\n\n1. Review the caching policy.\n\n# Acceptance\nWrite a report.",
     });
     expect(present(child).label).toBe("Review the caching policy.");
   });

@@ -1970,7 +1970,10 @@ describe("OMP agent client and session", () => {
     await omp.setFeature("workflow_mode", "enhanced");
     await omp.runPrompt("implement it", "done");
 
-    expect(omp.recordedPrompts().map((prompt) => prompt.message)).toEqual(["draft a plan", "implement it"]);
+    expect(omp.recordedPrompts().map((prompt) => prompt.message)).toEqual([
+      "draft a plan",
+      "implement it",
+    ]);
     expect(omp.features()).toEqual([
       expect.objectContaining({ id: "workflow_mode", value: "enhanced" }),
     ]);
@@ -2263,7 +2266,11 @@ describe("OMP agent client and session", () => {
     await omp.runPrompt("design the change", "I checked the migration; the plan is ready.");
     expect(omp.pendingPermissions()).toEqual([]);
     expect(omp.timeline().filter((item) => item.type === "assistant_message")).toEqual([
-      { type: "assistant_message", text: "I checked the migration; the plan is ready.", messageId: "omp-assistant-1" },
+      {
+        type: "assistant_message",
+        text: "I checked the migration; the plan is ready.",
+        messageId: "omp-assistant-1",
+      },
     ]);
 
     const review = {
@@ -2294,14 +2301,21 @@ describe("OMP agent client and session", () => {
     expect(omp.pendingPermissions()).toEqual([]);
     const revision = { ...review, id: "review-b", markdown: `${review.markdown}\n3. Roll back` };
     runtime.submitPlan(revision);
-    await expect(omp.respondToPermission(review.id, { behavior: "allow" })).rejects.toThrow("No pending permission");
-    await expect(omp.respondToPermission(revision.id, { behavior: "allow", selectedActionId: "implement" })).resolves.toBeUndefined();
+    await expect(omp.respondToPermission(review.id, { behavior: "allow" })).rejects.toThrow(
+      "No pending permission",
+    );
+    await expect(
+      omp.respondToPermission(revision.id, { behavior: "allow", selectedActionId: "implement" }),
+    ).resolves.toBeUndefined();
 
     expect(runtime.planDecisions).toEqual([
       { reviewId: review.id, choice: "refine" },
       { reviewId: revision.id, choice: "approve" },
     ]);
-    expect(omp.recordedPrompts().map((prompt) => prompt.message)).toEqual(["design the change", "Add rollback steps."]);
+    expect(omp.recordedPrompts().map((prompt) => prompt.message)).toEqual([
+      "design the change",
+      "Add rollback steps.",
+    ]);
     expect(omp.pendingPermissions()).toEqual([]);
     expect(omp.features()).toEqual([
       expect.objectContaining({ id: "workflow_mode", value: "standard" }),
@@ -2313,7 +2327,12 @@ describe("OMP agent client and session", () => {
     const omp = new OmpHarness();
     await omp.start({ featureValues: { workflow_mode: "plan" } });
     const runtime = omp.runtime();
-    runtime.submitPlan({ id: "old", title: "Draft", path: "local://draft-plan.md", markdown: "# Draft" });
+    runtime.submitPlan({
+      id: "old",
+      title: "Draft",
+      path: "local://draft-plan.md",
+      markdown: "# Draft",
+    });
     await omp.setFeature("workflow_mode", "standard");
     await omp.runPrompt("continue normally", "done");
 
@@ -2385,7 +2404,8 @@ describe("OMP agent client and session", () => {
     const runtime = omp.runtime();
     const control = runtime.controlGoal.bind(runtime);
     const operation = vi.spyOn(runtime, "controlGoal").mockImplementation(async (op, objective) => {
-      if (op === "create") throw new JsonlRpcRequestRejectedError("Goal mode is disabled (goal.enabled).");
+      if (op === "create")
+        throw new JsonlRpcRequestRejectedError("Goal mode is disabled (goal.enabled).");
       return await control(op, objective);
     });
 
@@ -3680,7 +3700,9 @@ describe("OMP agent client and session", () => {
       expect.objectContaining({ id: review.id, input: { plan: review.markdown } }),
     ]);
     expect(omp.timeline()).toEqual([]);
-    expect(omp.features()).toEqual([expect.objectContaining({ id: "workflow_mode", value: "plan" })]);
+    expect(omp.features()).toEqual([
+      expect.objectContaining({ id: "workflow_mode", value: "plan" }),
+    ]);
 
     await omp.runPrompt("add rollback steps", "updated migration plan");
     expect(omp.pendingPermissions()).toEqual([]);
@@ -3697,7 +3719,9 @@ describe("OMP agent client and session", () => {
       },
       { featureValues: { workflow_mode: "plan" } },
     );
-    expect(omp.features()).toEqual([expect.objectContaining({ id: "workflow_mode", value: "standard" })]);
+    expect(omp.features()).toEqual([
+      expect.objectContaining({ id: "workflow_mode", value: "standard" }),
+    ]);
     expect(omp.pendingPermissions()).toEqual([]);
     expect(omp.runtime().planModeChanges).toEqual([]);
   });

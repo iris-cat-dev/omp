@@ -251,7 +251,6 @@ export class OmpCliRuntime implements OmpRuntime {
     launch.argv.push(...policyArgs);
   }
 
-
   async startSession(input: OmpStartSessionInput): Promise<OmpRuntimeSession> {
     if (input.desktopTeamWorker) {
       throw new Error(OMP_SDK_TEAM_APPROVAL_REQUIRED);
@@ -343,8 +342,11 @@ export async function prepareOmpLocalModelsLaunch(
     const restoreSandboxModel = input.sandbox && input.session && !requested;
     const selected = requested
       ? configuration.models.find((model) => `${model.provider}/${model.id}` === requested)
-      : restoreSandboxModel ? undefined : configuration.models[0];
-    if (!selected && !restoreSandboxModel) throw new Error("Select an available model from this Desktop.");
+      : restoreSandboxModel
+        ? undefined
+        : configuration.models[0];
+    if (!selected && !restoreSandboxModel)
+      throw new Error("Select an available model from this Desktop.");
     const preserveIdentity = input.sandbox && !input.model?.startsWith(`${LOCAL_MODEL_PROVIDER}/`);
     if (selected) {
       const reference = preserveIdentity
@@ -356,16 +358,26 @@ export async function prepareOmpLocalModelsLaunch(
     }
     launch.argv.push(
       "--extension",
-      resolveOmpRuntimeHelperPath(preserveIdentity ? "sandbox-models-extension" : "local-models-extension", import.meta.url),
+      resolveOmpRuntimeHelperPath(
+        preserveIdentity ? "sandbox-models-extension" : "local-models-extension",
+        import.meta.url,
+      ),
     );
     launch.env = {
       ...launch.env,
       ...(preserveIdentity
-        ? { OMP_DESKTOP_SANDBOX_MODEL_BRIDGE: JSON.stringify({ baseUrl: configuration.baseUrl, token: configuration.token }) }
-        : { OMP_DESKTOP_LOCAL_MODEL_BRIDGE: JSON.stringify({
-            baseUrl: configuration.baseUrl,
-            token: configuration.token,
-          }) }),
+        ? {
+            OMP_DESKTOP_SANDBOX_MODEL_BRIDGE: JSON.stringify({
+              baseUrl: configuration.baseUrl,
+              token: configuration.token,
+            }),
+          }
+        : {
+            OMP_DESKTOP_LOCAL_MODEL_BRIDGE: JSON.stringify({
+              baseUrl: configuration.baseUrl,
+              token: configuration.token,
+            }),
+          }),
     };
   } else if (!input.localModelGateway && input.model?.startsWith(`${LOCAL_MODEL_PROVIDER}/`)) {
     throw new Error("Local model source is disconnected. Reconnect OMP Desktop.");
@@ -420,11 +432,14 @@ export async function startOmpRpcSession(
   );
   if (options.cleanup) {
     let cleanupPromise: Promise<void> | undefined;
-    const cleanup = () => cleanupPromise ??= options.cleanup!();
+    const cleanup = () => (cleanupPromise ??= options.cleanup!());
     const close = session.close.bind(session);
     session.close = async () => {
-      try { await close(); }
-      finally { await cleanup(); }
+      try {
+        await close();
+      } finally {
+        await cleanup();
+      }
     };
     process.onExit(() => {
       void cleanup().catch((error: unknown) => {
@@ -765,7 +780,9 @@ class OmpCliRuntimeSession implements OmpRuntimeSession {
         message,
         ...(images?.length ? { images } : {}),
         ...(options?.clientMessageId ? { clientMessageId: options.clientMessageId } : {}),
-        ...(options?.subagentTitleLocale ? { subagentTitleLocale: options.subagentTitleLocale } : {}),
+        ...(options?.subagentTitleLocale
+          ? { subagentTitleLocale: options.subagentTitleLocale }
+          : {}),
         // Steering admits queued input even while the preceding run is streaming.
         streamingBehavior: "steer",
       },
@@ -824,18 +841,18 @@ class OmpCliRuntimeSession implements OmpRuntimeSession {
       throw error;
     }
     this.plan = {
-      getState: async () => OmpPlanStateSchema.parse(await this.request({ type: "get_plan_state" })),
+      getState: async () =>
+        OmpPlanStateSchema.parse(await this.request({ type: "get_plan_state" })),
       setMode: async (enabled) =>
         OmpPlanStateSchema.parse(await this.request({ type: "set_plan_mode", enabled })),
       resolve: async (reviewId, choice) =>
-        OmpPlanStateSchema.parse(await this.request({ type: "resolve_plan_review", reviewId, choice })),
+        OmpPlanStateSchema.parse(
+          await this.request({ type: "resolve_plan_review", reviewId, choice }),
+        ),
     };
   }
 
-  async controlGoal(
-    op: "get" | "create" | "resume" | "pause" | "drop",
-    objective?: string,
-  ) {
+  async controlGoal(op: "get" | "create" | "resume" | "pause" | "drop", objective?: string) {
     return OmpGoalResultSchema.parse(await this.request({ type: "goal", op, objective }));
   }
 
@@ -1086,7 +1103,9 @@ class OmpCliRuntimeSession implements OmpRuntimeSession {
   }
 
   async appendSessionAnnotation(customType: string, data: unknown): Promise<string> {
-    return OmpSessionAnnotationResultSchema.parse(await this.request({ type: "append_session_annotation", customType, data })).entryId;
+    return OmpSessionAnnotationResultSchema.parse(
+      await this.request({ type: "append_session_annotation", customType, data }),
+    ).entryId;
   }
 
   async getSubagents(): Promise<OmpSubagentSnapshot[]> {
@@ -1220,8 +1239,12 @@ class OmpCliRuntimeSession implements OmpRuntimeSession {
     this.process.send({ ...update });
   }
 
-  sendPluginPromptResult(id:string,contributions:PluginAgentPromptSelection[],error?:string):void {
-    this.process.send({type:"desktop_plugin_prompt_response",id,contributions,error});
+  sendPluginPromptResult(
+    id: string,
+    contributions: PluginAgentPromptSelection[],
+    error?: string,
+  ): void {
+    this.process.send({ type: "desktop_plugin_prompt_response", id, contributions, error });
   }
 
   async branch(entryId: string): Promise<{ text: string }> {

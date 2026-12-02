@@ -335,7 +335,11 @@ export function readStoredOmpSessionCredentialId(
   }
 }
 interface StoredOmpOAuthAccountCredential
-  extends StoredOmpOAuthAccount, CodexAccountQuotaCredential, ClaudeAccountQuotaCredential, CodexRoutingAccount {}
+  extends
+    StoredOmpOAuthAccount,
+    CodexAccountQuotaCredential,
+    ClaudeAccountQuotaCredential,
+    CodexRoutingAccount {}
 
 function parseStoredOmpOAuthAccountCredential(
   row: Record<string, unknown>,
@@ -1186,12 +1190,18 @@ export function createOmpDraftFeatures(input: {
 }): AgentFeature[] {
   const modelId = `${input.model.provider}/${input.model.id}`;
   const ultrafastSupported = input.capabilities.ultrafast && isOmpUltrafastModel(input.model);
-  return createOmpFeatures({ provider: "omp", cwd: "", model: modelId }, [], {
-    supported: input.capabilities.fastMode,
-    eligible: ultrafastSupported || isOmpFastModeEligibleModel(input.model, modelId),
-    selection: "off",
-    ultrafastSupported,
-  }, undefined, input.nativePlanAvailable);
+  return createOmpFeatures(
+    { provider: "omp", cwd: "", model: modelId },
+    [],
+    {
+      supported: input.capabilities.fastMode,
+      eligible: ultrafastSupported || isOmpFastModeEligibleModel(input.model, modelId),
+      selection: "off",
+      ultrafastSupported,
+    },
+    undefined,
+    input.nativePlanAvailable,
+  );
 }
 
 function isOmpFastModeEligibleModel(
@@ -2398,7 +2408,8 @@ export class OmpAgentSession implements AgentSession {
       nativeCommand === undefined &&
       this.workflowModePending === "goal" &&
       this.activeWorkflowMode !== "goal"
-        ? (optionalString(this.config.featureValues?.goal_objective)?.trim() || displayPromptText.trim())
+        ? optionalString(this.config.featureValues?.goal_objective)?.trim() ||
+          displayPromptText.trim()
         : null;
     payload.text = preparedText;
     this.live = true;
@@ -2438,15 +2449,19 @@ export class OmpAgentSession implements AgentSession {
           ? this.pendingPromptResults.get(ack.requestId)
           : undefined;
         if (
-          goalObjective && (correlatedResult?.agentInvoked ?? ack.agentInvoked) !== false &&
+          goalObjective &&
+          (correlatedResult?.agentInvoked ?? ack.agentInvoked) !== false &&
           !signal.aborted
         ) {
           void this.runGoalControl(async () => {
             const currentDraft =
-              optionalString(this.config.featureValues?.goal_objective)?.trim() || displayPromptText.trim();
+              optionalString(this.config.featureValues?.goal_objective)?.trim() ||
+              displayPromptText.trim();
             if (
-              !signal.aborted && this.workflowModePending === "goal" &&
-              this.activeWorkflowMode !== "goal" && currentDraft === goalObjective
+              !signal.aborted &&
+              this.workflowModePending === "goal" &&
+              this.activeWorkflowMode !== "goal" &&
+              currentDraft === goalObjective
             ) {
               await this.startNativeGoal(goalObjective);
             }
@@ -3389,8 +3404,12 @@ export class OmpAgentSession implements AgentSession {
       this.assertToolPresentationReady();
       if (action === "start") {
         const objective =
-          optionalString(this.config.featureValues?.goal_objective)?.trim() || this.goalStart?.objective;
-        if (this.features[0]?.value !== "goal" && (!objective || this.goalStart?.objective !== objective)) {
+          optionalString(this.config.featureValues?.goal_objective)?.trim() ||
+          this.goalStart?.objective;
+        if (
+          this.features[0]?.value !== "goal" &&
+          (!objective || this.goalStart?.objective !== objective)
+        ) {
           throw new Error("OMP goal mode is not selected");
         }
         await this.syncToolPresentation("default");
@@ -3414,7 +3433,10 @@ export class OmpAgentSession implements AgentSession {
       this.assertRuntimeWorkAllowed();
       return run();
     });
-    this.goalControls = action.then(() => undefined, () => undefined);
+    this.goalControls = action.then(
+      () => undefined,
+      () => undefined,
+    );
     return action;
   }
 
@@ -3425,7 +3447,8 @@ export class OmpAgentSession implements AgentSession {
     const previous = this.goalStart?.objective === objective ? this.goalStart : null;
     const previousId = previous?.confirmed?.id ?? previous?.expectedId;
     const resume =
-      current?.objective === objective && current.status === "paused" &&
+      current?.objective === objective &&
+      current.status === "paused" &&
       (!previousId || current.id === previousId);
     if (previous && !resume) {
       if (previous.confirmed) return previous.confirmed;
@@ -3436,7 +3459,9 @@ export class OmpAgentSession implements AgentSession {
       ) {
         return (previous.confirmed = current);
       }
-      throw new Error("OMP could not confirm the previous goal start; it will not be submitted again");
+      throw new Error(
+        "OMP could not confirm the previous goal start; it will not be submitted again",
+      );
     }
     if (current?.objective === objective && current.status === "active") {
       this.goalStart = { objective, expectedId: current.id, confirmed: current };
@@ -3451,8 +3476,10 @@ export class OmpAgentSession implements AgentSession {
         : await this.runtimeSession.controlGoal("create", objective);
       const goal = readGoalSnapshot(result.goal);
       if (
-        goal?.status === "active" && result.state?.enabled === true &&
-        goal.objective === objective && (!attempt.expectedId || goal.id === attempt.expectedId)
+        goal?.status === "active" &&
+        result.state?.enabled === true &&
+        goal.objective === objective &&
+        (!attempt.expectedId || goal.id === attempt.expectedId)
       ) {
         return (attempt.confirmed = goal);
       }
@@ -3557,7 +3584,8 @@ export class OmpAgentSession implements AgentSession {
     const plan = this.runtimeSession.plan;
     if (!plan) throw new Error("OMP Plan requires the Desktop SDK backend");
     const choice = response.behavior === "allow" ? "approve" : "refine";
-    if (this.resolvingPlanApproval) throw new Error("A Plan review decision is already in progress");
+    if (this.resolvingPlanApproval)
+      throw new Error("A Plan review decision is already in progress");
     if (choice === "approve" && (this.activeTurnId || this.pendingTurnAdmission))
       throw new Error("Wait for the current turn to finish before approving a plan");
     this.resolvingPlanApproval = true;
@@ -3612,7 +3640,12 @@ export class OmpAgentSession implements AgentSession {
     this.pendingExtensionUiRequests.set(request.id, request);
     if (source === "initial") return;
     if (source === "live") {
-      this.emit({ type: "timeline", provider: this.provider, turnId, item: mapOmpPlanReview(plan) });
+      this.emit({
+        type: "timeline",
+        provider: this.provider,
+        turnId,
+        item: mapOmpPlanReview(plan),
+      });
     }
     this.emit({
       type: "permission_requested",
@@ -3934,7 +3967,10 @@ export class OmpAgentSession implements AgentSession {
       throw new Error("Native commands are unavailable in OMP Team mode");
   }
 
-  tryHandleOutOfBand(prompt: AgentPromptInput, options?: AgentRunOptions): {
+  tryHandleOutOfBand(
+    prompt: AgentPromptInput,
+    options?: AgentRunOptions,
+  ): {
     run(ctx: { emit: (event: AgentStreamEvent) => void }): Promise<void>;
   } | null {
     this.assertRuntimeWorkAllowed();
@@ -3980,7 +4016,11 @@ export class OmpAgentSession implements AgentSession {
           if (commandName === "steer") {
             this.runtimeSession.steer(this.withToolIntentLocale(message), undefined, inputOptions);
           } else {
-            this.runtimeSession.followUp(this.withToolIntentLocale(message), undefined, inputOptions);
+            this.runtimeSession.followUp(
+              this.withToolIntentLocale(message),
+              undefined,
+              inputOptions,
+            );
           }
         },
       };
@@ -4626,9 +4666,12 @@ export class OmpAgentSession implements AgentSession {
     const attempt = this.goalStart;
     if (goal?.status === "active" && event.state?.enabled === true) {
       if (
-        attempt && !attempt.confirmed && attempt.objective === goal.objective &&
+        attempt &&
+        !attempt.confirmed &&
+        attempt.objective === goal.objective &&
         (!attempt.expectedId || attempt.expectedId === goal.id)
-      ) attempt.confirmed = goal;
+      )
+        attempt.confirmed = goal;
       if (this.workflowModePending === "goal") this.workflowModePending = null;
     }
     const hasGoal = goal !== null && goal.status !== "complete" && goal.status !== "dropped";
@@ -4671,7 +4714,10 @@ export class OmpAgentSession implements AgentSession {
       const pending = this.pendingPlanApproval();
       if (pending) {
         this.pendingExtensionUiRequests.delete(pending.id);
-        this.emitPermissionResolution(pending.id, { behavior: "deny", message: "Plan mode exited" });
+        this.emitPermissionResolution(pending.id, {
+          behavior: "deny",
+          message: "Plan mode exited",
+        });
       }
     }
     if (signal?.aborted) return;
@@ -6960,16 +7006,23 @@ export class OmpAgentClient implements AgentClient {
     const accounts = this.readOAuthAccounts();
     // Automatic account display is optional evidence, not a prerequisite for
     // speed capability. In particular do not poll a no-session sticky record.
-    return createOmpFeatures(config, accounts, {
-      supported: typeof state.fastModeEnabled === "boolean",
-      eligible:
-        state.ultrafastSupported === true || isOmpFastModeEligibleModel(state.model, config.model),
-      selection:
-        normalizeOmpFastMode(config.featureValues?.[OMP_FAST_MODE_FEATURE_ID]) ??
-        readOmpFastMode(state),
-      ultrafastSupported: state.ultrafastSupported === true,
-      nativeTier: state.fastModeTier,
-    }, undefined, this.runtime instanceof OmpSdkRuntime && !config.sandbox);
+    return createOmpFeatures(
+      config,
+      accounts,
+      {
+        supported: typeof state.fastModeEnabled === "boolean",
+        eligible:
+          state.ultrafastSupported === true ||
+          isOmpFastModeEligibleModel(state.model, config.model),
+        selection:
+          normalizeOmpFastMode(config.featureValues?.[OMP_FAST_MODE_FEATURE_ID]) ??
+          readOmpFastMode(state),
+        ultrafastSupported: state.ultrafastSupported === true,
+        nativeTier: state.fastModeTier,
+      },
+      undefined,
+      this.runtime instanceof OmpSdkRuntime && !config.sandbox,
+    );
   }
 
   private async readDraftFeatureState(config: AgentSessionConfig): Promise<OmpSessionState> {
@@ -7502,7 +7555,8 @@ export class OmpAgentClient implements AgentClient {
     let credentialSaved = false;
     let supportsCodexRefreshTokenImport = false;
     let codexPriorities: Map<number, number> | undefined;
-    const credentialName = credentialUpdate?.operation === "import-codex" ? "Codex account" : "API key";
+    const credentialName =
+      credentialUpdate?.operation === "import-codex" ? "Codex account" : "API key";
     let runtimeSession: OmpRuntimeSession | undefined;
     try {
       const launchMode = this.resolveLaunchMode(undefined);
@@ -7519,7 +7573,9 @@ export class OmpAgentClient implements AgentClient {
       );
       const apiKeyProviders = credentialUpdate
         ? await runtimeSession.manageProviderApiKeys?.(credentialUpdate)
-        : await runtimeSession.manageProviderApiKeys?.({ operation: "list" }).catch(() => undefined);
+        : await runtimeSession
+            .manageProviderApiKeys?.({ operation: "list" })
+            .catch(() => undefined);
       if (apiKeyProviders?.ok) {
         supportsCodexRefreshTokenImport = apiKeyProviders.supportsCodexRefreshTokenImport === true;
       }
@@ -7531,7 +7587,9 @@ export class OmpAgentClient implements AgentClient {
         }
       }
       const keyProviders = new Map(
-        apiKeyProviders?.ok ? apiKeyProviders.providers.map((provider) => [provider.id, provider]) : [],
+        apiKeyProviders?.ok
+          ? apiKeyProviders.providers.map((provider) => [provider.id, provider])
+          : [],
       );
       configYaml = await fs
         .readFile(configPath, "utf8")
@@ -7558,8 +7616,9 @@ export class OmpAgentClient implements AgentClient {
           }
         }
         if (supportsCodexRefreshTokenImport) {
-          const codexAccounts = [...storedAccountCredentialsById.values()]
-            .filter((account) => account.provider === "openai-codex");
+          const codexAccounts = [...storedAccountCredentialsById.values()].filter(
+            (account) => account.provider === "openai-codex",
+          );
           codexPriorities = await readOmpCodexAccountPriorities(agentDir, codexAccounts);
         }
       } catch (error) {
@@ -7660,7 +7719,12 @@ export class OmpAgentClient implements AgentClient {
         },
       );
       for (const provider of keyProviders.values()) {
-        authProviders.push({ ...provider, available: false, supportsBrowserLogin: false, supportsApiKey: true });
+        authProviders.push({
+          ...provider,
+          available: false,
+          supportsBrowserLogin: false,
+          supportsApiKey: true,
+        });
       }
       // eslint-disable-next-line oxc/no-map-spread
       loginProviders = authProviders.map((provider) => {
@@ -7674,7 +7738,8 @@ export class OmpAgentClient implements AgentClient {
           // eslint-disable-next-line oxc/no-map-spread
           accounts: accounts.map(({ credentialId, accountNumber, identityKey }) => {
             const quota = quotaByCredentialId.get(credentialId);
-            const priority = provider.id === "openai-codex" ? codexPriorities?.get(credentialId) : undefined;
+            const priority =
+              provider.id === "openai-codex" ? codexPriorities?.get(credentialId) : undefined;
             return {
               credentialId,
               accountNumber,
@@ -7689,9 +7754,11 @@ export class OmpAgentClient implements AgentClient {
       if (credentialUpdate) {
         // Upstream errors may contain authentication material, even after persistence.
         if (!credentialSaved) {
-          throw new Error(credentialUpdate.operation === "save"
-            ? "Could not save the OMP provider API key"
-            : "Could not import the Codex account");
+          throw new Error(
+            credentialUpdate.operation === "save"
+              ? "Could not save the OMP provider API key"
+              : "Could not import the Codex account",
+          );
         }
         runtimeError = `${credentialName} saved, but OMP could not refresh the provider catalog`;
       } else {
@@ -8079,7 +8146,9 @@ export class OmpAgentClient implements AgentClient {
     onCompleted?: (flowId: string) => Promise<void>,
   ): Promise<OmpProviderLoginStart> {
     if (!isKnownOmpBrowserLoginProvider(providerId)) {
-      throw new Error("Browser login is unavailable for this provider. Use API key settings or sign in from OMP in the host terminal.");
+      throw new Error(
+        "Browser login is unavailable for this provider. Use API key settings or sign in from OMP in the host terminal.",
+      );
     }
     const runtimeSession = await this.startOmpRuntimeSession({
       cwd: homedir(),

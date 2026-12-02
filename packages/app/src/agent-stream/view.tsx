@@ -1264,28 +1264,39 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
           visible: isActive,
           active: false,
           cancelling: false,
-          recordedUsage: turnId === null ? null : agentTurnUsageMap?.get(turnId) ?? null,
-          replayedUsage: replayed?.kind === "assistant_message" ? replayed.nativeUsage ?? null : null,
+          recordedUsage: turnId === null ? null : (agentTurnUsageMap?.get(turnId) ?? null),
+          replayedUsage:
+            replayed?.kind === "assistant_message" ? (replayed.nativeUsage ?? null) : null,
         };
       },
       [resolvedServerId, agentId, isActive, agentTurnUsageMap],
     );
     const bottomTurnMetricProps = useMemo<PluginTurnMetricProps>(
-      () => bottomTurnFooterHost && !isTurnActive
-        ? resolveTurnMetricProps(bottomTurnFooterHost)
-        : {
-            hostId: resolvedServerId,
-            agentId,
-            turnId: effectiveTurnPresentation.turnId,
-            visible: isActive,
-            active: isTurnActive,
-            cancelling: effectiveTurnPresentation.isCancelling,
-            recordedUsage: effectiveTurnPresentation.turnId
-              ? agentTurnUsageMap?.get(effectiveTurnPresentation.turnId) ?? null : null,
-            replayedUsage: null,
-          },
-      [bottomTurnFooterHost, isTurnActive, resolveTurnMetricProps, resolvedServerId, agentId,
-        effectiveTurnPresentation, isActive, agentTurnUsageMap],
+      () =>
+        bottomTurnFooterHost && !isTurnActive
+          ? resolveTurnMetricProps(bottomTurnFooterHost)
+          : {
+              hostId: resolvedServerId,
+              agentId,
+              turnId: effectiveTurnPresentation.turnId,
+              visible: isActive,
+              active: isTurnActive,
+              cancelling: effectiveTurnPresentation.isCancelling,
+              recordedUsage: effectiveTurnPresentation.turnId
+                ? (agentTurnUsageMap?.get(effectiveTurnPresentation.turnId) ?? null)
+                : null,
+              replayedUsage: null,
+            },
+      [
+        bottomTurnFooterHost,
+        isTurnActive,
+        resolveTurnMetricProps,
+        resolvedServerId,
+        agentId,
+        effectiveTurnPresentation,
+        isActive,
+        agentTurnUsageMap,
+      ],
     );
 
     const renderStreamItem = useCallback(
@@ -2044,7 +2055,6 @@ function resolveTurnTokenStatsForHost(input: {
     replayed?.kind === "assistant_message" ? replayed.nativeUsage : null,
   );
 }
-
 
 // The footer host anchors on the turn's final assistant message, which newer
 // daemons stamp with the canonical turnId. Older timelines only carry it on

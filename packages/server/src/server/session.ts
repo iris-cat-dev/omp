@@ -736,7 +736,10 @@ export class Session {
   private readonly workspaceProvisioning: WorkspaceProvisioningService;
   private readonly workspaceRecovery: WorkspaceRecoveryService;
   private readonly daemonConfigStore: DaemonConfigStore;
-  private readonly imageRequests = new Map<string, { source?: object; controller: AbortController }>();
+  private readonly imageRequests = new Map<
+    string,
+    { source?: object; controller: AbortController }
+  >();
   private readonly pushNotifications: PushNotifications;
   private readonly pluginRuntime: SessionOptions["pluginRuntime"];
   private readonly orchestrationSkills: SessionOptions["orchestrationSkills"];
@@ -1794,7 +1797,8 @@ export class Session {
             "agent.session.forward_update",
           );
           void this.agentUpdates.forwardLiveAgent(event.agent);
-          for (const watch of this.agentEventWatches.values()) void watch.forwardLiveAgent(event.agent);
+          for (const watch of this.agentEventWatches.values())
+            void watch.forwardLiveAgent(event.agent);
           return;
         }
 
@@ -1807,7 +1811,10 @@ export class Session {
           });
           for (const watch of this.agentEventWatches.values()) {
             void watch.forwardStoredRecord(event.record).catch((error) => {
-              this.sessionLogger.error({ err: error, agentId: event.record.id }, "Failed to forward watched agent update");
+              this.sessionLogger.error(
+                { err: error, agentId: event.record.id },
+                "Failed to forward watched agent update",
+              );
             });
           }
           return;
@@ -1815,7 +1822,8 @@ export class Session {
 
         if (event.type === "agent_deleted") {
           void this.agentUpdates.removeAgent(event.agentId);
-          for (const watch of this.agentEventWatches.values()) void watch.removeAgent(event.agentId);
+          for (const watch of this.agentEventWatches.values())
+            void watch.removeAgent(event.agentId);
           if (event.workspaceId) {
             void this.emitWorkspaceUpdateForWorkspaceId(event.workspaceId).catch((error) => {
               this.sessionLogger.error(
@@ -2039,8 +2047,8 @@ export class Session {
         {
           messageType: msg.type,
           ...(this.sessionLogger.isLevelEnabled?.("trace") &&
-            !carriesCredential &&
-            msg.type !== "images.generate.request"
+          !carriesCredential &&
+          msg.type !== "images.generate.request"
             ? { payloadBytes: JSON.stringify(msg).length }
             : {}),
         },
@@ -2082,10 +2090,16 @@ export class Session {
               payload: {
                 requestId,
                 requestType: msg.type,
-                error: msg.type === "run_agent_request" || msg.type === "agent.configuration.request" || msg.type === "provider.resolve_create_config.request"
-                  ? err.message
-                  : `Request failed: ${err.message}`,
-                code: msg.type === "run_agent_request" && error instanceof AgentRunCancellationError ? error.code : "handler_error",
+                error:
+                  msg.type === "run_agent_request" ||
+                  msg.type === "agent.configuration.request" ||
+                  msg.type === "provider.resolve_create_config.request"
+                    ? err.message
+                    : `Request failed: ${err.message}`,
+                code:
+                  msg.type === "run_agent_request" && error instanceof AgentRunCancellationError
+                    ? error.code
+                    : "handler_error",
               },
             });
           } catch (emitError) {
@@ -2164,8 +2178,9 @@ export class Session {
     source?: object,
   ): Promise<void> {
     const responseType = "images.generate.response";
-    const reply = (payload: Extract<SessionOutboundMessage, { type: typeof responseType }>["payload"]) =>
-      this.emitForSource({ type: responseType, payload }, source);
+    const reply = (
+      payload: Extract<SessionOutboundMessage, { type: typeof responseType }>["payload"],
+    ) => this.emitForSource({ type: responseType, payload }, source);
     if (this.isCleanedUp || this.imageRequests.has(requestId)) return;
     if (this.serviceOrigin) {
       try {
@@ -2174,7 +2189,11 @@ export class Session {
         }
         this.authorizeServiceCapability(IMAGE_GENERATION_CAPABILITY);
       } catch {
-        reply({ requestId, ok: false, error: `Plugin capability is not granted: ${IMAGE_GENERATION_CAPABILITY}` });
+        reply({
+          requestId,
+          ok: false,
+          error: `Plugin capability is not granted: ${IMAGE_GENERATION_CAPABILITY}`,
+        });
         return;
       }
     }
@@ -2630,19 +2649,26 @@ export class Session {
         const watch = createAgentUpdatesService({
           ...this.agentUpdateDependencies,
           emit: (message) => {
-            if (message.type === "agent_update") this.emit({
-              type: "agent.events.update",
-              payload: { subscriptionId: msg.subscriptionId, update: message.payload },
-            });
+            if (message.type === "agent_update")
+              this.emit({
+                type: "agent.events.update",
+                payload: { subscriptionId: msg.subscriptionId, update: message.payload },
+              });
           },
           // The directory's own subscription already handles workspace updates.
           emitWorkspaceUpdateForWorkspaceId: undefined,
           includeProjectlessAgents: true,
         });
-        watch.beginSubscription({ subscriptionId: msg.subscriptionId, filter: { includeArchived: true } });
+        watch.beginSubscription({
+          subscriptionId: msg.subscriptionId,
+          filter: { includeArchived: true },
+        });
         this.agentEventWatches.set(msg.subscriptionId, watch);
         watch.flushBootstrapped(msg.subscriptionId);
-        this.emit({ type: "agent.events.subscribe.response", payload: { requestId: msg.requestId, subscriptionId: msg.subscriptionId } });
+        this.emit({
+          type: "agent.events.subscribe.response",
+          payload: { requestId: msg.requestId, subscriptionId: msg.subscriptionId },
+        });
         return;
       }
       case "agent.events.unsubscribe":
@@ -3234,10 +3260,14 @@ export class Session {
     }
   }
 
-  private async handlePrepareAgentRuntimeRequest(agentId: string, requestId: string): Promise<void> {
+  private async handlePrepareAgentRuntimeRequest(
+    agentId: string,
+    requestId: string,
+  ): Promise<void> {
     let error: string | null = null;
     try {
-      if (this.serviceOrigin) throw new Error("Runtime preparation requires an interactive session");
+      if (this.serviceOrigin)
+        throw new Error("Runtime preparation requires an interactive session");
       const record = await this.agentStorage.get(agentId);
       if (
         !record ||
@@ -4101,7 +4131,9 @@ export class Session {
         await waitForAgentWithTimeout(this.agentManager, snapshot.id, { waitForActive: true });
       }
       if (requestId) {
-        const agentPayload = await this.buildAgentPayload(this.agentManager.getAgent(snapshot.id) ?? liveSnapshot);
+        const agentPayload = await this.buildAgentPayload(
+          this.agentManager.getAgent(snapshot.id) ?? liveSnapshot,
+        );
         this.emit({
           type: "status",
           payload: {
@@ -4158,7 +4190,12 @@ export class Session {
       : null;
     if (!callerAgent && request.callerAgentId && request.workspaceId) {
       const stored = await this.agentStorage.get(request.callerAgentId);
-      if (stored && stored.workspaceId === request.workspaceId && !stored.archivedAt && !stored.internal) {
+      if (
+        stored &&
+        stored.workspaceId === request.workspaceId &&
+        !stored.archivedAt &&
+        !stored.internal
+      ) {
         callerAgent = await ensureUnarchivedAgentLoaded(stored.id, {
           agentManager: this.agentManager,
           agentStorage: this.agentStorage,
@@ -8709,7 +8746,9 @@ export class Session {
   ): Promise<void> {
     if (this.serviceOrigin) {
       if (!this.servicePluginId || !this.authorizeServiceCapability) {
-        throw new Error("Plugin service configuration access requires host-bound capability authorization");
+        throw new Error(
+          "Plugin service configuration access requires host-bound capability authorization",
+        );
       }
       this.authorizeServiceCapability("agents.configuration");
     }
@@ -8734,7 +8773,10 @@ export class Session {
       ...(stored?.proxyPolicy != null ? { proxyPolicy: stored.proxyPolicy } : {}),
       ...(stored?.sandbox != null ? { sandbox: stored.sandbox } : {}),
     };
-    this.emit({ type: "agent.configuration.response", payload: { requestId: msg.requestId, config } });
+    this.emit({
+      type: "agent.configuration.response",
+      payload: { requestId: msg.requestId, config },
+    });
   }
 
   private async handleResolveProviderCreateConfigRequest(
@@ -8757,11 +8799,17 @@ export class Session {
     };
     const issues = await this.providerSnapshotManager.validateAgentConfiguration(config);
     if (issues.length > 0) throw new Error(issues.map((issue) => issue.message).join("; "));
-    this.emit({ type: "provider.resolve_create_config.response", payload: { requestId: msg.requestId, config } });
+    this.emit({
+      type: "provider.resolve_create_config.response",
+      payload: { requestId: msg.requestId, config },
+    });
   }
 
   private async dispatchAgentMessage(
-    msg: Extract<SessionInboundMessage, { type: "send_agent_message_request" | "run_agent_request" }>,
+    msg: Extract<
+      SessionInboundMessage,
+      { type: "send_agent_message_request" | "run_agent_request" }
+    >,
     agentId: string,
     workflowLocale?: OmpWorkflowLocale,
   ) {
@@ -8815,25 +8863,33 @@ export class Session {
     let canceled = false;
     let submitted = false;
     // Subscribe before dispatch: a provider may complete before send admission returns.
-    const unsubscribe = this.agentManager.subscribe((event) => {
-      if (event.type !== "agent_stream") return;
-      if (event.event.type === "timeline") {
-        const item = event.event.item;
-        if (item.type === "user_message" && item.clientMessageId === msg.messageId) submitted = true;
-        if (submitted) timeline.push(item);
-      } else if (submitted && event.event.type === "turn_canceled") {
-        canceled = true;
-      }
-    }, { agentId, replayState: false });
+    const unsubscribe = this.agentManager.subscribe(
+      (event) => {
+        if (event.type !== "agent_stream") return;
+        if (event.event.type === "timeline") {
+          const item = event.event.item;
+          if (item.type === "user_message" && item.clientMessageId === msg.messageId)
+            submitted = true;
+          if (submitted) timeline.push(item);
+        } else if (submitted && event.event.type === "turn_canceled") {
+          canceled = true;
+        }
+      },
+      { agentId, replayState: false },
+    );
     const controller = new AbortController();
     let timeout: ReturnType<typeof setTimeout> | undefined;
     try {
       await this.dispatchAgentMessage(msg, agentId);
-      if (msg.timeoutMs && msg.timeoutMs > 0) timeout = setTimeout(() => controller.abort("timeout"), msg.timeoutMs);
+      if (msg.timeoutMs && msg.timeoutMs > 0)
+        timeout = setTimeout(() => controller.abort("timeout"), msg.timeoutMs);
       let status: "idle" | "error" | "permission" | "timeout";
       let lastMessage: string | null = null;
       try {
-        const result = await this.agentManager.waitForAgentEvent(agentId, { waitForActive: true, signal: controller.signal });
+        const result = await this.agentManager.waitForAgentEvent(agentId, {
+          waitForActive: true,
+          signal: controller.signal,
+        });
         status = result.permission ? "permission" : result.status === "error" ? "error" : "idle";
         lastMessage = result.lastMessage;
       } catch (error) {
@@ -8845,7 +8901,16 @@ export class Session {
       const finalText = this.agentManager.getLastAssistantMessageFromTimeline(timeline) ?? "";
       this.emit({
         type: "run_agent_response",
-        payload: { requestId: msg.requestId, status, final, error: status === "timeout" ? null : resolveWaitForFinishError({ status, final }), lastMessage, canceled, finalText, output: curateAgentActivity(timeline) },
+        payload: {
+          requestId: msg.requestId,
+          status,
+          final,
+          error: status === "timeout" ? null : resolveWaitForFinishError({ status, final }),
+          lastMessage,
+          canceled,
+          finalText,
+          output: curateAgentActivity(timeline),
+        },
       });
     } finally {
       unsubscribe();

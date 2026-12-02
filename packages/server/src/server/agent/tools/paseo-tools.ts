@@ -134,8 +134,8 @@ export interface PaseoToolHostDependencies {
    */
   callerAgentId?: string;
   logger: Logger;
-  pluginAgentTools?: (agentId:string)=>PaseoToolDefinition[];
-  pluginAgentPrompt?: (agentId:string)=>Promise<PluginAgentPromptSelection[]>;
+  pluginAgentTools?: (agentId: string) => PaseoToolDefinition[];
+  pluginAgentPrompt?: (agentId: string) => Promise<PluginAgentPromptSelection[]>;
 }
 
 function parseTimestamp(value: string | null | undefined): number {
@@ -307,10 +307,10 @@ function compareAgentListItems(a: AgentListItemPayload, b: AgentListItemPayload)
   return resolveAgentListActivityTime(b) - resolveAgentListActivityTime(a);
 }
 
-function resolveProviderAndModel(params: {
-  provider?: string;
-  defaultProvider: AgentProvider;
-}): { provider: AgentProvider; model?: string } {
+function resolveProviderAndModel(params: { provider?: string; defaultProvider: AgentProvider }): {
+  provider: AgentProvider;
+  model?: string;
+} {
   const providerInput = params.provider?.trim() || params.defaultProvider;
   const slashIndex = providerInput.indexOf("/");
   if (slashIndex === -1) {
@@ -328,7 +328,6 @@ function resolveProviderAndModel(params: {
     model,
   };
 }
-
 
 function resolveChildAgentCwd(params: {
   parentCwd: string;
@@ -524,7 +523,10 @@ export function createPaseoToolCatalog(options: PaseoToolHostDependencies): Pase
   };
   const toCatalog = (): PaseoToolCatalog => ({
     tools,
-    pluginPrompt: callerAgentId&&options.pluginAgentPrompt ? ()=>options.pluginAgentPrompt!(callerAgentId) : undefined,
+    pluginPrompt:
+      callerAgentId && options.pluginAgentPrompt
+        ? () => options.pluginAgentPrompt!(callerAgentId)
+        : undefined,
     getTool(name: string): PaseoToolDefinition | undefined {
       return tools.get(name);
     },
@@ -540,7 +542,6 @@ export function createPaseoToolCatalog(options: PaseoToolHostDependencies): Pase
       return tool.handler(await parseToolInput(tool, input), context);
     },
   });
-
 
   const resolveCallerAgent = () => {
     if (!callerAgentId) {
@@ -663,8 +664,16 @@ export function createPaseoToolCatalog(options: PaseoToolHostDependencies): Pase
     );
   const AgentFeatureValuesInputSchema = z
     .object({
-      workflow_mode: z.string().optional().describe("OMP workflow selection. Use 'goal' for Goal mode."),
-      goal_objective: z.string().trim().min(1).optional().describe("Objective text for OMP Goal mode."),
+      workflow_mode: z
+        .string()
+        .optional()
+        .describe("OMP workflow selection. Use 'goal' for Goal mode."),
+      goal_objective: z
+        .string()
+        .trim()
+        .min(1)
+        .optional()
+        .describe("Objective text for OMP Goal mode."),
     })
     .passthrough()
     .describe("Provider-specific feature values.");
@@ -1160,14 +1169,22 @@ export function createPaseoToolCatalog(options: PaseoToolHostDependencies): Pase
           .optional()
           .describe(
             "Local directory or Git source checkout. For a nested Git repository, set its path " +
-            "even when the worktree belongs to a parent project. With projectId and no path, " +
-            "worktree creation uses that project's root; otherwise the default is the caller's cwd.",
+              "even when the worktree belongs to a parent project. With projectId and no path, " +
+              "worktree creation uses that project's root; otherwise the default is the caller's cwd.",
           ),
-        projectId: z.string().trim().min(1).nullish().describe("Existing project id to own the workspace."),
-        separateProject: z.boolean().optional().describe(
-          "Worktree only. Use or create a project at the source repository root instead of " +
-          "inheriting the caller's project. Do not combine with projectId.",
-        ),
+        projectId: z
+          .string()
+          .trim()
+          .min(1)
+          .nullish()
+          .describe("Existing project id to own the workspace."),
+        separateProject: z
+          .boolean()
+          .optional()
+          .describe(
+            "Worktree only. Use or create a project at the source repository root instead of " +
+              "inheriting the caller's project. Do not combine with projectId.",
+          ),
         title: z.string().trim().min(1).optional(),
         mode: z
           .enum(["branch-off", "checkout-branch", "checkout-pr"])
@@ -1254,7 +1271,8 @@ export function createPaseoToolCatalog(options: PaseoToolHostDependencies): Pase
           }
           cwd = await resolveWorktreeSourceCwd({ projectId }, options.projectRegistry);
         }
-        const ownerProjectId = projectId ??
+        const ownerProjectId =
+          projectId ??
           (callerAgentId && !separateProject ? await requireCallerProjectId() : undefined);
         const worktreeTarget = resolveWorkspaceWorktreeTarget({
           mode,
@@ -1375,7 +1393,7 @@ export function createPaseoToolCatalog(options: PaseoToolHostDependencies): Pase
     {
       title: "Create agent",
       description:
-        "Create an OMP agent. To assign a specific model to a new subagent, call list_models and pass the exact ID as provider: \"omp/<model-id>\" here. The native task tool uses the configured worker model; task.model is reserved for seance history consults. " +
+        'Create an OMP agent. To assign a specific model to a new subagent, call list_models and pass the exact ID as provider: "omp/<model-id>" here. The native task tool uses the configured worker model; task.model is reserved for seance history consults. ' +
         "Agent-scoped creation defaults to a caller-owned subagent in the caller's workspace; pass a workspaceId from create_workspace to run it in that workspace as its conversation. Independent roots require a workspace with no unarchived root; call create_workspace first for another conversation. Top-level creation without workspaceId creates a new local workspace. An initial prompt is required. " +
         "To start in Goal mode, set settings.features.workflow_mode to 'goal' and settings.features.goal_objective to the objective. Use update_agent to save a Goal objective on an existing conversation.",
       inputSchema: createAgentInputSchema,
@@ -2206,7 +2224,11 @@ export function createPaseoToolCatalog(options: PaseoToolHostDependencies): Pase
         throw new Error("update_agent cannot change Team workflow or membership");
       }
       if (goalObjective !== undefined) {
-        await ensureUnarchivedAgentLoaded(agentId, { agentManager, agentStorage, logger: childLogger });
+        await ensureUnarchivedAgentLoaded(agentId, {
+          agentManager,
+          agentStorage,
+          logger: childLogger,
+        });
       }
       if (settings?.modeId !== undefined) {
         await agentManager.setAgentMode(agentId, settings.modeId);
@@ -2570,7 +2592,6 @@ export function createPaseoToolCatalog(options: PaseoToolHostDependencies): Pase
     },
   );
 
-
   registerTool(
     "list_providers",
     {
@@ -2835,7 +2856,13 @@ export function createPaseoToolCatalog(options: PaseoToolHostDependencies): Pase
     },
   );
 
-  if(callerAgentId){for(const tool of options.pluginAgentTools?.(callerAgentId)??[]){if(tools.has(tool.name))throw new Error(`Plugin tool conflicts with host tool: ${tool.name}`);tools.set(tool.name,tool);}}
+  if (callerAgentId) {
+    for (const tool of options.pluginAgentTools?.(callerAgentId) ?? []) {
+      if (tools.has(tool.name))
+        throw new Error(`Plugin tool conflicts with host tool: ${tool.name}`);
+      tools.set(tool.name, tool);
+    }
+  }
   return toCatalog();
 }
 

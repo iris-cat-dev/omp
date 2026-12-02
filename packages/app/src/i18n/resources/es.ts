@@ -2008,8 +2008,17 @@ export const es: TranslationResources = {
   subagents: {
     ...en.subagents,
     title: "Subagentes",
-    roles: { task: "Ejecución", scout: "Investigación de solo lectura", reviewer: "Revisión de código" },
-    status: { working: "En ejecución", completed: "Completado", failed: "Fallido", canceled: "Cancelado" },
+    roles: {
+      task: "Ejecución",
+      scout: "Investigación de solo lectura",
+      reviewer: "Revisión de código",
+    },
+    status: {
+      working: "En ejecución",
+      completed: "Completado",
+      failed: "Fallido",
+      canceled: "Cancelado",
+    },
     modelLabel: "Modelo: {{model}}",
     modelUnknown: "Desconocido (no informado)",
     pillLabelOne: "1 subagente",

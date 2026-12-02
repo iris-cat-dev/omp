@@ -39,7 +39,10 @@ export interface AgentConfigOperations {
   setProxyPolicy(agentId: string, policy: ProxyPolicy | null): Promise<void>;
   setFeature(agentId: string, featureId: string, value: unknown): Promise<void>;
   setGoalObjective(agentId: string, objective: string): Promise<void>;
-  controlGoal(agentId: string, action: "start" | "pause" | "delete"): Promise<AgentGoalSnapshot | null>;
+  controlGoal(
+    agentId: string,
+    action: "start" | "pause" | "delete",
+  ): Promise<AgentGoalSnapshot | null>;
   setThinking(
     agentId: string,
     thinkingOptionId: string | null,
@@ -130,7 +133,8 @@ export class AgentConfigSession {
         await this.operations.setProxyPolicy(agentId, policy);
         return undefined;
       },
-      emitResponse: (payload) => this.host.emit({ type: "set_agent_proxy_policy_response", payload }),
+      emitResponse: (payload) =>
+        this.host.emit({ type: "set_agent_proxy_policy_response", payload }),
     });
   }
 

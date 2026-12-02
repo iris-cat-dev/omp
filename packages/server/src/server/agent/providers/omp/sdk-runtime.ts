@@ -23,7 +23,10 @@ import {
   OMP_IMAGE_SETTINGS_TOKEN_ENV,
   prepareOmpImageSettingsOverlay,
 } from "./image-settings.js";
-import { startOmpLocalModelGateway, type OmpLocalModelGatewaySource } from "./local-model-gateway.js";
+import {
+  startOmpLocalModelGateway,
+  type OmpLocalModelGatewaySource,
+} from "./local-model-gateway.js";
 import {
   supportsOmpDesktopTeamSdk,
   resolveOmpSdkInstallation,
@@ -153,7 +156,8 @@ export class OmpSdkRuntime implements OmpRuntime {
     if (credentialManagement) {
       extensions.push(resolveOmpRuntimeHelperPath("provider-api-key-extension", import.meta.url));
     }
-    if (!input.sandbox && launch.protocolMode === "rpc-ui") extensions.push(resolveOmpBackgroundJobsExtensionPath());
+    if (!input.sandbox && launch.protocolMode === "rpc-ui")
+      extensions.push(resolveOmpBackgroundJobsExtensionPath());
     const configureImageSettings =
       (!input.sandbox || input.sandbox.imageGeneration) && input.getImageGenerationConfig;
     // The bundled host's --version only re-reads this same SDK manifest.
@@ -162,11 +166,12 @@ export class OmpSdkRuntime implements OmpRuntime {
     let modelSource: OmpLocalModelGatewaySource | undefined;
     let goalConfigDir: string | undefined;
     let cleanupPromise: Promise<void> | undefined;
-    const cleanup = (): Promise<void> => cleanupPromise ??= Promise.all([
-      imageLaunch?.cleanup(),
-      goalConfigDir ? rm(goalConfigDir, { recursive: true, force: true }) : undefined,
-      modelSource?.close(),
-    ]).then(() => undefined);
+    const cleanup = (): Promise<void> =>
+      (cleanupPromise ??= Promise.all([
+        imageLaunch?.cleanup(),
+        goalConfigDir ? rm(goalConfigDir, { recursive: true, force: true }) : undefined,
+        modelSource?.close(),
+      ]).then(() => undefined));
     try {
       let goalConfig: string | undefined;
       if (!input.sandbox && !input.noSession && launch.protocolMode === "rpc-ui") {
@@ -175,14 +180,21 @@ export class OmpSdkRuntime implements OmpRuntime {
         await writeFile(goalConfig, "goal:\n  continuationModes: [interactive, rpc]\n");
       }
       if (input.sandbox && !enabled) {
-        modelSource = await startOmpLocalModelGateway(sourceInput => this.startSession({
-          ...sourceInput,
-          cwd: env.HOME || env.USERPROFILE || sourceInput.cwd,
-          signal: input.signal,
-          env: { ...input.env, ...sourceInput.env },
-          proxyPolicy: input.proxyPolicy,
-        }), input.signal);
-        if (input.model && !modelSource.models.some(model => `${model.provider}/${model.id}` === input.model)) {
+        modelSource = await startOmpLocalModelGateway(
+          (sourceInput) =>
+            this.startSession({
+              ...sourceInput,
+              cwd: env.HOME || env.USERPROFILE || sourceInput.cwd,
+              signal: input.signal,
+              env: { ...input.env, ...sourceInput.env },
+              proxyPolicy: input.proxyPolicy,
+            }),
+          input.signal,
+        );
+        if (
+          input.model &&
+          !modelSource.models.some((model) => `${model.provider}/${model.id}` === input.model)
+        ) {
           throw new Error(`Sandbox model is unavailable: ${input.model}`);
         }
         launch.env = {
@@ -231,9 +243,14 @@ export class OmpSdkRuntime implements OmpRuntime {
         logger: this.options.logger,
         signal: input.signal,
         onRetirementCreated: input.onRetirementCreated,
-        getImageGenerationConfig: !input.sandbox || input.sandbox.imageGeneration ? input.getImageGenerationConfig : undefined,
+        getImageGenerationConfig:
+          !input.sandbox || input.sandbox.imageGeneration
+            ? input.getImageGenerationConfig
+            : undefined,
         imageSettingsToken: imageLaunch?.token,
-        imageToolAllowed: (!input.sandbox || input.sandbox.imageGeneration === true) && !denied.includes("generate_image"),
+        imageToolAllowed:
+          (!input.sandbox || input.sandbox.imageGeneration === true) &&
+          !denied.includes("generate_image"),
         localModelBridge: bridge,
         localModelsEnabled: enabled && !launch.env?.OMP_DESKTOP_SANDBOX_MODEL_BRIDGE,
         serviceTierToken,
@@ -241,7 +258,8 @@ export class OmpSdkRuntime implements OmpRuntime {
       });
       if (credentialWorker) {
         const worker = credentialWorker;
-        session.manageProviderApiKeys = (operation) => requestProviderApiKeyOperation(worker, operation);
+        session.manageProviderApiKeys = (operation) =>
+          requestProviderApiKeyOperation(worker, operation);
       }
       if (input.sandbox || input.desktopTeamWorker) {
         try {
@@ -320,7 +338,10 @@ export class OmpSdkRuntime implements OmpRuntime {
       cwd: input.cwd,
       sandbox: input.sandbox,
       systemPrompt: input.sandbox ? input.systemPrompt : undefined,
-      imageSettingsAdapter: input.sandbox?.imageGeneration && imageLaunch ? resolveOmpImageSettingsExtensionPath() : undefined,
+      imageSettingsAdapter:
+        input.sandbox?.imageGeneration && imageLaunch
+          ? resolveOmpImageSettingsExtensionPath()
+          : undefined,
       modelBridgeExtension: input.sandbox
         ? launch.env?.OMP_DESKTOP_SANDBOX_MODEL_BRIDGE
           ? resolveOmpRuntimeHelperPath("sandbox-models-extension", import.meta.url)
@@ -338,11 +359,13 @@ export class OmpSdkRuntime implements OmpRuntime {
       session: input.session,
       noSession: input.noSession,
       autoTitle: launch.autoTitle,
-      extraArgs: input.sandbox ? [] : [
-        ...(input.extraArgs ?? []),
-        ...launch.argv.slice(command.length),
-        ...(systemPrompt ? ["--append-system-prompt", systemPrompt] : []),
-      ],
+      extraArgs: input.sandbox
+        ? []
+        : [
+            ...(input.extraArgs ?? []),
+            ...launch.argv.slice(command.length),
+            ...(systemPrompt ? ["--append-system-prompt", systemPrompt] : []),
+          ],
       extensions: input.sandbox ? [] : extensions,
       disallowedTools: input.localModelGateway ? [] : denied,
       configFiles: [
@@ -364,7 +387,8 @@ function requestProviderApiKeyOperation(
   child: ChildProcess,
   operation: OmpProviderApiKeyOperation,
 ): Promise<OmpProviderApiKeyResult> {
-  if (!child.connected) return Promise.reject(new Error("OMP SDK credential control is unavailable"));
+  if (!child.connected)
+    return Promise.reject(new Error("OMP SDK credential control is unavailable"));
   const id = randomUUID();
   const { promise, resolve, reject } = Promise.withResolvers<OmpProviderApiKeyResult>();
   const onMessage = (message: { type?: string; id?: string; result?: OmpProviderApiKeyResult }) => {

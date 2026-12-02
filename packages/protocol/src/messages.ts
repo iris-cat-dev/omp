@@ -1633,7 +1633,9 @@ export const SendAgentMessageRequestSchema = z.object({
   workflowLocale: z.string().min(1).optional(),
 });
 
-export const RunAgentRequestSchema = SendAgentMessageRequestSchema.omit({ workflowLocale: true }).extend({
+export const RunAgentRequestSchema = SendAgentMessageRequestSchema.omit({
+  workflowLocale: true,
+}).extend({
   type: z.literal("run_agent_request"),
   messageId: z.string().min(1),
   timeoutMs: z.number().int().nonnegative().optional(),

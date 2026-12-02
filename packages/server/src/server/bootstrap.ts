@@ -219,9 +219,7 @@ import {
 } from "../utils/run-git-command.js";
 import { resolveGitProcessPolicy } from "../utils/git-process-scheduler.js";
 import { resolveFirstAgentPromptTitle } from "./agent/create-agent-title.js";
-import {
-  type CreateAgentCommandDependencies,
-} from "./agent/create-agent/create.js";
+import { type CreateAgentCommandDependencies } from "./agent/create-agent/create.js";
 import type {
   HubRelationshipClock,
   HubRelationshipRetryPolicy,
@@ -1177,7 +1175,10 @@ export async function createPaseoDaemon(
         title: message.event.title,
       })
       .catch((error) => {
-        logger.warn({ err: error, agentId: message.agentId }, "Failed to sync native workspace title");
+        logger.warn(
+          { err: error, agentId: message.agentId },
+          "Failed to sync native workspace title",
+        );
       });
   });
 
@@ -1282,8 +1283,16 @@ export async function createPaseoDaemon(
     providerSnapshotManager,
     visualFeedbackService,
     daemonConfigStore,
-    pluginAgentTools: agentId => pluginService.agentToolDefinitions(agentId,()=>agentManager.getAgent(agentId)?.activeForegroundTurnId??null),
-    pluginAgentPrompt: agentId=>pluginService.agentPromptContributions(agentId,agentManager.getAgent(agentId)?.activeForegroundTurnId??null),
+    pluginAgentTools: (agentId) =>
+      pluginService.agentToolDefinitions(
+        agentId,
+        () => agentManager.getAgent(agentId)?.activeForegroundTurnId ?? null,
+      ),
+    pluginAgentPrompt: (agentId) =>
+      pluginService.agentPromptContributions(
+        agentId,
+        agentManager.getAgent(agentId)?.activeForegroundTurnId ?? null,
+      ),
     github,
     workspaceGitService,
     findWorkspaceIdForCwd: findWorkspaceIdForCwdExternal,
@@ -1601,7 +1610,9 @@ export async function createPaseoDaemon(
               visualFeedbackService,
             );
             pluginService.bindOmpSessionHost(wsServer);
-            void pluginService.start().catch(error => logger.error({ err: error }, "Plugin startup failed"));
+            void pluginService
+              .start()
+              .catch((error) => logger.error({ err: error }, "Plugin startup failed"));
             wsServer.beginAcceptingConnections();
             relayRuntime = createRelayRuntime({
               config: getRelayConfig(),

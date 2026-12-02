@@ -23,9 +23,7 @@ const hostModule = z.object({
   ),
 });
 const daemonHostModule = z.object({
-  stopNodeRpcDaemon: z.custom<
-    (input: { cwd: string; name: string; id?: string }) => Promise<void>
-  >(
+  stopNodeRpcDaemon: z.custom<(input: { cwd: string; name: string; id?: string }) => Promise<void>>(
     (value) => typeof value === "function",
     "The selected SDK does not export stopNodeRpcDaemon; rebuild its Node artifacts",
   ),
@@ -49,9 +47,7 @@ export async function runOmpSdkHost(): Promise<void> {
     return;
   }
   if (process.argv[2] === "--stop-daemon" && process.argv.length === 4) {
-    const sdk = daemonHostModule.parse(
-      createRequire(import.meta.url)(installation.rpcEntry),
-    );
+    const sdk = daemonHostModule.parse(createRequire(import.meta.url)(installation.rpcEntry));
     await sdk.stopNodeRpcDaemon({
       cwd: process.cwd(),
       name: process.argv[3]!,
@@ -83,8 +79,7 @@ export async function runOmpSdkHost(): Promise<void> {
   ) {
     throw new Error(OMP_SDK_TEAM_APPROVAL_REQUIRED);
   }
-  if (!path.isAbsolute(launch.cwd))
-    throw new Error("OMP SDK cwd must be absolute");
+  if (!path.isAbsolute(launch.cwd)) throw new Error("OMP SDK cwd must be absolute");
   process.chdir(launch.cwd);
   // Catalog policy must wrap fetch and database access before SDK initialization.
   const load = createRequire(import.meta.url);
@@ -100,18 +95,21 @@ export async function runOmpSdkHost(): Promise<void> {
   // replacing the preload wrapper. Re-wrap so the Codex catalog guard stays outermost.
   globalThis.fetch = createCodexCatalogFetch(globalThis.fetch);
   if (launch.sandbox) {
-    const requiredVersion = launch.sandbox.imageGeneration ? 3 : launch.sandbox.javascript || launch.sandbox.network ? 2 : 1;
+    const requiredVersion = launch.sandbox.imageGeneration
+      ? 3
+      : launch.sandbox.javascript || launch.sandbox.network
+        ? 2
+        : 1;
     const version = sdk.NODE_RPC_SANDBOX_VERSION;
     if ((version !== 1 && version !== 2 && version !== 3) || version < requiredVersion)
-      throw new Error(`Selected SDK lacks mandatory sandbox support (NODE_RPC_SANDBOX_VERSION=${requiredVersion}); rebuild or update the SDK`);
+      throw new Error(
+        `Selected SDK lacks mandatory sandbox support (NODE_RPC_SANDBOX_VERSION=${requiredVersion}); rebuild or update the SDK`,
+      );
   }
   await sdk.startNodeRpcHost(launch);
 }
 
-if (
-  process.argv[1] &&
-  pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url
-) {
+if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
   void runOmpSdkHost().catch((error: unknown) => {
     process.stderr.write(
       `${error instanceof Error ? (error.stack ?? error.message) : String(error)}\n`,

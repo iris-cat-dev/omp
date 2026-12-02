@@ -105,7 +105,9 @@ export function SubagentsTrack({
       ) : null}
       {orderedRows.map((row) => (
         <SubagentsTrackRow
-          key={row.kind === "provider" ? `provider:${row.parentAgentId}:${row.id}` : `paseo:${row.id}`}
+          key={
+            row.kind === "provider" ? `provider:${row.parentAgentId}:${row.id}` : `paseo:${row.id}`
+          }
           row={row}
           isCompact={isCompact}
           actionSlots={actionSlots}
@@ -202,10 +204,13 @@ function SubagentsTrackRow({
   onDetachSubagent,
 }: SubagentsTrackRowProps): ReactElement {
   const { t } = useTranslation();
-  const { label: displayLabel, status, statusBucket, role, model } = useMemo(
-    () => buildSubagentRowPresentationData(t, row),
-    [row, t],
-  );
+  const {
+    label: displayLabel,
+    status,
+    statusBucket,
+    role,
+    model,
+  } = useMemo(() => buildSubagentRowPresentationData(t, row), [row, t]);
   const mark = row.status === "canceled" || row.status === "closed" ? null : statusBucket;
   const handlePress = useCallback(() => {
     if (row.kind === "provider") {
@@ -236,9 +241,10 @@ function SubagentsTrackRow({
     const generation = stopGeneration.current;
     let request: Promise<void>;
     try {
-      request = row.kind === "provider"
-        ? onStopProviderSubagent(row.parentAgentId, row.id)
-        : onStopSubagent(row.id);
+      request =
+        row.kind === "provider"
+          ? onStopProviderSubagent(row.parentAgentId, row.id)
+          : onStopSubagent(row.id);
     } catch {
       stoppingRef.current = false;
       setIsStopping(false);

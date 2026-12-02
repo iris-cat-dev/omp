@@ -2497,7 +2497,9 @@ export class PaseoWebSocketServer {
     const sensitive = rawPayload === null || isProviderCredentialRequest(parsedPayload);
     const err = sensitive
       ? new Error("Invalid message")
-      : error instanceof Error ? error : new Error(String(error));
+      : error instanceof Error
+        ? error
+        : new Error(String(error));
 
     const trimmedRawPayload =
       !sensitive && rawPayload !== null && rawPayload.length > 2000

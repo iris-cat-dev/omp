@@ -2002,7 +2002,12 @@ export const ptBR: TranslationResources = {
     ...en.subagents,
     title: "Subagentes",
     roles: { task: "Execução", scout: "Pesquisa somente leitura", reviewer: "Revisão de código" },
-    status: { working: "Em execução", completed: "Concluído", failed: "Falhou", canceled: "Cancelado" },
+    status: {
+      working: "Em execução",
+      completed: "Concluído",
+      failed: "Falhou",
+      canceled: "Cancelado",
+    },
     modelLabel: "Modelo: {{model}}",
     modelUnknown: "Desconhecido (não informado)",
     pillLabelOne: "1 subagente",

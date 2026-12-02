@@ -557,7 +557,10 @@ export interface WorkspaceTextFile extends WorkspaceFileVersion {
   content: string;
 }
 
-export type WorkspaceFileEntry = Pick<FileExplorerDirectoryPayload["entries"][number], "name" | "kind">;
+export type WorkspaceFileEntry = Pick<
+  FileExplorerDirectoryPayload["entries"][number],
+  "name" | "kind"
+>;
 
 export interface WorkspaceFileWriteInput extends WorkspaceFileTarget {
   content: string;
@@ -3842,7 +3845,11 @@ export class DaemonClient {
         options: { skipQueue: true },
       });
     } catch (error) {
-      if (signal?.aborted && this.transport === transport && this.connectionState.status === "connected") {
+      if (
+        signal?.aborted &&
+        this.transport === transport &&
+        this.connectionState.status === "connected"
+      ) {
         try {
           this.sendSessionMessage({ type: "images.generate.cancel", requestId });
         } catch {
@@ -5173,14 +5180,15 @@ export class DaemonClient {
     acceptBinary = false,
     maxBytes?: number,
   ): Promise<FileExplorerPayload> {
-    const location = "workspaceId" in target
-      ? {
-          type: "workspace.files.explore.request" as const,
-          workspaceId: target.workspaceId,
-          scope: target.scope,
-          path: target.path,
-        }
-      : { type: "file_explorer_request" as const, cwd: target.cwd, path: target.path };
+    const location =
+      "workspaceId" in target
+        ? {
+            type: "workspace.files.explore.request" as const,
+            workspaceId: target.workspaceId,
+            scope: target.scope,
+            path: target.path,
+          }
+        : { type: "file_explorer_request" as const, cwd: target.cwd, path: target.path };
     return this.sendCorrelatedSessionRequest({
       requestId,
       message: {
@@ -5298,7 +5306,8 @@ export class DaemonClient {
   ): Promise<boolean> {
     this.requireWorkspaceFiles();
     const contentBase64 = entry.kind === "file" ? encodeWorkspaceFileContent(entry.content) : null;
-    if (entry.kind === "file" && contentBase64 === null) throw new Error("File is too large to create");
+    if (entry.kind === "file" && contentBase64 === null)
+      throw new Error("File is too large to create");
     const { result } = await this.sendCorrelatedSessionRequest({
       message: {
         type: "workspace.files.create.request",

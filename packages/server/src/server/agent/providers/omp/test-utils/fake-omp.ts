@@ -201,9 +201,10 @@ export class FakeOmpSession implements OmpRuntimeSession {
       return { goal: null, state: null };
     }
     if (op === "create" && previous) throw new Error("A goal already exists");
-    const goal = op === "create"
-      ? { id: `native-goal-${++this.goalSequence}`, objective, status: "active" }
-      : previous && { ...previous, status: op === "pause" ? "paused" : "active" };
+    const goal =
+      op === "create"
+        ? { id: `native-goal-${++this.goalSequence}`, objective, status: "active" }
+        : previous && { ...previous, status: op === "pause" ? "paused" : "active" };
     if (!goal) return { goal: null, state: null };
     const state = { enabled: goal.status === "active", mode: "active", goal };
     this.state.goal = state;
@@ -221,7 +222,8 @@ export class FakeOmpSession implements OmpRuntimeSession {
       return (this.planState = { enabled });
     },
     resolve: async (reviewId, choice) => {
-      if (this.planState.review?.id !== reviewId) throw new Error("Plan review is no longer pending");
+      if (this.planState.review?.id !== reviewId)
+        throw new Error("Plan review is no longer pending");
       this.planDecisions.push({ reviewId, choice });
       return (this.planState = { enabled: choice === "refine" });
     },

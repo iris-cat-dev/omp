@@ -301,11 +301,13 @@ interface AgentAttentionOptions {
   permissionRequest?: AgentPermissionRequest;
 }
 
-export type AgentAttentionCallback = (params: {
-  agentId: string;
-  provider: AgentProvider;
-  reason: "finished" | "error" | "permission";
-} & AgentAttentionOptions) => void;
+export type AgentAttentionCallback = (
+  params: {
+    agentId: string;
+    provider: AgentProvider;
+    reason: "finished" | "error" | "permission";
+  } & AgentAttentionOptions,
+) => void;
 
 export type AgentArchivedCallback = (agentId: string) => Promise<void> | void;
 
@@ -4887,9 +4889,7 @@ export class AgentManager {
     return await this.getLastAssistantMessageFromStores(agentId);
   }
 
-  getLastAssistantMessageFromTimeline(
-    timeline: readonly AgentTimelineItem[],
-  ): string | null {
+  getLastAssistantMessageFromTimeline(timeline: readonly AgentTimelineItem[]): string | null {
     // Collect the last contiguous assistant messages (Claude streams chunks)
     const chunks: string[] = [];
     for (let i = timeline.length - 1; i >= 0; i--) {

@@ -281,7 +281,9 @@ async function resolveSessionCreateAgent(
     provider: builtSessionConfig.provider,
     requestedMode: builtSessionConfig.modeId,
     featureValues: builtSessionConfig.featureValues,
-    parent: input.callerAgentId ? requireParentAgent(dependencies.agentManager, input.callerAgentId) : null,
+    parent: input.callerAgentId
+      ? requireParentAgent(dependencies.agentManager, input.callerAgentId)
+      : null,
     unattended: input.unattended ?? false,
   });
   const sessionConfig: AgentSessionConfig = {

@@ -167,7 +167,11 @@ export interface OmpRuntimeSession {
   ): Promise<string[]>;
   sendHostToolResult(result: OmpRpcHostToolResult): void;
   sendHostToolUpdate(update: OmpRpcHostToolUpdate): void;
-  sendPluginPromptResult?(id:string,contributions:PluginAgentPromptSelection[],error?:string):void;
+  sendPluginPromptResult?(
+    id: string,
+    contributions: PluginAgentPromptSelection[],
+    error?: string,
+  ): void;
   branch(entryId: string): Promise<{ text: string }>;
   getBranchMessages(): Promise<OmpBranchMessage[]>;
   activeBranchEntryId?: string;
