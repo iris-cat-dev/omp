@@ -60,7 +60,7 @@ function getRequestedModel(input: OmpStartSessionInput): OmpModel | null {
 export class FakeOmp implements OmpRuntime {
   readonly recordedLaunches: OmpRuntimeLaunch[] = [];
   supportsDesktopTeamWorkflow = false;
-  desktopTeamWorkerApproval = true;
+  desktopTeamWorkerAvailable = true;
   private readonly sessions: FakeOmpSession[] = [];
   private readonly command: [string, ...string[]];
   private readonly queuedCommands: OmpRpcSlashCommand[][] = [];
@@ -96,11 +96,10 @@ export class FakeOmp implements OmpRuntime {
     session.state = {
       ...session.state,
       model: this.initialModel ?? getRequestedModel(input),
-      ...(input.desktopTeamWorker
-        ? {
-            desktopTeamWorkerApproval:
-              this.supportsDesktopTeamWorkflow && this.desktopTeamWorkerApproval,
-          }
+      ...(input.desktopTeamWorker &&
+      this.supportsDesktopTeamWorkflow &&
+      this.desktopTeamWorkerAvailable
+        ? { desktopTeamWorker: true }
         : {}),
       activeCredential: this.initialActiveCredential,
       ...this.initialSessionTitle,

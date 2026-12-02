@@ -1,6 +1,6 @@
 import type { TeamRequest, TeamResult } from "@omp-desktop/protocol/agent-team";
 import { getTeamActivity } from "../../agent/team/communication.js";
-import type { TeamService } from "../../agent/team/service.js";
+import { TEAM_SDK_REQUIRED, type TeamService } from "../../agent/team/service.js";
 import type { SessionInboundMessage, SessionOutboundMessage } from "../../messages.js";
 
 type Request = Extract<SessionInboundMessage, { type: "agent.team.request" }>;
@@ -117,7 +117,7 @@ export class TeamSession {
     if (lead.archived) throw new Error("An archived Team leader cannot be changed");
     if (!lead.selected) throw new Error("This session is not using the Team workflow");
     if ((op === "setup" || op === "resume") && !this.options.supportsWorkflow()) {
-      throw new Error("Team workflow requires a Desktop OMP SDK with Team approval support");
+      throw new Error(TEAM_SDK_REQUIRED);
     }
     switch (op) {
       case "setup":

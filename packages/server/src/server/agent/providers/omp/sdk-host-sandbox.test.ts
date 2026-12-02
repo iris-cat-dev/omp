@@ -6,7 +6,7 @@ import { runOmpSdkHost } from "./sdk-host.js";
 const mocks = vi.hoisted(() => ({ load: vi.fn(), start: vi.fn(), hasTeam: vi.fn() }));
 vi.mock("node:module", () => ({ createRequire: () => mocks.load }));
 vi.mock("./sdk-installation.js", () => ({
-  hasOmpSdkTeamApproval: mocks.hasTeam,
+  hasOmpSdkTeamWorker: mocks.hasTeam,
   resolveOmpSdkInstallation: async () => ({
     root: "/sdk",
     version: "old",
@@ -122,7 +122,9 @@ describe("mandatory Desktop SDK Team Worker capability", () => {
         ? undefined
         : {
             startNodeRpcHost: mocks.start,
-            NODE_RPC_DESKTOP_TEAM_APPROVAL_VERSION: sdkVersion,
+            ...(sdkVersion === undefined
+              ? { NODE_RPC_DESKTOP_TEAM_APPROVAL_VERSION: 1 }
+              : { NODE_RPC_DESKTOP_TEAM_WORKER_VERSION: sdkVersion }),
           },
     );
   }
@@ -136,7 +138,7 @@ describe("mandatory Desktop SDK Team Worker capability", () => {
     async (metadata, version) => {
       configureWorker(metadata, version);
       await expect(runOmpSdkHost()).rejects.toThrow(
-        "requires an OMP Desktop SDK with Team approval support",
+        "requires an OMP Desktop SDK with Team Worker support",
       );
       expect(mocks.start).not.toHaveBeenCalled();
     },

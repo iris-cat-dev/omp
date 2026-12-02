@@ -18,7 +18,7 @@ import {
   hostResult,
   modelId,
   rejectedPermission,
-  requestApproval,
+  requestNativeApproval,
   socketEvent,
   waitForTeam,
   type NativeTurn,
@@ -66,12 +66,6 @@ function worker(view: TeamView, id: string) {
   if (!row) throw new Error(`Worker ${id} is missing from Team ${view.leadId}`);
   return row;
 }
-
-const approve = (requestId: string) => ({
-  requestId,
-  decision: "approve",
-  reason: "Needed to check the sample file",
-});
 
 describe("OMP Team over the Desktop daemon", () => {
   beforeEach(() => {
@@ -406,7 +400,7 @@ describe("OMP Team over the Desktop daemon", () => {
     }
   });
 
-  test("only members can read their own mail; approval belongs to the permitted actor, worker, and call", async () => {
+  test("only members can read their own mail; native prompts belong to the user and exact Worker", async () => {
     const fixture = await createTeamFixture(models);
     const { client, runtime } = fixture;
     try {
@@ -478,106 +472,110 @@ describe("OMP Team over the Desktop daemon", () => {
         (view) => view.cycle?.workers.every(({ phase }) => phase === "running") === true,
       );
 
-      await lead.finish("Review approvals as needed.");
-      // This request arrives after the leader goes idle, not during the preceding turn.
+      const leadTools = lead.session.hostToolSetRequests.flat().map(({ name }) => name);
+      expect(leadTools).toContain("team_list");
+      expect(leadTools).not.toContain("team_list_approvals");
+      expect(leadTools).not.toContain("team_resolve_approval");
+      await lead.finish("Workers are handling the sample notes.");
+      // A native prompt must not wake an idle Team leader.
       await waitForTeam(client, leadId, (view) => view.revision > beforeLeadSettled.revision);
-      const approvedByLead = randomUUID();
-      const escalated = randomUUID();
-      const humanOnly = randomUUID();
-      const detail = `Command: printf 'sample'\nWorking directory: ${fixture.cwd}`;
-      const humanRequests: string[] = [];
-      const unsubscribe = client.on("agent_permission_request", ({ payload }) =>
-        humanRequests.push(payload.request.id),
-      );
-      try {
-        requestApproval(sender, approvedByLead, "lead", detail);
-        const approvalReview = await runtime.turn(leadId, 2);
-        expect(approvalReview.prompt).toContain("Review team approvals.");
+      const workerId = first!.workerId;
+      const denied = randomUUID();
+      const allowed = randomUUID();
+      const command = "printf 'sample'\n\nprintf 'note'\n";
+      for (const [id, behavior] of [
+        [denied, "deny"],
+        [allowed, "allow"],
+      ] as const) {
+        const permission = socketEvent(
+          client,
+          "agent_permission_request",
+          ({ payload }) => payload.request.id === id,
+        );
+        const title = requestNativeApproval(sender, id, command);
+        expect((await permission).payload).toMatchObject({
+          agentId: workerId,
+          request: {
+            id,
+            kind: "tool",
+            detail: { type: "shell", command },
+            metadata: { toolApproval: "omp_rpc_ui_tool_approval", approvalPrompt: title },
+            actions: [
+              { id: "deny", behavior: "deny" },
+              { id: "approve", behavior: "allow" },
+            ],
+          },
+        });
         await waitForTeam(
           client,
           leadId,
-          (view) => worker(view, first!.workerId).approvalStage === "lead",
+          (view) => worker(view, workerId).approvalStage === "human",
         );
-        expect(await hostResult(approvalReview, "team_list_approvals")).toMatchObject([
-          { requestId: approvedByLead, workerId: first!.workerId, stage: "lead", detail },
-        ]);
-        expect(await rejectedPermission(client, first!.workerId, approvedByLead)).toMatch(
+        expect(await rejectedPermission(client, second!.workerId, id)).toMatch(
           /not awaiting a decision from the user/i,
         );
-        expect(sender.session.extensionUiResponses).toEqual([]);
-        await hostResult(approvalReview, "team_resolve_approval", approve(approvedByLead));
-        expect(sender.session.extensionUiResponses).toEqual([
-          { id: approvedByLead, response: { value: "approve" } },
-        ]);
-        expect(humanRequests).not.toContain(approvedByLead);
-
-        requestApproval(sender, escalated, "lead", detail);
-        await waitForTeam(
-          client,
-          leadId,
-          (view) => worker(view, first!.workerId).approvalStage === "lead",
-        );
-        const escalation = socketEvent(
-          client,
-          "agent_permission_request",
-          ({ payload }) => payload.request.id === escalated,
-        );
-        await hostResult(approvalReview, "team_resolve_approval", {
-          ...approve(escalated),
-          decision: "escalate",
-        });
-        expect((await escalation).payload.agentId).toBe(first!.workerId);
-        await hostReject(
-          approvalReview,
-          "team_resolve_approval",
-          approve(escalated),
-          /not awaiting a decision from the Team leader/i,
-        );
-        await client.respondToPermissionAndWait(first!.workerId, escalated, { behavior: "deny" });
-        expect(sender.session.extensionUiResponses.at(-1)).toEqual({
-          id: escalated,
-          response: { value: "deny" },
-        });
-
-        const human = socketEvent(
-          client,
-          "agent_permission_request",
-          ({ payload }) => payload.request.id === humanOnly,
-        );
-        requestApproval(sender, humanOnly, "human", detail);
-        expect((await human).payload).toMatchObject({
-          agentId: first!.workerId,
-          request: { id: humanOnly, description: expect.stringContaining(detail) },
-        });
-        const leadList = await hostResult<Array<{ stage: string; detail?: string }>>(
-          approvalReview,
-          "team_list_approvals",
-        );
-        expect(leadList).toMatchObject([{ requestId: humanOnly, stage: "human" }]);
-        expect(leadList[0]?.detail).toBeUndefined();
-        await hostReject(
-          approvalReview,
-          "team_resolve_approval",
-          approve(humanOnly),
-          /not awaiting a decision from the Team leader/i,
-        );
-        await hostReject(peer, "team_resolve_approval", approve(humanOnly), /not registered/i);
-        expect(await rejectedPermission(client, second!.workerId, humanOnly)).toMatch(
+        expect(
+          await rejectedPermission(client, workerId, id, {
+            behavior: "allow",
+            selectedActionId: "allow_always",
+          }),
+        ).toMatch(/limited to this call/i);
+        expect(sender.session.extensionUiResponses.some((entry) => entry.id === id)).toBe(false);
+        await client.respondToPermissionAndWait(workerId, id, { behavior });
+        expect(await rejectedPermission(client, workerId, id)).toMatch(
           /not awaiting a decision from the user/i,
         );
-        await client.respondToPermissionAndWait(first!.workerId, humanOnly, { behavior: "allow" });
-        expect(await rejectedPermission(client, first!.workerId, humanOnly)).toMatch(
-          /not awaiting a decision from the user/i,
-        );
-        expect(sender.session.extensionUiResponses).toEqual([
-          { id: approvedByLead, response: { value: "approve" } },
-          { id: escalated, response: { value: "deny" } },
-          { id: humanOnly, response: { value: "approve" } },
-        ]);
-        expect(peer.session.extensionUiResponses).toEqual([]);
-      } finally {
-        unsubscribe();
+        await waitForTeam(client, leadId, (view) => worker(view, workerId).approvalStage === null);
       }
+
+      const ask = randomUUID();
+      const asked = socketEvent(
+        client,
+        "agent_permission_request",
+        ({ payload }) => payload.request.id === ask,
+      );
+      sender.session.emit({
+        type: "extension_ui_request",
+        method: "ask",
+        id: ask,
+        questions: [
+          {
+            id: "first",
+            header: "Choice",
+            question: "Which example?",
+            options: [{ label: "A, B" }],
+          },
+          { id: "second", header: "Choice", question: "Any note?", options: [{ label: "None" }] },
+        ],
+      });
+      expect((await asked).payload).toMatchObject({
+        agentId: workerId,
+        request: { id: ask, kind: "question" },
+      });
+      expect(
+        await rejectedPermission(client, workerId, ask, {
+          behavior: "allow",
+          updatedInput: { answers: [] },
+        }),
+      ).toMatch(/requires an answer for every question/i);
+      expect(sender.session.extensionUiResponses).toEqual([
+        { id: denied, response: { value: "Deny" } },
+        { id: allowed, response: { value: "Approve" } },
+      ]);
+      const answers = [
+        { id: "first", selectedOptions: ["A, B"] },
+        { id: "second", selectedOptions: [], customInput: "Keep the native note." },
+      ];
+      await client.respondToPermissionAndWait(workerId, ask, {
+        behavior: "allow",
+        updatedInput: { answers },
+      });
+      expect(sender.session.extensionUiResponses.at(-1)).toEqual({
+        id: ask,
+        response: { answers },
+      });
+      expect(peer.session.extensionUiResponses).toEqual([]);
+      expect(runtime.turns.filter(({ agentId }) => agentId === leadId)).toEqual([lead]);
     } finally {
       await fixture.close();
     }
@@ -614,7 +612,7 @@ describe("OMP Team over the Desktop daemon", () => {
         "agent_permission_request",
         ({ payload }) => payload.agentId === active!.workerId && payload.request.id === requestId,
       );
-      requestApproval(activeTurn, requestId, "human", "Worker tool is waiting for approval.");
+      requestNativeApproval(activeTurn, requestId, "printf 'sample'");
       await approval;
       activeTurn.session.abortError = new Error("Native runtime refused cancellation");
       await expect(client.requestAgentTeam({ op: "stop", leadId })).rejects.toThrow(
@@ -643,10 +641,15 @@ describe("OMP Team over the Desktop daemon", () => {
       const stopped = await getTeam(client, { op: "stop", leadId });
       expect(stopped.cycle?.phase).toBe("stopped");
       expect(stopped.cycle?.workers.map(({ phase }) => phase)).toEqual(["canceled", "canceled"]);
+      expect(stopped.cycle?.workers.map(({ approvalStage }) => approvalStage)).toEqual([
+        null,
+        null,
+      ]);
       expect(runtime.conversations.map(({ agentId }) => agentId)).not.toContain(waiting!.workerId);
       expect(await rejectedPermission(client, active!.workerId, requestId)).toMatch(
         /not awaiting a decision from the user/i,
       );
+      expect(activeTurn.session.extensionUiResponses).toEqual([]);
       await client.setAgentFeature(leadId, "workflow_mode", "standard");
       await client.sendAgentMessage(leadId, "Continue as an ordinary chat.");
       const ordinary = await runtime.turn(leadId, 2);
@@ -734,8 +737,8 @@ describe("OMP Team over the Desktop daemon", () => {
           "agent_permission_request",
           ({ payload }) => payload.request.id === oldRequest,
         );
-        const detail = `Command: printf 'sample'\nWorking directory: ${fixture.cwd}`;
-        requestApproval(firstAttempt, oldRequest, "human", detail);
+        const command = "printf 'sample'";
+        requestNativeApproval(firstAttempt, oldRequest, command);
         await approval;
         const before = await getTeam(originalClient, { op: "get", leadId });
         expect(worker(before, active!.workerId)).toMatchObject({
@@ -804,7 +807,7 @@ describe("OMP Team over the Desktop daemon", () => {
           "agent_permission_request",
           ({ payload }) => payload.request.id === freshRequest,
         );
-        requestApproval(retry, freshRequest, "human", detail);
+        requestNativeApproval(retry, freshRequest, command);
         await freshApproval;
         expect(await rejectedPermission(client, active!.workerId, oldRequest)).toMatch(
           /not awaiting a decision from the user/i,
@@ -814,7 +817,7 @@ describe("OMP Team over the Desktop daemon", () => {
           behavior: "allow",
         });
         expect(retry.session.extensionUiResponses).toEqual([
-          { id: freshRequest, response: { value: "approve" } },
+          { id: freshRequest, response: { value: "Approve" } },
         ]);
         await retry.finish("Resumed the unfinished sample.");
         const review = await runtime.turn(leadId);

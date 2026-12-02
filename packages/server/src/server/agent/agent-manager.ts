@@ -106,6 +106,7 @@ import { resolveCreateAgentTitles } from "./create-agent-title.js";
 import { ensureAgentLoaded } from "./agent-loading.js";
 import { startAgentRun } from "./agent-prompt.js";
 import type { PaseoToolCatalogFactory } from "./tools/types.js";
+import { isOmpRpcUiToolApproval } from "./providers/omp/rpc-ui-permission-mapper.js";
 import { inspectOmpSessionHistoryAvailability } from "./providers/omp/session-descriptor.js";
 import {
   createOmpWorkflowFeature,
@@ -4845,9 +4846,10 @@ export class AgentManager {
         const members = (await storage.list()).filter(
           (child) => child.labels?.[TEAM_WORKER_LABEL] === agentId,
         );
-        members.sort((a, b) =>
-          Number(a.labels?.[PARENT_AGENT_ID_LABEL] === agentId) -
-          Number(b.labels?.[PARENT_AGENT_ID_LABEL] === agentId),
+        members.sort(
+          (a, b) =>
+            Number(a.labels?.[PARENT_AGENT_ID_LABEL] === agentId) -
+            Number(b.labels?.[PARENT_AGENT_ID_LABEL] === agentId),
         );
         for (const child of members) {
           await this.deleteAgent(child.id, { teamParentId: agentId });
@@ -6516,23 +6518,16 @@ export class AgentManager {
     const isActive = () =>
       this.agents.get(agent.id) === agent && agent.activeForegroundTurnId === turnId;
     const { request } = event;
-    const risk =
-      request.metadata?.extensionUiMethod === "team_approval" ? request.metadata.risk : undefined;
-    const stage =
-      risk === "lead" || risk === "human"
-        ? risk
-        : request.kind === "question"
-          ? "human"
-          : undefined;
+    const supported =
+      request.provider === "omp" &&
+      (request.kind === "question" || isOmpRpcUiToolApproval(request));
     try {
-      if (!service || !ticket || !turnId || !stage || !isActive()) {
-        throw new Error("Team Worker approval is not associated with a current execution");
+      if (!service || !ticket || !turnId || !supported || !isActive()) {
+        throw new Error("Expected a native permission from the active Team Worker turn");
       }
       await service.approvals.register({
         ticket,
-        turnId,
         request,
-        stage,
         isActive,
         showHuman: () => {
           this.onStreamPermissionRequested(agent, event, undefined);
@@ -6543,11 +6538,13 @@ export class AgentManager {
     } catch (error) {
       this.logger.warn(
         { error, workerId: agent.id, requestId: request.id },
-        "Rejecting invalid Team Worker approval",
+        "Could not track native Team Worker permission",
       );
-      await this.deliverPermissionResponse(agent, request.id, { behavior: "deny" }).catch(
-        () => undefined,
-      );
+      if (turnId && isActive() && !service?.approvals.isVisible(agent.id, request.id)) {
+        await this.deliverPermissionResponse(agent, request.id, { behavior: "deny" }).catch(
+          () => undefined,
+        );
+      }
     }
   }
 

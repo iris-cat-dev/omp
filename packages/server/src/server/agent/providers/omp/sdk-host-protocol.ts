@@ -5,9 +5,9 @@ import { AgentSandboxSchema } from "@omp-desktop/protocol/messages";
 export const OMP_SDK_ROOT_ENV = "OMP_DESKTOP_SDK_ROOT";
 export const OMP_SDK_LAUNCH_ENV = "OMP_DESKTOP_SDK_LAUNCH";
 
-export const OMP_SDK_TEAM_APPROVAL_VERSION = 1;
-export const OMP_SDK_TEAM_APPROVAL_REQUIRED =
-  "Team workflow requires an OMP Desktop SDK with Team approval support";
+export const OMP_SDK_TEAM_WORKER_VERSION = 1;
+export const OMP_SDK_TEAM_WORKER_REQUIRED =
+  "Team workflow requires an OMP Desktop SDK with Team Worker support";
 
 export const OmpSdkHostLaunchSchema = z
   .object({

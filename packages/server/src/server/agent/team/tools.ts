@@ -176,35 +176,6 @@ export function createTeamToolCatalog(
         return { pending: true };
       },
     );
-    define(
-      "team_list_approvals",
-      "List pending Team approvals. Only entries in the lead stage are eligible for your decision.",
-      z.object({}).strict(),
-      async () => {
-        const state = await service.store.read(leadId);
-        const cycle = service.authorizeActor(state?.cycle ?? null, leadId, agentId);
-        return service.approvals.list(leadId, cycle.number);
-      },
-    );
-    define(
-      "team_resolve_approval",
-      "Resolve a preauthorized command once. Deny if unnecessary; escalate if authorization or intent is unclear.",
-      z
-        .object({
-          requestId: z.string().min(1).max(128),
-          decision: z.enum(["approve", "deny", "escalate"]),
-          reason: boundedText(512),
-        })
-        .strict(),
-      async ({ requestId, decision }) => {
-        const token = service.getLeadToken(leadId);
-        if (!token) throw new Error("The Team leader has no active turn");
-        const state = await service.store.read(leadId);
-        const cycle = service.authorizeActor(state?.cycle ?? null, leadId, agentId);
-        await service.approvals.leadDecision(leadId, cycle.number, token, requestId, decision);
-        return { requestId, decision };
-      },
-    );
   }
   return {
     tools,

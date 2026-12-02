@@ -1,9 +1,10 @@
 import { describe, expect, test } from "vitest";
 
-import { OmpRuntimeEventSchema, type OmpRuntimeEvent } from "./rpc-types.js";
+import type { OmpRuntimeEvent } from "./rpc-types.js";
 import {
   buildOmpRpcUiPermissionResponse,
   classifyOmpRpcUiPermissionRequest,
+  isOmpRpcUiToolApproval,
   mapOmpRpcUiPermissionRequest,
 } from "./rpc-ui-permission-mapper.js";
 
@@ -302,8 +303,9 @@ describe("OMP rpc-ui permission mapper", () => {
     ]);
   });
 
-  test("preserves destructive multiline CRLF bash commands exactly", () => {
-    const title = "Allow tool: bash\r\nCommand: printf first\r\n\r\n  rm -rf /tmp/example\r\n";
+  test("preserves the full native prompt and multiline CRLF bash command exactly", () => {
+    const title =
+      "Allow tool: bash\r\nReason: Restricted folder\r\nCommand: printf first\r\n\r\n  printf second\r\n";
     const classification = classifyOmpRpcUiPermissionRequest({
       type: "extension_ui_request",
       id: "multiline-bash",
@@ -313,12 +315,15 @@ describe("OMP rpc-ui permission mapper", () => {
     });
     if (classification.kind !== "tool") throw new Error("Expected multiline bash approval");
 
+    expect(isOmpRpcUiToolApproval(classification.request)).toBe(true);
+    expect(isOmpRpcUiToolApproval(groupedAsk())).toBe(false);
+    expect(classification.request.metadata?.approvalPrompt).toBe(title);
     expect(classification.request.detail).toEqual({
       type: "shell",
-      command: "printf first\r\n\r\n  rm -rf /tmp/example\r\n",
+      command: "printf first\r\n\r\n  printf second\r\n",
     });
     expect(classification.request.metadata?.toolArgs).toEqual({
-      command: "printf first\r\n\r\n  rm -rf /tmp/example\r\n",
+      command: "printf first\r\n\r\n  printf second\r\n",
     });
   });
 
@@ -375,62 +380,5 @@ describe("OMP rpc-ui permission mapper", () => {
     expect(buildOmpRpcUiPermissionResponse(request, { behavior: "deny", message: "no" })).toEqual({
       value: "Deny",
     });
-  });
-});
-
-describe("OMP Desktop Team approval transport", () => {
-  const frame = {
-    type: "extension_ui_request",
-    method: "team_approval",
-    id: "dialog-id",
-    toolCallId: "tool-call-id",
-    toolName: "bash",
-    risk: "lead",
-    reason: "An explicit project rule permits this command",
-    detail: "Cwd: /work/fixture\r\nCommand: printf first\r\n\r\n  printf second\r\n",
-  } as const;
-
-  test("preserves the full structured call and returns only one-time answers", () => {
-    const event = OmpRuntimeEventSchema.parse(frame);
-    if (event.type !== "extension_ui_request") throw new Error("Expected a Team approval frame");
-    const permission = mapOmpRpcUiPermissionRequest(event);
-    expect(permission).toMatchObject({
-      id: frame.id,
-      kind: "tool",
-      name: frame.toolName,
-      description: `${frame.reason}\n\n${frame.detail}`,
-      metadata: {
-        extensionUiMethod: frame.method,
-        toolCallId: frame.toolCallId,
-        risk: frame.risk,
-        reason: frame.reason,
-        detail: frame.detail,
-      },
-    });
-    if (!permission) throw new Error("Expected a Team approval permission");
-    expect(
-      buildOmpRpcUiPermissionResponse(permission, {
-        behavior: "allow",
-        selectedActionId: "approve",
-      }),
-    ).toEqual({ value: "approve" });
-    expect(
-      buildOmpRpcUiPermissionResponse(permission, {
-        behavior: "allow",
-        updatedInput: { command: "printf changed" },
-      }),
-    ).toEqual({ value: "deny" });
-    expect(buildOmpRpcUiPermissionResponse(permission, { behavior: "deny" })).toEqual({
-      value: "deny",
-    });
-  });
-
-  test.each([
-    { risk: "unknown" },
-    { toolCallId: "" },
-    { detail: "é".repeat(8193) },
-    { title: "Allow tool: bash" },
-  ])("rejects malformed structured calls without falling back to select parsing", (override) => {
-    expect(OmpRuntimeEventSchema.safeParse({ ...frame, ...override }).success).toBe(false);
   });
 });

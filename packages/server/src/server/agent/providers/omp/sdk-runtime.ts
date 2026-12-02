@@ -42,7 +42,7 @@ import {
 import {
   OMP_SDK_ROOT_ENV,
   OMP_SDK_LAUNCH_ENV,
-  OMP_SDK_TEAM_APPROVAL_REQUIRED,
+  OMP_SDK_TEAM_WORKER_REQUIRED,
   OmpSdkHostLaunchSchema,
 } from "./sdk-host-protocol.js";
 import type {
@@ -124,7 +124,7 @@ export class OmpSdkRuntime implements OmpRuntime {
       input.protocolMode === "rpc-ui" &&
       supportsOmpDesktopTeamSdk(runtimeSettings, env);
     if (input.desktopTeamWorker && (!enableDesktopTeamWorkflow || input.modeId !== "full")) {
-      throw new Error(OMP_SDK_TEAM_APPROVAL_REQUIRED);
+      throw new Error(OMP_SDK_TEAM_WORKER_REQUIRED);
     }
     const installation = await resolveOmpSdkInstallation(runtimeSettings, env);
     const command = await resolveOmpSdkHostCommand();
@@ -267,9 +267,9 @@ export class OmpSdkRuntime implements OmpRuntime {
           const state = await session.getState();
           if (
             input.desktopTeamWorker &&
-            (state.desktopTeamWorkerApproval !== true || state.approvalMode !== "yolo")
+            (state.desktopTeamWorker !== true || state.approvalMode !== "yolo")
           ) {
-            throw new Error(OMP_SDK_TEAM_APPROVAL_REQUIRED);
+            throw new Error(OMP_SDK_TEAM_WORKER_REQUIRED);
           }
           if (
             input.sandbox &&

@@ -200,7 +200,7 @@ import type {
   OmpSessionState,
   OmpThinkingLevel,
 } from "./rpc-types.js";
-import { OmpTeamApprovalRequestSchema } from "./rpc-types.js";
+import { OMP_SDK_TEAM_WORKER_REQUIRED as OMP_TEAM_BACKEND_REQUIRED } from "./sdk-host-protocol.js";
 import {
   parseToolArgs,
   normalizeOmpToolIntent,
@@ -239,7 +239,6 @@ import { OmpNativeUsageTracker } from "./native-usage.js";
 import {
   buildOmpRpcUiPermissionResponse,
   mapOmpRpcUiPermissionRequest,
-  mapOmpTeamApprovalRequest,
 } from "./rpc-ui-permission-mapper.js";
 import { DEFAULT_OMP_THINKING_LEVEL, mapOmpModel } from "./map-omp-model.js";
 import { fetchCodexAccountQuota, type CodexAccountQuotaCredential } from "./codex-account-quota.js";
@@ -843,8 +842,6 @@ const OMP_PLAN_APPROVAL_REQUEST_NAME = "OmpPlanApproval";
 export const OMP_CHAT_TOOL_NAMES = ["read", "glob", "grep"] as const;
 const OMP_TEAM_LEAD_TOOL_NAMES = [...OMP_CHAT_TOOL_NAMES, "ask"] as const;
 const OMP_TEAM_WORKER_TOOL_NAMES = [...OMP_TEAM_LEAD_TOOL_NAMES, "edit", "write", "bash"] as const;
-const OMP_TEAM_BACKEND_REQUIRED =
-  "Team workflow requires an OMP Desktop SDK with Team approval support";
 
 type OmpTeamToolPresentation = "team-lead" | "team-worker";
 type OmpToolPresentation = "default" | "chat" | OmpTeamToolPresentation;
@@ -3128,7 +3125,7 @@ export class OmpAgentSession implements AgentSession {
     const state = await this.runtimeSession.getState();
     if (
       role === "team-worker" &&
-      (state.approvalMode !== "yolo" || state.desktopTeamWorkerApproval !== true)
+      (state.approvalMode !== "yolo" || state.desktopTeamWorker !== true)
     ) {
       throw new Error(OMP_TEAM_BACKEND_REQUIRED);
     }
@@ -4516,29 +4513,6 @@ export class OmpAgentSession implements AgentSession {
       }
       return;
     }
-    if (event.method === "team_approval") {
-      const parsed = OmpTeamApprovalRequestSchema.safeParse(event);
-      if (
-        !parsed.success ||
-        !this.desktopTeam?.worker ||
-        this.state.desktopTeamWorkerApproval !== true ||
-        this.state.approvalMode !== "yolo"
-      ) {
-        if (typeof event.id === "string")
-          this.runtimeSession.respondToExtensionUiRequest(event.id, { value: "deny" });
-        return;
-      }
-      const request = mapOmpTeamApprovalRequest(parsed.data, this.provider);
-      this.pendingExtensionUiRequests.set(request.id, request);
-      this.emit({
-        type: "permission_requested",
-        provider: this.provider,
-        request,
-        turnId: this.currentTurnIdForEvent(),
-      });
-      return;
-    }
-
     const message = optionalString(event.message);
     if (event.method === "notify" && message) {
       const level = event.notifyType ?? "info";

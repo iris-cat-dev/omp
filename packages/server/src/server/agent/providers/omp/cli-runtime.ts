@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { resolveOmpRuntimeHelperPath } from "./sdk-host-command.js";
-import { OMP_SDK_TEAM_APPROVAL_REQUIRED } from "./sdk-host-protocol.js";
+import { OMP_SDK_TEAM_WORKER_REQUIRED } from "./sdk-host-protocol.js";
 import { z } from "zod";
 import {
   BackgroundProcessSchema,
@@ -253,7 +253,7 @@ export class OmpCliRuntime implements OmpRuntime {
 
   async startSession(input: OmpStartSessionInput): Promise<OmpRuntimeSession> {
     if (input.desktopTeamWorker) {
-      throw new Error(OMP_SDK_TEAM_APPROVAL_REQUIRED);
+      throw new Error(OMP_SDK_TEAM_WORKER_REQUIRED);
     }
     input.signal?.throwIfAborted();
     const preparationStartedAt = performance.now();
@@ -654,17 +654,6 @@ class OmpCliRuntimeSession implements OmpRuntimeSession {
         return;
       }
       const event = OmpRuntimeEventSchema.safeParse(message);
-      if (message.type === "extension_ui_request" && message.method === "team_approval") {
-        if (this.desktopTeam !== "worker") return;
-        if (
-          !event.success &&
-          typeof message.id === "string" &&
-          message.id.length > 0 &&
-          Buffer.byteLength(message.id, "utf8") <= 256
-        ) {
-          this.respondToExtensionUiRequest(message.id, { value: "deny" });
-        }
-      }
       if (event.success) {
         this.emit(event.data);
       }
@@ -1235,7 +1224,7 @@ class OmpCliRuntimeSession implements OmpRuntimeSession {
       desktopTeamRole &&
       this.desktopTeam !== (desktopTeamRole === "lead" ? "lead-capable" : "worker")
     ) {
-      throw new Error(OMP_SDK_TEAM_APPROVAL_REQUIRED);
+      throw new Error(OMP_SDK_TEAM_WORKER_REQUIRED);
     }
     const apply = async () => {
       const data = OmpActiveToolsResultSchema.parse(

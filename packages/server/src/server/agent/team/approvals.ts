@@ -1,5 +1,3 @@
-import type { TeamApprovalStage } from "@omp-desktop/protocol/agent-team";
-import type { Logger } from "pino";
 import type {
   AgentPermissionRequest,
   AgentPermissionResponse,
@@ -7,33 +5,24 @@ import type {
 } from "../agent-sdk-types.js";
 import type { TeamService, TeamWorkerTicket } from "./service.js";
 
-type Decision = "approve" | "deny" | "escalate";
 export type PermissionOrigin = "user" | "agent" | "service";
 
 type PendingApproval = {
   ticket: TeamWorkerTicket;
-  turnId: string;
   request: AgentPermissionRequest;
-  stage: TeamApprovalStage;
   isActive: () => boolean;
   showHuman: () => void;
   respond: (response: AgentPermissionResponse) => Promise<AgentPermissionResult | void>;
-  timer?: NodeJS.Timeout;
+  responding?: boolean;
 };
-
-const LEAD_TIMEOUT_MS = 90_000;
 
 /** In-flight args and native responders are kept out of the persisted Team document. */
 export class TeamApprovals {
   private readonly requests = new Map<string, PendingApproval>();
 
-  constructor(
-    private readonly team: TeamService,
-    private readonly logger: Logger,
-  ) {}
+  constructor(private readonly team: TeamService) {}
 
   shutdown(): void {
-    for (const entry of this.requests.values()) clearTimeout(entry.timer);
     this.requests.clear();
   }
 
@@ -63,89 +52,25 @@ export class TeamApprovals {
         }
         return true;
       });
-      if (!this.isCurrent(entry)) return;
-      if (entry.stage === "human") {
-        entry.showHuman();
-      } else {
-        entry.timer = setTimeout(() => {
-          void this.escalate(entry).catch((error: unknown) => this.failClosed(entry, error));
-        }, LEAD_TIMEOUT_MS);
-        entry.timer.unref();
-        this.team.requestApprovalReview(entry.ticket.leadId);
-      }
+      if (this.isCurrent(entry)) entry.showHuman();
     } catch (error) {
-      await this.failClosed(entry, error);
+      if (this.requests.get(id) === entry) this.requests.delete(id);
+      throw error;
     }
   }
 
-  stages(leadId: string, cycle: number): ReadonlyMap<string, TeamApprovalStage> {
-    const stages = new Map<string, TeamApprovalStage>();
+  waitingWorkers(leadId: string, cycle: number): ReadonlySet<string> {
+    const waiting = new Set<string>();
     for (const entry of this.requests.values()) {
-      if (entry.ticket.leadId !== leadId || entry.ticket.cycle !== cycle || !this.isCurrent(entry))
-        continue;
-      const id = entry.ticket.workerId;
-      if (stages.get(id) !== "human") stages.set(id, entry.stage);
+      if (entry.ticket.leadId === leadId && entry.ticket.cycle === cycle && this.isCurrent(entry))
+        waiting.add(entry.ticket.workerId);
     }
-    return stages;
+    return waiting;
   }
 
   isVisible(workerId: string, requestId: string): boolean {
     const entry = this.requests.get(requestId);
-    return entry?.ticket.workerId === workerId && entry.stage === "human" && this.isCurrent(entry);
-  }
-
-  needsLead(leadId: string): boolean {
-    for (const entry of this.requests.values()) {
-      if (entry.stage === "lead" && entry.ticket.leadId === leadId && this.isCurrent(entry))
-        return true;
-    }
-    return false;
-  }
-
-  list(leadId: string, cycle: number) {
-    return Array.from(this.requests.values()).flatMap((entry) => {
-      if (entry.ticket.leadId !== leadId || entry.ticket.cycle !== cycle || !this.isCurrent(entry))
-        return [];
-      return [
-        {
-          requestId: entry.request.id,
-          workerId: entry.ticket.workerId,
-          tool: entry.request.name,
-          stage: entry.stage,
-          reason:
-            typeof entry.request.metadata?.reason === "string"
-              ? entry.request.metadata.reason
-              : entry.request.name,
-          detail: entry.stage === "lead" ? entry.request.metadata?.detail : undefined,
-        },
-      ];
-    });
-  }
-
-  async leadDecision(
-    leadId: string,
-    cycle: number,
-    leadToken: string,
-    requestId: string,
-    decision: Decision,
-  ): Promise<void> {
-    const entry = this.requests.get(requestId);
-    if (
-      this.team.getLeadToken(leadId) !== leadToken ||
-      entry?.ticket.leadId !== leadId ||
-      entry.ticket.cycle !== cycle ||
-      entry.stage !== "lead" ||
-      !this.isCurrent(entry)
-    ) {
-      throw new Error("This approval is not awaiting a decision from the Team leader");
-    }
-    if (decision === "escalate") return this.escalate(entry, leadToken);
-    await this.decide(
-      entry,
-      "lead",
-      decision === "approve" ? { behavior: "allow" } : { behavior: "deny" },
-      leadToken,
-    );
+    return entry?.ticket.workerId === workerId && this.isCurrent(entry);
   }
 
   humanDecision(
@@ -158,12 +83,12 @@ export class TeamApprovals {
     if (
       origin !== "user" ||
       entry?.ticket.workerId !== workerId ||
-      entry.stage !== "human" ||
+      entry.responding ||
       !this.isCurrent(entry)
     ) {
       throw new Error("This approval is not awaiting a decision from the user");
     }
-    if (entry.request.kind === "question") return this.decide(entry, "user", response);
+    if (entry.request.kind === "question") return this.decide(entry, response);
     if (
       response.behavior === "allow" &&
       (response.updatedInput ||
@@ -174,92 +99,50 @@ export class TeamApprovals {
     }
     return this.decide(
       entry,
-      "user",
       response.behavior === "allow" ? { behavior: "allow" } : { behavior: "deny" },
     );
   }
 
-  async escalateUnanswered(leadId: string): Promise<void> {
-    for (const entry of this.requests.values()) {
-      if (entry.stage === "lead" && entry.ticket.leadId === leadId) {
-        await this.escalate(entry).catch((error: unknown) => this.failClosed(entry, error));
-      }
-    }
-  }
-
-  private async escalate(entry: PendingApproval, leadToken?: string): Promise<void> {
-    if (!this.isCurrent(entry) || entry.stage !== "lead") return;
-    const { leadId, cycle, workerId } = entry.ticket;
-    let changed = false;
-    await this.team.update(leadId, (state) => {
-      if (
-        state.cycle?.number !== cycle ||
-        state.cycle.phase !== "running" ||
-        !this.isCurrent(entry) ||
-        entry.stage !== "lead"
-      )
-        return false;
-      if (leadToken !== undefined && this.team.getLeadToken(leadId) !== leadToken)
-        throw new Error("Team approval turn expired");
-      entry.stage = "human";
-      changed = true;
-      clearTimeout(entry.timer);
-      if (leadToken !== undefined)
-        state.cycle.approvalAudit.push({
-          requestId: entry.request.id,
-          workerId,
-          actor: "lead",
-          tool: entry.request.name,
-          decision: "escalate",
-        });
-      return true;
-    });
-    if (changed && this.isCurrent(entry)) entry.showHuman();
-  }
-
   private async decide(
     entry: PendingApproval,
-    actor: "lead" | "user",
     response: AgentPermissionResponse,
-    leadToken?: string,
   ): Promise<AgentPermissionResult | void> {
     const { leadId, cycle, workerId } = entry.ticket;
     let authorized = false;
+    await this.team.update(leadId, ({ cycle: current }) => {
+      if (
+        current?.number !== cycle ||
+        current.phase !== "running" ||
+        !this.isCurrent(entry) ||
+        entry.responding
+      )
+        return false;
+      // Reserve only; a malformed native answer must leave the prompt available for correction.
+      entry.responding = true;
+      authorized = true;
+      return false;
+    });
+    if (!authorized) throw new Error("This approval is not awaiting a decision from the user");
     try {
-      await this.team.update(leadId, (state) => {
-        if (
-          state.cycle?.number !== cycle ||
-          state.cycle.phase !== "running" ||
-          !this.isCurrent(entry) ||
-          entry.stage !== (actor === "user" ? "human" : "lead")
-        )
-          return false;
-        if (leadToken !== undefined && this.team.getLeadToken(leadId) !== leadToken) return false;
-        clearTimeout(entry.timer);
-        this.requests.delete(entry.request.id);
-        authorized = true;
-        state.cycle.approvalAudit.push({
-          requestId: entry.request.id,
+      if (!this.isCurrent(entry))
+        throw new Error("Team approval expired before the decision could be delivered");
+      const result = await entry.respond(response);
+      await this.team.update(leadId, ({ cycle: current }) => {
+        const requestId = entry.request.id;
+        const removed = this.requests.get(requestId) === entry && this.requests.delete(requestId);
+        if (current?.number !== cycle) return removed;
+        current.approvalAudit.push({
+          requestId,
           workerId,
-          actor,
+          actor: "user",
           tool: entry.request.name,
           decision: response.behavior === "allow" ? "approve" : "deny",
         });
         return true;
       });
-      if (
-        !authorized ||
-        !entry.isActive() ||
-        !this.team.hasWorkerTicket(workerId, entry.ticket) ||
-        (leadToken !== undefined && this.team.getLeadToken(leadId) !== leadToken)
-      ) {
-        throw new Error("Team approval expired before the decision could be delivered");
-      }
-      return await entry.respond(response);
-    } catch (error) {
-      if (authorized && entry.isActive())
-        await entry.respond({ behavior: "deny" }).catch(() => undefined);
-      throw error;
+      return result;
+    } finally {
+      entry.responding = false;
     }
   }
 
@@ -273,7 +156,6 @@ export class TeamApprovals {
       )
         continue;
       this.requests.delete(entry.request.id);
-      clearTimeout(entry.timer);
       leads.add(entry.ticket.leadId);
     }
     for (const leadId of leads) await this.team.update(leadId, () => true);
@@ -283,21 +165,9 @@ export class TeamApprovals {
     let changed = false;
     for (const entry of this.requests.values()) {
       if (entry.ticket.leadId !== leadId) continue;
-      clearTimeout(entry.timer);
       this.requests.delete(entry.request.id);
       changed = true;
     }
     if (changed) await this.team.update(leadId, () => true);
-  }
-
-  private async failClosed(entry: PendingApproval, error: unknown): Promise<void> {
-    this.logger.warn(
-      { error, requestId: entry.request.id, leadId: entry.ticket.leadId },
-      "Team approval could not be processed",
-    );
-    clearTimeout(entry.timer);
-    if (this.requests.get(entry.request.id) !== entry) return;
-    this.requests.delete(entry.request.id);
-    if (entry.isActive()) await entry.respond({ behavior: "deny" }).catch(() => undefined);
   }
 }

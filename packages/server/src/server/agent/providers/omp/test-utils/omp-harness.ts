@@ -98,11 +98,11 @@ export class OmpHarness {
       initialStats?: OmpSessionStats;
       initialPlanState?: OmpPlanState;
       teamAvailable?: boolean;
-      teamWorkerApproval?: boolean;
+      teamWorkerAvailable?: boolean;
     } = {},
   ) {
     this.omp.supportsDesktopTeamWorkflow = options.teamAvailable ?? false;
-    this.omp.desktopTeamWorkerApproval = options.teamWorkerApproval ?? true;
+    this.omp.desktopTeamWorkerAvailable = options.teamWorkerAvailable ?? true;
     this.omp.setFastModeSupported(options.fastModeSupported ?? true);
     this.omp.setUltrafastSupported(options.ultrafastSupported ?? false);
     this.omp.setInitialFastModeTier(options.initialFastModeTier);

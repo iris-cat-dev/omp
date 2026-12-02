@@ -4,7 +4,7 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { z } from "zod";
 import type { ProviderRuntimeSettings } from "../../provider-launch-config.js";
-import { OMP_SDK_ROOT_ENV, OMP_SDK_TEAM_APPROVAL_VERSION } from "./sdk-host-protocol.js";
+import { OMP_SDK_ROOT_ENV, OMP_SDK_TEAM_WORKER_VERSION } from "./sdk-host-protocol.js";
 
 const sdkMetadata = z.object({
   name: z.literal("@oh-my-pi/pi-coding-agent"),
@@ -21,7 +21,7 @@ const desktopSdkMetadata = sdkMetadata.extend({
 const desktopTeamModules = z.object({
   version: z.literal(1),
   buildTarget: z.literal("desktop"),
-  desktopTeamApprovalVersion: z.literal(OMP_SDK_TEAM_APPROVAL_VERSION),
+  desktopTeamWorkerVersion: z.literal(OMP_SDK_TEAM_WORKER_VERSION),
 });
 const sdkIpcModule = z.object({
   ipcEndpoint: z.custom<(dir: string, name: string) => string>(
@@ -40,7 +40,7 @@ export interface OmpSdkInstallation {
 }
 
 /** Read capability metadata without evaluating the SDK (which initializes process-wide hooks). */
-export function hasOmpSdkTeamApproval(root: string): boolean {
+export function hasOmpSdkTeamWorker(root: string): boolean {
   try {
     const nodeDir = path.join(root, "dist", "node");
     return (
@@ -94,7 +94,7 @@ export function supportsOmpDesktopTeamSdk(
   try {
     // Desktop-managed remote installations resolve their co-installed SDK via Node.
     const root = bundledRoot ?? resolveInstalledSdkRoot();
-    return !!root && path.isAbsolute(root) && hasOmpSdkTeamApproval(root);
+    return !!root && path.isAbsolute(root) && hasOmpSdkTeamWorker(root);
   } catch {
     return false;
   }

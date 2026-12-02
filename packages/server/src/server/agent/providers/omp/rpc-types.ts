@@ -210,8 +210,8 @@ export const OmpSessionStateSchema = z
     model: OmpModelSchema.nullable().optional(),
     thinkingLevel: OmpThinkingLevelSchema.optional(),
     approvalMode: OmpApprovalModeSchema.optional(),
-    /** Set by the SDK only while the trusted Desktop Worker execution gate is installed. */
-    desktopTeamWorkerApproval: z.boolean().optional(),
+    /** Set by the SDK only for a trusted Desktop Team Worker session. */
+    desktopTeamWorker: z.boolean().optional(),
     isStreaming: z.boolean(),
     isCompacting: z.boolean(),
     autoCompactionEnabled: z.boolean().optional(),
@@ -696,38 +696,6 @@ export interface OmpExtensionUiResponse {
   answers?: OmpAskAnswer[];
 }
 
-function teamApprovalText(maxBytes: number) {
-  return z
-    .string()
-    .min(1)
-    .max(maxBytes)
-    .refine(
-      (value) => Buffer.byteLength(value, "utf8") <= maxBytes,
-      `Expected at most ${maxBytes} UTF-8 bytes`,
-    );
-}
-
-export const OmpTeamApprovalRequestSchema = z
-  .object({
-    type: z.literal("extension_ui_request"),
-    method: z.literal("team_approval"),
-    id: teamApprovalText(256),
-    toolCallId: teamApprovalText(256),
-    toolName: teamApprovalText(128),
-    risk: z.enum(["lead", "human"]),
-    reason: teamApprovalText(1024),
-    detail: teamApprovalText(16 * 1024),
-  })
-  .strict();
-export type OmpTeamApprovalRequest = z.infer<typeof OmpTeamApprovalRequestSchema>;
-
-export const OmpTeamApprovalResponseSchema = z
-  .object({
-    value: z.enum(["approve", "deny"]),
-  })
-  .strict();
-export type OmpTeamApprovalResponse = z.infer<typeof OmpTeamApprovalResponseSchema>;
-
 const OmpExtensionUiRequestSchema = z
   .object({
     type: z.literal("extension_ui_request"),
@@ -743,12 +711,7 @@ const OmpExtensionUiRequestSchema = z
     launchUrl: z.string().optional(),
     instructions: z.string().optional(),
   })
-  .passthrough()
-  .refine(
-    (event) =>
-      event.method !== "team_approval" || OmpTeamApprovalRequestSchema.safeParse(event).success,
-    "Invalid Desktop Team approval frame",
-  );
+  .passthrough();
 const OmpSubagentLifecycleEventSchema = z
   .object({ type: z.literal("subagent_lifecycle"), payload: OmpSubagentLifecyclePayloadSchema })
   .passthrough();

@@ -1601,15 +1601,15 @@ describe("OMP agent client and session", () => {
     );
   });
 
-  test("requires a confirmed native Worker gate and rechecks it before prompting", async () => {
+  test("requires native Team Worker capability and YOLO before prompting", async () => {
     const context = {
       available: true,
       worker: { readOnly: true },
       tools: createToolCatalog("team_list"),
     };
-    const unsupported = new OmpHarness({ teamAvailable: true, teamWorkerApproval: false });
+    const unsupported = new OmpHarness({ teamAvailable: true, teamWorkerAvailable: false });
     await expect(unsupported.start({ modeId: "full" }, undefined, context)).rejects.toThrow(
-      "Team approval support",
+      "Team Worker support",
     );
     expect(unsupported.runtime().prompts).toEqual([]);
     expect(unsupported.runtime().hostToolSetRequests).toEqual([]);
@@ -1621,9 +1621,10 @@ describe("OMP agent client and session", () => {
     expect(runtime.activeToolSetRequests).toEqual([["read", "glob", "grep", "ask", "team_list"]]);
     expect(runtime.hostToolSetRequests.flat().map((tool) => tool.name)).toEqual(["team_list"]);
     await expect(omp.setMode("ask")).rejects.toThrow("Worker's approval mode");
-    runtime.state.desktopTeamWorkerApproval = false;
+    expect(runtime.state).toMatchObject({ desktopTeamWorker: true, approvalMode: "yolo" });
+    runtime.state.approvalMode = "write";
     await expect(omp.startTurn("read", { desktopTeamBrief: "Inspect only" })).rejects.toThrow(
-      "Team approval support",
+      "Team Worker support",
     );
     expect(runtime.prompts).toEqual([]);
   });

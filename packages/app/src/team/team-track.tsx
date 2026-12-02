@@ -195,11 +195,25 @@ function TeamTrackPanel({
   const gate = cycle?.reviewGate;
   const liveLead = historical || !selected || !runtimeAvailable ? null : lead;
   const liveLeadActive = Boolean(liveLead?.startedAt || liveLead?.workingIntent);
+  const leadWaiting =
+    cyclePhase === "running" &&
+    !liveLeadActive &&
+    (phases.has("queued") ||
+      phases.has("starting") ||
+      phases.has("running") ||
+      phases.has("waiting_children") ||
+      phases.has("interrupted"));
   const leadStatus = liveLeadActive
     ? t("teamTrack.state.running")
-    : cyclePhase === "running"
-      ? t("agentList.status.idle")
-      : t(`teamTrack.state.${cyclePhase}`);
+    : leadWaiting
+      ? awaitingLead
+        ? t("teamTrack.approval.lead")
+        : awaitingUser
+          ? t("teamTrack.approval.human")
+          : t("teamTrack.leadWaiting")
+      : cyclePhase === "running"
+        ? t("agentList.status.idle")
+        : t(`teamTrack.state.${cyclePhase}`);
   const canControl = online && selected && !historical && Boolean(cycle);
   const canPause =
     canControl && (cyclePhase === "running" || (cyclePhase === "pausing" && Boolean(cycle?.error)));
@@ -396,7 +410,7 @@ function TeamTrackPanel({
                 </Text>
               </View>
             ) : null}
-            {cycle.objective ? (
+            {historical && cycle.objective ? (
               <Text style={styles.muted} numberOfLines={2}>
                 {cycle.objective}
               </Text>
@@ -427,9 +441,13 @@ function TeamTrackPanel({
             visual={
               liveLeadActive && online
                 ? "running"
-                : cyclePhase === "completed"
-                  ? "success"
-                  : "neutral"
+                : leadWaiting
+                  ? awaitingLead || awaitingUser
+                    ? "warning"
+                    : "waiting"
+                  : cyclePhase === "completed"
+                    ? "success"
+                    : "neutral"
             }
             detail={liveLead?.workingIntent ?? cycle?.error ?? null}
             startedAt={liveLead?.startedAt ?? null}

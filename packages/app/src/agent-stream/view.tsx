@@ -124,6 +124,7 @@ import {
 import { collectDuplicateToolImagePreviewIds } from "./tool-image-previews";
 import { isLaunchCompletionItem } from "./launch-completion";
 import { LaunchCompletionView } from "./launch-completion-view";
+import { TeamApprovalDetails } from "./team-approval-details";
 
 function renderLiveAuxiliaryNode(input: {
   pendingPermissions: ReactNode;
@@ -1773,6 +1774,10 @@ function PermissionRequestCard({
 
   const { request } = permission;
   const isPlanRequest = request.kind === "plan";
+  const isTeamApproval =
+    workerName !== undefined &&
+    request.kind === "tool" &&
+    request.metadata?.toolApproval === "omp_rpc_ui_tool_approval";
   const title =
     planNumber !== undefined
       ? t("agentStream.permission.numberedPlan", { number: planNumber })
@@ -1782,12 +1787,14 @@ function PermissionRequestCard({
   const description = request.description ?? "";
   const resolvedToolCallDetail = useMemo(
     () =>
-      request.detail ?? {
-        type: "unknown" as const,
-        input: request.input ?? null,
-        output: null,
-      },
-    [request.detail, request.input],
+      isTeamApproval
+        ? null
+        : (request.detail ?? {
+            type: "unknown" as const,
+            input: request.input ?? null,
+            output: null,
+          }),
+    [isTeamApproval, request.detail, request.input],
   );
   const resolvedActions = useMemo((): AgentPermissionAction[] => {
     if (request.kind === "question") {
@@ -1795,6 +1802,15 @@ function PermissionRequestCard({
     }
     if (Array.isArray(request.actions) && request.actions.length > 0) {
       return request.actions.map((action) => {
+        if (isTeamApproval) {
+          return {
+            ...action,
+            label:
+              action.behavior === "allow"
+                ? t("teamTrack.toolApproval.allowOnce")
+                : t("agentStream.permission.deny"),
+          };
+        }
         if (!isPlanRequest) {
           return action;
         }
@@ -1809,22 +1825,26 @@ function PermissionRequestCard({
     }
     return [
       {
-        id: "reject",
+        id: isTeamApproval ? "deny" : "reject",
         label: t("agentStream.permission.deny"),
         behavior: "deny",
         variant: "danger",
         intent: "dismiss",
       },
       {
-        id: "accept",
-        label: isPlanRequest
-          ? t("agentStream.permission.implement")
-          : t("agentStream.permission.accept"),
+        id: isTeamApproval ? "approve" : "accept",
+        label: t(
+          isPlanRequest
+            ? "agentStream.permission.implement"
+            : isTeamApproval
+              ? "teamTrack.toolApproval.allowOnce"
+              : "agentStream.permission.accept",
+        ),
         behavior: "allow",
         variant: "primary",
       },
     ];
-  }, [isPlanRequest, request, t]);
+  }, [isPlanRequest, isTeamApproval, request, t]);
 
   const planMarkdown = useMemo(() => {
     if (!isPlanRequest) return undefined;
@@ -1931,7 +1951,7 @@ function PermissionRequestCard({
 
   const footer = (
     <>
-      {!isPlanRequest ? (
+      {!isPlanRequest && !isTeamApproval ? (
         <Text testID="permission-request-question" style={permissionStyles.question}>
           {t("agentStream.permission.question")}
         </Text>
@@ -1986,6 +2006,18 @@ function PermissionRequestCard({
     );
   }
 
+  if (isTeamApproval) {
+    return (
+      <View
+        style={permissionStyles.container}
+        testID={`team-worker-permission-${permission.agentId}`}
+      >
+        <TeamApprovalDetails key={request.id} request={request} workerName={workerName} />
+        {footer}
+      </View>
+    );
+  }
+
   return (
     <View
       style={permissionStyles.container}
@@ -2000,7 +2032,7 @@ function PermissionRequestCard({
 
       {description ? <Text style={permissionStyles.description}>{description}</Text> : null}
 
-      {!isPlanRequest ? (
+      {!isPlanRequest && resolvedToolCallDetail ? (
         <ToolCallDetailsContent detail={resolvedToolCallDetail} maxHeight={200} />
       ) : null}
 

@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Pressable, Text, View } from "react-native";
-import { StyleSheet } from "react-native-unistyles";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import { Pressable, Text, View, useWindowDimensions } from "react-native";
+import { StyleSheet, useUnistyles } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
-import { ChevronDown, ChevronRight, Plus, X } from "lucide-react-native";
+import { ChevronDown, ChevronRight, Info, Plus, X } from "lucide-react-native";
 import type { DaemonClient } from "@omp-desktop/client/internal/daemon-client";
 import {
   defaultTeamSetup,
@@ -24,6 +24,7 @@ import { Field, FormTextInput } from "@/components/ui/form-field";
 import { SegmentedControl } from "@/components/ui/segmented-control";
 import { Switch } from "@/components/ui/switch";
 import type { EditingTextInputHandle } from "@/components/ui/text-input";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import {
   getProviderModelRows,
   type ProviderSelectorProvider,
@@ -50,9 +51,11 @@ export type TeamSetupSource = LiveTeamSetup | DraftTeamSetup;
 
 type PresetEditor = { kind: "create" } | { kind: "rename"; preset: TeamPreset };
 type PresetRequest = Extract<TeamRequest, { op: "savePreset" | "deletePreset" }>;
+type SetupErrorArea = "workers" | "presets" | "presetEditor" | "apply";
 const DEFAULT_SETUP = defaultTeamSetup();
 const NO_PRESET = "default";
 const INHERIT_MODEL = ":team-inherit";
+const MODEL_SELECTION_MODES = ["manual", ...TeamRoutingPolicySchema.options] as const;
 const PARALLEL_OPTIONS = Array.from({ length: 8 }, (_, index) => {
   const id = String(index + 1);
   return { id, label: id };
@@ -72,6 +75,43 @@ async function requestPresets(
   const result = await client.requestAgentTeam(input);
   if (result.kind !== "presets") throw new Error("Unexpected Team preset response");
   return result;
+}
+
+function TeamSetupHelp({
+  label,
+  text,
+  detail,
+  testID,
+}: {
+  label: string;
+  text: string;
+  detail?: string;
+  testID: string;
+}) {
+  const { theme } = useUnistyles();
+  const { width } = useWindowDimensions();
+  const descriptionId = useId();
+  return (
+    <Tooltip delayDuration={300} enabledOnMobile openOnPress interactive>
+      <TooltipTrigger
+        accessibilityRole="button"
+        accessibilityLabel={label}
+        accessibilityHint={detail ? `${text} ${detail}` : text}
+        aria-describedby={descriptionId}
+        style={styles.helpButton}
+        hitSlop={6}
+        testID={testID}
+      >
+        <Info size={theme.iconSize.sm} color={theme.colors.foregroundMuted} />
+      </TooltipTrigger>
+      <TooltipContent side="bottom" align="start" maxWidth={Math.min(320, width - 16)}>
+        <View nativeID={descriptionId} style={styles.helpContent} testID={`${testID}-content`}>
+          <Text style={styles.helpText}>{text}</Text>
+          {detail ? <Text style={styles.helpText}>{detail}</Text> : null}
+        </View>
+      </TooltipContent>
+    </Tooltip>
+  );
 }
 
 function TeamWorkerSetupRow({
@@ -194,7 +234,7 @@ export function TeamSetupForm({
   const [presetEditor, setPresetEditor] = useState<PresetEditor | null>(null);
   const [presetName, setPresetName] = useState("");
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<{ area: SetupErrorArea; message: string } | null>(null);
   const [applied, setApplied] = useState(false);
   const busyRef = useRef(false);
   const presetAnchor = useRef<View>(null);
@@ -237,6 +277,7 @@ export function TeamSetupForm({
         modelId !== null && Number.isFinite(modelRows.get(modelId)?.intelligenceScore),
     );
   const routingPolicy = setup.routingPolicy ?? "balanced";
+  const modelSelection = setup.modelRouting === "score" ? routingPolicy : "manual";
 
   const acceptLibrary = useCallback((next: TeamPresetLibrary) => {
     setLibrary((currentLibrary) =>
@@ -304,19 +345,23 @@ export function TeamSetupForm({
   const validateSetup = (previous?: TeamSetup): TeamSetup | null => {
     const parsed = TeamSetupSchema.safeParse(setup);
     if (!parsed.success) {
-      setError(t("teamSetup.invalidSetup"));
+      setError({ area: "workers", message: t("teamSetup.invalidSetup") });
       return null;
     }
     if (
       noScoredCandidates &&
       (!previous || previous.modelRouting !== "score" || !sameModels(previous, parsed.data))
     ) {
-      setError(t("teamSetup.noScoredCandidates"));
+      setError(null);
       return null;
     }
     return parsed.data.modelRouting === "score" ? { ...parsed.data, routingPolicy } : parsed.data;
   };
-  const run = async (operation: () => Promise<void>, onFailure?: () => void) => {
+  const run = async (
+    area: SetupErrorArea,
+    operation: () => Promise<void>,
+    onFailure?: () => void,
+  ) => {
     if (busyRef.current || !canEdit) return;
     busyRef.current = true;
     setBusy(true);
@@ -325,7 +370,7 @@ export function TeamSetupForm({
     try {
       await operation();
     } catch (failure) {
-      setError(toErrorMessage(failure));
+      setError({ area, message: toErrorMessage(failure) });
       onFailure?.();
     } finally {
       busyRef.current = false;
@@ -337,6 +382,7 @@ export function TeamSetupForm({
     const next = validateSetup(live ? baseline : draft?.setup);
     if (!next) return;
     void run(
+      "apply",
       async () => {
         if (draft) {
           draft.onApply(next);
@@ -377,7 +423,7 @@ export function TeamSetupForm({
     if (!presetEditor || !library) return;
     const name = TeamNameSchema.safeParse(presetName);
     if (!name.success) {
-      setError(t("teamSetup.invalidPresetName"));
+      setError({ area: "presetEditor", message: t("teamSetup.invalidPresetName") });
       nameInput.current?.focus();
       return;
     }
@@ -386,12 +432,13 @@ export function TeamSetupForm({
         ? library.presets.find(({ id }) => id === presetEditor.preset.id)
         : undefined;
     if (presetEditor.kind === "rename" && !preset) {
-      setError(t("teamSetup.presetUnavailable"));
+      setError({ area: "presetEditor", message: t("teamSetup.presetUnavailable") });
       return;
     }
     const next = preset?.setup ?? validateSetup();
     if (!next) return;
     void run(
+      "presetEditor",
       async () => {
         const result = await writePreset({
           op: "savePreset",
@@ -417,36 +464,51 @@ export function TeamSetupForm({
     if (!selectedPreset || !library) return;
     const next = validateSetup(selectedPreset.setup);
     if (!next) return;
-    void run(async () => {
-      await writePreset({
-        op: "savePreset",
-        id: selectedPreset.id,
-        name: selectedPreset.name,
-        setup: next,
-        expectedRevision: library.revision,
-      });
-    }, refreshPresets);
+    void run(
+      "presets",
+      async () => {
+        await writePreset({
+          op: "savePreset",
+          id: selectedPreset.id,
+          name: selectedPreset.name,
+          setup: next,
+          expectedRevision: library.revision,
+        });
+      },
+      refreshPresets,
+    );
   };
   const deletePreset = () => {
     setPresetOpen(false);
     if (!selectedPreset || !library) return;
-    void run(async () => {
-      const confirmedDelete = await confirmDialog({
-        title: t("teamSetup.deleteTitle", { name: selectedPreset.name }),
-        message: t("teamSetup.deleteMessage"),
-        confirmLabel: t("common.actions.delete"),
-        destructive: true,
-      });
-      if (!confirmedDelete) return;
-      await writePreset({
-        op: "deletePreset",
-        id: selectedPreset.id,
-        expectedRevision: library.revision,
-      });
-      setSelection(NO_PRESET);
-      setPresetEditor(null);
-    }, refreshPresets);
+    void run(
+      "presets",
+      async () => {
+        const confirmedDelete = await confirmDialog({
+          title: t("teamSetup.deleteTitle", { name: selectedPreset.name }),
+          message: t("teamSetup.deleteMessage"),
+          confirmLabel: t("common.actions.delete"),
+          destructive: true,
+        });
+        if (!confirmedDelete) return;
+        await writePreset({
+          op: "deletePreset",
+          id: selectedPreset.id,
+          expectedRevision: library.revision,
+        });
+        setSelection(NO_PRESET);
+        setPresetEditor(null);
+      },
+      refreshPresets,
+    );
   };
+
+  const renderError = (area: SetupErrorArea) =>
+    error?.area === area ? (
+      <Text style={styles.error} accessibilityRole="alert" testID="team-setup-error">
+        {error.message}
+      </Text>
+    ) : null;
 
   return (
     <View style={styles.section}>
@@ -482,7 +544,7 @@ export function TeamSetupForm({
               disabled={!canEdit || busy || !library}
               testID="team-setup-presets"
             >
-              <Text style={styles.selectText} numberOfLines={1}>
+              <Text style={[styles.selectText, styles.presetValue]} numberOfLines={1}>
                 {selectedPreset?.name ?? t("teamSetup.noPreset")}
               </Text>
             </ComboboxTrigger>
@@ -545,6 +607,7 @@ export function TeamSetupForm({
                 </Button>
               </View>
             ) : null}
+            {renderError("presets")}
           </Field>
           <Field label={t("teamSetup.workerModels")}>
             {setup.workers.map((worker, index) => (
@@ -563,6 +626,7 @@ export function TeamSetupForm({
                 onOpenModels={onOpenModels}
               />
             ))}
+            {renderError("workers")}
             <Button
               variant="ghost"
               size="sm"
@@ -574,82 +638,97 @@ export function TeamSetupForm({
               {t("teamSetup.addWorker")}
             </Button>
           </Field>
-          <Field label={t("teamSetup.maxParallel")}>
-            <ComboboxTrigger
-              ref={parallelAnchor}
-              style={styles.select}
-              block
-              accessibilityRole="button"
-              accessibilityLabel={`${t("teamSetup.maxParallel")}: ${setup.maxParallel}`}
-              accessibilityState={{ expanded: parallelOpen }}
-              onPress={() => setParallelOpen(!parallelOpen)}
-              disabled={!canEdit || busy}
-              testID="team-setup-max-parallel"
-            >
-              <Text style={styles.selectText}>{setup.maxParallel}</Text>
-            </ComboboxTrigger>
-            <Combobox
-              anchorRef={parallelAnchor}
-              open={parallelOpen && canEdit && !busy}
-              onOpenChange={setParallelOpen}
-              presentation="push"
-              title={t("teamSetup.maxParallel")}
-              desktopPlacement="bottom-start"
-              searchable={false}
-              value={String(setup.maxParallel)}
-              onSelect={(value) => changeSetup({ ...setup, maxParallel: Number(value) })}
-              options={PARALLEL_OPTIONS}
-            />
-          </Field>
-          <View style={styles.switchLine}>
-            <Text style={styles.label}>{t("teamSetup.scoreRouting")}</Text>
-            <Switch
-              accessibilityLabel={t("teamSetup.scoreRouting")}
-              value={setup.modelRouting === "score"}
-              onValueChange={(on) =>
-                changeSetup({ ...setup, modelRouting: on ? "score" : "manual" })
-              }
-              disabled={!canEdit || busy}
-              testID="team-setup-score-routing"
-            />
-          </View>
-          <Text style={styles.hint}>{t("teamSetup.scoreHelp")}</Text>
-          {noScoredCandidates ? (
-            <Text style={styles.hint}>{t("teamSetup.noScoredCandidates")}</Text>
-          ) : null}
-          {setup.modelRouting === "score" ? (
-            <Field
-              label={t("teamSetup.routingPolicy")}
-              hint={t("teamSetup.pricingHelp")}
+          <View style={[styles.divider, styles.settings]}>
+            <View
+              role="group"
+              accessibilityLabel={t("teamSetup.modelSelection")}
+              style={styles.setting}
               testID="team-setup-routing-policy-field"
             >
+              <View style={styles.settingLabel}>
+                <Text style={styles.label}>{t("teamSetup.modelSelection")}</Text>
+                <TeamSetupHelp
+                  label={t("teamSetup.modelSelectionHelpLabel")}
+                  text={t("teamSetup.scoreHelp")}
+                  detail={t("teamSetup.pricingHelp")}
+                  testID="team-setup-routing-help"
+                />
+              </View>
               <SegmentedControl
                 size="sm"
-                value={routingPolicy}
-                options={TeamRoutingPolicySchema.options.map((value) => ({
+                value={modelSelection}
+                options={MODEL_SELECTION_MODES.map((value) => ({
                   value,
-                  label: t(`teamSetup.policy.${value}`),
+                  label: t(`teamSetup.selectionMode.${value}`),
                   disabled: !canEdit || busy,
                   testID: `team-setup-routing-policy-${value}`,
                 }))}
-                onValueChange={(value) => changeSetup({ ...setup, routingPolicy: value })}
+                onValueChange={(value) =>
+                  changeSetup(
+                    value === "manual"
+                      ? { ...setup, modelRouting: "manual" }
+                      : { ...setup, modelRouting: "score", routingPolicy: value },
+                  )
+                }
                 style={styles.policyOptions}
                 testID="team-setup-routing-policy"
               />
-            </Field>
-          ) : null}
-          <View style={styles.switchLine}>
-            <Text style={styles.label}>{t("teamSetup.reviewGate")}</Text>
-            <Switch
-              accessibilityLabel={t("teamSetup.reviewGate")}
-              value={setup.reviewGate === true}
-              onValueChange={(reviewGate) => changeSetup({ ...setup, reviewGate })}
-              disabled={!canEdit || busy}
-              testID="team-setup-review-gate"
-            />
+              {noScoredCandidates ? (
+                <Text
+                  style={styles.error}
+                  accessibilityRole="alert"
+                  testID="team-setup-routing-policy-error"
+                >
+                  {t("teamSetup.noScoredCandidates")}
+                </Text>
+              ) : null}
+            </View>
+            <View style={styles.settingLine}>
+              <Text style={styles.label}>{t("teamSetup.maxParallel")}</Text>
+              <ComboboxTrigger
+                ref={parallelAnchor}
+                style={[styles.select, styles.parallelSelect]}
+                accessibilityRole="button"
+                accessibilityLabel={`${t("teamSetup.maxParallel")}: ${setup.maxParallel}`}
+                accessibilityState={{ expanded: parallelOpen }}
+                onPress={() => setParallelOpen(!parallelOpen)}
+                disabled={!canEdit || busy}
+                testID="team-setup-max-parallel"
+              >
+                <Text style={styles.selectText}>{setup.maxParallel}</Text>
+              </ComboboxTrigger>
+              <Combobox
+                anchorRef={parallelAnchor}
+                open={parallelOpen && canEdit && !busy}
+                onOpenChange={setParallelOpen}
+                presentation="push"
+                title={t("teamSetup.maxParallel")}
+                desktopPlacement="bottom-start"
+                searchable={false}
+                value={String(setup.maxParallel)}
+                onSelect={(value) => changeSetup({ ...setup, maxParallel: Number(value) })}
+                options={PARALLEL_OPTIONS}
+              />
+            </View>
+            <View style={styles.settingLine}>
+              <View style={styles.settingLabel}>
+                <Text style={styles.label}>{t("teamSetup.reviewGate")}</Text>
+                <TeamSetupHelp
+                  label={t("teamSetup.reviewGateHelpLabel")}
+                  text={t("teamSetup.reviewGateHelp")}
+                  testID="team-setup-review-help"
+                />
+              </View>
+              <Switch
+                accessibilityLabel={t("teamSetup.reviewGate")}
+                value={setup.reviewGate === true}
+                onValueChange={(reviewGate) => changeSetup({ ...setup, reviewGate })}
+                disabled={!canEdit || busy}
+                testID="team-setup-review-gate"
+              />
+            </View>
           </View>
-          <Text style={styles.hint}>{t("teamSetup.reviewGateHelp")}</Text>
-          <View style={styles.actions}>
+          <View style={[styles.actions, styles.divider]}>
             <Button size="sm" onPress={apply} disabled={!canEdit || busy} testID="team-setup-apply">
               {t("teamSetup.apply")}
             </Button>
@@ -677,6 +756,7 @@ export function TeamSetupForm({
                 accessibilityLabel={t("teamSetup.presetName")}
                 testID="team-setup-preset-name"
               />
+              {renderError("presetEditor")}
               <View style={styles.actions}>
                 <Button
                   size="sm"
@@ -689,7 +769,10 @@ export function TeamSetupForm({
                 <Button
                   size="sm"
                   variant="ghost"
-                  onPress={() => setPresetEditor(null)}
+                  onPress={() => {
+                    setPresetEditor(null);
+                    if (error?.area === "presetEditor") setError(null);
+                  }}
                   disabled={busy}
                 >
                   {t("common.actions.cancel")}
@@ -702,11 +785,7 @@ export function TeamSetupForm({
               {t("teamSetup.applied")}
             </Text>
           ) : null}
-          {error ? (
-            <Text style={styles.error} accessibilityRole="alert" testID="team-setup-error">
-              {error}
-            </Text>
-          ) : null}
+          {renderError("apply")}
         </View>
       ) : null}
     </View>
@@ -714,7 +793,11 @@ export function TeamSetupForm({
 }
 
 const styles = StyleSheet.create((theme) => ({
-  section: { borderTopWidth: 1, borderTopColor: theme.colors.border, marginTop: theme.spacing[2] },
+  section: {
+    borderTopWidth: theme.borderWidth[1],
+    borderTopColor: theme.colors.border,
+    marginTop: theme.spacing[2],
+  },
   sectionToggle: {
     flexDirection: "row",
     alignItems: "center",
@@ -743,10 +826,42 @@ const styles = StyleSheet.create((theme) => ({
     borderRadius: theme.borderRadius.md,
     justifyContent: "center",
   },
-  selectText: { flex: 1, color: theme.colors.foreground, fontSize: theme.fontSize.sm },
-  switchLine: { flexDirection: "row", alignItems: "center", gap: theme.spacing[2] },
-  policyOptions: { flexWrap: "wrap" },
-  label: { flex: 1, color: theme.colors.foreground, fontSize: theme.fontSize.base },
+  selectText: { color: theme.colors.foreground, fontSize: theme.fontSize.sm },
+  presetValue: { flex: 1, minWidth: 0 },
+  parallelSelect: { flexShrink: 0 },
+  divider: {
+    borderTopWidth: theme.borderWidth[1],
+    borderTopColor: theme.colors.border,
+    paddingTop: theme.spacing[2],
+  },
+  settings: { gap: theme.spacing[2] },
+  setting: { gap: theme.spacing[1], minWidth: 0 },
+  settingLine: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: theme.spacing[2],
+    minHeight: 34,
+  },
+  settingLabel: {
+    flexDirection: "row",
+    alignItems: "center",
+    flexShrink: 1,
+    minWidth: 0,
+    gap: theme.spacing[1],
+  },
+  policyOptions: { flexWrap: "wrap", maxWidth: "100%" },
+  label: { flexShrink: 1, color: theme.colors.foreground, fontSize: theme.fontSize.sm },
+  helpButton: {
+    alignItems: "center",
+    justifyContent: "center",
+    flexShrink: 0,
+    minWidth: theme.spacing[6],
+    minHeight: theme.spacing[6],
+    borderRadius: theme.borderRadius.md,
+  },
+  helpContent: { gap: theme.spacing[1] },
+  helpText: { color: theme.colors.foreground, fontSize: theme.fontSize.sm },
   hint: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
   actions: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: theme.spacing[2] },
   error: { flexShrink: 1, color: theme.colors.destructive, fontSize: theme.fontSize.sm },

@@ -14,11 +14,8 @@ import {
 import { DaemonClient } from "../../test-utils/daemon-client.js";
 import { createTestAgentClients } from "../../test-utils/fake-agent-client.js";
 import { OmpAgentClient } from "../providers/omp/agent.js";
-import type {
-  OmpAgentMessage,
-  OmpModel,
-  OmpTeamApprovalRequest,
-} from "../providers/omp/rpc-types.js";
+import type { AgentPermissionResponse } from "../agent-sdk-types.js";
+import type { OmpAgentMessage, OmpModel } from "../providers/omp/rpc-types.js";
 import type { OmpStartSessionInput } from "../providers/omp/runtime.js";
 import { FakeOmp, type FakeOmpSession } from "../providers/omp/test-utils/fake-omp.js";
 import { ompHistoryRuntimeSettings } from "../providers/omp/test-utils/history-sdk.js";
@@ -329,31 +326,30 @@ export async function hostReject(
   );
 }
 
-export function requestApproval(
-  turn: NativeTurn,
-  id: string,
-  risk: OmpTeamApprovalRequest["risk"],
-  detail: string,
-) {
+export function requestNativeApproval(turn: NativeTurn, id: string, command: string) {
+  const title = `Allow tool: bash\nReason: Explicit tool policy\nCommand: ${command}`;
   turn.session.emit({
     type: "extension_ui_request",
-    method: "team_approval",
+    method: "select",
     id,
-    toolCallId: `call-${id}`,
-    toolName: "bash",
-    risk,
-    reason: "Check a sample file",
-    detail,
+    title,
+    options: ["Approve", "Deny"],
   });
+  return title;
 }
 
-export async function rejectedPermission(client: DaemonClient, agentId: string, requestId: string) {
+export async function rejectedPermission(
+  client: DaemonClient,
+  agentId: string,
+  requestId: string,
+  response: AgentPermissionResponse = { behavior: "allow" },
+) {
   const rejected = socketEvent(
     client,
     "activity_log",
     ({ payload }) =>
       payload.type === "error" && payload.content.startsWith("Failed to respond to permission:"),
   );
-  await client.respondToPermission(agentId, requestId, { behavior: "allow" });
+  await client.respondToPermission(agentId, requestId, response);
   return (await rejected).payload.content;
 }
