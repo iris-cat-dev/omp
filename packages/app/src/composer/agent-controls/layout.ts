@@ -5,6 +5,7 @@ export interface ComposerControlPresence {
   hasThinking: boolean;
   hasMode: boolean;
   features: readonly ComposerFeatureControlPresence[];
+  teamSetupLabel?: string;
   fontScale: number;
 }
 
@@ -14,6 +15,7 @@ export interface ComposerControlPresentation {
   showCarets: boolean;
   showThinkingLabel: boolean;
   showModeLabel: boolean;
+  showTeamSetupLabel: boolean;
   aggregateFeatures: boolean;
 }
 
@@ -63,6 +65,7 @@ function resolveCondensedFloor(controls: ComposerControlPresence): number {
   if (controls.hasThinking) widths.push(COMPOSER_TOOLBAR_GEOMETRY.controlSize);
   if (controls.hasMode) widths.push(36 + 96 * fontScale);
   if (controls.features.length > 0) widths.push(COMPOSER_TOOLBAR_GEOMETRY.controlSize);
+  if (controls.teamSetupLabel) widths.push(COMPOSER_TOOLBAR_GEOMETRY.controlSize);
   return sumControlWidths(widths);
 }
 
@@ -74,6 +77,11 @@ function resolveFullFloor(controls: ComposerControlPresence): number {
   if (controls.hasMode) widths.push(54 + 96 * fontScale);
   for (const feature of controls.features) {
     widths.push(resolveFeatureControlWidth(feature, fontScale));
+  }
+  if (controls.teamSetupLabel) {
+    widths.push(
+      resolveFeatureControlWidth({ type: "select", label: controls.teamSetupLabel }, fontScale),
+    );
   }
   return sumControlWidths(widths);
 }
@@ -110,6 +118,7 @@ export function resolveComposerControlPresentation(
       showCarets: true,
       showThinkingLabel: true,
       showModeLabel: true,
+      showTeamSetupLabel: true,
       aggregateFeatures: false,
     };
   }
@@ -118,6 +127,7 @@ export function resolveComposerControlPresentation(
       showCarets: false,
       showThinkingLabel: false,
       showModeLabel: true,
+      showTeamSetupLabel: false,
       aggregateFeatures: true,
     };
   }
@@ -125,6 +135,7 @@ export function resolveComposerControlPresentation(
     showCarets: false,
     showThinkingLabel: false,
     showModeLabel: false,
+    showTeamSetupLabel: false,
     aggregateFeatures: true,
   };
 }

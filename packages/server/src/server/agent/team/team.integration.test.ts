@@ -129,6 +129,115 @@ describe("OMP Team over the Desktop daemon", () => {
     }
   });
 
+  test("projects persisted Worker assignments only to opted-in Team snapshots", async () => {
+    const fixture = await createTeamFixture(models);
+    const { client, runtime } = fixture;
+    try {
+      expect(client.getLastServerInfoMessage()?.features?.ompTeamTaskAssignments).toBe(true);
+      const leadId = await fixture.createLead({ ...manualSetup, maxParallel: 1 });
+      const lead = await runtime.turn(leadId);
+      const initial = assignment("active", {
+        assignment: "Read <notes>.\nLeave `markup` literal.",
+      });
+      const queued = assignment("queued", { assignment: "Verify the sample.\nReport gaps." });
+      const [active, waiting] = await dispatch(lead, initial, queued);
+      const activeId = active!.workerId;
+      const waitingId = waiting!.workerId;
+      const activeTurn = await runtime.turn(activeId);
+      await waitForTeam(client, leadId, (view) => worker(view, activeId).phase === "running");
+      const optIn = { leadId, includeAssignments: true } as const;
+      const watching = await getTeam(client, { op: "watch", ...optIn });
+      expect(worker(watching, activeId)).toMatchObject({
+        phase: "running",
+        assignment: initial.assignment,
+      });
+      expect(worker(watching, waitingId)).toMatchObject({
+        phase: "queued",
+        assignment: queued.assignment,
+      });
+      expect(runtime.conversations.map(({ agentId }) => agentId)).not.toContain(waitingId);
+      for (const op of ["get", "watch"] as const) {
+        await expect(
+          client.requestAgentTeam({ op, leadId: activeId, includeAssignments: true }),
+        ).rejects.toThrow(/not found/i);
+      }
+
+      const legacy = await fixture.reconnect();
+      try {
+        const legacyWatch = await getTeam(legacy, { op: "watch", leadId });
+        expect(worker(legacyWatch, waitingId)).not.toHaveProperty("assignment");
+        const [change, legacyChange, canceled] = await Promise.all([
+          socketEvent(
+            client,
+            "agent.team.changed",
+            ({ payload }) => payload.revision > legacyWatch.revision,
+          ),
+          socketEvent(
+            legacy,
+            "agent.team.changed",
+            ({ payload }) => payload.revision > legacyWatch.revision,
+          ),
+          getTeam(client, { op: "cancelWorker", ...optIn, workerId: waitingId }),
+        ]);
+        expect(worker(canceled, waitingId)).toMatchObject({
+          phase: "canceled",
+          assignment: queued.assignment,
+        });
+        for (const notification of [change, legacyChange]) {
+          expect(notification).toEqual({
+            type: "agent.team.changed",
+            payload: { leadId, revision: canceled.revision },
+          });
+        }
+        const withoutOptIn = await getTeam(client, { op: "get", leadId });
+        expect(worker(withoutOptIn, waitingId)).not.toHaveProperty("assignment");
+      } finally {
+        await legacy.close();
+      }
+
+      await activeTurn.finish("First attempt delivered.");
+      await waitForTeam(client, leadId, (view) => worker(view, activeId).phase === "completed");
+      const followup = "Verify the delivery.\nDo not repeat the first pass.";
+      await hostResult(lead, "team_followup", {
+        workerId: activeId,
+        key: "verify-delivery",
+        assignment: followup,
+      });
+      await runtime.turn(activeId, 2);
+      const paused = await getTeam(client, { op: "pause", ...optIn });
+      expect(paused.cycle?.phase).toBe("paused");
+      expect(worker(paused, activeId).assignment).toBe(followup);
+      const resumed = await getTeam(client, { op: "resume", ...optIn });
+      expect(resumed.cycle?.phase).toBe("running");
+      expect(worker(resumed, activeId).assignment).toBe(followup);
+      await runtime.turn(activeId, 3);
+      const stopped = await getTeam(client, { op: "stop", ...optIn });
+      expect(stopped.cycle?.phase).toBe("stopped");
+      expect(worker(stopped, activeId).assignment).toBe(followup);
+      const setup = await getTeam(client, {
+        op: "setup",
+        ...optIn,
+        setup: manualSetup,
+        expectedRevision: stopped.revision,
+      });
+      expect(worker(setup, activeId).assignment).toBe(followup);
+
+      await client.sendAgentMessage(leadId, "Start a new cycle with no prior assignments.");
+      await runtime.turn(leadId, 2);
+      await getTeam(client, { op: "stop", leadId });
+      await client.archiveAgent(leadId);
+      const history = await getTeam(client, { op: "get", ...optIn, cycle: 1 });
+      expect(history.availableCycles).toEqual([2, 1]);
+      expect(history.cycle?.number).toBe(1);
+      expect(worker(history, activeId).assignment).toBe(followup);
+      const legacyHistory = await getTeam(client, { op: "get", leadId, cycle: 1 });
+      expect(worker(legacyHistory, activeId)).not.toHaveProperty("assignment");
+      await expect(client.requestAgentTeam({ op: "stop", ...optIn })).rejects.toThrow(/archived/i);
+    } finally {
+      await fixture.close();
+    }
+  });
+
   test("discovers and uses the single default profile, then lists shared notes", async () => {
     const fixture = await createTeamFixture(models, { deferWorkerPromptEcho: true });
     const { client, runtime } = fixture;

@@ -147,6 +147,7 @@ export const TeamWorkerViewSchema = z
   .object({
     id: TeamAgentIdSchema,
     name: z.string(),
+    assignment: z.string().optional(),
     modelId: ModelIdSchema,
     modelSelection: TeamModelSelectionSchema,
     phase: TeamWorkerPhaseSchema,
@@ -209,12 +210,15 @@ export type TeamMessage = z.output<typeof TeamMessageSchema>;
 export type TeamNote = z.output<typeof TeamNoteSchema>;
 export type TeamActivity = z.output<typeof TeamActivitySchema>;
 
+const IncludeAssignmentsSchema = z.literal(true).optional();
+
 export const TeamRequestSchema = z.discriminatedUnion("op", [
   z
     .object({
       op: z.literal("get"),
       leadId: TeamAgentIdSchema,
       cycle: CycleNumberSchema.optional(),
+      includeAssignments: IncludeAssignmentsSchema,
     })
     .strict(),
   z
@@ -223,16 +227,36 @@ export const TeamRequestSchema = z.discriminatedUnion("op", [
       leadId: TeamAgentIdSchema,
       setup: TeamSetupSchema,
       expectedRevision: RevisionSchema,
+      includeAssignments: IncludeAssignmentsSchema,
     })
     .strict(),
-  z.object({ op: z.literal("pause"), leadId: TeamAgentIdSchema }).strict(),
-  z.object({ op: z.literal("resume"), leadId: TeamAgentIdSchema }).strict(),
-  z.object({ op: z.literal("stop"), leadId: TeamAgentIdSchema }).strict(),
+  z
+    .object({
+      op: z.literal("pause"),
+      leadId: TeamAgentIdSchema,
+      includeAssignments: IncludeAssignmentsSchema,
+    })
+    .strict(),
+  z
+    .object({
+      op: z.literal("resume"),
+      leadId: TeamAgentIdSchema,
+      includeAssignments: IncludeAssignmentsSchema,
+    })
+    .strict(),
+  z
+    .object({
+      op: z.literal("stop"),
+      leadId: TeamAgentIdSchema,
+      includeAssignments: IncludeAssignmentsSchema,
+    })
+    .strict(),
   z
     .object({
       op: z.literal("cancelWorker"),
       leadId: TeamAgentIdSchema,
       workerId: TeamAgentIdSchema,
+      includeAssignments: IncludeAssignmentsSchema,
     })
     .strict(),
   z
@@ -244,7 +268,13 @@ export const TeamRequestSchema = z.discriminatedUnion("op", [
       limit: z.int().min(1).max(20).optional(),
     })
     .strict(),
-  z.object({ op: z.literal("watch"), leadId: TeamAgentIdSchema }).strict(),
+  z
+    .object({
+      op: z.literal("watch"),
+      leadId: TeamAgentIdSchema,
+      includeAssignments: IncludeAssignmentsSchema,
+    })
+    .strict(),
   z.object({ op: z.literal("unwatch"), leadId: TeamAgentIdSchema }).strict(),
   z.object({ op: z.literal("presets") }).strict(),
   z

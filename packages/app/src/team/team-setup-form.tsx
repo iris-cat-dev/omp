@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
-import { Pressable, Text, View, useWindowDimensions } from "react-native";
+import { Text, View, useWindowDimensions } from "react-native";
 import { StyleSheet, useUnistyles } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
-import { ChevronDown, ChevronRight, Info, Plus, X } from "lucide-react-native";
+import { Info, Plus, UsersRound, X } from "lucide-react-native";
 import type { DaemonClient } from "@omp-desktop/client/internal/daemon-client";
 import {
   defaultTeamSetup,
@@ -16,6 +16,9 @@ import {
   type TeamSetup,
   type TeamView,
 } from "@omp-desktop/protocol/agent-team";
+import { AgentControlTrigger } from "@/composer/agent-controls/control";
+import { useComposerKeyboardScope } from "@/composer/keyboard-scope";
+import { AdaptiveModalSheet } from "@/components/adaptive-modal-sheet";
 import { CombinedModelSelector } from "@/components/combined-model-selector";
 import { Button } from "@/components/ui/button";
 import { Combobox } from "@/components/ui/combobox";
@@ -51,7 +54,7 @@ export type TeamSetupSource = LiveTeamSetup | DraftTeamSetup;
 
 type PresetEditor = { kind: "create" } | { kind: "rename"; preset: TeamPreset };
 type PresetRequest = Extract<TeamRequest, { op: "savePreset" | "deletePreset" }>;
-type SetupErrorArea = "workers" | "presets" | "presetEditor" | "apply";
+type SetupErrorArea = "presets" | "presetEditor" | "apply";
 const DEFAULT_SETUP = defaultTeamSetup();
 const NO_PRESET = "default";
 const INHERIT_MODEL = ":team-inherit";
@@ -188,27 +191,104 @@ function TeamWorkerSetupRow({
   );
 }
 
-export function TeamSetupForm({
-  source,
-  providers,
-  running,
-  disabled,
-  onOpenModels,
-}: {
+interface TeamSetupDialogProps {
   source: TeamSetupSource;
   providers: ProviderSelectorProvider[];
   running?: boolean;
   disabled?: boolean;
   onOpenModels?: () => void;
+}
+
+export function TeamSetupControl({
+  showLabel,
+  ...dialogProps
+}: TeamSetupDialogProps & { showLabel: boolean }) {
+  const { t } = useTranslation();
+  const title = t("teamSetup.title");
+  const { isActiveComposer } = useComposerKeyboardScope();
+  const [session, setSession] = useState(0);
+  const [visible, setVisible] = useState(false);
+  const [confirmed, setConfirmed] = useState<TeamView | null>(null);
+  const open = useCallback(() => {
+    setSession((previous) => previous + 1);
+    setVisible(true);
+  }, []);
+  const close = useCallback(() => setVisible(false), []);
+  useEffect(() => {
+    if (!isActiveComposer) close();
+  }, [close, isActiveComposer]);
+  const acceptConfirmation = useCallback((next: TeamView) => {
+    setConfirmed((previous) =>
+      !previous || previous.leadId !== next.leadId || next.revision > previous.revision
+        ? next
+        : previous,
+    );
+  }, []);
+
+  return (
+    <>
+      <Tooltip delayDuration={0} enabledOnDesktop enabledOnMobile={false}>
+        <TooltipTrigger asChild triggerRefProp="ref">
+          <AgentControlTrigger
+            icon={UsersRound}
+            surface="toolbar"
+            label={title}
+            accessibilityLabel={title}
+            accessibilityState={{ expanded: visible }}
+            aria-haspopup="dialog"
+            showToolbarLabel={showLabel}
+            open={visible}
+            onPress={open}
+            testID="team-setup-trigger"
+          />
+        </TooltipTrigger>
+        <TooltipContent side="top" align="center" offset={8}>
+          <Text style={styles.helpText}>{title}</Text>
+        </TooltipContent>
+      </Tooltip>
+      {/* Keep the close animation; every new opening starts a fresh edit session. */}
+      {session > 0 ? (
+        <TeamSetupDialog
+          key={session}
+          {...dialogProps}
+          visible={visible}
+          onClose={close}
+          confirmed={confirmed}
+          onConfirmed={acceptConfirmation}
+        />
+      ) : null}
+    </>
+  );
+}
+
+function TeamSetupDialog({
+  source,
+  providers,
+  running,
+  disabled,
+  onOpenModels,
+  visible,
+  onClose,
+  confirmed,
+  onConfirmed,
+}: TeamSetupDialogProps & {
+  visible: boolean;
+  onClose: () => void;
+  confirmed: TeamView | null;
+  onConfirmed: (view: TeamView) => void;
 }) {
   const { t } = useTranslation();
   const { client, ready } = source;
   const draft = "onApply" in source ? source : null;
   const live = "view" in source ? source : null;
-  const [confirmed, setConfirmed] = useState<TeamView | null>(null);
   const liveView = live?.view ?? null;
   const current =
-    confirmed && liveView && confirmed.revision > liveView.revision ? confirmed : liveView;
+    confirmed &&
+    liveView &&
+    confirmed.leadId === liveView.leadId &&
+    confirmed.revision > liveView.revision
+      ? confirmed
+      : liveView;
   const baseline = current?.setup ?? draft?.setup ?? DEFAULT_SETUP;
   const phase = current?.cycle?.phase;
   const locked = Boolean(
@@ -216,7 +296,6 @@ export function TeamSetupForm({
     (running || (phase && phase !== "ready" && phase !== "completed" && phase !== "stopped")),
   );
 
-  const [expanded, setExpanded] = useState(false);
   const [edited, setEdited] = useState<{
     setup: TeamSetup;
     original: TeamSetup;
@@ -233,14 +312,16 @@ export function TeamSetupForm({
   const [parallelOpen, setParallelOpen] = useState(false);
   const [presetEditor, setPresetEditor] = useState<PresetEditor | null>(null);
   const [presetName, setPresetName] = useState("");
-  const [busy, setBusy] = useState(false);
+  const [busyArea, setBusyArea] = useState<SetupErrorArea | null>(null);
+  const busy = busyArea !== null;
   const [error, setError] = useState<{ area: SetupErrorArea; message: string } | null>(null);
   const [applied, setApplied] = useState(false);
   const busyRef = useRef(false);
   const presetAnchor = useRef<View>(null);
   const parallelAnchor = useRef<View>(null);
   const nameInput = useRef<EditingTextInputHandle>(null);
-  const canEdit = Boolean(client && ready && !disabled && !locked && (draft || current));
+  const unavailable = !client || !ready || (!draft && !current);
+  const canEdit = visible && !unavailable && !disabled && !locked;
   const selectedPreset = library?.presets.find(({ id }) => id === selection) ?? null;
 
   const catalog = providers.find(({ id }) => id === "omp");
@@ -285,7 +366,7 @@ export function TeamSetupForm({
     );
   }, []);
   useEffect(() => {
-    if (!expanded || !ready || !client) return;
+    if (!visible || !ready || !client) return;
     let canceled = false;
     void requestPresets(client, { op: "presets" }).then(
       (next) => {
@@ -300,7 +381,7 @@ export function TeamSetupForm({
     return () => {
       canceled = true;
     };
-  }, [acceptLibrary, client, expanded, ready, reload]);
+  }, [acceptLibrary, client, ready, reload, visible]);
 
   const changeSetup = (next: TeamSetup) => {
     if (!canEdit || busyRef.current) return;
@@ -342,17 +423,17 @@ export function TeamSetupForm({
     });
   };
 
-  const validateSetup = (previous?: TeamSetup): TeamSetup | null => {
+  const validateSetup = (area: SetupErrorArea, previous?: TeamSetup): TeamSetup | null => {
     const parsed = TeamSetupSchema.safeParse(setup);
     if (!parsed.success) {
-      setError({ area: "workers", message: t("teamSetup.invalidSetup") });
+      setError({ area, message: t("teamSetup.invalidSetup") });
       return null;
     }
     if (
       noScoredCandidates &&
       (!previous || previous.modelRouting !== "score" || !sameModels(previous, parsed.data))
     ) {
-      setError(null);
+      setError({ area, message: t("teamSetup.noScoredCandidates") });
       return null;
     }
     return parsed.data.modelRouting === "score" ? { ...parsed.data, routingPolicy } : parsed.data;
@@ -364,7 +445,7 @@ export function TeamSetupForm({
   ) => {
     if (busyRef.current || !canEdit) return;
     busyRef.current = true;
-    setBusy(true);
+    setBusyArea(area);
     setError(null);
     setApplied(false);
     try {
@@ -374,12 +455,12 @@ export function TeamSetupForm({
       onFailure?.();
     } finally {
       busyRef.current = false;
-      setBusy(false);
+      setBusyArea(null);
     }
   };
   const apply = () => {
     if (!canEdit || busyRef.current) return;
-    const next = validateSetup(live ? baseline : draft?.setup);
+    const next = validateSetup("apply", live ? baseline : draft?.setup);
     if (!next) return;
     void run(
       "apply",
@@ -394,7 +475,7 @@ export function TeamSetupForm({
             expectedRevision: edited?.revision ?? current.revision,
           });
           if (result.kind !== "team" || !result.team) throw new Error(t("teamTrack.unavailable"));
-          setConfirmed(result.team);
+          onConfirmed(result.team);
           live.onRefresh();
         }
         setEdited(null);
@@ -435,7 +516,7 @@ export function TeamSetupForm({
       setError({ area: "presetEditor", message: t("teamSetup.presetUnavailable") });
       return;
     }
-    const next = preset?.setup ?? validateSetup();
+    const next = preset?.setup ?? validateSetup("presetEditor");
     if (!next) return;
     void run(
       "presetEditor",
@@ -460,9 +541,8 @@ export function TeamSetupForm({
     );
   };
   const updatePreset = () => {
-    setPresetOpen(false);
     if (!selectedPreset || !library) return;
-    const next = validateSetup(selectedPreset.setup);
+    const next = validateSetup("presets", selectedPreset.setup);
     if (!next) return;
     void run(
       "presets",
@@ -479,7 +559,6 @@ export function TeamSetupForm({
     );
   };
   const deletePreset = () => {
-    setPresetOpen(false);
     if (!selectedPreset || !library) return;
     void run(
       "presets",
@@ -510,238 +589,131 @@ export function TeamSetupForm({
       </Text>
     ) : null;
 
+  const status = locked
+    ? t("teamSetup.locked")
+    : unavailable
+      ? t("teamSetup.unavailable")
+      : applied
+        ? t("teamSetup.applied")
+        : null;
+
   return (
-    <View style={styles.section}>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityState={{ expanded }}
-        onPress={() => setExpanded(!expanded)}
-        style={styles.sectionToggle}
-        testID="team-setup-toggle"
-      >
-        {expanded ? (
-          <ChevronDown size={14} color={styles.heading.color} />
-        ) : (
-          <ChevronRight size={14} color={styles.heading.color} />
-        )}
-        <Text style={styles.heading}>{t("teamSetup.title")}</Text>
-      </Pressable>
-      {expanded ? (
-        <View style={styles.form} testID="team-setup-form">
-          {locked ? <Text style={styles.hint}>{t("teamSetup.locked")}</Text> : null}
-          {!ready || (!draft && !current) ? (
-            <Text style={styles.hint}>{t("teamSetup.unavailable")}</Text>
+    <AdaptiveModalSheet
+      header={{ title: t("teamSetup.title") }}
+      visible={visible}
+      onClose={onClose}
+      testID="team-setup-dialog"
+      sizeContentToCurrentSnapPoint
+      footer={
+        <View style={styles.footer} testID="team-setup-footer">
+          {status ? (
+            <Text style={styles.hint} role="status" accessibilityLiveRegion="polite">
+              {status}
+            </Text>
           ) : null}
-          <Field label={t("teamSetup.presets")}>
-            <ComboboxTrigger
-              ref={presetAnchor}
-              style={styles.select}
-              block
-              accessibilityRole="button"
-              accessibilityLabel={t("teamSetup.presets")}
-              accessibilityState={{ expanded: presetOpen }}
-              onPress={() => setPresetOpen(!presetOpen)}
-              disabled={!canEdit || busy || !library}
-              testID="team-setup-presets"
-            >
-              <Text style={[styles.selectText, styles.presetValue]} numberOfLines={1}>
-                {selectedPreset?.name ?? t("teamSetup.noPreset")}
-              </Text>
-            </ComboboxTrigger>
-            <Combobox
-              anchorRef={presetAnchor}
-              open={presetOpen && canEdit && !busy}
-              onOpenChange={setPresetOpen}
-              presentation="push"
-              title={t("teamSetup.presets")}
-              desktopPlacement="bottom-start"
-              desktopMinWidth={220}
-              searchable={false}
-              value={selectedPreset?.id ?? NO_PRESET}
-              onSelect={selectPreset}
-              options={[
-                { id: NO_PRESET, label: t("teamSetup.noPreset") },
-                ...(library?.presets.map(({ id, name }) => ({ id, label: name })) ?? []),
-              ]}
-              afterOptions={
-                selectedPreset && canEdit && !busy ? (
-                  <View style={styles.actions} testID="team-setup-preset-actions">
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      onPress={updatePreset}
-                      testID="team-setup-preset-update"
-                    >
-                      {t("teamSetup.updatePreset")}
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      onPress={() => {
-                        setPresetOpen(false);
-                        openPresetEditor({ kind: "rename", preset: selectedPreset });
-                      }}
-                      testID="team-setup-preset-rename"
-                    >
-                      {t("teamSetup.renamePreset")}
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="destructive"
-                      onPress={deletePreset}
-                      testID="team-setup-preset-delete"
-                    >
-                      {t("common.actions.delete")}
-                    </Button>
-                  </View>
-                ) : null
-              }
-            />
-            {libraryError ? (
-              <View style={styles.workerLine}>
-                <Text style={styles.error} accessibilityRole="alert">
-                  {libraryError}
-                </Text>
-                <Button variant="ghost" size="sm" disabled={!ready} onPress={refreshPresets}>
-                  {t("common.actions.retry")}
-                </Button>
-              </View>
-            ) : null}
-            {renderError("presets")}
-          </Field>
-          <Field label={t("teamSetup.workerModels")}>
-            {setup.workers.map((worker, index) => (
-              <TeamWorkerSetupRow
-                key={worker.id}
-                worker={worker}
-                index={index}
-                nameResetKey={`${workerInputVersion}:${inputBaseline.workers.find(({ id }) => id === worker.id)?.name ?? ""}`}
-                modelProviders={modelProviders}
-                modelRows={modelRows}
-                modelCatalogReady={modelCatalogReady}
-                disabled={!canEdit || busy}
-                canRemove={setup.workers.length > 1}
-                onChange={changeWorker}
-                onRemove={removeWorker}
-                onOpenModels={onOpenModels}
-              />
-            ))}
-            {renderError("workers")}
-            <Button
-              variant="ghost"
-              size="sm"
-              leftIcon={Plus}
-              onPress={addWorker}
-              disabled={!canEdit || busy || setup.workers.length >= 8}
-              testID="team-setup-add-worker"
-            >
-              {t("teamSetup.addWorker")}
-            </Button>
-          </Field>
-          <View style={[styles.divider, styles.settings]}>
-            <View
-              role="group"
-              accessibilityLabel={t("teamSetup.modelSelection")}
-              style={styles.setting}
-              testID="team-setup-routing-policy-field"
-            >
-              <View style={styles.settingLabel}>
-                <Text style={styles.label}>{t("teamSetup.modelSelection")}</Text>
-                <TeamSetupHelp
-                  label={t("teamSetup.modelSelectionHelpLabel")}
-                  text={t("teamSetup.scoreHelp")}
-                  detail={t("teamSetup.pricingHelp")}
-                  testID="team-setup-routing-help"
-                />
-              </View>
-              <SegmentedControl
-                size="sm"
-                value={modelSelection}
-                options={MODEL_SELECTION_MODES.map((value) => ({
-                  value,
-                  label: t(`teamSetup.selectionMode.${value}`),
-                  disabled: !canEdit || busy,
-                  testID: `team-setup-routing-policy-${value}`,
-                }))}
-                onValueChange={(value) =>
-                  changeSetup(
-                    value === "manual"
-                      ? { ...setup, modelRouting: "manual" }
-                      : { ...setup, modelRouting: "score", routingPolicy: value },
-                  )
-                }
-                style={styles.policyOptions}
-                testID="team-setup-routing-policy"
-              />
-              {noScoredCandidates ? (
-                <Text
-                  style={styles.error}
-                  accessibilityRole="alert"
-                  testID="team-setup-routing-policy-error"
-                >
-                  {t("teamSetup.noScoredCandidates")}
-                </Text>
-              ) : null}
-            </View>
-            <View style={styles.settingLine}>
-              <Text style={styles.label}>{t("teamSetup.maxParallel")}</Text>
-              <ComboboxTrigger
-                ref={parallelAnchor}
-                style={[styles.select, styles.parallelSelect]}
-                accessibilityRole="button"
-                accessibilityLabel={`${t("teamSetup.maxParallel")}: ${setup.maxParallel}`}
-                accessibilityState={{ expanded: parallelOpen }}
-                onPress={() => setParallelOpen(!parallelOpen)}
-                disabled={!canEdit || busy}
-                testID="team-setup-max-parallel"
-              >
-                <Text style={styles.selectText}>{setup.maxParallel}</Text>
-              </ComboboxTrigger>
-              <Combobox
-                anchorRef={parallelAnchor}
-                open={parallelOpen && canEdit && !busy}
-                onOpenChange={setParallelOpen}
-                presentation="push"
-                title={t("teamSetup.maxParallel")}
-                desktopPlacement="bottom-start"
-                searchable={false}
-                value={String(setup.maxParallel)}
-                onSelect={(value) => changeSetup({ ...setup, maxParallel: Number(value) })}
-                options={PARALLEL_OPTIONS}
-              />
-            </View>
-            <View style={styles.settingLine}>
-              <View style={styles.settingLabel}>
-                <Text style={styles.label}>{t("teamSetup.reviewGate")}</Text>
-                <TeamSetupHelp
-                  label={t("teamSetup.reviewGateHelpLabel")}
-                  text={t("teamSetup.reviewGateHelp")}
-                  testID="team-setup-review-help"
-                />
-              </View>
-              <Switch
-                accessibilityLabel={t("teamSetup.reviewGate")}
-                value={setup.reviewGate === true}
-                onValueChange={(reviewGate) => changeSetup({ ...setup, reviewGate })}
-                disabled={!canEdit || busy}
-                testID="team-setup-review-gate"
-              />
-            </View>
-          </View>
-          <View style={[styles.actions, styles.divider]}>
-            <Button size="sm" onPress={apply} disabled={!canEdit || busy} testID="team-setup-apply">
-              {t("teamSetup.apply")}
-            </Button>
+          {renderError("apply")}
+          <Button
+            size="sm"
+            style={styles.applyButton}
+            onPress={apply}
+            disabled={!canEdit || busy}
+            loading={busyArea === "apply"}
+            testID="team-setup-apply"
+          >
+            {t("teamSetup.apply")}
+          </Button>
+        </View>
+      }
+    >
+      <View style={styles.form} testID="team-setup-form">
+        <View style={styles.section}>
+          <Text style={styles.heading} role="heading">
+            {t("teamSetup.presets")}
+          </Text>
+          <ComboboxTrigger
+            ref={presetAnchor}
+            style={styles.select}
+            block
+            accessibilityRole="button"
+            accessibilityLabel={t("teamSetup.presets")}
+            accessibilityState={{ expanded: presetOpen }}
+            onPress={() => setPresetOpen(!presetOpen)}
+            disabled={!canEdit || busy || !library}
+            testID="team-setup-presets"
+          >
+            <Text style={[styles.selectText, styles.presetValue]} numberOfLines={1}>
+              {selectedPreset?.name ?? t("teamSetup.noPreset")}
+            </Text>
+          </ComboboxTrigger>
+          <Combobox
+            anchorRef={presetAnchor}
+            open={presetOpen && canEdit && !busy}
+            onOpenChange={setPresetOpen}
+            presentation="push"
+            title={t("teamSetup.presets")}
+            desktopPlacement="bottom-start"
+            desktopMinWidth={220}
+            searchable={false}
+            value={selectedPreset?.id ?? NO_PRESET}
+            onSelect={selectPreset}
+            options={[
+              { id: NO_PRESET, label: t("teamSetup.noPreset") },
+              ...(library?.presets.map(({ id, name }) => ({ id, label: name })) ?? []),
+            ]}
+          />
+          <View style={styles.actions}>
             <Button
               size="sm"
               variant="secondary"
               onPress={() => openPresetEditor({ kind: "create" })}
-              disabled={!canEdit || busy || !library}
+              disabled={!canEdit || busy || !library || presetEditor?.kind === "create"}
               testID="team-setup-save-as"
             >
               {t("teamSetup.saveAs")}
             </Button>
+            {selectedPreset ? (
+              <>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onPress={updatePreset}
+                  disabled={!canEdit || busy}
+                  testID="team-setup-preset-update"
+                >
+                  {t("teamSetup.updatePreset")}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onPress={() => openPresetEditor({ kind: "rename", preset: selectedPreset })}
+                  disabled={!canEdit || busy || presetEditor?.kind === "rename"}
+                  testID="team-setup-preset-rename"
+                >
+                  {t("teamSetup.renamePreset")}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="destructive"
+                  onPress={deletePreset}
+                  disabled={!canEdit || busy}
+                  testID="team-setup-preset-delete"
+                >
+                  {t("common.actions.delete")}
+                </Button>
+              </>
+            ) : null}
           </View>
+          {libraryError ? (
+            <View style={styles.workerLine}>
+              <Text style={styles.error} accessibilityRole="alert">
+                {libraryError}
+              </Text>
+              <Button variant="ghost" size="sm" disabled={!ready} onPress={refreshPresets}>
+                {t("common.actions.retry")}
+              </Button>
+            </View>
+          ) : null}
+          {renderError("presets")}
           {presetEditor ? (
             <Field label={t("teamSetup.presetName")}>
               <FormTextInput
@@ -780,40 +752,149 @@ export function TeamSetupForm({
               </View>
             </Field>
           ) : null}
-          {applied ? (
-            <Text style={styles.hint} accessibilityLiveRegion="polite">
-              {t("teamSetup.applied")}
-            </Text>
-          ) : null}
-          {renderError("apply")}
         </View>
-      ) : null}
-    </View>
+        <View style={[styles.section, styles.divider]}>
+          <Text style={styles.heading} role="heading">
+            {t("teamSetup.workerProfiles")}
+          </Text>
+          {setup.workers.map((worker, index) => (
+            <TeamWorkerSetupRow
+              key={worker.id}
+              worker={worker}
+              index={index}
+              nameResetKey={`${workerInputVersion}:${inputBaseline.workers.find(({ id }) => id === worker.id)?.name ?? ""}`}
+              modelProviders={modelProviders}
+              modelRows={modelRows}
+              modelCatalogReady={modelCatalogReady}
+              disabled={!canEdit || busy}
+              canRemove={setup.workers.length > 1}
+              onChange={changeWorker}
+              onRemove={removeWorker}
+              onOpenModels={onOpenModels}
+            />
+          ))}
+          <Button
+            variant="ghost"
+            size="sm"
+            leftIcon={Plus}
+            onPress={addWorker}
+            disabled={!canEdit || busy || setup.workers.length >= 8}
+            testID="team-setup-add-worker"
+          >
+            {t("teamSetup.addWorker")}
+          </Button>
+        </View>
+        <View style={[styles.section, styles.divider]}>
+          <Text style={styles.heading} role="heading">
+            {t("teamSetup.executionRules")}
+          </Text>
+          <View
+            role="group"
+            accessibilityLabel={t("teamSetup.modelSelection")}
+            style={styles.setting}
+            testID="team-setup-routing-policy-field"
+          >
+            <View style={styles.settingLabel}>
+              <Text style={styles.label}>{t("teamSetup.modelSelection")}</Text>
+              <TeamSetupHelp
+                label={t("teamSetup.modelSelectionHelpLabel")}
+                text={t("teamSetup.scoreHelp")}
+                detail={t("teamSetup.pricingHelp")}
+                testID="team-setup-routing-help"
+              />
+            </View>
+            <SegmentedControl
+              size="sm"
+              value={modelSelection}
+              options={MODEL_SELECTION_MODES.map((value) => ({
+                value,
+                label: t(`teamSetup.selectionMode.${value}`),
+                disabled: !canEdit || busy,
+                testID: `team-setup-routing-policy-${value}`,
+              }))}
+              onValueChange={(value) =>
+                changeSetup(
+                  value === "manual"
+                    ? { ...setup, modelRouting: "manual" }
+                    : { ...setup, modelRouting: "score", routingPolicy: value },
+                )
+              }
+              style={styles.policyOptions}
+              testID="team-setup-routing-policy"
+            />
+            {noScoredCandidates ? (
+              <Text
+                style={styles.error}
+                accessibilityRole="alert"
+                testID="team-setup-routing-policy-error"
+              >
+                {t("teamSetup.noScoredCandidates")}
+              </Text>
+            ) : null}
+          </View>
+          <View style={styles.settingLine}>
+            <Text style={styles.label}>{t("teamSetup.maxParallel")}</Text>
+            <ComboboxTrigger
+              ref={parallelAnchor}
+              style={[styles.select, styles.parallelSelect]}
+              accessibilityRole="button"
+              accessibilityLabel={`${t("teamSetup.maxParallel")}: ${setup.maxParallel}`}
+              accessibilityState={{ expanded: parallelOpen }}
+              onPress={() => setParallelOpen(!parallelOpen)}
+              disabled={!canEdit || busy}
+              testID="team-setup-max-parallel"
+            >
+              <Text style={styles.selectText}>{setup.maxParallel}</Text>
+            </ComboboxTrigger>
+            <Combobox
+              anchorRef={parallelAnchor}
+              open={parallelOpen && canEdit && !busy}
+              onOpenChange={setParallelOpen}
+              presentation="push"
+              title={t("teamSetup.maxParallel")}
+              desktopPlacement="bottom-start"
+              searchable={false}
+              value={String(setup.maxParallel)}
+              onSelect={(value) => changeSetup({ ...setup, maxParallel: Number(value) })}
+              options={PARALLEL_OPTIONS}
+            />
+          </View>
+          <View style={styles.settingLine}>
+            <View style={styles.settingLabel}>
+              <Text style={styles.label}>{t("teamSetup.reviewGate")}</Text>
+              <TeamSetupHelp
+                label={t("teamSetup.reviewGateHelpLabel")}
+                text={t("teamSetup.reviewGateHelp")}
+                testID="team-setup-review-help"
+              />
+            </View>
+            <Switch
+              accessibilityLabel={t("teamSetup.reviewGate")}
+              value={setup.reviewGate === true}
+              onValueChange={(reviewGate) => changeSetup({ ...setup, reviewGate })}
+              disabled={!canEdit || busy}
+              testID="team-setup-review-gate"
+            />
+          </View>
+        </View>
+      </View>
+    </AdaptiveModalSheet>
   );
 }
 
 const styles = StyleSheet.create((theme) => ({
-  section: {
-    borderTopWidth: theme.borderWidth[1],
-    borderTopColor: theme.colors.border,
-    marginTop: theme.spacing[2],
-  },
-  sectionToggle: {
-    flexDirection: "row",
-    alignItems: "center",
-    minHeight: 40,
-    gap: theme.spacing[2],
-    paddingHorizontal: theme.spacing[2],
-  },
+  section: { gap: theme.spacing[2] },
   heading: {
     color: theme.colors.foreground,
     fontSize: theme.fontSize.base,
     fontWeight: theme.fontWeight.semibold,
   },
-  form: { gap: theme.spacing[3], padding: theme.spacing[2] },
+  form: { gap: theme.spacing[4] },
+  footer: { flex: 1, gap: theme.spacing[2] },
+  applyButton: { alignSelf: "flex-end" },
   worker: {
     gap: theme.spacing[1],
-    backgroundColor: theme.colors.surface1,
+    backgroundColor: theme.colors.surface0,
     borderRadius: theme.borderRadius.md,
     padding: theme.spacing[2],
   },
@@ -832,9 +913,8 @@ const styles = StyleSheet.create((theme) => ({
   divider: {
     borderTopWidth: theme.borderWidth[1],
     borderTopColor: theme.colors.border,
-    paddingTop: theme.spacing[2],
+    paddingTop: theme.spacing[4],
   },
-  settings: { gap: theme.spacing[2] },
   setting: { gap: theme.spacing[1], minWidth: 0 },
   settingLine: {
     flexDirection: "row",

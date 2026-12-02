@@ -12,18 +12,21 @@ describe("composer control layout", () => {
       showCarets: true,
       showThinkingLabel: true,
       showModeLabel: true,
+      showTeamSetupLabel: true,
       aggregateFeatures: false,
     });
     expect(resolveComposerControlPresentation("condensed")).toEqual({
       showCarets: false,
       showThinkingLabel: false,
       showModeLabel: true,
+      showTeamSetupLabel: false,
       aggregateFeatures: true,
     });
     expect(resolveComposerControlPresentation("tight")).toEqual({
       showCarets: false,
       showThinkingLabel: false,
       showModeLabel: false,
+      showTeamSetupLabel: false,
       aggregateFeatures: true,
     });
   });
@@ -150,6 +153,38 @@ describe("composer control layout", () => {
           ...base.controls,
           features: [{ type: "select", label: "A much longer localized feature label" }],
         },
+      }),
+    ).toBe("condensed");
+  });
+
+  it("budgets a separate Team configuration button even without its label", () => {
+    const controls = {
+      hasModel: true,
+      hasThinking: false,
+      hasMode: true,
+      features: [{ type: "select" as const, label: "Team" }],
+      teamSetupLabel: "Team configuration",
+      fontScale: 1,
+    };
+    expect(
+      resolveComposerControlDensity({
+        availableWidth: 360,
+        currentDensity: "full",
+        controls,
+      }),
+    ).toBe("condensed");
+    expect(
+      resolveComposerControlDensity({
+        availableWidth: 285,
+        currentDensity: "full",
+        controls,
+      }),
+    ).toBe("tight");
+    expect(
+      resolveComposerControlDensity({
+        availableWidth: 285,
+        currentDensity: "full",
+        controls: { ...controls, teamSetupLabel: undefined },
       }),
     ).toBe("condensed");
   });

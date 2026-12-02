@@ -1808,7 +1808,9 @@ export class PaseoWebSocketServer {
         agentRuntimePreparation: true,
         sendAgentMessageWorkflowLocale: true,
         ...(this.agentManager.supportsOmpTeamWorkflow() ? { ompTeamWorkflow: true } : {}),
-        ...(this.agentManager.getTeamService() ? { ompTeamHistory: true } : {}),
+        ...(this.agentManager.getTeamService()
+          ? { ompTeamHistory: true, ompTeamTaskAssignments: true }
+          : {}),
         // COMPAT(workspaceTextSearch): added 2026-09-08, remove gate after 2027-03-08.
         workspaceTextSearch: true,
         // COMPAT(daemonStatusRpc): added in v0.1.76, remove gate after 2026-11-18.

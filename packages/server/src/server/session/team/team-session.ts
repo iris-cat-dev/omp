@@ -101,13 +101,16 @@ export class TeamSession {
       case "deletePreset":
         return service.store.deletePreset(input.id, input.expectedRevision);
       case "watch":
-        return this.watch(service, input.leadId, source);
+        return this.watch(service, input, source);
     }
 
     const lead = await this.options.resolveLead(input.leadId);
     switch (op) {
       case "get":
-        return { kind: "team", team: await service.get(lead.id, input.cycle) };
+        return {
+          kind: "team",
+          team: await service.get(lead.id, input.cycle, input.includeAssignments),
+        };
       case "activity":
         return {
           kind: "activity",
@@ -123,7 +126,12 @@ export class TeamSession {
       case "setup":
         return {
           kind: "team",
-          team: await service.setSetup(lead.id, input.setup, input.expectedRevision),
+          team: await service.setSetup(
+            lead.id,
+            input.setup,
+            input.expectedRevision,
+            input.includeAssignments,
+          ),
         };
       case "cancelWorker":
         await service.cancelWorker(lead.id, input.workerId);
@@ -134,12 +142,12 @@ export class TeamSession {
         await service.control(lead.id, op);
         break;
     }
-    return { kind: "team", team: await service.get(lead.id) };
+    return { kind: "team", team: await service.get(lead.id, undefined, input.includeAssignments) };
   }
 
   private async watch(
     service: TeamService,
-    identifier: string,
+    { leadId: identifier, includeAssignments }: Extract<TeamRequest, { op: "watch" }>,
     source: object | undefined,
   ): Promise<TeamResult> {
     let watches = this.watches.get(source);
@@ -164,7 +172,7 @@ export class TeamSession {
           }
         });
       }
-      return { kind: "team", team: await service.get(lead.id) };
+      return { kind: "team", team: await service.get(lead.id, undefined, includeAssignments) };
     } catch (error) {
       if (this.watches.get(source)?.get(identifier) === watch) {
         watches.delete(identifier);

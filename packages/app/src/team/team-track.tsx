@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Pressable, Text, View } from "react-native";
-import { StyleSheet, useUnistyles } from "react-native-unistyles";
+import { StyleSheet, useUnistyles, withUnistyles } from "react-native-unistyles";
 import {
   Brain,
   CheckCircle2,
@@ -22,9 +22,16 @@ import type {
 import { StatusRing } from "@/components/status-ring";
 import { MenuItem, MenuSeparator, useMenuContext } from "@/components/ui/menu";
 import { ComposerTrackActions, ComposerTrackPill, ComposerTrackRow } from "@/composer/tracks";
+import { isWeb } from "@/constants/platform";
+import type { Theme } from "@/styles/theme";
 import { toErrorMessage } from "@/utils/error-messages";
 import type { SidebarStateBucket } from "@/utils/sidebar-agent-state";
 import type { TeamConnection, TeamControl } from "./use-agent-team";
+
+const ThemedChevronDown = withUnistyles(ChevronDown);
+const ThemedChevronRight = withUnistyles(ChevronRight);
+const mutedIconMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
+const webPanelTitleProps = isWeb ? { tabIndex: -1 } : null;
 
 export interface TeamMemberPresentation {
   modelId: string | null;
@@ -177,6 +184,7 @@ function TeamTrackPanel({
 }: TeamTrackProps) {
   const { t } = useTranslation();
   const { presentation } = useMenuContext("TeamTrack");
+  const panelTitleRef = useRef<Text>(null);
   const [historical, setHistorical] = useState<TeamView | null>(null);
   const [showHistory, setShowHistory] = useState(false);
   const [pending, setPending] = useState<string | null>(null);
@@ -233,6 +241,15 @@ function TeamTrackPanel({
     countLabels.push(
       t("teamTrack.count", { count: awaitingLead, status: t("teamTrack.approval.lead") }),
     );
+
+  useEffect(() => {
+    if (!isWeb || presentation !== "popover") return;
+    // Keep the counts and tasks in view instead of focusing a menu action below the list.
+    const frame = requestAnimationFrame(() => {
+      (panelTitleRef.current as unknown as HTMLElement | null)?.focus();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [presentation]);
 
   const leadId = shown?.leadId;
   const transcriptIds =
@@ -338,6 +355,9 @@ function TeamTrackPanel({
           }
           stopDisabled={pending !== null}
         />
+        {worker.assignment?.trim() ? (
+          <TeamTaskAssignment id={worker.id} name={worker.name} assignment={worker.assignment} />
+        ) : null}
         {worker.reviewFocus || worker.reviewReport || worker.checkpoint ? (
           <TeamMemberDetails worker={worker} />
         ) : null}
@@ -349,7 +369,14 @@ function TeamTrackPanel({
     <View style={styles.panel}>
       <View style={styles.overview} testID="team-track-overview">
         {presentation === "popover" ? (
-          <Text style={styles.title}>{t("teamTrack.panelTitle")}</Text>
+          <Text
+            ref={panelTitleRef}
+            {...webPanelTitleProps}
+            accessibilityRole="header"
+            style={styles.title}
+          >
+            {t("teamTrack.panelTitle")}
+          </Text>
         ) : null}
         {connection !== "ready" ? (
           <Text
@@ -386,46 +413,71 @@ function TeamTrackPanel({
             {countLabels.length > 0 ? (
               <Text style={styles.muted}>{countLabels.join(" · ")}</Text>
             ) : null}
-            {gate ? (
-              <View
-                style={[styles.entry, styles.gate]}
-                testID="team-track-review-gate"
-                accessibilityLiveRegion="polite"
-              >
-                <View style={styles.overviewTitle}>
-                  <Text style={styles.entryHeading}>{t("teamTrack.gate.title")}</Text>
-                  <Text
-                    style={[
-                      styles.entryHeading,
-                      gate.state === "blocked" && styles.errorText,
-                      gate.state === "passed" && styles.successText,
-                    ]}
-                    testID="team-track-review-gate-state"
-                  >
-                    {t(`teamTrack.gate.state.${gate.state}`)}
-                  </Text>
-                </View>
-                <Text style={styles.entryBody} testID="team-track-review-gate-progress">
-                  {t("teamTrack.gate.progress", gate)}
-                </Text>
-              </View>
-            ) : null}
-            {historical && cycle.objective ? (
-              <Text style={styles.muted} numberOfLines={2}>
-                {cycle.objective}
-              </Text>
-            ) : null}
-            {cycle.summary ? (
-              <Text style={styles.muted} numberOfLines={3}>
-                {cycle.summary}
-              </Text>
-            ) : null}
-            {cycle.error ? <Text style={styles.errorText}>{cycle.error}</Text> : null}
           </>
-        ) : connection === "ready" ? (
-          <Text style={styles.muted}>{t("teamTrack.waiting")}</Text>
         ) : null}
       </View>
+      {shown || online ? (
+        <View testID="team-track-tasks">
+          <Text style={[styles.insetText, styles.title]} accessibilityRole="header">
+            {t("teamTrack.tasks.title")}
+          </Text>
+          {workers.length === 0 ? (
+            <Text style={[styles.insetText, styles.muted]}>{t("teamTrack.tasks.empty")}</Text>
+          ) : null}
+          {roots.map((worker) => {
+            const nested = children.get(worker.id);
+            return (
+              <Fragment key={worker.id}>
+                {renderWorker(worker)}
+                {nested ? (
+                  <View style={styles.nestedMembers} testID={`team-track-children-${worker.id}`}>
+                    {nested.map(renderWorker)}
+                  </View>
+                ) : null}
+              </Fragment>
+            );
+          })}
+        </View>
+      ) : null}
+      {cycle && (gate || (historical && cycle.objective) || cycle.summary || cycle.error) ? (
+        <View style={styles.overview}>
+          {gate ? (
+            <View
+              style={[styles.entry, styles.gate]}
+              testID="team-track-review-gate"
+              accessibilityLiveRegion="polite"
+            >
+              <View style={styles.overviewTitle}>
+                <Text style={styles.entryHeading}>{t("teamTrack.gate.title")}</Text>
+                <Text
+                  style={[
+                    styles.entryHeading,
+                    gate.state === "blocked" && styles.errorText,
+                    gate.state === "passed" && styles.successText,
+                  ]}
+                  testID="team-track-review-gate-state"
+                >
+                  {t(`teamTrack.gate.state.${gate.state}`)}
+                </Text>
+              </View>
+              <Text style={styles.entryBody} testID="team-track-review-gate-progress">
+                {t("teamTrack.gate.progress", gate)}
+              </Text>
+            </View>
+          ) : null}
+          {historical && cycle.objective ? (
+            <Text style={styles.muted} numberOfLines={2}>
+              {cycle.objective}
+            </Text>
+          ) : null}
+          {cycle.summary ? (
+            <Text style={styles.muted} numberOfLines={3}>
+              {cycle.summary}
+            </Text>
+          ) : null}
+          {cycle.error ? <Text style={styles.errorText}>{cycle.error}</Text> : null}
+        </View>
+      ) : null}
       {connection === "error" ? (
         <MenuItem onSelect={onRetry} closeOnSelect={false} testID="team-track-retry">
           {t("common.actions.retry")}
@@ -453,19 +505,6 @@ function TeamTrackPanel({
             startedAt={liveLead?.startedAt ?? null}
             metadata={historical ? null : lead.modelId}
           />
-          {roots.map((worker) => {
-            const nested = children.get(worker.id);
-            return (
-              <Fragment key={worker.id}>
-                {renderWorker(worker)}
-                {nested ? (
-                  <View style={styles.nestedMembers} testID={`team-track-children-${worker.id}`}>
-                    {nested.map(renderWorker)}
-                  </View>
-                ) : null}
-              </Fragment>
-            );
-          })}
         </>
       ) : null}
       {cycle && shown ? (
@@ -619,7 +658,7 @@ function TeamMemberRow({
           </View>
           <View style={styles.memberText}>
             <View style={styles.memberLine}>
-              <Text style={styles.name} numberOfLines={1}>
+              <Text style={styles.name} numberOfLines={role ? 2 : 1}>
                 {name}
               </Text>
               <Text
@@ -677,6 +716,50 @@ function TeamMemberRow({
         >
           <Square size={14} color={theme.colors.statusDanger} />
         </Pressable>
+      ) : null}
+    </View>
+  );
+}
+
+function TeamTaskAssignment({
+  id,
+  name,
+  assignment,
+}: {
+  id: string;
+  name: string;
+  assignment: string;
+}) {
+  const { t } = useTranslation();
+  const [expanded, setExpanded] = useState(false);
+  const preview = assignment
+    .trim()
+    .replace(/\s+/g, " ")
+    .replace(/^(.{160}).+/u, "$1…");
+  const label = t(expanded ? "teamTrack.tasks.hideAssignment" : "teamTrack.tasks.showAssignment");
+  const Chevron = expanded ? ThemedChevronDown : ThemedChevronRight;
+  return (
+    <View style={styles.memberDetails}>
+      <Text style={styles.muted} numberOfLines={2} testID={`team-track-task-preview-${id}`}>
+        {preview}
+      </Text>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityLabel={`${label} · ${name}`}
+        accessibilityState={{ expanded }}
+        {...(isWeb ? { "aria-expanded": expanded } : null)}
+        onPress={() => setExpanded(!expanded)}
+        style={({ pressed }) => [styles.assignmentToggle, pressed && styles.stopPressed]}
+      >
+        <Chevron size={14} uniProps={mutedIconMapping} />
+        <Text style={styles.entryHeading}>{label}</Text>
+      </Pressable>
+      {expanded ? (
+        <View style={styles.entry}>
+          <Text style={styles.entryBody} selectable testID={`team-track-task-full-${id}`}>
+            {assignment}
+          </Text>
+        </View>
       ) : null}
     </View>
   );
@@ -979,6 +1062,14 @@ const styles = StyleSheet.create((theme) => ({
     paddingEnd: theme.spacing[3],
     paddingBottom: theme.spacing[1],
     gap: theme.spacing[1],
+  },
+  assignmentToggle: {
+    alignSelf: "flex-start",
+    flexDirection: "row",
+    alignItems: "center",
+    minHeight: 44,
+    gap: theme.spacing[1],
+    borderRadius: theme.borderRadius.md,
   },
   memberLine: { flexDirection: "row", alignItems: "center", minWidth: 0, gap: theme.spacing[1] },
   name: {

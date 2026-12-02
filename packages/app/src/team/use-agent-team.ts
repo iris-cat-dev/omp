@@ -18,6 +18,8 @@ type TeamWatchSnapshot = {
   error: string | null;
 };
 type Listener = (snapshot: TeamWatchSnapshot) => void;
+type TeamViewRequest = Extract<TeamRequest, { op: "get" | "watch" | TeamControl | "cancelWorker" }>;
+type TeamActivityRequest = Extract<TeamRequest, { op: "activity" }>;
 type WatchEpoch = {
   socket: ConnectionState;
   registered: boolean;
@@ -138,6 +140,15 @@ class TeamWatch {
     this.publish({ view, connection: "ready", error: null });
   }
 
+  private requestView(input: TeamViewRequest): Promise<TeamResult> {
+    // Older hosts reject unknown request fields; legacy views omit assignment text.
+    return this.client.requestAgentTeam(
+      this.client.getLastServerInfoMessage()?.features?.ompTeamTaskAssignments === true
+        ? { ...input, includeAssignments: true }
+        : input,
+    );
+  }
+
   private async fetch(epoch: WatchEpoch): Promise<void> {
     if (epoch.fetching || this.epoch !== epoch) return;
     epoch.fetching = true;
@@ -147,9 +158,9 @@ class TeamWatch {
         epoch.refresh = false;
         let result: TeamResult;
         if (epoch.registered) {
-          result = await this.client.requestAgentTeam({ op: "get", leadId: this.leadId });
+          result = await this.requestView({ op: "get", leadId: this.leadId });
         } else {
-          epoch.watchRequest = this.client.requestAgentTeam({ op: "watch", leadId: this.leadId });
+          epoch.watchRequest = this.requestView({ op: "watch", leadId: this.leadId });
           result = await epoch.watchRequest;
           epoch.registered = true;
           epoch.watchRequest = null;
@@ -182,11 +193,13 @@ class TeamWatch {
     void this.fetch(this.epoch);
   }
 
-  private async request(input: TeamRequest): Promise<TeamResult> {
+  private async request(input: TeamViewRequest | TeamActivityRequest): Promise<TeamResult> {
     const epoch = this.epoch;
     if (!epoch || this.snapshot.connection !== "ready")
       throw new Error(i18n.t("teamTrack.unavailable"));
-    const result = await this.client.requestAgentTeam(input);
+    const result = await (input.op === "activity"
+      ? this.client.requestAgentTeam(input)
+      : this.requestView(input));
     if (this.epoch !== epoch) throw new Error(i18n.t("teamTrack.unavailable"));
     return result;
   }
@@ -218,7 +231,7 @@ class TeamWatch {
 
   async control(action: TeamControl | { workerId: string }): Promise<void> {
     try {
-      const input: TeamRequest =
+      const input: TeamViewRequest =
         typeof action === "string"
           ? { op: action, leadId: this.leadId }
           : { op: "cancelWorker", leadId: this.leadId, workerId: action.workerId };

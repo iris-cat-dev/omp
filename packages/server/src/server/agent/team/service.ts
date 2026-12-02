@@ -476,7 +476,12 @@ export class TeamService {
     return report;
   }
 
-  async setSetup(leadId: string, setup: TeamSetup, expectedRevision: number): Promise<TeamView> {
+  async setSetup(
+    leadId: string,
+    setup: TeamSetup,
+    expectedRevision: number,
+    includeAssignments = false,
+  ): Promise<TeamView> {
     const prior = await this.store.read(leadId);
     if (!prior) throw new Error("Team is not configured");
     if (prior.revision !== expectedRevision)
@@ -490,7 +495,7 @@ export class TeamService {
       state.setup = setup;
       return true;
     });
-    return this.project(current);
+    return this.project(current, undefined, includeAssignments);
   }
 
   async dispatch(
@@ -1174,16 +1179,16 @@ export class TeamService {
     this.frozenLeaders.delete(leadId);
   }
 
-  async get(leadId: string, cycle?: number): Promise<TeamView | null> {
+  async get(leadId: string, cycle?: number, includeAssignments = false): Promise<TeamView | null> {
     const state = await this.store.read(leadId);
     if (!state) {
       if (cycle !== undefined) throw new Error("Unknown Team cycle");
       return null;
     }
-    return this.project(state, cycle);
+    return this.project(state, cycle, includeAssignments);
   }
 
-  async project(state: TeamState, number?: number): Promise<TeamView> {
+  async project(state: TeamState, number?: number, includeAssignments = false): Promise<TeamView> {
     const cycle = number === undefined ? state.cycle : await this.store.readCycle(state, number);
     const waiting =
       cycle && cycle.number === state.cycle?.number
@@ -1204,6 +1209,7 @@ export class TeamService {
         workers: cycle.workers.map((worker) => ({
           id: worker.id,
           name: worker.name,
+          ...(includeAssignments ? { assignment: worker.assignment } : {}),
           modelId: worker.modelId,
           modelSelection: worker.modelSelection,
           phase: worker.phase,
