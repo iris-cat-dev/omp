@@ -27,7 +27,7 @@
 
 ## 3. 未合入与生效范围
 
-- **官方 `agy`**：未加入 `antigravity-cli`。按 [ACP 评估](2026-11-18-antigravity-acp.md) 另立一批；先审查 OAuth 凭据导出、多账号隔离、风险确认、额度禁用告警与 Desktop 停止/恢复合同，再做真实会话验证。
+- **官方 `agy`**：本批未加入 `antigravity-cli`。后续 Desktop 另以[独立 ACP 会话](../features/conversations.md#antigravity-conversations)接入官方 CLI，不使用上游模型供应商的 OAuth 凭据导出和刷新流程。
 - **保留两条独立能力**：未合入删除 Gemini CLI OAuth 的 [`39c050d4ad`](https://github.com/can1357/oh-my-pi/commit/39c050d4ad)，也未合入删除 `.gemini` 配置发现的 [`837854410a`](https://github.com/can1357/oh-my-pi/commit/837854410a)。`/login google` 交互式 API key 安装和 Gemini Interactions 是独立新入口，本批未加入；现有 `GEMINI_API_KEY` 不变。
 - **不重复移植额度修复**：`quotaResetDelay` 结构化额度重置已在 [上一批](2026-11-30-model-quota-cache-discovery.md) 合入 SDK 源码。本次未改 `sdk/node-release.json`。SSH 固定的 `sdk-v18.14.0-desktop-core.3` 含 Cursor Carbon 定价，不含上游 `18.22.2` 目录同步、该 Google 额度修复或本批变更。
 

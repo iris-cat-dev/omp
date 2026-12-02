@@ -250,6 +250,20 @@ export const es: TranslationResources = {
       fallback: "Proveedor",
       select: "Seleccionar proveedor de agente",
     },
+    engine: {
+      title: "Motor del agente",
+      select: "Seleccionar motor del agente ({{engine}})",
+      antigravity: {
+        checking: "Comprobando si Antigravity está disponible en este host…",
+        unavailable: "Antigravity no está disponible en este host.",
+        notInstalled:
+          "No se encontró la CLI de Antigravity (agy). Instálala en este host y comprueba que agy esté en el PATH del servicio.",
+        officialInstall: "Guía oficial de instalación de la CLI de Antigravity",
+        signIn:
+          "Para iniciar sesión, ejecuta agy en una terminal de este mismo host y sigue las instrucciones de Google.",
+        refresh: "Comprobar de nuevo",
+      },
+    },
     thinking: {
       title: "Pensamiento",
       noOptions: "Este modelo no tiene niveles de pensamiento",

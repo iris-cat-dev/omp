@@ -134,6 +134,50 @@ const CLAUDE_MODES: AgentMode[] = [
 ];
 
 describe("Command Center agent-control contributions", () => {
+  it("offers only advertised Antigravity session choices and sets the native feature IDs", () => {
+    const changed: unknown[][] = [];
+    const source = makeSource({
+      provider: "antigravity",
+      models: { providers: [provider({ id: "omp", label: "OMP" })] },
+      thinking: { options: THINKING_OPTIONS },
+      features: {
+        set: (id, value) => {
+          changed.push([id, value]);
+        },
+      },
+    });
+    expect(buildAgentControlContributions(source)).toEqual([]);
+
+    source.features.list = [
+      {
+        type: "select",
+        id: "model",
+        label: "Model",
+        value: "gemini-1",
+        options: [
+          { id: "gemini-1", label: "Gemini 1" },
+          { id: "gemini-2", label: "Gemini 2" },
+        ],
+      },
+      {
+        type: "select",
+        id: "thinking",
+        label: "Thinking",
+        value: "low",
+        options: THINKING_OPTIONS.slice(0, 2),
+      },
+    ];
+    const choices = buildAgentControlContributions(source);
+    expect(choices.map((choice) => [choice.id, selected(choice)])).toEqual([
+      ["models:gemini-1", true],
+      ["models:gemini-2", false],
+      ["thinking:low", true],
+      ["thinking:high", false],
+    ]);
+    for (const choice of choices) choice.run();
+    expect(changed).toEqual([["model", "gemini-2"], ["thinking", "high"]]);
+  });
+
   it("omits mode-derived choices when no mode control is available", () => {
     const contributions = buildAgentControlContributions({
       ...makeSource({

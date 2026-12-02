@@ -57,6 +57,8 @@ const MODE_ICONS: Record<string, AgentControlIcon> = {
 };
 
 const FEATURE_ICONS: Record<string, AgentControlIcon> = {
+  bot: Bot,
+  brain: Brain,
   "list-todo": ListTodo,
   "shield-check": ShieldCheck,
   zap: Zap,

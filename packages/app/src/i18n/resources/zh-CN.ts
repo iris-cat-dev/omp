@@ -354,6 +354,19 @@ export const zhCN: TranslationResources = {
       fallback: "提供方",
       select: "选择 Agent 提供方",
     },
+    engine: {
+      title: "Agent 引擎",
+      select: "选择 Agent 引擎（{{engine}}）",
+      antigravity: {
+        checking: "正在检查此主机上的 Antigravity…",
+        unavailable: "此主机上的 Antigravity 不可用。",
+        notInstalled:
+          "未找到 Antigravity CLI（agy）。请将它安装到此主机，并确保守护进程的 PATH 包含 agy。",
+        officialInstall: "Antigravity CLI 官方安装指南",
+        signIn: "如需登录，请在同一主机的终端运行 agy，并按 Google 的提示操作。",
+        refresh: "重新检查",
+      },
+    },
     thinking: {
       title: "思考",
       noOptions: "此 Model 没有 Thinking 级别",

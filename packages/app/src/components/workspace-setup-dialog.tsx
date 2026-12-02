@@ -11,6 +11,7 @@ import { ICON_SIZE } from "@/styles/theme";
 import { useToast } from "@/contexts/toast-context";
 import { useAgentInputDraft } from "@/composer/draft/input-draft";
 import { areAttachmentsEqual } from "@/composer/draft/input-draft-core";
+import { resolveAntigravityCreateError } from "@/provider-selection/provider-selection";
 import { useDraftStore } from "@/stores/draft-store";
 import { useProjectIcon } from "@/projects/icons";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
@@ -281,6 +282,12 @@ export function WorkspaceSetupDialog() {
         setPendingAction("chat");
         setErrorMessage(null);
         const connectedClient = withConnectedClient();
+        if (composerState?.selectedProvider === "antigravity") {
+          const error = resolveAntigravityCreateError(
+            composerState.allProviderEntries?.find((entry) => entry.provider === "antigravity"),
+          );
+          if (error) throw new Error(error);
+        }
         await assertWorkspaceDirectoryExists({
           cwd,
           directoryExists: (path) => connectedClient.directoryExists(path),
@@ -304,7 +311,7 @@ export function WorkspaceSetupDialog() {
           workspaceId: ensuredWorkspace.id,
           workspaceDirectory: ensuredWorkspace.workspaceDirectory,
         });
-        assertLocalModelBridgeReady(connectedClient);
+        assertLocalModelBridgeReady(connectedClient, composerState.selectedProvider);
         const agent = await connectedClient.createAgent(
           buildCreateAgentOptions({
             composerState,

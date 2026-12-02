@@ -950,7 +950,7 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
       } catch (error) {
         console.error("[Session] Failed to prepare images for agent creation:", error);
       }
-      assertLocalModelBridgeReady(client);
+      assertLocalModelBridgeReady(client, config.provider);
       await client.createAgent({
         config,
         locale: getCurrentInterfaceLocale(),

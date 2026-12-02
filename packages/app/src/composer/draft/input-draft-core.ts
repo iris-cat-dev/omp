@@ -41,6 +41,8 @@ export function buildDraftAgentControls(input: {
     modelSelectorProviders: formState.modelSelectorProviders,
     isAllModelsLoading: formState.isAllModelsLoading,
     onSelectProviderAndModel: formState.setProviderAndModelFromUser,
+    onSelectEngine: formState.setProviderFromUser,
+    engineEntries: formState.allProviderEntries,
     thinkingOptions: formState.availableThinkingOptions,
     selectedThinkingOptionId: formState.selectedThinkingOptionId,
     onSelectThinkingOption: formState.setThinkingOptionFromUser,

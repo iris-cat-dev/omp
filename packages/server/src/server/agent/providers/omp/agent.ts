@@ -217,7 +217,8 @@ import {
   type OmpHistoryInput,
   type OmpHistoryPageInput,
 } from "./history.js";
-import { captureLocalSubmission, LOCAL_SUBMISSION_ANNOTATION } from "./local-submission.js";
+import { captureLocalSubmission } from "../../prompt-attachments.js";
+import { LOCAL_SUBMISSION_ANNOTATION } from "./local-submission.js";
 import { mapOmpTodoReminderEvent, mapOmpTodoState, mapOmpTodoToolResult } from "./todo-mapper.js";
 import { mapOmpRuntimeEventToTimelineItem } from "./event-mapper.js";
 import { mapOmpAdvisorMessageToToolCall } from "./advisor-message.js";

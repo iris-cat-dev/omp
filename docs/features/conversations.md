@@ -4,6 +4,7 @@ Run, steer, queue, organize, and stop conversations, manage independent agents, 
 
 ## Contents
 
+- [Antigravity conversations](#antigravity-conversations)
 - [Completion and failures](#completion-and-failures)
 - [Context compaction](#context-compaction)
 - [Context analysis](#context-analysis)
@@ -17,6 +18,16 @@ Run, steer, queue, organize, and stop conversations, manage independent agents, 
 - [Independent agents](#independent-agents)
 - [Schedules](#schedules)
 - [Notifications](#notifications)
+
+## Antigravity conversations
+
+Install [Google's official Antigravity CLI](https://antigravity.google/docs/ide/extensions/acp#before-you-begin) on the same host that runs the Desktop daemon. On that host, run `agy acp --login` in a terminal and follow Google's instructions. Desktop checks Google's default install directory and the daemon's `PATH`. For a custom location, set `OMP_AGY_PATH` to the executable's absolute path in the daemon's launch environment, then restart the daemon. On an SSH workspace, install and sign in as the daemon user on the remote host, not on your laptop. Desktop neither installs `agy` nor exports or refreshes its OAuth tokens.
+
+In a new workspace conversation, open the **Agent engine** menu and select **Antigravity**. If the CLI was installed while Desktop was open, use **Check again**. Send the first message without selecting an OMP model. The model and thinking controls then show only the options your Antigravity session advertises; available models depend on the account and client. An existing OMP conversation cannot switch engines.
+
+Tool calls, edit diffs, and approval choices appear in the conversation. Desktop sends the exact option you choose to Antigravity. The rules configured in `agy` still determine which actions prompt for approval. **Stop** cancels the active turn; if the CLI does not respond, Desktop terminates its ACP process before continuing. Reopening and sending another message continues the same native Antigravity session.
+
+Antigravity runs its own tools and context. OMP account selection, workflows such as Team and Goal, model fallback, and OMP rewind do not apply. Configure MCP servers and Antigravity's permissions in `agy` on the conversation host, not in OMP provider settings.
 
 ## Completion and failures
 

@@ -7,6 +7,7 @@ Current source version: **0.7.6**. Packaged applications are available from [Git
 ## Features
 
 - OMP conversations with model/provider settings, approval modes, workflows, and managed subagents.
+- [Antigravity conversations](docs/features/conversations.md#antigravity-conversations) with Google's official CLI, using the same workspace and chat UI.
 - Project workspaces with split conversations, files, Git changes, terminals, and background processes.
 - Provider usage and quotas, native OMP tools, and optional plugins for scheduled tasks and heartbeats.
 - Desktop appearance controls and image/media previews; folder-installed plugins can extend settings, menus, backgrounds, and overlays.
@@ -19,7 +20,7 @@ See the [documentation index](docs/README.md) for feature guides and operational
 - Node.js 24+ (CI uses 24.14.0), npm, Bun, Rustup, and a native compiler toolchain for source builds.
 - The pinned `omp-sdk/` submodule, initialized recursively. Development and packages use its Node SDK, not a system OMP executable.
 - The pinned `plugins/` submodule from [omp-plugins](https://github.com/iris-cat-dev/omp-plugins), containing optional plugin packages and source examples.
-- A configured OMP model provider to run conversations; provider settings and sign-in can open without one.
+- A configured OMP model provider for OMP conversations, or the official Antigravity CLI installed and signed in on the conversation host for Antigravity.
 
 Standard **Apple Silicon macOS** and **Windows x64** packages include the SDK and embedded Node. No external Node, Bun, or OMP installation is required at runtime. See [packaging](docs/packaging.md#bundled-omp-sdk).
 

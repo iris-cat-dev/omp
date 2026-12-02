@@ -207,6 +207,7 @@ export async function withRetainedComposerImages<T>(
 export interface DispatchComposerAgentMessageInput {
   client: ComposerSendClient;
   agentId: string;
+  agentProvider?: string;
   text: string;
   attachments: ComposerAttachment[];
   attachmentSubmitFormat?: ComposerAttachmentSubmitFormat;
@@ -223,7 +224,7 @@ export interface DispatchComposerAgentMessageInput {
 export async function dispatchComposerAgentMessage(
   input: DispatchComposerAgentMessageInput,
 ): Promise<void> {
-  assertLocalModelBridgeReady(input.client);
+  assertLocalModelBridgeReady(input.client, input.agentProvider);
   const wirePayload = splitComposerAttachmentsForSubmit(input.attachments, {
     format: input.attachmentSubmitFormat,
   });
@@ -244,7 +245,7 @@ export async function dispatchComposerAgentMessage(
       await input.prepare();
     }
     const imagesData = await input.encodeImages(wirePayload.images);
-    assertLocalModelBridgeReady(input.client);
+    assertLocalModelBridgeReady(input.client, input.agentProvider);
     await input.client.sendAgentMessage(input.agentId, input.text, {
       messageId: clientMessageId,
       ...(input.activeTurnBehavior ? { activeTurnBehavior: input.activeTurnBehavior } : {}),

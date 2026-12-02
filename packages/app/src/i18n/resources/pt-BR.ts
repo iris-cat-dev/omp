@@ -249,6 +249,20 @@ export const ptBR: TranslationResources = {
       fallback: "Provedor",
       select: "Selecionar provedor do agente",
     },
+    engine: {
+      title: "Motor do agente",
+      select: "Selecionar motor do agente ({{engine}})",
+      antigravity: {
+        checking: "Verificando se o Antigravity está disponível neste host…",
+        unavailable: "O Antigravity não está disponível neste host.",
+        notInstalled:
+          "A CLI do Antigravity (agy) não foi encontrada. Instale-a neste host e verifique se agy está no PATH do serviço.",
+        officialInstall: "Guia oficial de instalação da CLI do Antigravity",
+        signIn:
+          "Para entrar, execute agy em um terminal neste mesmo host e siga as instruções do Google.",
+        refresh: "Verificar novamente",
+      },
+    },
     thinking: {
       title: "Raciocínio",
       noOptions: "Este modelo não tem níveis de raciocínio",

@@ -27,6 +27,27 @@ describe("workspace draft agent model validation", () => {
     expect(validate({})).toBeNull();
   });
 
+  test("allows a ready Antigravity draft with no models and rejects a missing CLI", () => {
+    const composerState = { ...baseComposerState, selectedProvider: "antigravity" };
+    const antigravityEntry = { provider: "antigravity", enabled: true, models: [], modes: [] };
+    expect(
+      validate({
+        composerState: {
+          ...composerState,
+          allProviderEntries: [{ ...antigravityEntry, status: "ready" }],
+        },
+      }),
+    ).toBeNull();
+    expect(
+      validate({
+        composerState: {
+          ...composerState,
+          allProviderEntries: [{ ...antigravityEntry, status: "unavailable" }],
+        },
+      }),
+    ).toContain("Antigravity CLI (agy) was not found");
+  });
+
   test("keeps waiting while model defaults are loading", () => {
     expect(
       validate({

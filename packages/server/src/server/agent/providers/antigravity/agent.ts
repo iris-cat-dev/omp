@@ -1,0 +1,745 @@
+import { randomUUID } from "node:crypto";
+import {
+  client,
+  RequestError,
+  type ContentBlock,
+  type LoadSessionRequest,
+  type LoadSessionResponse,
+  type NewSessionRequest,
+  type NewSessionResponse,
+  type RequestPermissionRequest,
+  type RequestPermissionResponse,
+  type ResumeSessionRequest,
+  type ResumeSessionResponse,
+  type SessionConfigOption,
+  type SessionNotification,
+  type ToolCallUpdate,
+} from "@agentclientprotocol/sdk";
+import type {
+  AgentCapabilityFlags,
+  AgentClient,
+  AgentFeature,
+  AgentMode,
+  AgentPermissionRequest,
+  AgentPermissionResponse,
+  AgentPersistenceHandle,
+  AgentPromptInput,
+  AgentResumeSessionOptions,
+  AgentRunOptions,
+  AgentRunResult,
+  AgentRuntimeInfo,
+  AgentSession,
+  AgentSessionConfig,
+  AgentSlashCommand,
+  AgentStreamEvent,
+  AgentTimelineItem,
+  ProviderCatalog,
+} from "../../agent-sdk-types.js";
+import { captureLocalSubmission } from "../../prompt-attachments.js";
+import { openAcpProcess, resolveAgyExecutable, type AcpProcess } from "./acp-process.js";
+import {
+  applyToolUpdate,
+  configSelect,
+  makeToolRows,
+  promptBlocks,
+  selectFeature,
+} from "./events.js";
+
+const PROVIDER = "antigravity";
+const CONTROL_TIMEOUT_MS = 25_000;
+const CANCEL_TIMEOUT_MS = 3_000;
+const AUTH_REQUIRED = -32000;
+const SIGN_IN =
+  "Sign in to Antigravity on this host by running `agy acp --login` in its terminal, then retry. Desktop does not handle the OAuth code or credentials.";
+const MISSING_CLI =
+  "Install the official Google Antigravity CLI on this host and ensure `agy` is on the daemon's PATH, or set OMP_AGY_PATH to its absolute executable path.";
+
+function controlDeadline() {
+  return {
+    cancellationSignal: AbortSignal.timeout(CONTROL_TIMEOUT_MS),
+    stopWaitingOnCancel: true,
+  };
+}
+const CAPABILITIES: AgentCapabilityFlags = {
+  supportsStreaming: true,
+  supportsSessionPersistence: true,
+  supportsDynamicModes: false,
+  supportsMcpServers: false,
+  supportsReasoningStream: true,
+  supportsToolInvocations: true,
+};
+
+type TimelineEvent = Extract<AgentStreamEvent, { type: "timeline" }>;
+type TurnResult = { result: AgentRunResult } | { error: Error };
+
+interface Turn {
+  id: string;
+  text: string[];
+  tools: Map<string, ToolCallUpdate>;
+  done: PromiseWithResolvers<TurnResult>;
+  stopping?: Promise<void>;
+  canceled: boolean;
+  // Desktop already journals streamed rows; only collect an extra copy for run().
+  timeline?: AgentTimelineItem[];
+}
+
+interface PendingPermission {
+  request: AgentPermissionRequest;
+  turnId: string;
+  reply: PromiseWithResolvers<RequestPermissionResponse>;
+}
+
+function safeAcpError(error: unknown, action: string): Error {
+  if (error instanceof RequestError && error.code === AUTH_REQUIRED) return new Error(SIGN_IN);
+  // Peer error messages and data may contain credentials or local configuration.
+  const code = error instanceof RequestError ? ` (ACP ${error.code})` : "";
+  return new Error(`Antigravity could not ${action}${code}.`);
+}
+
+export class AntigravityAgentClient implements AgentClient {
+  readonly provider = PROVIDER;
+  readonly capabilities = CAPABILITIES;
+
+  async isAvailable(): Promise<boolean> {
+    return (await resolveAgyExecutable()) !== null;
+  }
+
+  async getDiagnostic(): Promise<{ diagnostic: string }> {
+    return {
+      diagnostic: (await this.isAvailable())
+        ? `The official Antigravity CLI is available. ${SIGN_IN}`
+        : MISSING_CLI,
+    };
+  }
+
+  async fetchCatalog(): Promise<ProviderCatalog> {
+    // Discovery must not open OAuth, consume a native session, or guess what
+    // models the CLI will advertise to this client and account.
+    return { models: [], modes: [], defaultModeId: null };
+  }
+
+  async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+    const session = new AntigravitySession(config, null);
+    await session.open();
+    return session;
+  }
+
+  async resumeSession(
+    handle: AgentPersistenceHandle,
+    overrides?: Partial<AgentSessionConfig>,
+    _launchContext?: unknown,
+    options?: AgentResumeSessionOptions,
+  ): Promise<AgentSession> {
+    const cwd = overrides?.cwd ?? handle.metadata?.cwd;
+    if (handle.provider !== PROVIDER || !handle.sessionId || typeof cwd !== "string") {
+      throw new Error("Antigravity resume requires its native session ID and workspace directory.");
+    }
+    const session = new AntigravitySession(
+      { ...overrides, provider: PROVIDER, cwd },
+      handle.sessionId,
+      options?.purpose === "history",
+    );
+    await session.open();
+    return session;
+  }
+}
+
+class AntigravitySession implements AgentSession {
+  readonly provider = PROVIDER;
+  readonly capabilities = { ...CAPABILITIES };
+  readonly #events = new Set<(event: AgentStreamEvent) => void>();
+  readonly #permissions = new Map<string, PendingPermission>();
+  readonly #lifetime = new AbortController();
+  readonly #config: AgentSessionConfig;
+  readonly #historyOnly: boolean;
+  #id: string | null;
+  #process: AcpProcess | undefined;
+  #opening: Promise<AcpProcess> | undefined;
+  #turn: Turn | undefined;
+  #options: SessionConfigOption[] = [];
+  #commands: AgentSlashCommand[] = [];
+  #history: TimelineEvent[] = [];
+  #closing: Promise<void> | undefined;
+
+  constructor(config: AgentSessionConfig, id: string | null, historyOnly = false) {
+    // Do not silently weaken a Desktop-enforced sandbox or inject its internal tools.
+    if (config.sandbox)
+      throw new Error("Desktop-managed sandboxes are not supported by Antigravity.");
+    if (Object.keys(config.mcpServers ?? {}).length) {
+      throw new Error(
+        "Configure MCP servers in the Antigravity CLI on this host for Antigravity sessions.",
+      );
+    }
+    this.#config = config;
+    this.#id = id;
+    this.#historyOnly = historyOnly;
+  }
+
+  get id(): string | null {
+    return this.#id;
+  }
+
+  get features(): AgentFeature[] {
+    return (["model", "thinking"] as const).flatMap((id) => {
+      const option = configSelect(this.#options, id);
+      return option ? [selectFeature(id, option)] : [];
+    });
+  }
+
+  async open(): Promise<void> {
+    await this.#connect(true);
+  }
+
+  #connect(initial = false): Promise<AcpProcess> {
+    this.#lifetime.signal.throwIfAborted();
+    if (this.#opening) return this.#opening;
+    if (this.#process && !this.#process.connection.signal.aborted)
+      return Promise.resolve(this.#process);
+    this.#opening = this.#openProcess(initial).finally(() => {
+      this.#opening = undefined;
+    });
+    return this.#opening;
+  }
+
+  async #openProcess(initial: boolean): Promise<AcpProcess> {
+    await this.#process?.close();
+    const executable = await resolveAgyExecutable();
+    if (!executable) throw new Error(MISSING_CLI);
+    const existingId = this.#id;
+    const earlyUpdates: SessionNotification[] = [];
+    let acceptUpdate: (notification: SessionNotification) => void = (notification) => {
+      earlyUpdates.push(notification);
+    };
+    const app = client()
+      .onNotification("session/update", ({ params }) => acceptUpdate(params))
+      .onRequest("session/request_permission", ({ params }) => this.#requestPermission(params));
+    const process = await openAcpProcess({
+      cwd: this.#config.cwd,
+      app,
+      executable,
+      signal: this.#lifetime.signal,
+    });
+    try {
+      const caps = process.initialization.agentCapabilities;
+      this.capabilities.supportsSessionPersistence =
+        caps?.loadSession === true || caps?.sessionCapabilities?.resume != null;
+      if (existingId) {
+        const replay = new Replay(initial ? this.#history : null);
+        acceptUpdate = ({ sessionId, update }) => {
+          if (sessionId === existingId) replay.accept(update);
+        };
+        await this.#reopen(process, existingId, initial, replay);
+      } else {
+        await this.#create(process);
+      }
+      this.#process = process;
+      acceptUpdate = (notification) => this.#onUpdate(notification);
+      for (const notification of earlyUpdates) this.#onUpdate(notification);
+      earlyUpdates.length = 0;
+      return process;
+    } catch (error) {
+      await process.close();
+      throw safeAcpError(error, existingId ? "reopen the session" : "start a session");
+    }
+  }
+
+  async #reopen(
+    process: AcpProcess,
+    sessionId: string,
+    initial: boolean,
+    replay: Replay,
+  ): Promise<void> {
+    const caps = process.initialization.agentCapabilities;
+    const canResume = caps?.sessionCapabilities?.resume != null;
+    const request = { cwd: this.#config.cwd, mcpServers: [], sessionId };
+    // Load replays history. Keep it off the live timeline, which has its own journal.
+    if (caps?.loadSession && (initial || !canResume)) {
+      const result = await process.connection.agent.request<
+        LoadSessionResponse | undefined,
+        LoadSessionRequest
+      >("session/load", request, controlDeadline());
+      this.#replaceOptions(result?.configOptions ?? replay.options ?? []);
+    } else if (canResume) {
+      const result = await process.connection.agent.request<
+        ResumeSessionResponse | undefined,
+        ResumeSessionRequest
+      >("session/resume", request, controlDeadline());
+      this.#replaceOptions(result?.configOptions ?? replay.options ?? []);
+    } else {
+      throw new Error("The installed Antigravity CLI cannot resume ACP sessions.");
+    }
+    this.#commands = replay.commands ?? this.#commands;
+  }
+
+  async #create(process: AcpProcess): Promise<void> {
+    const result = await process.connection.agent.request<NewSessionResponse, NewSessionRequest>(
+      "session/new",
+      { cwd: this.#config.cwd, mcpServers: [] },
+      controlDeadline(),
+    );
+    if (!result.sessionId) throw new Error("Antigravity returned no session ID.");
+    this.#id = result.sessionId;
+    this.#options = result.configOptions ?? [];
+    const model = this.#config.featureValues?.model ?? this.#config.model;
+    const thinking = this.#config.featureValues?.thinking ?? this.#config.thinkingOptionId;
+    if (typeof model === "string") await this.#setOption(process, "model", model);
+    if (typeof thinking === "string") await this.#setOption(process, "thinking", thinking);
+  }
+
+  subscribe(callback: (event: AgentStreamEvent) => void): () => void {
+    this.#events.add(callback);
+    return () => this.#events.delete(callback);
+  }
+
+  #emit(event: AgentStreamEvent): void {
+    for (const listener of this.#events) listener(event);
+  }
+
+  #timeline(turn: Turn, item: AgentTimelineItem): void {
+    turn.timeline?.push(item);
+    this.#emit({ type: "timeline", provider: PROVIDER, turnId: turn.id, item });
+  }
+
+  #onUpdate({ sessionId, update }: SessionNotification): void {
+    if (sessionId !== this.#id || this.#lifetime.signal.aborted) return;
+    if (update.sessionUpdate === "config_option_update") {
+      this.#replaceOptions(update.configOptions);
+      return;
+    }
+    if (update.sessionUpdate === "available_commands_update") {
+      this.#commands = mapCommands(update.availableCommands);
+      return;
+    }
+    if (update.sessionUpdate === "session_info_update") {
+      if (update.title)
+        this.#emit({
+          type: "session_title_changed",
+          provider: PROVIDER,
+          sessionId,
+          title: update.title,
+        });
+      return;
+    }
+    const turn = this.#turn;
+    if (!turn || turn.canceled) return;
+    switch (update.sessionUpdate) {
+      case "agent_message_chunk":
+        if (update.content.type === "text") {
+          turn.text.push(update.content.text);
+          this.#timeline(turn, {
+            type: "assistant_message",
+            text: update.content.text,
+            messageId: update.messageId ?? undefined,
+          });
+        }
+        break;
+      case "agent_thought_chunk":
+        if (update.content.type === "text")
+          this.#timeline(turn, { type: "reasoning", text: update.content.text });
+        break;
+      case "tool_call":
+      case "tool_call_update": {
+        const tool = applyToolUpdate(turn.tools.get(update.toolCallId), update);
+        turn.tools.set(tool.toolCallId, tool);
+        for (const item of makeToolRows(tool)) this.#timeline(turn, item);
+        break;
+      }
+    }
+  }
+
+  async #requestPermission(params: RequestPermissionRequest): Promise<RequestPermissionResponse> {
+    const turn = this.#turn;
+    if (!turn || turn.canceled || params.sessionId !== this.#id || this.#lifetime.signal.aborted) {
+      return { outcome: { outcome: "cancelled" } };
+    }
+    const actions = params.options.map((option) => ({
+      id: option.optionId,
+      label: option.name,
+      behavior:
+        option.kind === "allow_once" || option.kind === "allow_always"
+          ? ("allow" as const)
+          : ("deny" as const),
+    }));
+    if (!actions.length) return { outcome: { outcome: "cancelled" } };
+    const answer = Promise.withResolvers<RequestPermissionResponse>();
+    const tool = applyToolUpdate(turn.tools.get(params.toolCall.toolCallId), params.toolCall);
+    const item = makeToolRows(tool)[0]!;
+    const request: AgentPermissionRequest = {
+      id: randomUUID(),
+      provider: PROVIDER,
+      kind: "tool",
+      name: item.name,
+      title: item.name,
+      detail: item.detail,
+      actions,
+    };
+    this.#permissions.set(request.id, { request, turnId: turn.id, reply: answer });
+    this.#emit({ type: "permission_requested", provider: PROVIDER, turnId: turn.id, request });
+    return answer.promise;
+  }
+
+  getPendingPermissions(): AgentPermissionRequest[] {
+    return Array.from(this.#permissions.values(), (entry) => entry.request);
+  }
+
+  async respondToPermission(id: string, response: AgentPermissionResponse): Promise<void> {
+    const entry = this.#permissions.get(id);
+    if (!entry) throw new Error("This Antigravity approval is no longer pending.");
+    const action = entry.request.actions?.find(
+      (candidate) => candidate.id === response.selectedActionId,
+    );
+    if (response.selectedActionId !== undefined && action?.behavior !== response.behavior) {
+      throw new Error("This Antigravity approval choice is invalid.");
+    }
+    // A generic Allow must never choose Allow Always on the user's behalf.
+    if (response.behavior === "allow" && !action)
+      throw new Error("Choose an Antigravity approval option.");
+    this.#permissions.delete(id);
+    entry.reply.resolve({
+      outcome: action ? { outcome: "selected", optionId: action.id } : { outcome: "cancelled" },
+    });
+    this.#emit({
+      type: "permission_resolved",
+      provider: PROVIDER,
+      requestId: id,
+      resolution: response,
+      turnId: entry.turnId,
+    });
+  }
+
+  #cancelPermissions(turn: Turn): void {
+    for (const [id, entry] of this.#permissions) {
+      if (entry.turnId !== turn.id) continue;
+      this.#permissions.delete(id);
+      entry.reply.resolve({ outcome: { outcome: "cancelled" } });
+      this.#emit({
+        type: "permission_resolved",
+        provider: PROVIDER,
+        requestId: id,
+        resolution: { behavior: "deny" },
+        turnId: turn.id,
+      });
+    }
+  }
+
+  async *streamHistory(): AsyncGenerator<AgentStreamEvent> {
+    yield* this.#history;
+  }
+
+  async run(prompt: AgentPromptInput, options?: AgentRunOptions): Promise<AgentRunResult> {
+    const turn = this.#start(prompt, options, []);
+    const result = await turn.done.promise;
+    if ("error" in result) throw result.error;
+    return result.result;
+  }
+
+  async startTurn(
+    prompt: AgentPromptInput,
+    options?: AgentRunOptions,
+  ): Promise<{ turnId: string }> {
+    return { turnId: this.#start(prompt, options).id };
+  }
+
+  #start(
+    prompt: AgentPromptInput,
+    options?: AgentRunOptions,
+    timeline?: AgentTimelineItem[],
+  ): Turn {
+    if (this.#historyOnly || this.#lifetime.signal.aborted)
+      throw new Error("Antigravity session is not active.");
+    if (this.#turn) throw new Error("An Antigravity turn is already active.");
+    const blocks = promptBlocks(prompt);
+    const turn: Turn = {
+      id: randomUUID(),
+      text: [],
+      tools: new Map(),
+      done: Promise.withResolvers<TurnResult>(),
+      canceled: false,
+      timeline,
+    };
+    this.#turn = turn;
+    this.#emit({ type: "turn_started", provider: PROVIDER, turnId: turn.id });
+    this.#timeline(turn, {
+      ...captureLocalSubmission(prompt, options?.clientMessageId ?? null),
+      sourceKind: options?.sourceKind,
+      sourceAgentId: options?.sourceAgentId,
+    });
+    void this.#prompt(turn, blocks);
+    return turn;
+  }
+
+  async #prompt(turn: Turn, blocks: ContentBlock[]): Promise<void> {
+    let failure: Error | undefined;
+    try {
+      const process = await this.#connect();
+      if (!turn.canceled) {
+        if (
+          blocks.some((block) => block.type === "image") &&
+          !process.initialization.agentCapabilities?.promptCapabilities?.image
+        ) {
+          failure = new Error("The installed Antigravity CLI does not support ACP image prompts.");
+        } else {
+          const result = await process.connection.agent.request("session/prompt", {
+            sessionId: this.#id!,
+            prompt: blocks,
+          });
+          turn.canceled ||= result.stopReason === "cancelled";
+          if (result.stopReason === "refusal")
+            failure = new Error("Antigravity refused this request.");
+        }
+      }
+    } catch (error) {
+      failure = safeAcpError(error, "complete the turn");
+    } finally {
+      this.#settleTurnTools(turn, failure);
+      if (turn.canceled) {
+        this.#emit({
+          type: "turn_canceled",
+          provider: PROVIDER,
+          turnId: turn.id,
+          reason: "Antigravity turn canceled",
+        });
+      } else if (failure) {
+        this.#emit({
+          type: "turn_failed",
+          provider: PROVIDER,
+          turnId: turn.id,
+          error: failure.message,
+        });
+      } else {
+        this.#emit({ type: "turn_completed", provider: PROVIDER, turnId: turn.id });
+      }
+      turn.done.resolve(
+        failure && !turn.canceled
+          ? { error: failure }
+          : {
+              result: {
+                sessionId: this.#id!,
+                finalText: turn.text.join(""),
+                timeline: turn.timeline ?? [],
+                canceled: turn.canceled,
+              },
+            },
+      );
+    }
+  }
+
+  #settleTurnTools(turn: Turn, failure?: Error): void {
+    this.#cancelPermissions(turn);
+    this.#turn = undefined;
+    for (const tool of turn.tools.values()) {
+      if (tool.status === "completed" || tool.status === "failed") continue;
+      for (const item of makeToolRows(tool)) {
+        this.#timeline(
+          turn,
+          turn.canceled
+            ? { ...item, status: "canceled", error: null }
+            : {
+                ...item,
+                status: "failed",
+                error: failure?.message ?? "Antigravity did not report a tool result.",
+              },
+        );
+      }
+    }
+  }
+
+  interrupt(): Promise<void> {
+    const turn = this.#turn;
+    if (!turn) return Promise.resolve();
+    if (turn.stopping) return turn.stopping;
+    turn.canceled = true;
+    this.#cancelPermissions(turn);
+    turn.stopping = this.#stopTurn(turn);
+    return turn.stopping;
+  }
+
+  async #stopTurn(turn: Turn): Promise<void> {
+    const process = this.#process;
+    if (!process || process.connection.signal.aborted) {
+      if (process) await process.close();
+      await turn.done.promise;
+      return;
+    }
+    void process.connection.agent
+      .notify("session/cancel", { sessionId: this.#id! })
+      .catch(() => {});
+    const deadline = Promise.withResolvers<void>();
+    const timer = setTimeout(deadline.resolve, CANCEL_TIMEOUT_MS);
+    try {
+      await Promise.race([turn.done.promise, deadline.promise]);
+      if (this.#turn === turn) await process.close();
+      await turn.done.promise;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  describePersistence(): AgentPersistenceHandle | null {
+    return this.#id && this.capabilities.supportsSessionPersistence
+      ? { provider: PROVIDER, sessionId: this.#id, metadata: { cwd: this.#config.cwd } }
+      : null;
+  }
+
+  async getRuntimeInfo(): Promise<AgentRuntimeInfo> {
+    return this.#runtimeInfo();
+  }
+
+  #runtimeInfo(): AgentRuntimeInfo {
+    return {
+      provider: PROVIDER,
+      sessionId: this.#id,
+      model: configSelect(this.#options, "model")?.currentValue ?? null,
+      thinkingOptionId: configSelect(this.#options, "thinking")?.currentValue ?? null,
+      modeId: null,
+    };
+  }
+
+  #replaceOptions(options: SessionConfigOption[]): void {
+    const before = this.#runtimeInfo();
+    this.#options = options;
+    const after = this.#runtimeInfo();
+    if (after.model !== before.model)
+      this.#emit({ type: "model_changed", provider: PROVIDER, runtimeInfo: after });
+    if (after.thinkingOptionId !== before.thinkingOptionId)
+      this.#emit({
+        type: "thinking_option_changed",
+        provider: PROVIDER,
+        thinkingOptionId: after.thinkingOptionId ?? null,
+      });
+    this.#emit({ type: "features_changed", provider: PROVIDER });
+  }
+
+  async #setOption(process: AcpProcess, id: "model" | "thinking", value: string): Promise<void> {
+    const option = configSelect(this.#options, id);
+    if (!option || !selectFeature(id, option).options.some((choice) => choice.id === value)) {
+      throw new Error(`This Antigravity ${id} option is no longer available.`);
+    }
+    if (option.currentValue === value) return;
+    const result = await process.connection.agent
+      .request(
+        "session/set_config_option",
+        {
+          sessionId: this.#id!,
+          configId: option.id,
+          value,
+        },
+        controlDeadline(),
+      )
+      .catch(async (error: unknown) => {
+        // After an uncertain control operation, reopen the durable session rather
+        // than trusting a stale choice while the subprocess may still apply it.
+        if (error instanceof RequestError && error.code === -32800) await process.close();
+        throw safeAcpError(error, `change ${id}`);
+      });
+    this.#replaceOptions(result.configOptions);
+  }
+
+  async setFeature(id: string, value: unknown): Promise<void> {
+    if ((id !== "model" && id !== "thinking") || typeof value !== "string") {
+      throw new Error(
+        "Antigravity supports only the model and thinking options advertised by agy.",
+      );
+    }
+    if (this.#turn)
+      throw new Error("Wait for the current Antigravity turn to finish before changing options.");
+    await this.#setOption(await this.#connect(), id, value);
+  }
+
+  async setModel(value: string | null): Promise<void> {
+    await this.setFeature("model", value);
+  }
+  async setThinkingOption(value: string | null): Promise<void> {
+    await this.setFeature("thinking", value);
+  }
+  async getAvailableModes(): Promise<AgentMode[]> {
+    return [];
+  }
+  async getCurrentMode(): Promise<null> {
+    return null;
+  }
+  async setMode(): Promise<void> {
+    throw new Error("Antigravity manages tool permissions in its own settings.");
+  }
+  async listCommands(): Promise<AgentSlashCommand[]> {
+    return this.#commands;
+  }
+
+  close(): Promise<void> {
+    this.#closing ??= this.#close();
+    return this.#closing;
+  }
+
+  async #close(): Promise<void> {
+    const turn = this.#turn;
+    if (turn) {
+      turn.canceled = true;
+      this.#cancelPermissions(turn);
+    }
+    this.#lifetime.abort(new Error("Antigravity session closed"));
+    await this.#opening?.catch(() => {});
+    await this.#process?.close();
+    await turn?.done.promise;
+    this.#events.clear();
+  }
+
+  async terminate(): Promise<void> {
+    await this.close();
+  }
+}
+
+function mapCommands(
+  commands: Array<{ name: string; description: string; input?: { hint: string } | null }>,
+): AgentSlashCommand[] {
+  return commands.map((command) => ({
+    name: command.name.replace(/^\//, ""),
+    description: command.description,
+    argumentHint: command.input?.hint ?? "",
+  }));
+}
+
+class Replay {
+  readonly #tools = new Map<string, ToolCallUpdate>();
+  options?: SessionConfigOption[];
+  commands?: AgentSlashCommand[];
+
+  constructor(readonly rows: TimelineEvent[] | null) {}
+
+  accept(update: SessionNotification["update"]): void {
+    let item: AgentTimelineItem;
+    switch (update.sessionUpdate) {
+      case "config_option_update":
+        this.options = update.configOptions;
+        return;
+      case "available_commands_update":
+        this.commands = mapCommands(update.availableCommands);
+        return;
+      case "tool_call":
+      case "tool_call_update": {
+        if (!this.rows) return;
+        const tool = applyToolUpdate(this.#tools.get(update.toolCallId), update);
+        this.#tools.set(tool.toolCallId, tool);
+        for (const row of makeToolRows(tool))
+          this.rows.push({ type: "timeline", provider: PROVIDER, item: row });
+        return;
+      }
+      case "agent_message_chunk":
+      case "user_message_chunk":
+        if (update.content.type !== "text") return;
+        item = {
+          type:
+            update.sessionUpdate === "agent_message_chunk" ? "assistant_message" : "user_message",
+          text: update.content.text,
+          messageId: update.messageId ?? undefined,
+        };
+        break;
+      case "agent_thought_chunk":
+        if (update.content.type !== "text") return;
+        item = { type: "reasoning", text: update.content.text };
+        break;
+      default:
+        return;
+    }
+    this.rows?.push({ type: "timeline", provider: PROVIDER, item });
+  }
+}

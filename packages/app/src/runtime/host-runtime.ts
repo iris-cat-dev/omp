@@ -2425,6 +2425,7 @@ export class HostRuntimeStore {
         await dispatchComposerAgentMessage({
           client,
           agentId,
+          agentProvider: agent?.provider,
           text,
           attachments,
           attachmentSubmitFormat: resolveComposerAttachmentSubmitFormat({

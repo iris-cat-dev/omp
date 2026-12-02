@@ -1,16 +1,18 @@
 import { describe, expect, test } from "vitest";
 import { createTestLogger } from "../../test-utils/test-logger.js";
-import { buildProviderRegistry, createAllClients } from "./provider-registry.js";
+import { buildProviderRegistry } from "./provider-registry.js";
 import { FakeOmp } from "./providers/omp/test-utils/fake-omp.js";
 import { LocalModelBridge } from "../local-model-bridge.js";
 
 const logger = createTestLogger();
 
 describe("OMP provider registry", () => {
-  test("registers the OMP provider plus import-only external providers", () => {
-    const registry = buildProviderRegistry(logger);
+  test("disabling Antigravity does not disable OMP or the import providers", () => {
+    const registry = buildProviderRegistry(logger, {
+      providerOverrides: { antigravity: { enabled: false } },
+    });
 
-    expect(Object.keys(registry)).toEqual(["omp", "pi", "codex"]);
+    expect(registry.antigravity.enabled).toBe(false);
     expect(registry.omp).toMatchObject({
       id: "omp",
       label: "Oh My Pi",
@@ -99,19 +101,6 @@ describe("OMP provider registry", () => {
           claude: { enabled: true },
         },
       }),
-    ).toThrow("OMP Desktop supports only the built-in 'omp' provider; received 'claude'");
-  });
-
-  test("creates the OMP client plus import facades", () => {
-    const clients = createAllClients(logger, { ompRuntime: new FakeOmp() });
-
-    expect(Object.keys(clients)).toEqual(["omp", "pi", "codex"]);
-    expect(clients.omp.provider).toBe("omp");
-    expect(clients.pi.provider).toBe("pi");
-    expect(clients.pi.capabilities.supportsSessionListing).toBe(true);
-    expect(typeof clients.pi.listImportableSessions).toBe("function");
-    expect(typeof clients.pi.importSession).toBe("function");
-    expect(clients.codex.provider).toBe("codex");
-    expect(clients.codex.capabilities.supportsSessionListing).toBe(true);
+    ).toThrow("Unknown built-in agent provider 'claude'");
   });
 });

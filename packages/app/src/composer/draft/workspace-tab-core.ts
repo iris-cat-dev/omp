@@ -1,4 +1,5 @@
 import { resolveSubmissionReadiness } from "@/provider-selection/provider-selection";
+import type { ProviderSnapshotEntry } from "@omp-desktop/protocol/agent-types";
 
 export interface WorkspaceDraftAutoSubmitConfig {
   provider: string;
@@ -17,6 +18,7 @@ export function validateDraftSubmission(input: {
   allowsEmptyAutoSubmit: boolean;
   composerState: {
     providerDefinitions: unknown[];
+    allProviderEntries?: ProviderSnapshotEntry[];
     selectedProvider: string | null;
     isModelLoading: boolean;
     effectiveModelId: string | null;
@@ -45,6 +47,7 @@ export function validateDraftSubmission(input: {
       isModelLoading: composerState.isModelLoading,
     },
     autoSubmitConfig,
+    allProviderEntries: composerState.allProviderEntries,
     workspaceDirectory,
     hasClient,
   });

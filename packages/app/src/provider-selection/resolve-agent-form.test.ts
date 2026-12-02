@@ -1272,5 +1272,27 @@ describe("resolveAgentForm", () => {
       expect(resolved.provider).toBeNull();
       expect(resolved.workingDir).toBe("/repo");
     });
+
+    it.each([
+      ["ready", "antigravity"],
+      ["unavailable", null],
+    ] as const)("resolves Antigravity with empty catalogs when %s", (status, provider) => {
+      const entries: ProviderSnapshotEntry[] = [
+        { provider: "antigravity", enabled: true, status, models: [], modes: [] },
+      ];
+      const resolved = resolveFormState(
+        { provider: "antigravity" },
+        null,
+        [],
+        INITIAL_USER_MODIFIED,
+        makeState().form,
+        buildProviderDefinitionMapForStatuses({
+          snapshotEntries: entries,
+          providerDefinitions: buildProviderDefinitions(entries),
+          statuses: new Set(["ready"]),
+        }),
+      );
+      expect(resolved).toMatchObject({ provider, model: "", modeId: "", thinkingOptionId: "" });
+    });
   });
 });

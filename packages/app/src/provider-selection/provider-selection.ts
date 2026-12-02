@@ -4,7 +4,10 @@ import type {
   AgentProvider,
   ProviderSnapshotEntry,
 } from "@omp-desktop/protocol/agent-types";
-import type { AgentProviderDefinition } from "@omp-desktop/protocol/provider-manifest";
+import {
+  isCreateCapableProvider,
+  type AgentProviderDefinition,
+} from "@omp-desktop/protocol/provider-manifest";
 import type { DraftCommandConfig } from "@/hooks/use-agent-commands-query";
 import { i18n } from "@/i18n/i18next";
 import { compareMatchScores, scoreTextFields } from "@omp-desktop/protocol/search/text-match";
@@ -121,7 +124,10 @@ function buildModelSelection(
   }
   const selectableModels = filterSelectableModels(models) ?? [];
   if (selectableModels.length === 0) {
-    return { kind: "models", rows: [buildSyntheticDefaultRow(provider, providerLabel)] };
+    return {
+      kind: "models",
+      rows: provider === "antigravity" ? [] : [buildSyntheticDefaultRow(provider, providerLabel)],
+    };
   }
   return { kind: "models", rows: buildModelRows(provider, providerLabel, selectableModels) };
 }
@@ -176,9 +182,9 @@ export function buildSelectableProviderSelectorProviders(
     .filter(
       (entry) =>
         entry.enabled &&
-        // Import-only providers (pi/codex) list no modes: they exist for the
-        // import-sessions sheet, not for brand-new agent creation.
-        (entry.provider === "omp" || (entry.modes?.length ?? 0) > 0),
+        // Antigravity is selected as an engine, not as a catalog model.
+        entry.provider !== "antigravity" &&
+        (isCreateCapableProvider(entry.provider) || (entry.modes?.length ?? 0) > 0),
     )
     .map((entry) => {
       const label = entry.label ?? entry.provider;
@@ -188,6 +194,22 @@ export function buildSelectableProviderSelectorProviders(
         modelSelection: buildEntryModelSelection(entry, label),
       };
     });
+}
+
+export function resolveAntigravityCreateError(
+  entry: ProviderSnapshotEntry | undefined,
+): string | null {
+  if (!entry?.enabled) return i18n.t("agentControls.engine.antigravity.unavailable");
+  switch (entry.status) {
+    case "ready":
+      return null;
+    case "loading":
+      return i18n.t("agentControls.engine.antigravity.checking");
+    case "unavailable":
+      return i18n.t("agentControls.engine.antigravity.notInstalled");
+    case "error":
+      return entry.error ?? i18n.t("agentControls.engine.antigravity.unavailable");
+  }
 }
 
 export function getProviderModelRows(
@@ -364,6 +386,7 @@ export function resolveSubmissionReadiness(input: {
     isModelLoading: boolean;
   };
   autoSubmitConfig: { provider: string; model: string | null } | null;
+  allProviderEntries?: ProviderSnapshotEntry[];
   workspaceDirectory: string | null;
   hasClient: boolean;
 }): ProviderSelectionReadiness {
@@ -373,15 +396,23 @@ export function resolveSubmissionReadiness(input: {
   if (input.providerCount === 0) {
     return { ok: false, reason: i18n.t("providerSelection.readiness.noProviders") };
   }
-  if (!(input.autoSubmitConfig?.provider ?? input.selection.provider)) {
+  const provider = input.autoSubmitConfig?.provider ?? input.selection.provider;
+  if (!provider) {
     return { ok: false, reason: i18n.t("providerSelection.selectModel") };
   }
-  if (input.selection.isModelLoading) {
-    return { ok: false, reason: i18n.t("providerSelection.readiness.modelDefaultsLoading") };
-  }
-  const hasSelectedModel = Boolean(input.autoSubmitConfig?.model ?? input.selection.modelId);
-  if (!hasSelectedModel && input.selection.availableModels.length > 0) {
-    return { ok: false, reason: i18n.t("providerSelection.readiness.noModelAvailable") };
+  if (provider === "antigravity") {
+    const reason = resolveAntigravityCreateError(
+      input.allProviderEntries?.find((entry) => entry.provider === provider),
+    );
+    if (reason) return { ok: false, reason };
+  } else {
+    if (input.selection.isModelLoading) {
+      return { ok: false, reason: i18n.t("providerSelection.readiness.modelDefaultsLoading") };
+    }
+    const hasSelectedModel = Boolean(input.autoSubmitConfig?.model ?? input.selection.modelId);
+    if (!hasSelectedModel && input.selection.availableModels.length > 0) {
+      return { ok: false, reason: i18n.t("providerSelection.readiness.noModelAvailable") };
+    }
   }
   if (!input.workspaceDirectory) {
     return { ok: false, reason: i18n.t("providerSelection.readiness.workspaceDirectoryNotFound") };

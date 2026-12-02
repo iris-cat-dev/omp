@@ -85,7 +85,7 @@ export function useDraftAgentFeatures(input: {
     "automatic";
 
   const draftConfig = useMemo<DraftFeatureConfig | null>(() => {
-    if (!normalizedProvider || !normalizedCwd) {
+    if (!normalizedProvider || normalizedProvider === "antigravity" || !normalizedCwd) {
       return null;
     }
 
@@ -252,7 +252,9 @@ export function useDraftAgentFeatures(input: {
     [featureValues, i18n.language, i18n.resolvedLanguage, normalizedProvider],
   );
   const effectiveFeatureValues =
-    Object.keys(localizedFeatureValues).length > 0 ? localizedFeatureValues : undefined;
+    normalizedProvider !== "antigravity" && Object.keys(localizedFeatureValues).length > 0
+      ? localizedFeatureValues
+      : undefined;
   const setFeatureValue = useCallback(
     (featureId: string, value: unknown) => {
       if (

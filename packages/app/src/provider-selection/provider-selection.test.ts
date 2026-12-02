@@ -198,6 +198,27 @@ describe("combined model selector data", () => {
     ).toEqual(["omp"]);
   });
 
+  it("does not present Antigravity as a catalog model, even with a creation mode", () => {
+    const antigravity = snapshotEntry({ provider: "antigravity", models: [] });
+    expect(buildSelectableProviderSelectorProviders([antigravity])).toEqual([]);
+    expect(
+      getAllProviderModelRows(
+        buildProviderSelectorProviders({
+          providerDefinitions: [
+            {
+              id: "antigravity",
+              label: "Antigravity",
+              description: "",
+              defaultModeId: null,
+              modes: [],
+            },
+          ],
+          modelsByProvider: new Map([["antigravity", []]]),
+        }),
+      ),
+    ).toEqual([]);
+  });
+
   it("excludes disabled providers from selector data", () => {
     expect(
       buildSelectableProviderSelectorProviders([

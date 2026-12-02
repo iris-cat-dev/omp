@@ -41,7 +41,8 @@ export const OMP_MODES: AgentProviderModeDefinition[] = [
   {
     id: "full",
     label: "Auto Approval",
-    description: "Automatically approve OMP tool calls; explicit prompt and deny policies still apply.",
+    description:
+      "Automatically approve OMP tool calls; explicit prompt and deny policies still apply.",
     icon: "ShieldOff",
     colorTier: "dangerous",
     isUnattended: true,
@@ -56,6 +57,14 @@ export const AGENT_PROVIDER_DEFINITIONS: AgentProviderDefinition[] = [
     enabledByDefault: true,
     defaultModeId: "full",
     modes: OMP_MODES,
+  },
+  {
+    id: "antigravity",
+    label: "Antigravity",
+    description: "Google Antigravity as an external agent via the official agy CLI",
+    enabledByDefault: true,
+    defaultModeId: null,
+    modes: [],
   },
   // Import-only providers: they run sessions on the OMP runtime but list and
   // import external transcripts (pi / Codex). No creation modes — the UI
@@ -79,6 +88,11 @@ export const AGENT_PROVIDER_DEFINITIONS: AgentProviderDefinition[] = [
 ];
 
 export const DEV_AGENT_PROVIDER_DEFINITIONS: AgentProviderDefinition[] = [];
+
+/** Built-in engines that can start conversations without advertising a creation mode. */
+export function isCreateCapableProvider(provider: string): boolean {
+  return provider === "omp" || provider === "antigravity";
+}
 
 export function getAgentProviderDefinition(
   provider: string,

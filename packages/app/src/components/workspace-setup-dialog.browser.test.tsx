@@ -1,10 +1,11 @@
-import React, { act, useMemo } from "react";
+import React, { act, useMemo, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { useSharedValue } from "react-native-reanimated";
 import type * as Reanimated from "react-native-reanimated";
 import { userEvent } from "vitest/browser";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DaemonClient } from "@omp-desktop/client/internal/daemon-client";
+import type { AgentProvider, ProviderSnapshotEntry } from "@omp-desktop/protocol/agent-types";
 import type {
   AgentSnapshotPayload,
   WorkspaceDescriptorPayload,
@@ -16,6 +17,8 @@ import {
   composerAcceptanceAttachments as initialAttachments,
   composerAcceptanceFile as file,
 } from "@/composer/acceptance-clear.fixture";
+import type { DraftAgentControlsProps } from "@/composer/agent-controls";
+import { DraftEngineSelector } from "@/composer/agent-controls/draft-engine-selector";
 import { browserAfterPaintScheduler } from "@/composer/after-paint-publication";
 import type { UserComposerAttachment } from "@/attachments/types";
 import { __setAttachmentStoreForTests } from "@/attachments/store";
@@ -26,7 +29,7 @@ import { useSessionStore } from "@/stores/session-store";
 import { useWorkspaceSetupStore } from "@/stores/workspace-setup-store";
 import { i18n } from "@/i18n/i18next";
 
-const { storage, client, toastError, router } = vi.hoisted(() => ({
+const { storage, client, toastError, router, providerSnapshot } = vi.hoisted(() => ({
   storage: new Map<string, string>(),
   client: {
     isConnected: true,
@@ -36,6 +39,7 @@ const { storage, client, toastError, router } = vi.hoisted(() => ({
   },
   toastError: vi.fn(),
   router: { navigate: vi.fn(), push: vi.fn(), replace: vi.fn(), back: vi.fn() },
+  providerSnapshot: { entries: [] as ProviderSnapshotEntry[] },
 }));
 
 // Keep the production dialog callback, Composer, draft hook/store, text editor,
@@ -134,7 +138,21 @@ vi.mock("@/composer/github/auto-attach", () => ({
 }));
 vi.mock("@/composer/agent-controls", () => ({
   AgentControls: () => null,
-  DraftAgentControls: () => null,
+  DraftAgentControls: (controls: DraftAgentControlsProps) => {
+    const antigravity = controls.engineEntries?.find((entry) => entry.provider === "antigravity");
+    if (!antigravity || !controls.onSelectEngine) return null;
+    return (
+      <DraftEngineSelector
+        antigravity={antigravity}
+        omp={controls.engineEntries?.find((entry) => entry.provider === "omp")}
+        selectedProvider={controls.selectedProvider}
+        selectedLabel={controls.selectedProvider === "antigravity" ? antigravity.label : "OMP"}
+        onSelect={controls.onSelectEngine}
+        refreshing={false}
+        disabled={Boolean(controls.disabled)}
+      />
+    );
+  },
 }));
 vi.mock("@/components/context-window-meter", () => ({ ContextWindowMeter: () => null }));
 vi.mock("@/components/attachment-lightbox", () => ({ AttachmentLightbox: () => null }));
@@ -149,16 +167,21 @@ vi.mock("@/hooks/use-agent-form-state", () => ({
   }: {
     initialServerId: string | null;
     initialValues?: { workingDir?: string };
-  }) => ({
-    selectedServerId: initialServerId,
-    selectedProvider: "omp",
-    selectedModel: "",
-    selectedMode: "",
-    selectedThinkingOptionId: "",
-    availableModels: [],
-    modeOptions: [],
-    workingDir: initialValues?.workingDir ?? "",
-  }),
+  }) => {
+    const [selectedProvider, setProviderFromUser] = useState<AgentProvider>("omp");
+    return {
+      selectedServerId: initialServerId,
+      selectedProvider,
+      setProviderFromUser,
+      allProviderEntries: providerSnapshot.entries,
+      selectedModel: "",
+      selectedMode: "",
+      selectedThinkingOptionId: "",
+      availableModels: [],
+      modeOptions: [],
+      workingDir: initialValues?.workingDir ?? "",
+    };
+  },
 }));
 vi.mock("@/hooks/use-draft-agent-features", () => ({
   useDraftAgentFeatures: () => ({ features: [], metadataStatus: "ready" }),
@@ -308,6 +331,7 @@ beforeEach(async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   await flushDraftPersistStorage();
   storage.clear();
+  providerSnapshot.entries = [];
   client.directoryExists.mockReset().mockResolvedValue(true);
   client.createWorkspace.mockReset().mockResolvedValue({
     workspace,
@@ -605,5 +629,51 @@ describe("WorkspaceSetupDialog accepted draft snapshots", () => {
     expect(useDraftStore.getState().getDraftInput(draftKey())).toBeUndefined();
     publishAfterPaint();
     expect(useDraftStore.getState().getDraftInput(draftKey())).toBeUndefined();
+  });
+
+  it("shows same-host Antigravity setup, then submits the ready engine without a model", async () => {
+    const antigravity: ProviderSnapshotEntry = {
+      provider: "antigravity",
+      label: "Antigravity",
+      enabled: true,
+      status: "unavailable",
+      models: [],
+      modes: [],
+    };
+    const omp: ProviderSnapshotEntry = {
+      provider: "omp",
+      label: "OMP",
+      enabled: true,
+      status: "ready",
+    };
+    providerSnapshot.entries = [omp, antigravity];
+    client.createAgent.mockResolvedValue({ ...createdAgent, provider: "antigravity" });
+    useWorkspaceSetupStore.getState().beginWorkspaceSetup({ serverId, sourceDirectory: cwd });
+    await act(async () => root.render(<Harness />));
+    function engineElement(testId: string): HTMLElement {
+      const element = container.querySelector<HTMLElement>(`[data-testid="${testId}"]`);
+      if (!element) throw new Error(`Missing engine element: ${testId}`);
+      return element;
+    }
+    await act(async () => userEvent.click(engineElement("draft-agent-engine-selector")));
+    expect(engineElement("draft-agent-engine-omp").getAttribute("aria-disabled")).not.toBe("true");
+    expect(engineElement("draft-agent-engine-antigravity").getAttribute("aria-disabled")).toBe(
+      "true",
+    );
+    expect(engineElement("draft-agent-engine-picker").textContent).toContain("on this same host");
+    expect(engineElement("draft-agent-engine-antigravity-setup").textContent).toContain("Official");
+
+    providerSnapshot.entries = [omp, { ...antigravity, status: "ready" }];
+    await act(async () => root.render(<Harness />));
+    await act(async () => userEvent.click(engineElement("draft-agent-engine-antigravity")));
+    expect(engineElement("draft-agent-engine-selector").textContent).toContain("Antigravity");
+    await act(async () => {
+      edit("Hello Antigravity");
+      enter();
+    });
+    const request = client.createAgent.mock.calls[0]?.[0];
+    expect(request).toMatchObject({ provider: "antigravity", initialPrompt: "Hello Antigravity" });
+    expect(request).not.toHaveProperty("model");
+    expect(request).not.toHaveProperty("thinkingOptionId");
   });
 });

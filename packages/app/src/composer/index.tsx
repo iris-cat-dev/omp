@@ -1421,6 +1421,7 @@ function ComposerContentImpl({
       await dispatchComposerAgentMessage({
         client,
         agentId: targetAgentId,
+        agentProvider: targetAgent?.provider,
         text,
         attachments: sendAttachments,
         attachmentSubmitFormat: resolveComposerAttachmentSubmitFormat({

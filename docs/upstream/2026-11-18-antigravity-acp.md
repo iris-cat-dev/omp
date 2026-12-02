@@ -2,7 +2,7 @@
 
 记录日期：2026-11-18。关联文档：[上游同步总览](README.md)、[已合入的上游变更记录](ports.md)。
 
-**后续状态（2026-11-30）**：旧 `google-antigravity` 直连已单独退役，保存的凭据和 Gemini CLI 保留。官方 `agy` ACP 尚未合入。见[本批移植记录](2026-11-30-antigravity-retirement-google-gemini.md)；下文保留当时调研结论。
+**后续状态**：旧 `google-antigravity` 直连已[退役](2026-11-30-antigravity-retirement-google-gemini.md)，保存的凭据和 Gemini CLI 保留。Desktop 现以[独立 ACP 会话](../features/conversations.md#antigravity-conversations)接入官方 `agy`，未移植上游 `antigravity-cli` 模型供应商或其凭据导出逻辑。下文保留当时的上游实现评估。
 
 ## 固定状态
 

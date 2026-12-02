@@ -41,16 +41,36 @@ export const ProxyRouteSchema = z.discriminatedUnion("mode", [
   z.object({ mode: z.literal("direct") }),
   z.object({
     mode: z.literal("proxy"),
-    url: z.string().trim().url().superRefine((value, ctx) => {
-      let url: URL;
-      try { url = new URL(value); }
-      catch { return; }
-      if (!["http:", "https:"].includes(url.protocol) || !url.hostname || url.pathname !== "/" || url.search || url.hash) {
-        ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Proxy URL must use HTTP or HTTPS without a path, query, or fragment" });
-      }
-      try { decodeURIComponent(url.username); decodeURIComponent(url.password); }
-      catch { ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Invalid proxy URL credentials" }); }
-    }),
+    url: z
+      .string()
+      .trim()
+      .url()
+      .superRefine((value, ctx) => {
+        let url: URL;
+        try {
+          url = new URL(value);
+        } catch {
+          return;
+        }
+        if (
+          !["http:", "https:"].includes(url.protocol) ||
+          !url.hostname ||
+          url.pathname !== "/" ||
+          url.search ||
+          url.hash
+        ) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: "Proxy URL must use HTTP or HTTPS without a path, query, or fragment",
+          });
+        }
+        try {
+          decodeURIComponent(url.username);
+          decodeURIComponent(url.password);
+        } catch {
+          ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Invalid proxy URL credentials" });
+        }
+      }),
   }),
 ]);
 
@@ -72,7 +92,6 @@ export const ProviderRuntimeSettingsSchema = z.object({
   ompSdkPath: OmpSdkPathSchema.optional(),
   proxyPolicy: ProxyPolicySchema.optional(),
 });
-
 
 const ProviderProfileThinkingOptionSchema = z.object({
   id: z.string(),
@@ -106,7 +125,15 @@ export const ProviderOverrideSchema = z.object({
   order: z.number().optional(),
 });
 
-const BUILTIN_PROVIDER_IDS = ["claude", "codex", "copilot", "opencode", "pi", "omp"] as const;
+const BUILTIN_PROVIDER_IDS = [
+  "claude",
+  "codex",
+  "copilot",
+  "opencode",
+  "pi",
+  "omp",
+  "antigravity",
+] as const;
 const PROVIDER_ID_PATTERN = /^[a-z][a-z0-9-]*$/;
 
 export const ProviderOverridesSchema = z

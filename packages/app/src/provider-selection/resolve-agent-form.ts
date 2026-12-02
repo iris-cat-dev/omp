@@ -1,4 +1,7 @@
-import type { AgentProviderDefinition } from "@omp-desktop/protocol/provider-manifest";
+import {
+  isCreateCapableProvider,
+  type AgentProviderDefinition,
+} from "@omp-desktop/protocol/provider-manifest";
 import type {
   AgentModelDefinition,
   AgentProvider,
@@ -263,7 +266,7 @@ export function buildProviderDefinitionMapForStatuses(args: {
           entry.enabled &&
           // Import-only providers (pi/codex) expose no creation modes; they
           // are not valid targets for brand-new agent creation.
-          (entry.provider === "omp" || (entry.modes?.length ?? 0) > 0),
+          (isCreateCapableProvider(entry.provider) || (entry.modes?.length ?? 0) > 0),
       )
       .map((entry) => entry.provider),
   );

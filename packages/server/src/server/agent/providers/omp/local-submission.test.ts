@@ -2,7 +2,8 @@ import { mkdtemp, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { captureLocalSubmission, LOCAL_SUBMISSION_ANNOTATION, readLocalSubmission } from "./local-submission.js";
+import { captureLocalSubmission } from "../../prompt-attachments.js";
+import { LOCAL_SUBMISSION_ANNOTATION, readLocalSubmission } from "./local-submission.js";
 import { readOmpHistoryPage, streamOmpHistory } from "./history.js";
 import { ompHistoryRuntimeSettings } from "./test-utils/history-sdk.js";
 

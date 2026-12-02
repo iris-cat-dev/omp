@@ -114,6 +114,7 @@ export function useLocalModelBridgeStatus(serverId: string) {
   );
 }
 
-export function assertLocalModelBridgeReady(client: object): void {
+export function assertLocalModelBridgeReady(client: object, provider?: string): void {
+  if (provider === "antigravity") return;
   assertClientReady?.(client);
 }

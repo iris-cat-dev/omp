@@ -211,7 +211,7 @@ async function submitDraftCreateRequest(input: {
 
   const imagesData = await encodeImages(images);
   const attachmentsArray = Array.isArray(attachments) ? attachments : undefined;
-  assertLocalModelBridgeReady(client);
+  assertLocalModelBridgeReady(client, provider);
   const result = await client.createAgent({
     config,
     workspaceId,
@@ -562,7 +562,7 @@ export function WorkspaceDraftAgentTab({
       provider: draftProvider,
       providerDefinitions: draftProviderDefinitions,
       models: {
-        providers: composerState.modelSelectorProviders,
+        providers: draftProvider === "antigravity" ? [] : composerState.modelSelectorProviders,
         selectedProvider: draftProvider,
         selectedModelId: composerState.effectiveModelId,
         select: composerState.setProviderAndModelFromUser,

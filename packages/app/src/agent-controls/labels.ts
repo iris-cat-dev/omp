@@ -104,6 +104,8 @@ export function formatAgentFeatureLabel(feature: ControlLabelInput & { type?: st
         : "shell.commandCenter.fastModeGroupLabel",
     );
   }
+  if (feature.id === "model") return i18n.t("modelSelector.model");
+  if (feature.id === "thinking") return i18n.t("agentControls.thinking.title");
   if (feature.id === "workflow_mode") return i18n.t("agentControls.features.workflow.title");
   if (feature.id === "oauth_account_credential") {
     return i18n.t("agentControls.features.oauthAccount.title");

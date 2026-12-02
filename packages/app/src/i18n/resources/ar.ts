@@ -249,6 +249,19 @@ export const ar: TranslationResources = {
       fallback: "مزود",
       select: "حدد مزود الوكيل",
     },
+    engine: {
+      title: "محرك الوكيل",
+      select: "اختر محرك الوكيل ({{engine}})",
+      antigravity: {
+        checking: "جارٍ التحقق من وجود Antigravity على هذا المضيف…",
+        unavailable: "Antigravity غير متاح على هذا المضيف.",
+        notInstalled:
+          "لم يتم العثور على Antigravity CLI ‏(agy). ثبّته على هذا المضيف وتأكد من وجود agy في متغير PATH لخدمة الخلفية.",
+        officialInstall: "دليل إعداد Antigravity CLI الرسمي",
+        signIn: "لتسجيل الدخول، شغّل agy في طرفية على هذا المضيف نفسه واتبع تعليمات Google.",
+        refresh: "التحقق مجددًا",
+      },
+    },
     thinking: {
       title: "التفكير",
       noOptions: "لا توجد مستويات تفكير لهذا النموذج",

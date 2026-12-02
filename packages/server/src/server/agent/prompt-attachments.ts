@@ -1,8 +1,44 @@
 import { getForgeDefinitionOrNeutral } from "@omp-desktop/protocol/forge-manifest";
 import type { AgentAttachment } from "@omp-desktop/protocol/messages";
-import type { AgentPromptContentBlock, AgentPromptInput } from "./agent-sdk-types.js";
+import type {
+  AgentPromptContentBlock,
+  AgentPromptInput,
+  AgentTimelineItem,
+} from "./agent-sdk-types.js";
 
 const REVIEW_LINE_MARKERS = { add: "+", remove: "-", context: " " } as const;
+
+type LocalSubmissionItem = Extract<AgentTimelineItem, { type: "user_message" }>;
+
+export function captureLocalSubmission(
+  prompt: AgentPromptInput,
+  clientMessageId: string | null,
+): LocalSubmissionItem {
+  if (typeof prompt === "string")
+    return {
+      type: "user_message",
+      text: prompt,
+      rewindStatus: "unavailable",
+      ...(clientMessageId ? { clientMessageId } : {}),
+    };
+  const text: string[] = [];
+  let images: LocalSubmissionItem["images"];
+  let attachments: AgentAttachment[] | undefined;
+  for (const block of prompt) {
+    if (block.type === "image")
+      (images ??= []).push({ data: block.data, mimeType: block.mimeType });
+    else if (block.type === "text" && !("mimeType" in block)) text.push(block.text);
+    else (attachments ??= []).push(block as AgentAttachment);
+  }
+  return {
+    type: "user_message",
+    text: text.join("\n").trim(),
+    rewindStatus: "unavailable",
+    ...(clientMessageId ? { clientMessageId } : {}),
+    ...(images ? { images } : {}),
+    ...(attachments ? { attachments } : {}),
+  };
+}
 
 export function buildAgentPrompt(
   text: string,
