@@ -57,6 +57,7 @@ export function useDraftAgentFeatures(input: {
   thinkingOptionId: string | null | undefined;
   initialFeatureValues?: Record<string, unknown>;
   initialWorkflowMode?: "chat";
+  allowTeam?: boolean;
   persistPreferences?: boolean;
 }): DraftAgentFeaturesResult {
   const { t, i18n } = useTranslation();
@@ -154,7 +155,7 @@ export function useDraftAgentFeatures(input: {
       return payload.features ?? [];
     },
   });
-  const hostCanTeam = provider === "omp" && hostSupportsTeam;
+  const hostCanTeam = input.allowTeam !== false && provider === "omp" && hostSupportsTeam;
   const featureResponse = featuresQuery.data;
   const availableFeaturesRaw = useMemo(() => {
     if (featureResponse !== undefined) {

@@ -36,6 +36,7 @@ interface AgentInputDraftComposerOptions {
   initialValues?: CreateAgentInitialValues;
   initialFeatureValues?: Record<string, unknown>;
   initialWorkflowMode?: "chat";
+  allowTeam?: boolean;
   isVisible?: boolean;
   onlineServerIds?: string[];
   lockedWorkingDir?: string;
@@ -301,6 +302,7 @@ export function useAgentInputDraft(input: UseAgentInputDraftInput): AgentInputDr
     thinkingOptionId: effectiveThinkingOptionId,
     initialFeatureValues: composerOptions?.initialFeatureValues,
     initialWorkflowMode: composerOptions?.initialWorkflowMode,
+    allowTeam: composerOptions?.allowTeam,
   });
 
   const commandDraftConfig = useMemo(

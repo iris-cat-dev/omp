@@ -24,9 +24,10 @@ import { assertWorkspaceDirectoryExists } from "@/composer/submit";
 import { buildWorkspaceDraftAgentConfig } from "@/screens/workspace/workspace-draft-agent-config";
 import { buildDraftStoreKey } from "@/stores/draft-keys";
 import { useCreateFlowStore } from "@/stores/create-flow-store";
-import type { Agent } from "@/stores/session-store";
+import { type Agent, useSessionStore } from "@/stores/session-store";
 import { useWorkspaceFields } from "@/stores/session-store-hooks";
 import { useWorkspaceDraftSubmissionStore } from "@/stores/workspace-draft-submission-store";
+import { listActiveWorkspaceRootAgentIds } from "@/subagents/workspace-root-policy";
 import { useAgentControlCommandCenterActions } from "@/command-center/agent-control-registration";
 import { encodeImages } from "@/utils/encode-images";
 import type { WorkspaceFileOpenRequest } from "@/workspace/file-open";
@@ -365,6 +366,17 @@ export function WorkspaceDraftAgentTab({
   }));
   const workspaceDirectory = workspaceFields?.workspaceDirectory || null;
   const draftSetup = initialSetup ?? null;
+  const sessionAgents = useSessionStore((state) => state.sessions[serverId]?.agents);
+  // Resolve from the live workspace, not when the tab opens: another draft may
+  // have become the primary conversation while this draft was still empty.
+  const callerAgentId = useMemo(
+    () =>
+      draftSetup?.callerAgentId ??
+      (sessionAgents
+        ? listActiveWorkspaceRootAgentIds([...sessionAgents.values()], workspaceId)[0]
+        : undefined),
+    [draftSetup?.callerAgentId, sessionAgents, workspaceId],
+  );
   const draftWorkingDirectory = resolveDraftWorkingDirectory({
     workspaceDirectory,
     initialSetup: draftSetup,
@@ -390,6 +402,7 @@ export function WorkspaceDraftAgentTab({
       initialValues: draftInitialValues,
       initialFeatureValues: draftSetup?.featureValues,
       initialWorkflowMode: draftSetup?.workflowMode,
+      allowTeam: callerAgentId === undefined,
       isVisible: true,
       onlineServerIds,
       lockedWorkingDir: draftWorkingDirectory ?? undefined,
@@ -541,7 +554,7 @@ export function WorkspaceDraftAgentTab({
         client,
         workspaceDirectory: draftWorkingDirectory,
         workspaceId: workspaceFields?.id ?? null,
-        callerAgentId: draftSetup?.callerAgentId,
+        callerAgentId,
         autoSubmitConfig,
         composerState,
         hostDisconnectedMessage: t("workspace.terminal.hostDisconnected"),

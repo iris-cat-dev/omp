@@ -12,12 +12,16 @@ import { useDraftAgentFeatures, type DraftAgentFeaturesResult } from "./use-draf
 
 const state = vi.hoisted(() => ({
   entries: [] as ProviderSnapshotEntry[],
+  hostSupportsTeam: false,
   saved: {} as Record<string, unknown>,
   listProviderFeatures: vi.fn(),
 }));
 vi.mock("@/runtime/host-runtime", () => ({
   useHostRuntimeClient: () => ({ listProviderFeatures: state.listProviderFeatures }),
   useHostRuntimeIsConnected: () => true,
+}));
+vi.mock("@/runtime/host-features", () => ({
+  useHostFeature: () => state.hostSupportsTeam,
 }));
 vi.mock("./use-providers-snapshot", () => ({
   useProvidersSnapshot: () => ({ entries: state.entries }),
@@ -56,6 +60,7 @@ function Probe(props: {
   modelId: string;
   initialFeatureValues?: Record<string, unknown>;
   initialWorkflowMode?: "chat";
+  allowTeam?: boolean;
 }) {
   result = useDraftAgentFeatures({
     serverId: "draft-host",
@@ -67,6 +72,7 @@ function Probe(props: {
     persistPreferences: false,
     initialFeatureValues: props.initialFeatureValues,
     initialWorkflowMode: props.initialWorkflowMode,
+    allowTeam: props.allowTeam,
   });
   return null;
 }
@@ -74,6 +80,7 @@ async function render(
   modelId: string,
   initialFeatureValues?: Record<string, unknown>,
   initialWorkflowMode?: "chat",
+  allowTeam?: boolean,
 ) {
   await act(async () => {
     root.render(
@@ -82,6 +89,7 @@ async function render(
           modelId={modelId}
           initialFeatureValues={initialFeatureValues}
           initialWorkflowMode={initialWorkflowMode}
+          allowTeam={allowTeam}
         />
       </QueryClientProvider>,
     );
@@ -94,6 +102,7 @@ function selectedSpeed() {
 beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   state.saved = {};
+  state.hostSupportsTeam = false;
   state.listProviderFeatures.mockReset();
   state.listProviderFeatures.mockResolvedValue({ features: [legacy] });
   state.entries = [];
@@ -120,6 +129,28 @@ it("starts an explicitly configured Chat draft without carrying over the source 
   expect(result.features.find((feature) => feature.id === "workflow_mode")?.value).toBe("chat");
   expect(result.featureValues?.workflow_mode).toBe("chat");
   expect(result.featureValues?.goal_objective).toBeUndefined();
+});
+
+it("removes the root-only Team workflow when an open draft becomes a child", async () => {
+  state.hostSupportsTeam = true;
+  const workflow: AgentFeature = {
+    id: "workflow_mode",
+    label: "Workflow",
+    type: "select",
+    value: "standard",
+    options: ["standard", "chat", "goal", "team"].map((id) => ({ id, label: id })),
+  };
+  state.listProviderFeatures.mockResolvedValue({ features: [workflow] });
+  await render("supported");
+  act(() => result.setFeatureValue("workflow_mode", "team"));
+  expect(result.featureValues?.workflow_mode).toBe("team");
+
+  await render("supported", undefined, undefined, false);
+  expect(result.features.find((feature) => feature.id === "workflow_mode")).toMatchObject({
+    value: "standard",
+    options: workflow.options.filter(({ id }) => id !== "team"),
+  });
+  expect(result.featureValues?.workflow_mode).toBeUndefined();
 });
 
 describe("draft catalog speed controls", () => {

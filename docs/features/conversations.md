@@ -268,6 +268,8 @@ Connected clients refresh directories and history/search caches after deletion. 
 
 Agent-scoped `create_agent` creates a child in the caller's workspace by default. Each workspace can have only one unarchived independent root conversation. For another independent conversation, call `create_workspace`, then `create_agent` with `detached: true` and its returned `workspaceId`. Assigning a child to another worktree keeps its parent relationship and execution workspace; it does not make it an independent conversation.
 
+In the workspace tab bar, **+ → Agent** (Windows/Linux: **Ctrl+Shift+A**; macOS: **Cmd+Shift+A**) opens a blank Agent tab. Sending from that tab starts the workspace's main conversation if it has none. Otherwise it starts a child of the existing main conversation, leaving the main tab and its history intact. The new tab does not switch to Chat mode; **Team** remains available only for top-level conversations. Use a new workspace for a separate main conversation.
+
 To use a specific model for one new child, look up the model with `list_models` and pass `provider: "omp/<model-id>"` to `create_agent`, for example `omp/cursor/gemini-4-hydrogen`. This leaves the [configured built-in worker models](models-and-providers.md#subagent-model-overrides) unchanged. Native `task` uses those settings for ordinary workers; its `model` argument is reserved for `seance` history consults.
 
 To give a new OMP conversation a Goal, pass `settings.features` to `create_agent` with `workflow_mode: "goal"` and a non-empty `goal_objective`. `initialPrompt` is still required: it opens the first turn, while the objective tells Goal mode what to keep working toward.
