@@ -147,7 +147,7 @@ let worktreeRepoCwd: string;
 let launchConfigsByProvider: Record<AgentProvider, AgentSessionConfig[]>;
 
 function createRecordingAgentClients(): Record<AgentProvider, AgentClient> {
-  const baseClients = createTestAgentClients();
+  const baseClients = createTestAgentClients({ supportsMcpServers: true });
   launchConfigsByProvider = {};
   const wrappedClients: Record<AgentProvider, AgentClient> = {};
 
