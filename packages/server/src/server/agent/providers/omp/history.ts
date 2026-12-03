@@ -1,4 +1,5 @@
-import { access, readFile, realpath } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { access, open, readFile, realpath } from "node:fs/promises";
 import { basename, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { pathToFileURL } from "node:url";
 import type { AgentProvider, AgentStreamEvent, AgentTimelineItem } from "../../agent-sdk-types.js";
@@ -61,6 +62,7 @@ interface OmpIndexedEntry {
   id: string;
   type: string;
   checksum: string;
+  offset: number;
   length: number;
   metadata: OmpSessionEntry;
 }
@@ -1095,9 +1097,61 @@ export async function readActiveOmpEntryChain(
 ): Promise<OmpSessionEntry[]> {
   const journal = await openOmpIndexedJournal(sessionFile, runtimeSettings);
   if (journal.header) onSessionHeader?.(journal.header);
+  const branch = journal.branch(activeEntryId);
+  if (branch.length === 0) return [];
+
+  // Use the SDK's checksummed offsets rather than reopening the same file for
+  // every record. The captured branch excludes appends made during this replay.
+  const batchBytes = 1024 * 1024;
+  const maxGapBytes = 4096;
+  const buffer = Buffer.allocUnsafe(Math.min(journal.sourceSize, batchBytes));
   const chain: OmpSessionEntry[] = [];
-  const entries = readBranchEntries(journal.branch(activeEntryId), 0, (ref) => journal.readEntry(ref));
-  for await (const entry of entries) chain.push(entry);
+  const file = await open(sessionFile, "r");
+  try {
+    let index = 0;
+    while (index < branch.length) {
+      const first = branch[index]!;
+      let end = first.offset + first.length;
+      let next = index + 1;
+      for (; next < branch.length; next++) {
+        const ref = branch[next]!;
+        const nextEnd = ref.offset + ref.length;
+        if (
+          ref.offset < end ||
+          ref.offset - end > maxGapBytes ||
+          nextEnd - first.offset > buffer.length
+        ) {
+          break;
+        }
+        end = nextEnd;
+      }
+
+      const length = end - first.offset;
+      // Large tool outputs and images get their own read without growing the
+      // buffer used for every subsequent batch.
+      const bytes = length > buffer.length ? Buffer.allocUnsafe(length) : buffer;
+      let read = 0;
+      while (read < length) {
+        const result = await file.read(bytes, read, length - read, first.offset + read);
+        if (!result.bytesRead) throw new Error(`Session entry ${first.id} was truncated`);
+        read += result.bytesRead;
+      }
+      for (; index < next; index++) {
+        const ref = branch[index]!;
+        const start = ref.offset - first.offset;
+        const limit = start + ref.length;
+        const payload = bytes.subarray(start, bytes[limit - 1] === 10 ? limit - 1 : limit);
+        if (createHash("sha256").update(payload).digest("hex") !== ref.checksum) {
+          throw new Error(`Session entry ${ref.id} source version is stale`);
+        }
+        const entry = JSON.parse(payload.toString("utf8")) as OmpSessionEntry;
+        if (entry.id !== ref.id) throw new Error(`Session entry ${ref.id} index is stale`);
+        chain.push(entry);
+      }
+    }
+  } finally {
+    await file.close();
+  }
   return chain;
 }
 

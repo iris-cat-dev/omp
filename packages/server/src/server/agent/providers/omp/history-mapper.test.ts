@@ -10,7 +10,7 @@ import { streamOmpCoreHistory, type OmpCapturedUserMessageEntry } from "./messag
 import type { OmpAgentMessage } from "./rpc-types.js";
 import { FakeOmp } from "./test-utils/fake-omp.js";
 import { OMP_HISTORY_MAPPER_HOOKS } from "./history-hooks.js";
-import { getOmpColdHistoryStats, streamOmpHistory } from "./history.js";
+import { getOmpColdHistoryStats, readActiveOmpEntryChain, streamOmpHistory } from "./history.js";
 import { ompHistoryRuntimeSettings } from "./test-utils/history-sdk.js";
 import { OmpSdkRuntime } from "./sdk-runtime.js";
 import { OmpCliRuntime } from "./cli-runtime.js";
@@ -1492,6 +1492,57 @@ describe("OMP history mapper", () => {
       }
     },
   );
+
+  test("replays one indexed branch snapshot across large entries and concurrent appends", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "omp-history-snapshot-"));
+    const sessionFile = join(dir, "session.jsonl");
+    const header = { type: "session", id: "root" };
+    const prompt = { type: "message", id: "prompt", parentId: "root", text: "original" };
+    const offBranch = { ...prompt, id: "other", text: "y".repeat(8192) };
+    const output = { ...prompt, id: "output", parentId: "prompt", text: "x".repeat(1100000) };
+    const answer = { ...prompt, id: "answer", parentId: "output" };
+    const followup = { ...prompt, id: "followup", parentId: "answer" };
+    const journal = (entries: unknown[]) =>
+      entries.map((entry) => JSON.stringify(entry) + "\n").join("");
+    const original = [header, prompt, offBranch, output, answer];
+    try {
+      writeFileSync(sessionFile, journal(original));
+      const replay = await readActiveOmpEntryChain(
+        sessionFile,
+        undefined,
+        () => writeFileSync(sessionFile, journal([followup]), { flag: "a" }),
+        ompHistoryRuntimeSettings,
+      );
+      expect(replay).toEqual([prompt, output, answer]);
+      await expect(
+        readActiveOmpEntryChain(sessionFile, undefined, undefined, ompHistoryRuntimeSettings),
+      ).resolves.toEqual([prompt, output, answer, followup]);
+
+      // A rewrite with the same IDs and lengths must not silently substitute history
+      // from a different revision into the captured branch.
+      await expect(
+        readActiveOmpEntryChain(
+          sessionFile,
+          undefined,
+          () =>
+            writeFileSync(
+              sessionFile,
+              journal([
+                header,
+                { ...prompt, text: "modified" },
+                offBranch,
+                output,
+                answer,
+                followup,
+              ]),
+            ),
+          ompHistoryRuntimeSettings,
+        ),
+      ).rejects.toThrow("Session entry prompt source version is stale");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 
   test("maps only the active JSONL chain while hiding internal control records", async () => {
     const dir = mkdtempSync(join(tmpdir(), "omp-history-"));

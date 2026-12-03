@@ -201,6 +201,8 @@ After five idle minutes Desktop considers unloading the runtime and rechecks ret
 
 Browsing an OMP conversation or focusing its input does not start the runtime. When you start typing or paste text into a resumable, unarchived conversation, Desktop prepares the runtime in the background. It sends nothing until you submit. If preparation is still in progress when you send, the composer shows **Restoring conversation…** and waits for the same runtime. Hosts without background preparation still restore on send.
 
+OMP history replay reads the active branch in bounded batches from the native journal's index, including when restoring subagent transcripts. It verifies each record against the captured branch so a concurrent append does not change the replay in progress. This does not alter the model's context or the send confirmation.
+
 New and resumed SDK conversations use the selected SDK manifest to check image-setting support. The daemon does not start a separate version-probe process before launching the conversation runtime. Standalone CLI backends still check their external executable.
 
 You can change the composer workflow while an OMP conversation is unloaded. Desktop saves the selection and its language without starting the runtime and applies the workflow before the next turn. In a loaded conversation, the workflow changes immediately; Plan still cannot be entered or exited during a turn or while a review decision is being resolved.
