@@ -1,0 +1,144 @@
+import {
+  agent,
+  PROTOCOL_VERSION,
+  type LoadSessionRequest,
+  type NewSessionRequest,
+} from "@agentclientprotocol/sdk";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+
+import { createTestLogger } from "../../test-utils/test-logger.js";
+import { ensureAgentLoaded } from "./agent-loading.js";
+import { AgentManager } from "./agent-manager.js";
+import { AgentStorage } from "./agent-storage.js";
+import { openAcpProcess, resolveAgyExecutable } from "./providers/antigravity/acp-process.js";
+import { AntigravityAgentClient } from "./providers/antigravity/agent.js";
+
+vi.mock("./providers/antigravity/acp-process.js", () => ({
+  openAcpProcess: vi.fn(),
+  resolveAgyExecutable: vi.fn(),
+}));
+
+const AGENT_ID = "00000000-0000-4000-8000-000000000311";
+const NATIVE_SESSION_ID = "antigravity-native-session";
+const WORKSPACE = { workspaceId: "workspace-antigravity" };
+const MCP_REJECTION = new Error(
+  "Configure MCP servers in the Antigravity CLI on this host for Antigravity sessions.",
+);
+const logger = createTestLogger();
+const requests: Array<["session/new", NewSessionRequest] | ["session/load", LoadSessionRequest]> = [];
+
+let root: string;
+let agentManager: AgentManager;
+let agentStorage: AgentStorage;
+
+function openManager() {
+  agentStorage = new AgentStorage(join(root, "agents"), logger);
+  agentManager = new AgentManager({
+    clients: { antigravity: new AntigravityAgentClient() },
+    registry: agentStorage,
+    logger,
+    mcpBaseUrl: "http://127.0.0.1:6767/mcp/agents",
+    paseoToolsEnabled: true,
+  });
+}
+
+async function closeAgentAndFlush() {
+  if (agentManager.getAgent(AGENT_ID)?.session) await agentManager.closeAgent(AGENT_ID);
+  await agentManager.flush();
+  await agentStorage.flush();
+}
+
+beforeEach(async () => {
+  vi.clearAllMocks();
+  requests.length = 0;
+  root = await mkdtemp(join(tmpdir(), "agent-manager-antigravity-"));
+  openManager();
+  vi.mocked(resolveAgyExecutable).mockResolvedValue(join(root, "unused-agy-executable"));
+  vi.mocked(openAcpProcess).mockImplementation(async ({ app }) => {
+    const peer = agent()
+      .onRequest("initialize", () => ({
+        protocolVersion: PROTOCOL_VERSION,
+        agentCapabilities: { loadSession: true },
+      }))
+      .onRequest("session/new", ({ params }) => {
+        requests.push(["session/new", params]);
+        return { sessionId: NATIVE_SESSION_ID };
+      })
+      .onRequest("session/load", ({ params }) => {
+        requests.push(["session/load", params]);
+        return {};
+      });
+    const connection = app.connect(peer);
+    // Keep protocol negotiation and requests real while replacing only the CLI process boundary.
+    const initialization = await connection.agent.request("initialize", {
+      protocolVersion: PROTOCOL_VERSION,
+    });
+    return { connection, initialization, close: async () => connection.close() };
+  });
+});
+
+afterEach(async () => {
+  try {
+    await closeAgentAndFlush();
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("creates and restores the same Antigravity session without the daemon MCP server", async () => {
+  const created = await agentManager.createAgent(
+    { provider: "antigravity", cwd: root },
+    AGENT_ID,
+    WORKSPACE,
+  );
+  const liveSession = {
+    id: AGENT_ID,
+    lifecycle: "idle",
+    runtimeInfo: { sessionId: NATIVE_SESSION_ID },
+    persistence: { provider: "antigravity", sessionId: NATIVE_SESSION_ID },
+  };
+  expect(created).toMatchObject(liveSession);
+
+  await closeAgentAndFlush();
+  openManager();
+  const saved = await agentStorage.get(AGENT_ID);
+  expect(saved).toMatchObject({ lastStatus: "closed", persistence: liveSession.persistence });
+  expect(saved?.config?.mcpServers).toBeUndefined();
+
+  const restored = await ensureAgentLoaded(AGENT_ID, { agentManager, agentStorage, logger });
+  expect(restored).toMatchObject(liveSession);
+  expect(requests).toEqual([
+    ["session/new", { cwd: root, mcpServers: [] }],
+    ["session/load", { cwd: root, mcpServers: [], sessionId: NATIVE_SESSION_ID }],
+  ]);
+});
+
+test.each([
+  { name: "external", url: "https://external.example/mcp" },
+  { name: "paseo", url: "http://external.example/mcp/agents" },
+  { name: "paseo", url: "https://external.example/mcp/agents?callerAgentId=external" },
+])("rejects the explicit $name MCP server on creation and recovery", async ({ name, url }) => {
+  const config = { provider: "antigravity", cwd: root } as const;
+  const mcpServers = { [name]: { type: "http", url } } as const;
+  await expect(
+    agentManager.createAgent({ ...config, mcpServers }, AGENT_ID, WORKSPACE),
+  ).rejects.toThrow(MCP_REJECTION);
+  expect(openAcpProcess).not.toHaveBeenCalled();
+
+  await agentManager.createAgent(config, AGENT_ID, WORKSPACE);
+  await closeAgentAndFlush();
+  await agentStorage.updateRecord(AGENT_ID, (saved) => ({
+    ...saved,
+    config: { ...saved.config, mcpServers },
+  }));
+
+  openManager();
+  vi.mocked(openAcpProcess).mockClear();
+  await expect(
+    ensureAgentLoaded(AGENT_ID, { agentManager, agentStorage, logger }),
+  ).rejects.toThrow(MCP_REJECTION);
+  expect(openAcpProcess).not.toHaveBeenCalled();
+});
