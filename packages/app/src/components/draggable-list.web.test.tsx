@@ -88,3 +88,50 @@ describe("DraggableList web row stability", () => {
     expect(rowRenderCount).toBe(1);
   });
 });
+
+function renderDragHandle({ item, isActive, dragHandleProps }: DraggableRenderItemInfo<Item>) {
+  return (
+    <button type="button" {...dragHandleProps?.attributes} {...dragHandleProps?.listeners}>
+      {isActive ? "Dragging" : item.id}
+    </button>
+  );
+}
+
+it("only starts a mouse reorder once vertical movement exceeds 6 pixels", () => {
+  act(() => {
+    root?.render(
+      <DraggableList
+        data={items}
+        keyExtractor={keyExtractor}
+        renderItem={renderDragHandle}
+        scrollEnabled={false}
+        useDragHandle
+      />,
+    );
+  });
+
+  const handle = container!.querySelector("button")!;
+  function mouse(type: string, clientX: number, clientY: number) {
+    act(() => {
+      handle.dispatchEvent(
+        new MouseEvent(type, {
+          bubbles: true,
+          cancelable: true,
+          buttons: type === "mouseup" ? 0 : 1,
+          clientX,
+          clientY,
+        }),
+      );
+    });
+  }
+
+  mouse("mousedown", 20, 20);
+  mouse("mousemove", 50, 20);
+  expect(handle.textContent).toBe("one");
+  mouse("mousemove", 50, 26);
+  expect(handle.textContent).toBe("one");
+  mouse("mousemove", 50, 27);
+  expect(handle.textContent).toBe("Dragging");
+  mouse("mouseup", 50, 27);
+  expect(handle.textContent).toBe("one");
+});
