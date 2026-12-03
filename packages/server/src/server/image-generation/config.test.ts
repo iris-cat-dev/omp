@@ -13,6 +13,7 @@ import {
 } from "../persisted-config.js";
 
 const roots: string[] = [];
+const desktopEnv = { PASEO_DESKTOP_MANAGED: "1" };
 
 async function createRoot(): Promise<string> {
   const root = await mkdtemp(path.join(os.tmpdir(), "paseo-image-config-"));
@@ -55,7 +56,7 @@ describe("image generation configuration", () => {
       },
     });
 
-    const resolved = resolveConfigFromPersisted(paseoHome, persisted, { env: {} });
+    const resolved = resolveConfigFromPersisted(paseoHome, persisted, { env: desktopEnv });
     expect(resolved.imageGeneration).toEqual({
       enabled: true,
       provider: "openai",
@@ -77,6 +78,7 @@ describe("image generation configuration", () => {
 
     const resolved = resolveConfigFromPersisted(paseoHome, persisted, {
       env: {
+        ...desktopEnv,
         OPENAI_API_KEY: "environment-key",
         OPENAI_BASE_URL: "https://environment.example/v1",
         PASEO_IMAGE_GENERATION_MODEL: "environment-model",
@@ -169,6 +171,83 @@ describe("image generation configuration", () => {
       enabled: true,
       backend: "chatgpt-subscription",
       subscriptionCredentialId: 9,
+    });
+  });
+
+  it("clears account pins on source changes unless the patch supplies the new account", async () => {
+    const paseoHome = await createRoot();
+    const persisted = PersistedConfigSchema.parse({
+      version: 1,
+      providers: {
+        openai: {
+          image: {
+            enabled: true,
+            backend: "chatgpt-subscription",
+            subscriptionCredentialId: 9,
+            model: "openai-custom-model",
+            baseUrl: "https://images.example/v1",
+            apiKey: "openai-only-key",
+          },
+        },
+      },
+    });
+    savePersistedConfig(paseoHome, persisted);
+    const resolved = resolveConfigFromPersisted(paseoHome, persisted, { env: desktopEnv });
+    const store = new DaemonConfigStore(
+      paseoHome,
+      mutableConfig({
+        ...resolved.imageGeneration!,
+        apiKey: undefined,
+      }),
+      undefined,
+      { env: {} },
+    );
+
+    const switchToCursor = store.patch({ imageGeneration: { backend: "cursor-subscription" } });
+    expect(switchToCursor.imageGeneration).not.toHaveProperty("subscriptionCredentialId");
+    expect(loadPersistedConfig(paseoHome).providers?.openai?.image).not.toHaveProperty(
+      "subscriptionCredentialId",
+    );
+    expect(store.getImageGenerationRuntimeConfig()).toEqual({
+      enabled: true,
+      provider: "openai",
+      backend: "cursor-subscription",
+      model: "cursor/managed-image",
+      apiKeyConfigured: false,
+      apiKeySource: null,
+    });
+
+    store.patch({ imageGeneration: { subscriptionCredentialId: 42 } });
+    const cursorConfig = store.patch({ imageGeneration: { backend: "cursor-subscription" } });
+    expect(cursorConfig.imageGeneration?.subscriptionCredentialId).toBe(42);
+    expect(loadPersistedConfig(paseoHome).providers?.openai?.image?.subscriptionCredentialId).toBe(
+      42,
+    );
+    expect(store.getImageGenerationRuntimeConfig()?.subscriptionCredentialId).toBe(42);
+
+    const switchBack = store.patch({ imageGeneration: { backend: "chatgpt-subscription" } });
+    expect(switchBack.imageGeneration).not.toHaveProperty("subscriptionCredentialId");
+    expect(loadPersistedConfig(paseoHome).providers?.openai?.image).not.toHaveProperty(
+      "subscriptionCredentialId",
+    );
+
+    const newCursorAccount = store.patch({
+      imageGeneration: { backend: "cursor-subscription", subscriptionCredentialId: 43 },
+    });
+    expect(newCursorAccount.imageGeneration?.subscriptionCredentialId).toBe(43);
+    expect(loadPersistedConfig(paseoHome).providers?.openai?.image?.subscriptionCredentialId).toBe(
+      43,
+    );
+
+    const switchToApi = store.patch({ imageGeneration: { backend: "openai-api" } });
+    expect(switchToApi.imageGeneration).not.toHaveProperty("subscriptionCredentialId");
+    expect(loadPersistedConfig(paseoHome).providers?.openai?.image).not.toHaveProperty(
+      "subscriptionCredentialId",
+    );
+    expect(store.getImageGenerationRuntimeConfig()).toMatchObject({
+      model: "openai-custom-model",
+      baseUrl: "https://images.example/v1",
+      apiKey: "openai-only-key",
     });
   });
 

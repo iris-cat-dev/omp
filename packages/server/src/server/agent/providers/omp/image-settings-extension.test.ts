@@ -35,6 +35,15 @@ function createHarness() {
     cost: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0 },
   };
   models.set("openai-codex/native-carrier", carrier);
+  const cursorImageModel: NativeImageModel = {
+    id: "managed-image",
+    provider: "cursor",
+    api: "cursor-images",
+    baseUrl: "https://api2.cursor.sh",
+    kind: "image",
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+  };
+  models.set("cursor/managed-image", cursorImageModel);
   const active = new Set(["read", "bash", "generate_image"]);
   let accounts = [
     {
@@ -49,6 +58,18 @@ function createHarness() {
       identityKey: "account:eight",
       credential: { type: "oauth", access: "oauth-eight" },
     },
+    {
+      id: 9,
+      provider: "cursor",
+      identityKey: "cursor:nine",
+      credential: { type: "oauth", access: "cursor-nine" },
+    },
+    {
+      id: 10,
+      provider: "cursor",
+      identityKey: "cursor:ten",
+      credential: { type: "oauth", access: "cursor-ten" },
+    },
   ];
   const definitions = new Map<string, Record<string, unknown>>();
   const restrictions = new Map<string, readonly string[]>();
@@ -58,10 +79,11 @@ function createHarness() {
     sessionId?: string,
     _options?: { signal?: AbortSignal },
   ) => {
-    if (model.provider === "openai-codex") {
+    if (model.provider === "openai-codex" || model.provider === "cursor") {
       const identities = restrictions.get(sessionId!);
       const candidate = accounts.find(
         (account) =>
+          account.provider === model.provider &&
           (!identities || identities.includes(account.identityKey)) &&
           (!pins.has(sessionId!) || account.id === pins.get(sessionId!)),
       );
@@ -242,6 +264,28 @@ describe("Desktop preferences for native generate_image", () => {
     expect(await h.registry.getApiKey(h.call("next").selected, "chat-session")).toBe("oauth-eight");
     expect(await h.registry.getApiKey(selected, "chat-session")).toBe("oauth-seven");
     expect(await h.registry.resolver(selected, "chat-session")).toBe("oauth-seven");
+  });
+
+  it("pins Cursor images to the selected Cursor account without using OpenAI settings", async () => {
+    const h = createHarness();
+    const config = {
+      ...apiConfig,
+      backend: "cursor-subscription" as const,
+      subscriptionCredentialId: 10,
+    };
+    await h.preference.apply(config, true);
+    const { selected } = h.call();
+    expect(selected).toMatchObject({
+      id: "managed-image",
+      api: "cursor-images",
+      baseUrl: "https://api2.cursor.sh",
+    });
+    expect(await h.registry.getApiKey(selected, "chat-session")).toBe("cursor-ten");
+    expect(await h.registry.resolver(selected, "chat-session")).toBe("cursor-ten");
+    // A stale credential from another backend cannot substitute another Cursor account.
+    await h.preference.apply({ ...config, subscriptionCredentialId: 7 }, true);
+    expect(h.activeTools()).not.toContain("generate_image");
+    expect(await h.registry.resolver(selected, "chat-session")).toBe("cursor-ten");
   });
 
   it("fails closed on selected subscription removal instead of using another account or API key", async () => {

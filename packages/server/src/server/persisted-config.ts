@@ -12,6 +12,7 @@ import { ensurePrivateFile, writePrivateFileAtomicSync } from "./private-files.j
 import {
   AgentSkillSelectionSchema,
   PluginIdSchema,
+  ImageGenerationBackendSchema,
   OmpProviderAccountNotesSchema,
   OmpDesktopToolCapabilitiesSchema,
   PluginSourceSchema,
@@ -56,7 +57,7 @@ const LogConfigSchema = z
 const OpenAiImageEndpointSchema = z
   .object({
     enabled: z.boolean().optional(),
-    backend: z.enum(["openai-api", "chatgpt-subscription"]).optional(),
+    backend: ImageGenerationBackendSchema.optional(),
     apiKey: z.string().trim().min(1).optional(),
     baseUrl: z.string().trim().min(1).optional(),
     model: z.string().trim().min(1).optional(),

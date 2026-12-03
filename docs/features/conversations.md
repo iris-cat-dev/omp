@@ -121,7 +121,7 @@ Workers use OMP SDK's native **Auto approval** (`yolo`), independent of the lead
 
 Native prompts that need your input appear in the leader's conversation, with the requesting Worker and **View full details** for tool approvals. **Allow once** applies only to that call. The Team panel shows **Waiting for team members** while the leader has no active turn and Workers are still working. Team execution requires Desktop's bundled OMP SDK with Team Worker support; saved rounds remain readable when that capability is unavailable.
 
-Image generation is not a Team tool. Desktop defers its image settings refresh while a conversation is in Team, even when ChatGPT subscription image generation is enabled. Ordinary workflows apply the current settings again on the next message.
+Image generation is not a Team tool. Desktop defers its image settings refresh while a conversation is in Team, including for subscription-backed image generation. Ordinary workflows apply the current settings again on the next message.
 
 If **Team** is missing, check that the connected host is running a compatible Desktop build and that **Enable OMP Desktop tools** is on in the host's **Orchestration** settings. Team is available only in top-level OMP workspace conversations and does not use a custom SDK or external CLI.
 

@@ -517,6 +517,8 @@ function resolveImageGenerationConfig(
   const openai = persisted.providers?.openai;
   const image = openai?.image;
   const backend = image?.backend ?? "openai-api";
+  // Keep the dormant OpenAI API settings available when switching sources.
+  // Cursor runtime configuration excludes them.
   const { apiKey, apiKeySource, baseUrl } = resolveImageGenerationCredentials(env, openai);
   const model =
     nonEmptyEnv(env.PASEO_IMAGE_GENERATION_MODEL) ?? image?.model ?? DEFAULT_IMAGE_GENERATION_MODEL;

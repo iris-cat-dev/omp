@@ -1821,6 +1821,8 @@ export class PaseoWebSocketServer {
         imageGenerationConfig: true,
         // COMPAT(imageGenerationSubscription): added 2026-09-02, remove gate after 2027-03-02.
         imageGenerationSubscription: true,
+        // COMPAT(imageGenerationCursor): added 2026-12-03, remove gate after 2027-06-03.
+        imageGenerationCursor: true,
         // COMPAT(relayConfig): added in v0.2.6, remove gate after 2027-01-31.
         ...(this.advertiseRelayConfig ? { relayConfig: true } : {}),
         // COMPAT(pushTokenRevocation): added in v0.3.2, remove gate after 2027-02-10.

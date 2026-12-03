@@ -420,7 +420,7 @@ export interface PaseoDaemonConfig {
   imageGeneration?: {
     enabled: boolean;
     provider: "openai";
-    backend: "openai-api" | "chatgpt-subscription";
+    backend: NonNullable<MutableDaemonConfig["imageGeneration"]>["backend"];
     model: string;
     baseUrl?: string;
     apiKey?: string;

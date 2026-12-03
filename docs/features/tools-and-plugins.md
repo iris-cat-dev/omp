@@ -172,10 +172,10 @@ Desktop reuses or terminates managed daemons only when their reported distributi
 
 Desktop uses native OMP `generate_image`, with no separate service or `image_gen` alias. Enable **Host Settings → Image generation**, independently of Desktop host-tool injection.
 
-Choose an OpenAI-compatible API with image model, Base URL, and key, or a ChatGPT subscription account already signed into OMP. Subscription generation uses the selected account without changing chat account; OpenAI chooses the hosted image model. Sources never automatically fall back to each other.
+Choose an OpenAI-compatible API with an image model, Base URL, and key, or select a ChatGPT or Cursor account already signed into OMP on this host. The selected image account does not change the chat provider or account. ChatGPT and Cursor choose their hosted image model; sources never automatically fall back to each other.
 
-In agent conversations, subscription image requests use the effective `openai-codex` proxy rule, even when image generation and chat use different accounts. A provider-specific Codex proxy is enough; no default proxy is required.
+Subscription image requests honor the image provider's proxy rule (`openai-codex` or `cursor`), even when the image and chat accounts differ.
 
-Calls describe subject, scene, style, and requested changes. `input` accepts ordered local reference paths, absolute or relative to the agent workspace. Identify differing roles by list position, such as subject/composition/style. API reference requests use image-edit; subscription requests use OMP's hosted path. With OMP device tools enabled, the same tool is exposed through `xd://generate_image`.
+Calls describe subject, scene, style, and requested changes. `input` accepts ordered local reference paths, absolute or relative to the agent workspace. Identify differing roles by list position, such as subject/composition/style. Cursor uses one isolated Cursor Agent turn, limited to its native `GenerateImage` tool. It can use references and request an aspect ratio, but it cannot select the rendering model or a pixel-size tier; usage is subject to the selected Cursor account's plan. With OMP device tools enabled, the same OMP tool is exposed through `xd://generate_image`. Canvas and other plugins that use host image generation share these settings.
 
 Settings apply on the next agent input, including existing/resumed conversations. Missing/removed image credentials disable image access without blocking chat. See [Messages and media](messages-and-media.md#images-and-previews) for previews and saving, and the [Desktop pet plugin](https://github.com/iris-cat-dev/omp-plugins/blob/main/desktop-pet/README.md#create-and-import-pets) for image-based pet creation.

@@ -16,7 +16,13 @@ import { createProxyFetch } from "../../../../services/quota-fetcher/proxy-fetch
 import type { ImageGenerationRuntimeConfig } from "../../../daemon-config-store.js";
 import { createProviderEnv, type ProviderRuntimeSettings } from "../../provider-launch-config.js";
 import { createCodexCatalogFetch } from "./codex-catalog-policy.js";
-import { NativeImagePreferences, type NativeImageModel, type NativeImageRegistry } from "./image-settings-extension.js";
+import {
+  CURSOR_IMAGE_SDK_UNAVAILABLE,
+  NativeImagePreferences,
+  imageSubscriptionProvider,
+  type NativeImageModel,
+  type NativeImageRegistry,
+} from "./image-settings-extension.js";
 import { resolveOmpRuntimeHelperPath, resolveOmpSdkHostCommand } from "./sdk-host-command.js";
 import { OMP_SDK_ROOT_ENV } from "./sdk-host-protocol.js";
 import { resolveOmpSdkInstallation, type OmpSdkInstallation } from "./sdk-installation.js";
@@ -25,9 +31,15 @@ const ERRORS = {
   disabled: "Image generation is disabled on this host.",
   denied: "Image generation is disabled by the OMP provider policy on this host.",
   missingKey: "Set an OpenAI image API key in this host’s image generation settings.",
-  account: "The selected ChatGPT image account is unavailable. Sign in or choose another subscription account on the host.",
+  account:
+    "The selected ChatGPT image account is unavailable. Sign in or choose another subscription account on the host.",
+  cursorAccount:
+    "The selected Cursor image account is unavailable. Sign in or choose another Cursor account on the host.",
+  cursorSdk:
+    "The host’s OMP SDK does not support Cursor image generation. Update or rebuild the selected SDK.",
   sdk: "The host’s OMP Node SDK does not support direct image generation. Update or rebuild the selected SDK.",
-  failed: "The image provider request failed. Check the host’s image generation settings and credentials.",
+  failed:
+    "The image provider request failed. Check the host’s image generation settings and credentials.",
   noImage: "The image provider returned no image.",
   invalidImage: "The provider must return one PNG, JPEG, or WebP image of at most 4 MiB.",
   timeout: "Image generation timed out.",
@@ -83,7 +95,11 @@ export async function generateWorkflowImage(
     stdio: ["ignore", "ignore", "ignore", "ipc"],
     windowsHide: true,
   });
-  const request: HostRequest = { input, config, proxyPolicy: options?.runtimeSettings?.proxyPolicy };
+  const request: HostRequest = {
+    input,
+    config,
+    proxyPolicy: options?.runtimeSettings?.proxyPolicy,
+  };
   const { promise, resolve: complete, reject } = Promise.withResolvers<HostReply>();
   const abort = () => {
     if (child.connected) child.disconnect();
@@ -93,7 +109,9 @@ export async function generateWorkflowImage(
   child.on("error", () => reject(new WorkflowImageError("sdk")));
   child.once("exit", () => reject(new WorkflowImageError("sdk")));
   child.once("message", (message: HostReply) => complete(message));
-  child.send(request, (error) => { if (error) reject(new WorkflowImageError("sdk")); });
+  child.send(request, (error) => {
+    if (error) reject(new WorkflowImageError("sdk"));
+  });
   try {
     const reply = await promise;
     signal.throwIfAborted();
@@ -112,12 +130,15 @@ export async function generateWorkflowImage(
 }
 
 const requireSdk = createRequire(import.meta.url);
-const callable = <T>(message: string) => z.custom<T>((value) => typeof value === "function", message);
+const callable = <T>(message: string) =>
+  z.custom<T>((value) => typeof value === "function", message);
 const registryMap = z.object({ version: z.literal(1), modules: z.record(z.string(), z.string()) });
 
 async function loadImageModules(installation: OmpSdkInstallation) {
   const directory = await realpath(join(installation.root, "dist", "node"));
-  const { modules } = registryMap.parse(JSON.parse(await readFile(join(directory, "modules.json"), "utf8")));
+  const { modules } = registryMap.parse(
+    JSON.parse(await readFile(join(directory, "modules.json"), "utf8")),
+  );
   async function load(alias: string): Promise<unknown> {
     const entry = modules[alias];
     if (!entry || isAbsolute(entry)) throw new WorkflowImageError("sdk");
@@ -129,20 +150,36 @@ async function loadImageModules(installation: OmpSdkInstallation) {
     return requireSdk(file);
   }
   const sdk = requireSdk(installation.sdkEntry) as unknown;
-  const ai = z.object({
-    generateImage: callable<(
-      model: NativeImageModel,
-      request: { prompt: string; inputImages: ImageGenerationInput["images"]; count: 1 },
-      options: { apiKey: unknown; signal: AbortSignal; fetch: typeof fetch; carrier?: NativeImageModel; sessionId?: string },
-    ) => Promise<{ images: unknown[] }>>("Missing native generateImage export"),
-  }).parse(await load("@oh-my-pi/pi-ai"));
-  const catalog = z.object({
-    buildModel: callable<(model: NativeImageModel) => NativeImageModel>("Missing native buildModel export"),
-  }).parse(await load("@oh-my-pi/pi-catalog/build"));
+  const ai = z
+    .object({
+      generateImage: callable<
+        (
+          model: NativeImageModel,
+          request: { prompt: string; inputImages: ImageGenerationInput["images"]; count: 1 },
+          options: {
+            apiKey: unknown;
+            signal: AbortSignal;
+            fetch: typeof fetch;
+            carrier?: NativeImageModel;
+            sessionId?: string;
+          },
+        ) => Promise<{ images: unknown[] }>
+      >("Missing native generateImage export"),
+    })
+    .parse(await load("@oh-my-pi/pi-ai"));
+  const catalog = z
+    .object({
+      buildModel: callable<(model: NativeImageModel) => NativeImageModel>(
+        "Missing native buildModel export",
+      ),
+    })
+    .parse(await load("@oh-my-pi/pi-catalog/build"));
   return { sdk, ai, catalog };
 }
 
-interface ImageAuth { close(): void }
+interface ImageAuth {
+  close(): void;
+}
 interface ModelRegistry extends NativeImageRegistry {
   registerProvider(name: string, config: Record<string, unknown>, source: string): void;
   unregisterProvider(name: string): void;
@@ -155,20 +192,27 @@ function imageFetch(baseUrl: string, fetchApi: typeof fetch): typeof fetch {
   const maxWireBytes = 2 * Math.ceil(MAX_GENERATED_IMAGE_BYTES / 3) * 4 + 64 * 1024;
   return async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
-    if (url.origin !== origin || url.username || url.password) throw new WorkflowImageError("failed");
+    if (url.origin !== origin || url.username || url.password)
+      throw new WorkflowImageError("failed");
     const response = await fetchApi(input, { ...init, redirect: "error" });
     if (!response.body) return response;
     const contentType = response.headers.get("content-type");
     const limit = contentType?.startsWith("image/") ? MAX_GENERATED_IMAGE_BYTES : maxWireBytes;
     let size = 0;
-    const body = response.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
-      transform(chunk, controller) {
-        size += chunk.byteLength;
-        if (size > limit) throw new WorkflowImageError("invalidImage");
-        controller.enqueue(chunk);
-      },
-    }));
-    return new Response(body, { status: response.status, statusText: response.statusText, headers: response.headers });
+    const body = response.body.pipeThrough(
+      new TransformStream<Uint8Array, Uint8Array>({
+        transform(chunk, controller) {
+          size += chunk.byteLength;
+          if (size > limit) throw new WorkflowImageError("invalidImage");
+          controller.enqueue(chunk);
+        },
+      }),
+    );
+    return new Response(body, {
+      status: response.status,
+      statusText: response.statusText,
+      headers: response.headers,
+    });
   };
 }
 
@@ -182,14 +226,16 @@ async function generateInSdkHost(
     // Use the same pre-SDK catalog cache guard as the standard OMP host.
     requireSdk(resolveOmpRuntimeHelperPath("codex-catalog-preload", import.meta.url));
   }
-  const { sdk, ai, catalog } = await loadImageModules(installation)
-    .catch(() => { throw new WorkflowImageError("sdk"); });
+  const { sdk, ai, catalog } = await loadImageModules(installation).catch(() => {
+    throw new WorkflowImageError("sdk");
+  });
   globalThis.fetch = createCodexCatalogFetch(globalThis.fetch);
   signal.throwIfAborted();
-  const subscription = config.backend === "chatgpt-subscription";
+  const subscription = imageSubscriptionProvider(config.backend);
+  const accountError = subscription === "cursor" ? "cursorAccount" : "account";
   const routedFetch = createProxyFetch({
     getProxyPolicy: () => proxyPolicy,
-    provider: subscription ? "openai-codex" : "openai",
+    provider: subscription ?? "openai",
     fetch: rawFetch,
   });
 
@@ -201,44 +247,71 @@ async function generateInSdkHost(
     let apiKey: unknown;
     let sessionId: string | undefined;
     if (subscription) {
-      const native = z.object({
-        getAgentDir: callable<() => string>("Missing native agent directory export"),
-        Settings: z.custom<{ loadIsolated(options: { agentDir: string; globalOnly: true }): Promise<unknown> }>(
-          (value) => typeof value === "function" && "loadIsolated" in value,
-        ),
-        discoverAuthStorage: callable<(agentDir: string, options: { settings: unknown }) => Promise<ImageAuth>>("Missing native auth storage export"),
-        ModelRegistry: callable<new (auth: ImageAuth, modelsPath: string, options: { settings: unknown }) => ModelRegistry>("Missing native model registry export"),
-        isAuthenticated: callable<(key: string | undefined) => boolean>("Missing native auth-state export"),
-      }).parse(sdk);
+      const native = z
+        .object({
+          getAgentDir: callable<() => string>("Missing native agent directory export"),
+          Settings: z.custom<{
+            loadIsolated(options: { agentDir: string; globalOnly: true }): Promise<unknown>;
+          }>((value) => typeof value === "function" && "loadIsolated" in value),
+          discoverAuthStorage: callable<
+            (agentDir: string, options: { settings: unknown }) => Promise<ImageAuth>
+          >("Missing native auth storage export"),
+          ModelRegistry: callable<
+            new (
+              auth: ImageAuth,
+              modelsPath: string,
+              options: { settings: unknown },
+            ) => ModelRegistry
+          >("Missing native model registry export"),
+          isAuthenticated: callable<(key: string | undefined) => boolean>(
+            "Missing native auth-state export",
+          ),
+        })
+        .parse(sdk);
       const agentDir = native.getAgentDir();
       const settings = await native.Settings.loadIsolated({ agentDir, globalOnly: true });
       signal.throwIfAborted();
       auth = await native.discoverAuthStorage(agentDir, { settings });
       signal.throwIfAborted();
       const registry = new native.ModelRegistry(auth, join(agentDir, "models.yml"), { settings });
-      preferences = new NativeImagePreferences({
-        on: () => {},
-        getAllTools: () => [{ name: "generate_image" }],
-        setToolEnabled: async () => {},
-        registerProvider: (name, definition) => registry.registerProvider(name, definition, "<desktop-workflow-image>"),
-        unregisterProvider: (name) => registry.unregisterProvider(name),
-      }, { modelRegistry: registry });
+      preferences = new NativeImagePreferences(
+        {
+          on: () => {},
+          getAllTools: () => [{ name: "generate_image" }],
+          setToolEnabled: async () => {},
+          registerProvider: (name, definition) =>
+            registry.registerProvider(name, definition, "<desktop-workflow-image>"),
+          unregisterProvider: (name) => registry.unregisterProvider(name),
+        },
+        { modelRegistry: registry },
+      );
       await preferences.apply(config, true);
       signal.throwIfAborted();
       sessionId = randomUUID();
-      const prepared = z.object({ input: z.object({ model: z.string() }) }).safeParse(
-        preferences.beforeToolCall({ toolName: "generate_image", toolCallId: sessionId, input: {} }),
-      );
-      if (!prepared.success) throw new WorkflowImageError("account");
+      const selection = preferences.beforeToolCall({
+        toolName: "generate_image",
+        toolCallId: sessionId,
+        input: {},
+      });
+      const prepared = z.object({ input: z.object({ model: z.string() }) }).safeParse(selection);
+      if (!prepared.success) {
+        const unavailable = z
+          .object({ reason: z.literal(CURSOR_IMAGE_SDK_UNAVAILABLE) })
+          .safeParse(selection);
+        throw new WorkflowImageError(unavailable.success ? "cursorSdk" : accountError);
+      }
       const [provider, ...parts] = prepared.data.input.model.split("/");
       const selected = registry.find(provider, parts.join("/"));
-      if (!selected?.hostedImage || !native.isAuthenticated(await registry.getApiKey(selected, sessionId, { signal }))) {
-        throw new WorkflowImageError("account");
+      if (
+        !selected ||
+        !native.isAuthenticated(await registry.getApiKey(selected, sessionId, { signal }))
+      ) {
+        throw new WorkflowImageError(accountError);
       }
       // Keep the same credential restriction and retry resolver used by Desktop’s native image tool.
       apiKey = registry.resolver(selected, sessionId);
       model = selected;
-      carrier = model;
+      if (selected.hostedImage) carrier = selected;
     } else {
       apiKey = config.apiKey;
       model = catalog.buildModel({
@@ -256,16 +329,28 @@ async function generateInSdkHost(
       });
     }
     signal.throwIfAborted();
-    const result = await ai.generateImage(model, { prompt: input.prompt, inputImages: input.images, count: 1 }, {
-      apiKey, signal, carrier, sessionId, fetch: imageFetch(model.baseUrl, routedFetch),
-    });
+    const result = await ai.generateImage(
+      model,
+      { prompt: input.prompt, inputImages: input.images, count: 1 },
+      {
+        apiKey,
+        signal,
+        carrier,
+        sessionId,
+        fetch: imageFetch(model.baseUrl, routedFetch),
+      },
+    );
     signal.throwIfAborted();
     if (!result.images.length) throw new WorkflowImageError("noImage");
     const image = GeneratedImageSchema.safeParse(result.images[0]);
     if (result.images.length !== 1 || !image.success) throw new WorkflowImageError("invalidImage");
     return image.data;
   } finally {
-    try { preferences?.dispose(); } finally { auth?.close(); }
+    try {
+      preferences?.dispose();
+    } finally {
+      auth?.close();
+    }
   }
 }
 
@@ -284,10 +369,12 @@ export async function runOmpWorkflowImageHost(): Promise<void> {
     const installation = await resolveOmpSdkInstallation().catch(() => {
       throw new WorkflowImageError("sdk");
     });
-    const reply: HostReply = await generateInSdkHost(installation, request, controller.signal)
-      .then((image) => ({ image }), (error: unknown) => ({
+    const reply: HostReply = await generateInSdkHost(installation, request, controller.signal).then(
+      (image) => ({ image }),
+      (error: unknown) => ({
         error: error instanceof WorkflowImageError ? error.code : "failed",
-      }));
+      }),
+    );
     if (process.connected && !controller.signal.aborted) {
       const { promise: sent, resolve: done } = Promise.withResolvers<void>();
       process.send(reply, () => done());

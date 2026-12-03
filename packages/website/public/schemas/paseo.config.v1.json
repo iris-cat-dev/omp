@@ -271,7 +271,7 @@
                 },
                 "backend": {
                   "type": "string",
-                  "enum": ["openai-api", "chatgpt-subscription"]
+                  "enum": ["openai-api", "chatgpt-subscription", "cursor-subscription"]
                 },
                 "apiKey": {
                   "type": "string",

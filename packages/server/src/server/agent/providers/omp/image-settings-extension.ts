@@ -6,7 +6,19 @@ const IMAGE_TOOL = "generate_image";
 const IMAGE_PROVIDER = "desktop-native-image";
 const KEY_ENV = "OMP_DESKTOP_NATIVE_IMAGE_KEY";
 const TOKEN_ENV = "OMP_DESKTOP_IMAGE_SETTINGS_TOKEN";
-const SUBSCRIPTION_PROVIDER = "openai-codex";
+const CURSOR_IMAGE_ID = "managed-image";
+export const CURSOR_IMAGE_SDK_UNAVAILABLE = "This OMP SDK does not support Cursor image generation";
+
+export function imageSubscriptionProvider(backend: ImageGenerationRuntimeConfig["backend"]) {
+  switch (backend) {
+    case "chatgpt-subscription":
+      return "openai-codex";
+    case "cursor-subscription":
+      return "cursor";
+    default:
+      return undefined;
+  }
+}
 
 export interface NativeImageModel {
   id: string;
@@ -73,7 +85,8 @@ export interface NativeImageExtensionApi {
 interface ImageRegistration {
   keyEnv: string;
   definition: Record<string, unknown>;
-  carrier?: NativeImageModel;
+  modelId: string;
+  authModel?: NativeImageModel;
   imageSessionId?: string;
   restriction?: symbol;
 }
@@ -105,12 +118,12 @@ export class NativeImagePreferences {
       const provider = this.modelProviders.get(model) ?? model.provider;
       const route = this.registrations.get(provider);
       if (!route) return this.originalGetApiKey.call(registry, model, sessionId, options);
-      const key = route.carrier
-        ? this.originalGetApiKey.call(registry, route.carrier, route.imageSessionId, options)
+      const key = route.authModel
+        ? this.originalGetApiKey.call(registry, route.authModel, route.imageSessionId, options)
         : this.originalGetApiKey.call(registry, { ...model, provider }, sessionId, options);
       // The SDK uses this identity for provider proxy rules and OpenAI multipart edits.
       // The WeakMap keeps subsequent auth lookups tied to the isolated registration.
-      model.provider = route.carrier?.provider ?? "openai";
+      model.provider = route.authModel?.provider ?? "openai";
       return key;
     };
     registry.resolver = (model, sessionId) => {
@@ -119,8 +132,8 @@ export class NativeImagePreferences {
       const route = provider ? this.registrations.get(provider) : undefined;
       if (!route || typeof model === "string")
         return this.originalResolver.call(registry, model, sessionId);
-      return route.carrier
-        ? this.originalResolver.call(registry, route.carrier, route.imageSessionId)
+      return route.authModel
+        ? this.originalResolver.call(registry, route.authModel, route.imageSessionId)
         : this.originalResolver.call(registry, { ...model, provider: provider! }, sessionId);
     };
   }
@@ -142,69 +155,65 @@ export class NativeImagePreferences {
     // when a steer changes settings. Everything is private and released at shutdown.
     const provider = `${IMAGE_PROVIDER}-${this.scope}-${++this.revision}`;
     const keyEnv = `${KEY_ENV}_${this.scope}_${this.revision}`;
-    const route: ImageRegistration = { keyEnv, definition: {} };
+    const route: ImageRegistration = { keyEnv, definition: {}, modelId: config.model };
     this.registrations.set(provider, route);
     this.provider = provider;
+    const subscription = imageSubscriptionProvider(config.backend);
     try {
-      if (config.backend === "chatgpt-subscription") {
+      if (subscription) {
+        const authModel =
+          subscription === "cursor"
+            ? registry.find("cursor", CURSOR_IMAGE_ID)
+            : this.findCodexImageCarrier(registry);
+        if (!authModel || (subscription === "cursor" && authModel.api !== "cursor-images")) {
+          throw new Error(
+            subscription === "cursor"
+              ? CURSOR_IMAGE_SDK_UNAVAILABLE
+              : "OMP has no hosted image carrier for the selected ChatGPT subscription",
+          );
+        }
+        const label = subscription === "cursor" ? "Cursor" : "ChatGPT";
         await registry.authStorage.credentials.revalidate();
         const accounts = registry.authStorage.credentials
           .snapshot()
           .credentials.filter(
             (row) =>
-              row.provider === SUBSCRIPTION_PROVIDER &&
-              row.credential.type === "oauth" &&
-              row.identityKey,
+              row.provider === subscription && row.credential.type === "oauth" && row.identityKey,
           );
         const selected =
           config.subscriptionCredentialId === undefined
             ? accounts
             : accounts.filter((row) => row.id === config.subscriptionCredentialId);
+        if (!selected.length) {
+          throw new Error(
+            `The selected ${label} image account is unavailable; sign in or choose another subscription account`,
+          );
+        }
+        route.authModel = authModel;
+        route.modelId = authModel.id;
         route.imageSessionId = `desktop-image:${randomUUID()}`;
         route.restriction = registry.authStorage.sessions.restrict(
-          SUBSCRIPTION_PROVIDER,
+          subscription,
           route.imageSessionId,
           selected.map((row) => row.identityKey!),
         );
-        if (!selected.length)
-          throw new Error(
-            "The selected ChatGPT image account is unavailable; sign in or choose another subscription account",
-          );
         if (
           config.subscriptionCredentialId !== undefined &&
           !registry.authStorage.sessions.pin(
-            SUBSCRIPTION_PROVIDER,
+            subscription,
             route.imageSessionId,
             config.subscriptionCredentialId,
           )
-        )
-          throw new Error("The selected ChatGPT image account cannot be pinned");
-        const carriers = registry
-          .getAvailable()
-          .filter(
-            (model) =>
-              model.provider === SUBSCRIPTION_PROVIDER &&
-              model.api === "openai-codex-responses" &&
-              model.hostedImage,
-          );
-        const carrier =
-          this.context.model?.provider === SUBSCRIPTION_PROVIDER && this.context.model.hostedImage
-            ? this.context.model
-            : carriers.reduce<NativeImageModel | undefined>(
-                (best, model) => (!best || model.cost.input < best.cost.input ? model : best),
-                undefined,
-              );
-        if (!carrier)
-          throw new Error("OMP has no hosted image carrier for the selected ChatGPT subscription");
-        route.carrier = carrier;
-        // The marker only makes the private catalog entry discoverable. Both key
-        // lookups and auth retry use the native restricted subscription resolver.
+        ) {
+          throw new Error(`The selected ${label} image account cannot be pinned`);
+        }
+        // Catalog discovery needs a private marker; network auth always uses the restricted native resolver.
         process.env[keyEnv] = "desktop-native-subscription";
         route.definition = {
-          baseUrl: carrier.baseUrl,
-          api: carrier.api,
+          baseUrl: authModel.baseUrl,
+          api: authModel.api,
           apiKey: keyEnv,
-          models: [{ ...carrier, kind: "image" }],
+          models: [{ ...authModel, kind: "image" }],
         };
       } else {
         if (!config.apiKey?.trim())
@@ -239,7 +248,7 @@ export class NativeImagePreferences {
       // Never surface provider config/key material via native extension error events.
       this.error =
         error instanceof Error &&
-        /^(The selected ChatGPT|OMP has no hosted|An image API key)/.test(error.message)
+        /^(The selected (ChatGPT|Cursor)|This OMP SDK|An image API key)/.test(error.message)
           ? error.message
           : "OMP could not apply the selected image provider settings";
       // Invalid image credentials disable only image access. The tool-call hook
@@ -247,17 +256,30 @@ export class NativeImagePreferences {
     }
   }
 
+  private findCodexImageCarrier(registry: NativeImageRegistry): NativeImageModel | undefined {
+    const active = this.context.model;
+    if (active?.provider === "openai-codex" && active.hostedImage) return active;
+    let best: NativeImageModel | undefined;
+    for (const model of registry.getAvailable()) {
+      if (
+        model.provider !== "openai-codex" ||
+        model.api !== "openai-codex-responses" ||
+        !model.hostedImage
+      )
+        continue;
+      if (!best || model.cost.input < best.cost.input) best = model;
+    }
+    return best;
+  }
+
   private projectImageModel(provider: string): void {
     const route = this.registrations.get(provider);
     if (!route) throw new Error("OMP image provider routing is unavailable");
-    const id = route.carrier?.id ?? this.config?.model;
-    if (!id) throw new Error("OMP image model selection is unavailable");
-    const model = this.context.modelRegistry.find(provider, id);
+    const model = this.context.modelRegistry.find(provider, route.modelId);
     if (!model) throw new Error("OMP could not register the selected image model");
     this.modelProviders.set(model, provider);
-    // Runtime provider definitions omit hostedImage. Reuse native wire metadata.
-    if (route.carrier)
-      Object.assign(model, route.carrier, { provider, kind: "image", hostedImage: true });
+    // Runtime provider definitions omit hosted-image metadata; retain built-in wire metadata.
+    if (route.authModel) Object.assign(model, route.authModel, { provider, kind: "image" });
   }
 
   beforeToolCall(event: {
@@ -283,7 +305,7 @@ export class NativeImagePreferences {
     // A single explicit selector disables OMP's default fallback chain and
     // cannot be overridden by the chat model or a stale historical tool call.
     return {
-      input: { ...event.input, model: `${provider}/${source.carrier?.id ?? this.config.model}` },
+      input: { ...event.input, model: `${provider}/${source.modelId}` },
     };
   }
 
@@ -296,14 +318,16 @@ export class NativeImagePreferences {
       this.pi.unregisterProvider(provider);
       if (released.has(route)) continue;
       released.add(route);
-      if (route.imageSessionId) {
-        if (route.restriction)
+      if (route.imageSessionId && route.authModel) {
+        const provider = route.authModel.provider;
+        if (route.restriction) {
           registry.authStorage.sessions.unrestrict(
-            SUBSCRIPTION_PROVIDER,
+            provider,
             route.imageSessionId,
             route.restriction,
           );
-        registry.authStorage.sessions.release(SUBSCRIPTION_PROVIDER, route.imageSessionId);
+        }
+        registry.authStorage.sessions.release(provider, route.imageSessionId);
       }
       delete process.env[route.keyEnv];
     }
@@ -357,7 +381,9 @@ export default function desktopNativeImageSettings(pi: NativeImageExtensionApi):
             (typeof body.config !== "object" ||
               typeof body.config.enabled !== "boolean" ||
               typeof body.config.model !== "string" ||
-              !["openai-api", "chatgpt-subscription"].includes(body.config.backend)))
+              !["openai-api", "chatgpt-subscription", "cursor-subscription"].includes(
+                body.config.backend,
+              )))
         )
           throw new Error("Invalid Desktop image settings");
         await applyPreferences(body.config, body.allowed);

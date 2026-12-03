@@ -221,7 +221,9 @@ export function useOmpProviderAccountQuota(
   );
   const canFetch = Boolean(client && supportsOmpProviderManagement);
   const active =
-    enabled && canFetch && (providerId === "openai-codex" || providerId === "anthropic");
+    enabled &&
+    canFetch &&
+    (providerId === "openai-codex" || providerId === "anthropic" || providerId === "cursor");
   const accountNotes = useOmpProviderAccountNotes(active ? serverId : null);
   const query = useFetchQuery({
     queryKey,

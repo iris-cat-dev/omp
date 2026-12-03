@@ -694,7 +694,7 @@ class OmpCliRuntimeSession implements OmpRuntimeSession {
     this.processExit.signal.throwIfAborted();
     if (
       encoded === this.appliedImageSettings &&
-      !(config?.enabled && this.imageToolAllowed && config.backend === "chatgpt-subscription")
+      !(config?.enabled && this.imageToolAllowed && config.backend !== "openai-api")
     )
       return;
     const signal = AbortSignal.any([

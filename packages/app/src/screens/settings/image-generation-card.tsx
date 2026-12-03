@@ -16,13 +16,13 @@ import {
 } from "@/components/ui/select-field";
 import { Switch } from "@/components/ui/switch";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
-import { useOmpAccountQuota } from "@/hooks/use-omp-account-quota";
+import { useOmpProviderAccountQuota } from "@/hooks/use-omp-account-quota";
 import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { SettingsSection } from "@/screens/settings/settings-section";
 import { useSessionStore } from "@/stores/session-store";
 import { settingsStyles } from "@/styles/settings";
 
-type ImageGenerationBackend = "openai-api" | "chatgpt-subscription";
+type ImageGenerationBackend = NonNullable<MutableDaemonConfig["imageGeneration"]>["backend"];
 
 interface PersistedImageGenerationSettings {
   backend: ImageGenerationBackend;
@@ -61,7 +61,7 @@ function imageGenerationSettingsChanged(input: ImageGenerationChangeInput): bool
   if (input.backend !== input.persisted.backend) {
     return true;
   }
-  if (input.backend === "chatgpt-subscription") {
+  if (input.backend !== "openai-api") {
     return input.selectedCredentialId !== input.persisted.subscriptionCredentialId;
   }
   return (
@@ -127,6 +127,7 @@ function ImageGenerationSettingsCard({
   onRemoveApiKey,
 }: ImageGenerationSettingsCardProps) {
   const { t } = useTranslation();
+  const isCursor = backend === "cursor-subscription";
   return (
     <SettingsSection title={t("settings.imageGeneration.title")} testID="image-generation-settings">
       <View style={settingsStyles.card}>
@@ -215,24 +216,40 @@ function ImageGenerationSettingsCard({
               </Field>
             </View>
           ) : (
-            <View style={styles.form}>
+            <View key={backend} style={styles.form}>
               <SelectField
-                label={t("settings.imageGeneration.subscriptionAccount")}
+                label={t(
+                  isCursor
+                    ? "settings.imageGeneration.cursor.account"
+                    : "settings.imageGeneration.subscriptionAccount",
+                )}
                 value={selectedCredentialId}
                 selectedDisplay={selectedAccountDisplay}
                 options={accountOptions}
                 onChange={onSubscriptionCredentialChange}
                 placeholder={t("settings.imageGeneration.subscriptionAccountPlaceholder")}
-                emptyText={t("settings.imageGeneration.subscriptionAccountEmpty")}
+                emptyText={t(
+                  isCursor
+                    ? "settings.imageGeneration.cursor.accountEmpty"
+                    : "settings.imageGeneration.subscriptionAccountEmpty",
+                )}
                 loading={accountsLoading}
                 disabled={isSaving}
-                hint={t("settings.imageGeneration.subscriptionHint")}
+                hint={t(
+                  isCursor
+                    ? "settings.imageGeneration.cursor.hint"
+                    : "settings.imageGeneration.subscriptionHint",
+                )}
                 testID="image-generation-subscription-account"
               />
               <Field label={t("settings.imageGeneration.model")}>
                 <View style={styles.readOnlyValue}>
                   <Text style={styles.fixedValue}>
-                    {t("settings.imageGeneration.subscriptionModel")}
+                    {t(
+                      isCursor
+                        ? "settings.imageGeneration.cursor.model"
+                        : "settings.imageGeneration.subscriptionModel",
+                    )}
                   </Text>
                 </View>
               </Field>
@@ -272,11 +289,32 @@ function ImageGenerationSettingsCard({
   );
 }
 export function ImageGenerationSettingsSection({ serverId }: { serverId: string }) {
-  const { t } = useTranslation();
+  const cursorSupported = useSessionStore(
+    (state) => state.sessions[serverId]?.serverInfo?.features?.imageGenerationCursor === true,
+  );
   const isConnected = useHostRuntimeIsConnected(serverId);
   const isSupported = useSessionStore(
     (state) => state.sessions[serverId]?.serverInfo?.features?.imageGenerationConfig === true,
   );
+  if (!isConnected || !isSupported) return null;
+
+  return (
+    <ConnectedImageGenerationSettingsSection
+      key={`${serverId}:${cursorSupported}`}
+      serverId={serverId}
+      cursorSupported={cursorSupported}
+    />
+  );
+}
+
+function ConnectedImageGenerationSettingsSection({
+  serverId,
+  cursorSupported,
+}: {
+  serverId: string;
+  cursorSupported: boolean;
+}) {
+  const { t } = useTranslation();
   const subscriptionSupported = useSessionStore(
     (state) => state.sessions[serverId]?.serverInfo?.features?.imageGenerationSubscription === true,
   );
@@ -288,25 +326,30 @@ export function ImageGenerationSettingsSection({ serverId }: { serverId: string 
     baseUrl: persistedBaseUrl,
     subscriptionCredentialId: persistedSubscriptionCredentialId,
   } = persistedSettings;
-  const [backend, setBackend] = useState<ImageGenerationBackend>(persistedBackend);
+  const [{ backend, credentialId }, setSource] = useState({
+    backend: persistedBackend,
+    credentialId: persistedSubscriptionCredentialId,
+  });
   const [model, setModel] = useState(persistedModel);
   const [baseUrl, setBaseUrl] = useState(persistedBaseUrl);
   const [apiKey, setApiKey] = useState("");
-  const [subscriptionCredentialId, setSubscriptionCredentialId] = useState<number | null>(
-    persistedSubscriptionCredentialId,
-  );
   const [isSaving, setIsSaving] = useState(false);
-  const { accounts, loading: accountsLoading } = useOmpAccountQuota(
+  const isCursor = backend === "cursor-subscription";
+  const subscriptionProvider = isCursor
+    ? "cursor"
+    : backend === "chatgpt-subscription"
+      ? "openai-codex"
+      : null;
+  const { accounts, loading: accountsLoading } = useOmpProviderAccountQuota(
     serverId,
-    backend === "chatgpt-subscription" ? "openai-codex" : null,
-    null,
+    subscriptionProvider,
+    !isCursor || cursorSupported,
   );
 
   useEffect(() => {
-    setBackend(persistedBackend);
+    setSource({ backend: persistedBackend, credentialId: persistedSubscriptionCredentialId });
     setModel(persistedModel);
     setBaseUrl(persistedBaseUrl);
-    setSubscriptionCredentialId(persistedSubscriptionCredentialId);
   }, [persistedBackend, persistedBaseUrl, persistedModel, persistedSubscriptionCredentialId]);
 
   const accountOptions = useMemo<SelectFieldOption<number>[]>(
@@ -317,19 +360,23 @@ export function ImageGenerationSettingsSection({ serverId }: { serverId: string 
         label: formatOmpAccountSelectionLabel({
           note: account.note,
           identityKey: account.identityKey,
-          fallback: t("settings.imageGeneration.accountFallback", { number: index + 1 }),
+          fallback: t(
+            isCursor
+              ? "settings.imageGeneration.cursor.accountFallback"
+              : "settings.imageGeneration.accountFallback",
+            { number: index + 1 },
+          ),
         }),
         description:
-          formatOmpAccountPlanLabel("openai-codex", account.quota?.planLabel) ?? undefined,
+          formatOmpAccountPlanLabel(
+            isCursor ? "cursor" : "openai-codex",
+            account.quota?.planLabel,
+          ) ?? undefined,
       })),
-    [accounts, t],
+    [accounts, isCursor, t],
   );
-  const selectedCredentialId = useMemo(() => {
-    if (subscriptionCredentialId !== null) {
-      return subscriptionCredentialId;
-    }
-    return accounts.length === 1 ? accounts[0]!.credentialId : null;
-  }, [accounts, subscriptionCredentialId]);
+  const selectedCredentialId =
+    credentialId ?? (accounts.length === 1 ? accounts[0]!.credentialId : null);
   const selectedAccountOption = useMemo(
     () => accountOptions.find((option) => option.value === selectedCredentialId) ?? null,
     [accountOptions, selectedCredentialId],
@@ -358,12 +405,20 @@ export function ImageGenerationSettingsSection({ serverId }: { serverId: string 
   const apiKeyIsEnvironmentControlled = persistedSettings.apiKeySource === "environment";
 
   const status = useMemo(() => {
-    if (backend === "chatgpt-subscription") {
+    if (subscriptionProvider) {
       if (accounts.length === 0) {
-        return t("settings.imageGeneration.status.noSubscriptionAccount");
+        return t(
+          isCursor
+            ? "settings.imageGeneration.cursor.accountEmpty"
+            : "settings.imageGeneration.status.noSubscriptionAccount",
+        );
       }
       if (!selectedAccountOption) {
-        return t("settings.imageGeneration.status.selectSubscriptionAccount");
+        return t(
+          isCursor
+            ? "settings.imageGeneration.cursor.selectAccount"
+            : "settings.imageGeneration.status.selectSubscriptionAccount",
+        );
       }
       return t("settings.imageGeneration.status.subscriptionConfigured", {
         account: selectedAccountOption.label,
@@ -379,19 +434,17 @@ export function ImageGenerationSettingsSection({ serverId }: { serverId: string 
     return t("settings.imageGeneration.status.configured");
   }, [
     accounts.length,
-    backend,
+    isCursor,
     persistedSettings.apiKeyConfigured,
     persistedSettings.apiKeySource,
     selectedAccountOption,
+    subscriptionProvider,
     t,
   ]);
 
-  const isSourceConfigured = useMemo(() => {
-    if (backend === "chatgpt-subscription") {
-      return selectedAccountOption !== null;
-    }
-    return persistedSettings.apiKeyConfigured;
-  }, [backend, persistedSettings.apiKeyConfigured, selectedAccountOption]);
+  const isSourceConfigured = subscriptionProvider
+    ? selectedAccountOption !== null
+    : persistedSettings.apiKeyConfigured;
 
   const sourceOptions = useMemo(
     () => [
@@ -409,8 +462,17 @@ export function ImageGenerationSettingsSection({ serverId }: { serverId: string 
             },
           ]
         : []),
+      ...(cursorSupported
+        ? [
+            {
+              value: "cursor-subscription" as const,
+              label: t("settings.imageGeneration.source.cursor"),
+              testID: "image-generation-source-cursor",
+            },
+          ]
+        : []),
     ],
-    [subscriptionSupported, t],
+    [cursorSupported, subscriptionSupported, t],
   );
 
   const showError = useCallback(
@@ -430,9 +492,26 @@ export function ImageGenerationSettingsSection({ serverId }: { serverId: string 
     [patchConfig, showError],
   );
 
+  const handleBackendChange = useCallback(
+    (nextBackend: ImageGenerationBackend) => {
+      setSource({
+        backend: nextBackend,
+        credentialId: nextBackend === persistedBackend ? persistedSubscriptionCredentialId : null,
+      });
+    },
+    [persistedBackend, persistedSubscriptionCredentialId],
+  );
+
+  const handleSubscriptionCredentialChange = useCallback(
+    (credentialId: number) => {
+      setSource((source) => (source.backend === backend ? { backend, credentialId } : source));
+    },
+    [backend],
+  );
+
   const handleSave = useCallback(() => {
     if (backend === "openai-api" && !normalizedModel) return;
-    if (backend === "chatgpt-subscription" && !selectedAccountOption) return;
+    if (backend !== "openai-api" && !selectedAccountOption) return;
     const imageGeneration: NonNullable<MutableDaemonConfigPatch["imageGeneration"]> = {};
     if (backend !== persistedBackend) imageGeneration.backend = backend;
     if (backend === "openai-api") {
@@ -441,7 +520,10 @@ export function ImageGenerationSettingsSection({ serverId }: { serverId: string 
         imageGeneration.baseUrl = normalizedBaseUrl || null;
       }
       if (normalizedApiKey) imageGeneration.apiKey = normalizedApiKey;
-    } else if (selectedCredentialId !== persistedSubscriptionCredentialId) {
+    } else if (
+      backend !== persistedBackend ||
+      selectedCredentialId !== persistedSubscriptionCredentialId
+    ) {
       imageGeneration.subscriptionCredentialId = selectedCredentialId;
     }
 
@@ -478,7 +560,7 @@ export function ImageGenerationSettingsSection({ serverId }: { serverId: string 
       .finally(() => setIsSaving(false));
   }, [patchConfig, persistedBackend, showError]);
 
-  if (!isConnected || !isSupported) return null;
+  if (isCursor && !cursorSupported) return null;
 
   return (
     <ImageGenerationSettingsCard
@@ -498,13 +580,13 @@ export function ImageGenerationSettingsSection({ serverId }: { serverId: string 
       isSaving={isSaving}
       hasChanges={hasChanges}
       normalizedModel={normalizedModel}
-      showRemoveApiKey={persistedSettings.apiKeySource === "config"}
+      showRemoveApiKey={!isCursor && persistedSettings.apiKeySource === "config"}
       onEnabledChange={handleEnabledChange}
-      onBackendChange={setBackend}
+      onBackendChange={handleBackendChange}
       onModelChange={setModel}
       onBaseUrlChange={setBaseUrl}
       onApiKeyChange={setApiKey}
-      onSubscriptionCredentialChange={setSubscriptionCredentialId}
+      onSubscriptionCredentialChange={handleSubscriptionCredentialChange}
       onSave={handleSave}
       onRemoveApiKey={handleRemoveApiKey}
     />

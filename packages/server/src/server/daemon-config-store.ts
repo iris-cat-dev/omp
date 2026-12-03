@@ -276,6 +276,22 @@ function createImageGenerationPublicConfig(
   };
 }
 
+function applyImageGenerationCredentialPatch(
+  settings: Pick<
+    NonNullable<MutableDaemonConfigPatch["imageGeneration"]>,
+    "backend"
+  > & { subscriptionCredentialId?: number },
+  patch: NonNullable<MutableDaemonConfigPatch["imageGeneration"]>,
+): void {
+  if (patch.subscriptionCredentialId === null) {
+    delete settings.subscriptionCredentialId;
+  } else if (patch.subscriptionCredentialId !== undefined) {
+    settings.subscriptionCredentialId = patch.subscriptionCredentialId;
+  } else if (patch.backend !== undefined && patch.backend !== (settings.backend ?? "openai-api")) {
+    delete settings.subscriptionCredentialId;
+  }
+}
+
 function applyImageGenerationPatchToPublicConfig(
   current: MutableDaemonConfig["imageGeneration"],
   patch: NonNullable<MutableDaemonConfigPatch["imageGeneration"]>,
@@ -283,6 +299,7 @@ function applyImageGenerationPatchToPublicConfig(
 ): NonNullable<MutableDaemonConfig["imageGeneration"]> {
   assertImageGenerationPatchMutable(patch, env);
   const next = createImageGenerationPublicConfig(current);
+  applyImageGenerationCredentialPatch(next, patch);
   if (patch.enabled !== undefined) next.enabled = patch.enabled;
   if (patch.backend !== undefined) next.backend = patch.backend;
   if (patch.model !== undefined) next.model = patch.model;
@@ -293,10 +310,6 @@ function applyImageGenerationPatchToPublicConfig(
   if (patch.apiKey !== undefined) {
     next.apiKeyConfigured = patch.apiKey !== null;
     next.apiKeySource = patch.apiKey === null ? null : "config";
-  }
-  if (patch.subscriptionCredentialId !== undefined) {
-    if (patch.subscriptionCredentialId === null) delete next.subscriptionCredentialId;
-    else next.subscriptionCredentialId = patch.subscriptionCredentialId;
   }
   return next;
 }
@@ -575,6 +588,19 @@ export class DaemonConfigStore {
   public getImageGenerationRuntimeConfig(): ImageGenerationRuntimeConfig | null {
     const publicConfig = this.current.imageGeneration;
     if (!publicConfig) return null;
+    if (publicConfig.backend === "cursor-subscription") {
+      return {
+        enabled: publicConfig.enabled,
+        provider: publicConfig.provider,
+        backend: publicConfig.backend,
+        model: "cursor/managed-image",
+        apiKeyConfigured: false,
+        apiKeySource: null,
+        ...(publicConfig.subscriptionCredentialId !== undefined
+          ? { subscriptionCredentialId: publicConfig.subscriptionCredentialId }
+          : {}),
+      };
+    }
     const persistedOpenAi = loadPersistedConfig(this.paseoHome, this.logger).providers?.openai;
     const apiKey =
       nonEmptyEnvironmentValue(this.env.OPENAI_API_KEY) ??
@@ -927,6 +953,7 @@ function mergeMutableImageGenerationPatch(
   if (patch === undefined) return persistedProviders;
 
   const image = { ...persistedProviders?.openai?.image };
+  applyImageGenerationCredentialPatch(image, patch);
   if (patch.enabled !== undefined) image.enabled = patch.enabled;
   if (patch.backend !== undefined) image.backend = patch.backend;
   if (patch.model !== undefined) image.model = patch.model;
@@ -937,10 +964,6 @@ function mergeMutableImageGenerationPatch(
   if (patch.apiKey !== undefined) {
     if (patch.apiKey === null) delete image.apiKey;
     else image.apiKey = patch.apiKey;
-  }
-  if (patch.subscriptionCredentialId !== undefined) {
-    if (patch.subscriptionCredentialId === null) delete image.subscriptionCredentialId;
-    else image.subscriptionCredentialId = patch.subscriptionCredentialId;
   }
 
   return {
