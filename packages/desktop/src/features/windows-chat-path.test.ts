@@ -20,7 +20,7 @@ vi.mock("../window/main-windows.js", () => ({
 }));
 vi.mock("node:fs/promises", async (original) => {
   const actual = await original<typeof fs>();
-  return { ...actual, realpath: vi.fn(actual.realpath), stat: vi.fn(actual.stat) };
+  return { ...actual, open: vi.fn(actual.open), realpath: vi.fn(actual.realpath), stat: vi.fn(actual.stat) };
 });
 
 const realFs = await vi.importActual<typeof fs>("node:fs/promises");
@@ -48,6 +48,7 @@ beforeEach(async () => {
   vi.mocked(getMainWindowDocumentVersion).mockReturnValue(1);
   vi.mocked(dialog.showMessageBox).mockResolvedValue({ response: 2, checkboxChecked: false });
   vi.mocked(shell.openPath).mockResolvedValue("");
+  vi.mocked(fs.open).mockImplementation((filePath, flags) => realFs.open(toDisk(String(filePath)), flags));
   vi.mocked(fs.realpath).mockImplementation(async (filePath) =>
     toWindows(await realFs.realpath(toDisk(String(filePath)))),
   );
@@ -83,6 +84,20 @@ function choose(response: number) {
 }
 
 describe("Windows chat path opener", () => {
+  it("returns workspace-external Markdown bytes without invoking the shell", async () => {
+    const target = await file("Downloads/SKILL.md");
+    expect(await handle(event, { path: target, preview: true })).toEqual({
+      bytes: new TextEncoder().encode("inert test file"),
+    });
+    expect(shell.openPath).not.toHaveBeenCalled();
+    expect(dialog.showMessageBox).not.toHaveBeenCalled();
+  });
+
+  it("does not expose installer bytes through preview", async () => {
+    const target = await file("Downloads/installer.exe");
+    expect(await handle(event, { path: target, preview: true })).toEqual({ error: "unsupported" });
+    expect(shell.openPath).not.toHaveBeenCalled();
+  });
   it.each(["workspace/installer.exe", "Downloads/安装 包.MSI", "Downloads/setup.msix"])(
     "opens %s only after confirmation of its exact path",
     async (name) => {

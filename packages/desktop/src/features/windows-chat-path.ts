@@ -1,4 +1,4 @@
-import { realpath, stat } from "node:fs/promises";
+import { open, realpath, stat } from "node:fs/promises";
 import type { BigIntStats } from "node:fs";
 import { win32 } from "node:path";
 import { clipboard, dialog, shell, type IpcMainInvokeEvent } from "electron";
@@ -6,6 +6,7 @@ import { getMainWindowDocumentVersion, getMainWindows } from "../window/main-win
 import { getWindowsChatPathCopy, type WindowsChatPathCopy } from "./windows-chat-path-copy.js";
 
 const INSTALLERS: Record<string, true> = { ".exe": true, ".msi": true, ".msix": true };
+const TEXT_DOCUMENT = /\.(?:md|markdown|txt)$/i;
 const DOCUMENTS: Record<string, true> = {
   ".7z": true,
   ".doc": true,
@@ -92,19 +93,23 @@ async function promptForPathAction(
   copy: WindowsChatPathCopy,
   isCurrent: () => boolean,
 ): Promise<void> {
-  const installer = prompt === "confirm";
+  const opensFile = prompt === "confirm";
   // Renderer supplies neither the display path, the warning text, nor the chosen action.
   const { response } = await dialog.showMessageBox(owner, {
     type: "warning",
     message: copy[prompt],
     detail: target,
-    buttons: [installer ? copy.run : copy.copy, copy.reveal, copy.cancel],
+    buttons: [
+      opensFile ? copy.run : copy.copy,
+      copy.reveal,
+      copy.cancel,
+    ],
     defaultId: 2,
     cancelId: 2,
     noLink: true,
   });
   if (!isCurrent() || (response !== 0 && response !== 1)) return;
-  if (!installer && response === 0) {
+  if (!opensFile && response === 0) {
     clipboard.writeText(target);
     return;
   }
@@ -129,7 +134,9 @@ export function createWindowsChatPathHandler(
   openDocument: (target: string, html: boolean) => Promise<void>,
 ) {
   const prompting = new WeakSet<Electron.WebContents>();
-  return async (event: IpcMainInvokeEvent, input: unknown): Promise<void> => {
+  return async (event: IpcMainInvokeEvent, input: unknown): Promise<
+    { bytes: Uint8Array<ArrayBuffer> } | { error: "unsupported" | "tooLarge" } | void
+  > => {
     const { sender, senderFrame } = event;
     const owner = getMainWindows().find((window) => window.webContents === sender);
     if (!owner || !senderFrame || senderFrame !== sender.mainFrame) {
@@ -141,7 +148,7 @@ export function createWindowsChatPathHandler(
       senderFrame === sender.mainFrame &&
       version === getMainWindowDocumentVersion(owner);
     if (!input || typeof input !== "object") throw new Error("Invalid chat file path");
-    const { path: source, locale } = input as Record<string, unknown>;
+    const { path: source, locale, preview } = input as Record<string, unknown>;
     const copy = getWindowsChatPathCopy(locale);
     if (!isDrivePath(source)) throw new Error(copy.invalid);
 
@@ -151,6 +158,30 @@ export function createWindowsChatPathHandler(
     });
     if (!resolved) throw new Error(copy.invalid);
     if (!isCurrent()) return;
+    if (preview === true) {
+      if (win32.resolve(source).toLowerCase() !== resolved.target.toLowerCase()) {
+        throw new Error(copy.redirected);
+      }
+      if (!resolved.info.isFile() || !TEXT_DOCUMENT.test(resolved.target)) {
+        return { error: "unsupported" as const };
+      }
+      const limit = 2 * 1024 * 1024;
+      if (resolved.info.size > BigInt(limit)) return { error: "tooLarge" as const };
+      const handle = await open(resolved.target, "r");
+      try {
+        const before = await handle.stat({ bigint: true });
+        if (!sameFile(resolved.info, before)) throw new Error(copy.changed);
+        const buffer = Buffer.allocUnsafe(Number(before.size));
+        const { bytesRead } = await handle.read({ buffer, length: buffer.length, position: 0 });
+        if (bytesRead !== buffer.length || !sameFile(before, await handle.stat({ bigint: true }))) {
+          throw new Error(copy.changed);
+        }
+        if (isCurrent()) return { bytes: new Uint8Array(buffer) };
+      } finally {
+        await handle.close();
+      }
+      return;
+    }
 
     const kind = classifyChatPath(source, resolved);
     let prompt: ChatPathPrompt;

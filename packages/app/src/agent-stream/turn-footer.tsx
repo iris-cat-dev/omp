@@ -48,6 +48,8 @@ export const TurnFooter = memo(function TurnFooter({
   supportsTimelineCursor,
   turnTokenStats,
   onOpenFile,
+  workspaceRoot,
+  localDaemon,
   onRestoreFile,
   onForkAssistantTurn,
 }: {
@@ -60,6 +62,8 @@ export const TurnFooter = memo(function TurnFooter({
   supportsTimelineCursor: boolean;
   turnTokenStats?: TurnTokenStats | null;
   onOpenFile?: (path: string) => void;
+  workspaceRoot?: string;
+  localDaemon?: boolean;
   onRestoreFile?: (path: string) => void;
   onForkAssistantTurn?: AssistantTurnForkHandler;
 }) {
@@ -88,6 +92,8 @@ export const TurnFooter = memo(function TurnFooter({
       turnTokenStats={turnTokenStats}
       metricProps={metricProps}
       onOpenFile={onOpenFile}
+      workspaceRoot={workspaceRoot}
+      localDaemon={localDaemon}
       onRestoreFile={onRestoreFile}
       onForkAssistantTurn={onForkAssistantTurn}
     />
@@ -104,6 +110,8 @@ export const CompletedTurnFooterRow = memo(function CompletedTurnFooterRow({
   turnTokenStats,
   metricProps,
   onOpenFile,
+  workspaceRoot,
+  localDaemon,
   onRestoreFile,
   onForkAssistantTurn,
 }: {
@@ -116,6 +124,8 @@ export const CompletedTurnFooterRow = memo(function CompletedTurnFooterRow({
   turnTokenStats?: TurnTokenStats | null;
   metricProps?: PluginTurnMetricProps;
   onOpenFile?: (path: string) => void;
+  workspaceRoot?: string;
+  localDaemon?: boolean;
   onRestoreFile?: (path: string) => void;
   onForkAssistantTurn?: AssistantTurnForkHandler;
 }) {
@@ -129,6 +139,8 @@ export const CompletedTurnFooterRow = memo(function CompletedTurnFooterRow({
             rawItems={rawItems}
             startIndex={startIndex}
             onOpenFile={onOpenFile}
+            workspaceRoot={workspaceRoot}
+            localDaemon={localDaemon}
             onRestoreFile={onRestoreFile}
           />
         ) : null}

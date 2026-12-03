@@ -162,6 +162,8 @@ contextBridge.exposeInMainWorld("paseoDesktop", {
     ...(process.platform === "win32" && {
       openWindowsChatPath: (input: { path: string; locale: string }) =>
         ipcRenderer.invoke("paseo:opener:openWindowsChatPath", input),
+      previewWindowsChatPath: (input: { path: string; locale: string }) =>
+        ipcRenderer.invoke("paseo:opener:openWindowsChatPath", { ...input, preview: true }),
     }),
     revealPath: (input: { path: string; workspaceRoot: string }) =>
       ipcRenderer.invoke("paseo:opener:revealPath", input),
