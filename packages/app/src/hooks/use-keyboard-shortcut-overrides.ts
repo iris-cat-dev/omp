@@ -1,9 +1,16 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import { useEffect } from "react";
 import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
-import { z } from "zod";
+import { getIsElectronRuntime } from "@/constants/layout";
+import { listenToDesktopEvent } from "@/desktop/electron/events";
+import {
+  loadDesktopSettings,
+  updatePersistedDesktopSettings,
+} from "@/desktop/settings/desktop-settings";
 import type { ShortcutOverrides } from "@/keyboard/keyboard-shortcuts";
 import {
   createShortcutOverrideStore,
+  ShortcutOverridesSchema,
   type ShortcutOverrideStore,
 } from "@/keyboard/shortcut-override-store";
 import { readValidatedJson } from "@/storage/validated-storage";
@@ -12,11 +19,10 @@ const STORAGE_KEY = "@omp-desktop:keyboard-shortcut-overrides";
 const QUERY_KEY = ["keyboard-shortcut-overrides"];
 
 const EMPTY_OVERRIDES: ShortcutOverrides = {};
-const ShortcutOverridesSchema = z.record(z.string(), z.string().nullable());
 
 export interface UseKeyboardShortcutOverridesReturn {
   overrides: ShortcutOverrides;
-  isLoading: boolean;
+  isLoaded: boolean;
   setOverride: (bindingId: string, comboString: string) => Promise<void>;
   clearOverride: (bindingId: string) => Promise<void>;
   removeOverride: (bindingId: string) => Promise<void>;
@@ -24,21 +30,51 @@ export interface UseKeyboardShortcutOverridesReturn {
   hasOverrides: boolean;
 }
 
-export function useKeyboardShortcutOverrides(): UseKeyboardShortcutOverridesReturn {
+export function useKeyboardShortcutOverrides({
+  syncDesktopWindows = false,
+}: { syncDesktopWindows?: boolean } = {}): UseKeyboardShortcutOverridesReturn {
   const queryClient = useQueryClient();
-  const { data, isPending } = useQuery({
+  const { data } = useQuery({
     queryKey: QUERY_KEY,
     queryFn: loadOverridesFromStorage,
     staleTime: Infinity,
     gcTime: Infinity,
   });
 
+  useEffect(() => {
+    if (!syncDesktopWindows) return;
+    let disposed = false;
+    let unsubscribe: (() => void) | undefined;
+    void listenToDesktopEvent<{ keyboardShortcutOverrides?: unknown }>(
+      "desktop-settings-changed",
+      (settings) => {
+        const overrides = ShortcutOverridesSchema.safeParse(settings?.keyboardShortcutOverrides);
+        if (!disposed && overrides.success) {
+          void queryClient.cancelQueries({ queryKey: QUERY_KEY });
+          queryClient.setQueryData(QUERY_KEY, overrides.data);
+        }
+      },
+    )
+      .then((stop) => {
+        if (disposed) stop();
+        else unsubscribe = stop;
+        return undefined;
+      })
+      .catch((error) => {
+        console.error("[KeyboardShortcutOverrides] Failed to subscribe to desktop settings:", error);
+      });
+    return () => {
+      disposed = true;
+      unsubscribe?.();
+    };
+  }, [queryClient, syncDesktopWindows]);
+
   const store = getStore(queryClient);
   const overrides = data ?? EMPTY_OVERRIDES;
 
   return {
     overrides,
-    isLoading: isPending,
+    isLoaded: data !== undefined,
     setOverride: store.set,
     clearOverride: store.clear,
     removeOverride: store.remove,
@@ -65,10 +101,19 @@ function getStore(queryClient: QueryClient): ShortcutOverrideStore {
         queryClient.setQueryData<ShortcutOverrides>(QUERY_KEY, next);
       },
     },
-    storage: {
-      write: (serialized) => AsyncStorage.setItem(STORAGE_KEY, serialized),
-      remove: () => AsyncStorage.removeItem(STORAGE_KEY),
-    },
+    storage: getIsElectronRuntime()
+      ? {
+          write: async (keyboardShortcutOverrides) => {
+            await updatePersistedDesktopSettings({ keyboardShortcutOverrides });
+          },
+          remove: async () => {
+            await updatePersistedDesktopSettings({ keyboardShortcutOverrides: {} });
+          },
+        }
+      : {
+          write: (overrides) => AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(overrides)),
+          remove: () => AsyncStorage.removeItem(STORAGE_KEY),
+        },
     onError: (err) => {
       console.error("[KeyboardShortcutOverrides] Failed to save overrides:", err);
     },
@@ -78,6 +123,12 @@ function getStore(queryClient: QueryClient): ShortcutOverrideStore {
 }
 
 async function loadOverridesFromStorage(): Promise<ShortcutOverrides> {
+  if (getIsElectronRuntime()) {
+    const { keyboardShortcutOverrides } = await loadDesktopSettings();
+    if (keyboardShortcutOverrides) return keyboardShortcutOverrides;
+    // Profiles without native overrides still read legacy shortcuts until the
+    // first change. An empty native map is an explicit reset, not a legacy read.
+  }
   try {
     return (
       (await readValidatedJson(AsyncStorage, STORAGE_KEY, ShortcutOverridesSchema)) ??

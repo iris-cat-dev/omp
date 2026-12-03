@@ -159,6 +159,7 @@ export const SHORTCUT_HELP_ROW_ORDER: Record<ShortcutSectionId, readonly string[
     "show-shortcuts",
     "toggle-settings",
     "cycle-theme",
+    "new-window",
   ],
   workspaces: [
     "new-agent",
@@ -198,6 +199,7 @@ export const SHORTCUT_HELP_ROW_ORDER: Record<ShortcutSectionId, readonly string[
 
 const SHORTCUT_HELP_LABEL_KEYS: Record<string, string> = {
   "new-agent": "settings.shortcuts.help.openProject",
+  "new-window": "settings.shortcuts.help.newWindow",
   "new-workspace": "settings.shortcuts.help.newWorkspace",
   "switch-project": "settings.shortcuts.help.switchProject",
   "archive-workspace": "settings.shortcuts.help.archiveWorkspace",
@@ -246,6 +248,22 @@ const SHORTCUT_HELP_NOTE_KEYS: Record<string, string> = {
 // --- Binding definitions ---
 
 const SHORTCUT_BINDINGS: readonly ShortcutBinding[] = [
+  {
+    id: "window-new-mac",
+    action: "window.new",
+    combo: "Cmd+Shift+N",
+    repeat: false,
+    when: { desktop: true, mac: true },
+    help: { id: "new-window", section: "general", label: "New window" },
+  },
+  {
+    id: "window-new-non-mac",
+    action: "window.new",
+    combo: "",
+    repeat: false,
+    when: { desktop: true, mac: false },
+    help: { id: "new-window", section: "general", label: "New window" },
+  },
   // --- Open project ---
   // Open project moved from Cmd+Shift+O to Cmd+O. The binding ids intentionally
   // keep their original "cmd-shift-o" / "ctrl-shift-o" names: user shortcut

@@ -38,7 +38,8 @@ function createHarness(
       },
     },
     storage: {
-      write: async (serialized) => {
+      write: async (overrides) => {
+        const serialized = JSON.stringify(overrides);
         writeCount += 1;
         const failed = failWrites.has(writeCount);
         await settle(1);

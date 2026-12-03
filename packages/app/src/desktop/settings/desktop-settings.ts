@@ -11,11 +11,14 @@ import { i18n } from "@/i18n/i18next";
 import type { DesktopBrowserTargetId } from "@/desktop/host";
 import { getDesktopHost } from "@/desktop/host";
 import { listenToDesktopEvent } from "@/desktop/electron/events";
+import type { ShortcutOverrides } from "@/keyboard/keyboard-shortcuts";
+import { ShortcutOverridesSchema } from "@/keyboard/shortcut-override-store";
 
 const DESKTOP_SETTINGS_QUERY_KEY = ["desktop-settings"] as const;
 
 export interface DesktopSettings {
   releaseChannel: ReleaseChannel;
+  keyboardShortcutOverrides?: ShortcutOverrides;
   browser: {
     target: DesktopBrowserTargetId;
     custom: {
@@ -39,6 +42,7 @@ export interface DesktopSettings {
 
 export interface DesktopSettingsPatch {
   releaseChannel?: ReleaseChannel;
+  keyboardShortcutOverrides?: ShortcutOverrides;
   browser?: Partial<DesktopSettings["browser"]>;
   notifications?: Partial<DesktopSettings["notifications"]>;
   daemon?: Partial<DesktopSettings["daemon"]>;
@@ -219,9 +223,11 @@ function parseDesktopSettings(raw: unknown): DesktopSettings {
   const browser = isRecord(record.browser) ? record.browser : {};
   const customBrowser = isRecord(browser.custom) ? browser.custom : {};
   const window = isRecord(record.window) ? record.window : {};
+  const shortcutOverrides = ShortcutOverridesSchema.safeParse(record.keyboardShortcutOverrides);
 
   return {
     releaseChannel: record.releaseChannel === "beta" ? "beta" : "stable",
+    ...(shortcutOverrides.success && { keyboardShortcutOverrides: shortcutOverrides.data }),
     browser: {
       target: isDesktopBrowserTargetId(browser.target)
         ? browser.target
@@ -274,6 +280,7 @@ function mergeDesktopSettings(
 ): DesktopSettings {
   return {
     releaseChannel: updates.releaseChannel ?? current.releaseChannel,
+    keyboardShortcutOverrides: updates.keyboardShortcutOverrides ?? current.keyboardShortcutOverrides,
     browser: {
       ...current.browser,
       ...updates.browser,
@@ -296,6 +303,9 @@ function mergeDesktopSettings(
 function normalizePatch(updates: DesktopSettingsPatch): Record<string, unknown> {
   return {
     ...(updates.releaseChannel ? { releaseChannel: updates.releaseChannel } : {}),
+    ...(updates.keyboardShortcutOverrides && {
+      keyboardShortcutOverrides: updates.keyboardShortcutOverrides,
+    }),
     ...(updates.browser ? { browser: updates.browser } : {}),
     ...(updates.notifications ? { notifications: updates.notifications } : {}),
     ...(updates.daemon ? { daemon: updates.daemon } : {}),
