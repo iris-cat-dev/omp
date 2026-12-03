@@ -31,6 +31,7 @@ export type ShortcutAction =
   | { kind: "router-back" }
   | { kind: "router-push"; route: string }
   | { kind: "open-project-picker" }
+  | { kind: "open-new-window" }
   | { kind: "callback"; name: ShortcutCallbackName }
   | { kind: "command-center-toggle"; nextOpen: boolean; scope?: "files" }
   | { kind: "shortcuts-dialog-toggle"; nextOpen: boolean };
@@ -195,6 +196,8 @@ export function routeKeyboardShortcut(
       return routeMessageInputAction(input.payload);
     case "agent.new":
       return { kind: "open-project-picker" };
+    case "window.new":
+      return { kind: "open-new-window" };
     case "settings.toggle":
       return routeSettingsToggle(ctx);
     case "command-center.toggle":

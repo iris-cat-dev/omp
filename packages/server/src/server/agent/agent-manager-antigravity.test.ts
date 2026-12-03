@@ -3,6 +3,7 @@ import {
   PROTOCOL_VERSION,
   type LoadSessionRequest,
   type NewSessionRequest,
+  type SessionConfigOption,
 } from "@agentclientprotocol/sdk";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -153,6 +154,57 @@ test("opening a cold Antigravity timeline restores and shows the original conver
     ]);
   } finally {
     await ctx.cleanup();
+  }
+});
+
+test.each([true, false])("keeps the selected effort (options in reply: %s)", async (returnsOptions) => {
+  const options = (currentValue: string): SessionConfigOption[] => [
+    {
+      id: "thought_level",
+      category: "thought_level",
+      name: "Thinking",
+      type: "select",
+      currentValue,
+      options: [
+        { value: "high", name: "High" },
+        { value: "low", name: "Low" },
+      ],
+    },
+  ];
+  vi.mocked(openAcpProcess).mockImplementationOnce(async ({ app }) => {
+    const peer = agent()
+      .onRequest("initialize", () => ({ protocolVersion: PROTOCOL_VERSION }))
+      .onRequest("session/new", async ({ client }) => {
+        await client.notify("session/update", {
+          sessionId: NATIVE_SESSION_ID,
+          update: { sessionUpdate: "config_option_update", configOptions: options("high") },
+        });
+        return {
+          sessionId: NATIVE_SESSION_ID,
+          ...(returnsOptions ? { configOptions: options("high") } : {}),
+        };
+      })
+      .onRequest("session/set_config_option", ({ params }) => ({
+        configOptions: options(String(params.value)),
+      }));
+    const connection = app.connect(peer);
+    const initialization = await connection.agent.request("initialize", {
+      protocolVersion: PROTOCOL_VERSION,
+    });
+    return { connection, initialization, close: async () => connection.close() };
+  });
+
+  const session = await new AntigravityAgentClient().createSession({
+    provider: "antigravity",
+    cwd: root,
+    thinkingOptionId: "low",
+  });
+  try {
+    expect(session.features).toContainEqual(
+      expect.objectContaining({ id: "thinking", value: "low" }),
+    );
+  } finally {
+    await session.close();
   }
 });
 

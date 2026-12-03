@@ -139,7 +139,6 @@ function buildApplicationMenuTemplate(
       submenu: [
         {
           label: "New Window",
-          accelerator: "CmdOrCtrl+Shift+N",
           click: () => {
             options.onNewWindow();
           },

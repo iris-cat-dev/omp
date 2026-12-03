@@ -1193,3 +1193,49 @@ describe("direct new-tab target shortcuts", () => {
     ).toEqual([["ctrl", "shift", "H"]]);
   });
 });
+
+describe("new window shortcuts", () => {
+  const nonMacDesktop = { isMac: false, isDesktop: true };
+  const macDesktop = { isMac: true, isDesktop: true };
+  const ctrlShiftN = { key: "N", code: "KeyN", ctrlKey: true, shiftKey: true };
+  const cmdShiftN = { key: "N", code: "KeyN", metaKey: true, shiftKey: true };
+
+  it("offers an opt-in binding on non-Mac desktop but not on the web", () => {
+    const bindingId = getBindingIdForAction("new-window", nonMacDesktop);
+    if (!bindingId) throw new Error("New Window is missing from desktop shortcut settings");
+    const web = { isMac: false, isDesktop: false };
+    const newCombo = { key: "U", code: "KeyU", ctrlKey: true, shiftKey: true };
+    const bindings = buildEffectiveBindings({ [bindingId]: "Ctrl+Shift+U" });
+
+    expect(getBindingIdForAction("new-window", web)).toBeNull();
+    expect(getDefaultKeysForAction("new-window", nonMacDesktop)).toBeNull();
+    expectNoShortcutResolution({ event: ctrlShiftN, context: nonMacDesktop });
+    expect(
+      resolveShortcut({ event: newCombo, context: nonMacDesktop, bindings }).match?.action,
+    ).toBe("window.new");
+    expect(resolveShortcut({ event: newCombo, context: web, bindings }).match).toBeNull();
+    expect(
+      resolveShortcut({ event: { ...newCombo, repeat: true }, context: nonMacDesktop, bindings })
+        .match,
+    ).toBeNull();
+  });
+
+  it("lets macOS users clear or replace the default instead of keeping both keys active", () => {
+    const bindingId = getBindingIdForAction("new-window", macDesktop);
+    if (!bindingId) throw new Error("New Window is missing from macOS shortcut settings");
+
+    expectShortcutResolution({ event: cmdShiftN, context: macDesktop, action: "window.new" });
+
+    for (const override of [UNASSIGNED_COMBO, "Cmd+Shift+U"]) {
+      const bindings = buildEffectiveBindings({ [bindingId]: override });
+      expect(resolveShortcut({ event: cmdShiftN, context: macDesktop, bindings }).match).toBeNull();
+      expect(
+        resolveShortcut({
+          event: { ...cmdShiftN, key: "U", code: "KeyU" },
+          context: macDesktop,
+          bindings,
+        }).match?.action ?? null,
+      ).toBe(override === UNASSIGNED_COMBO ? null : "window.new");
+    }
+  });
+});

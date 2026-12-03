@@ -27,6 +27,8 @@ Open **Host Settings → Model connections → Antigravity CLI** on the conversa
 
 In a new conversation, select **Antigravity CLI** from the provider selector at the bottom of the sidebar. The draft uses the CLI's default model, and subsequent new drafts remember the provider selection. On layouts without the sidebar, choose **Antigravity CLI default** in the regular model picker. Once the session starts, the model and thinking controls show only the options Antigravity advertises for that account. Existing conversations stay on their original engine.
 
+When a new Antigravity session starts with an explicit model or thinking level, Desktop keeps the CLI-confirmed selection rather than replacing it with an earlier startup default.
+
 Tool calls, edit diffs, and approval choices appear in the conversation. Desktop sends the exact option you choose to Antigravity. The rules configured in `agy` still determine which actions prompt for approval. **Stop** cancels the active turn; if the CLI does not respond, Desktop terminates its ACP process before continuing. Reopening and sending another message continues the same native Antigravity session.
 
 After a daemon restart, opening a saved Antigravity conversation loads its history from the original CLI session. The first open can take longer because it starts the CLI; it does not send another message.

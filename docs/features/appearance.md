@@ -27,6 +27,8 @@ Desktop's full-width titlebar sits above the sidebar and workspace tabs. The sid
 
 Workspace tabs sit directly below the titlebar without a duplicate header. Native window buttons keep reserved space. Tabs have edge-to-edge square corners, thin separators, an active content-matched background, and a close button on selection/hover.
 
+**File → New Window** remains available even with no keyboard shortcut. Windows and Linux leave this shortcut unset by default; `Ctrl+Shift+N` no longer opens another window unless you bind it yourself. macOS keeps `Command+Shift+N` as its default. In **Settings → Shortcuts → General → New window**, use **Bind** or **Rebind** to set a shortcut, or **Clear** to disable it. Changes apply to all open Desktop windows and persist after restart.
+
 On macOS, dragging and double-click zoom/restore use native AppKit, including when maximized; there is no Windows/Linux manual restore-and-drag fallback. Double-click respects the macOS titlebar action preference. On Windows, a single click on maximized titlebar leaves it maximized, double-click restores, and only actual drag motion starts restore-and-drag. Interactive buttons/controls stay outside drag regions.
 
 Sidebar and workspace dividers clear hover highlights and release mouse capture when the window loses focus, regains focus, or becomes hidden. Interrupted workspace resizing keeps the last previewed pane sizes; moving the mouse after returning does not continue the old drag.
