@@ -24,6 +24,7 @@ import { applyLocalPluginPatch, clonePluginDocument, createLocalPluginDocument, 
 
 export interface DesktopSettings {
   releaseChannel: AppReleaseChannel;
+  keyboardShortcutOverrides?: Record<string, string | null>;
   browser: {
     target: BrowserTargetId;
     custom: CustomBrowserConfig;
@@ -45,6 +46,7 @@ export interface DesktopSettings {
 
 interface DesktopSettingsPatch {
   releaseChannel?: AppReleaseChannel;
+  keyboardShortcutOverrides?: DesktopSettings["keyboardShortcutOverrides"];
   browser?: Partial<DesktopSettings["browser"]>;
   notifications?: Partial<DesktopSettings["notifications"]>;
   daemon?: Partial<DesktopSettings["daemon"]>;
@@ -183,6 +185,15 @@ function coerceNotificationSettings(input: unknown): Partial<DesktopSettings["no
   return patch;
 }
 
+function isKeyboardShortcutOverrides(
+  input: unknown,
+): input is NonNullable<DesktopSettings["keyboardShortcutOverrides"]> {
+  return (
+    isRecord(input) &&
+    Object.values(input).every((value) => value === null || typeof value === "string")
+  );
+}
+
 function coerceDesktopSettings(input: unknown): DesktopSettings {
   const result: DesktopSettings = {
     releaseChannel: DEFAULT_DESKTOP_SETTINGS.releaseChannel,
@@ -199,6 +210,9 @@ function coerceDesktopSettings(input: unknown): DesktopSettings {
   const releaseChannel = coerceReleaseChannel(input.releaseChannel);
   if (releaseChannel) {
     result.releaseChannel = releaseChannel;
+  }
+  if (isKeyboardShortcutOverrides(input.keyboardShortcutOverrides)) {
+    result.keyboardShortcutOverrides = input.keyboardShortcutOverrides;
   }
 
   if (isRecord(input.browser)) {
@@ -254,6 +268,9 @@ function coerceDesktopSettingsPatch(input: unknown): DesktopSettingsPatch {
   const releaseChannel = coerceReleaseChannel(input.releaseChannel);
   if (releaseChannel) {
     patch.releaseChannel = releaseChannel;
+  }
+  if (isKeyboardShortcutOverrides(input.keyboardShortcutOverrides)) {
+    patch.keyboardShortcutOverrides = input.keyboardShortcutOverrides;
   }
 
   if (isRecord(input.browser)) {
@@ -332,6 +349,7 @@ function mergeDesktopSettings(
 ): DesktopSettings {
   return {
     releaseChannel: patch.releaseChannel ?? current.releaseChannel,
+    keyboardShortcutOverrides: patch.keyboardShortcutOverrides ?? current.keyboardShortcutOverrides,
     browser: copyBrowserSettings({ ...current.browser, ...patch.browser }),
     notifications: { ...current.notifications, ...patch.notifications },
     daemon: { ...current.daemon, ...patch.daemon },
@@ -434,6 +452,9 @@ export function createDesktopSettingsStore({
   function copySettings(settings: DesktopSettings): DesktopSettings {
     return {
       ...settings,
+      ...(settings.keyboardShortcutOverrides && {
+        keyboardShortcutOverrides: { ...settings.keyboardShortcutOverrides },
+      }),
       notifications: { ...settings.notifications },
       browser: copyBrowserSettings(settings.browser),
       daemon: { ...settings.daemon },

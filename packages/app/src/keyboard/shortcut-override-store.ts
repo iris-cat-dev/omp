@@ -1,13 +1,15 @@
+import { z } from "zod";
 import { UNASSIGNED_COMBO, type ShortcutOverrides } from "@/keyboard/keyboard-shortcuts";
 
 const EMPTY_OVERRIDES: ShortcutOverrides = {};
+export const ShortcutOverridesSchema = z.record(z.string(), z.string().nullable());
 
 /** A binding's stored value, or `undefined` to drop its override entirely. */
 export type ShortcutOverrideValue = ShortcutOverrides[string] | undefined;
 
 /** Where the override map is persisted. Async and able to fail. */
 export interface ShortcutOverrideStorage {
-  write(serialized: string): Promise<void>;
+  write(overrides: ShortcutOverrides): Promise<void>;
   remove(): Promise<void>;
 }
 
@@ -71,7 +73,7 @@ export function createShortcutOverrideStore({
       const next = withOverride(prev, bindingId, value);
       cache.write(next);
       try {
-        await storage.write(JSON.stringify(next));
+        await storage.write(next);
       } catch (err) {
         cache.write(prev);
         onError(err);
