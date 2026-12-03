@@ -125,6 +125,10 @@ Long Markdown previews scroll inside the file pane, keeping the toolbar and file
 
 Ordinary local Desktop Files-tree HTML/HTM clicks use the selected external browser, matching chat links. Explicit source-line links retain internal source viewing. Dropped read-only content previews are a separate intentional **Preview / Source** surface.
 
+On Windows Desktop, a left click on a chat link from the local daemon can open a directly named local directory or supported document (such as PDF, Office files, images, HTML, or an archive), including in Downloads outside the workspace. An `.exe`, `.msi`, or `.msix` opens a Windows confirmation with the full resolved path and **Run installer**, **Show in File Explorer**, and **Cancel**. Cancel is the default; Desktop checks the file again before handing it to Windows and leaves Windows security prompts in place.
+
+Windows does not open scripts, shortcuts, unknown file types, or paths redirected by symlinks or junctions through this action. For an existing target, the left-click dialog explains the restriction and offers **Show in File Explorer** or **Copy path**. Text and source links still open in the file pane, right-click reveal never opens the target, and paths from remote workspaces are never handed to the local Windows opener.
+
 ## File discovery and editing
 
 File tabs preview PNG, JPEG, GIF, WebP, SVG, and case-insensitive `.ico` as images rather than binary placeholders.
