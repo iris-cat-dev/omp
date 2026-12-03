@@ -9,7 +9,7 @@ export interface DragActivationConfig {
 }
 
 export interface DragActivationConstraints {
-  mouse: PointerActivationConstraint;
+  mouse: { distance: { y: number } };
   touch: PointerActivationConstraint;
 }
 
@@ -17,10 +17,11 @@ export function getDragActivationConstraints(
   useDragHandle: boolean,
   config: DragActivationConfig,
 ): DragActivationConstraints {
-  const movement = { distance: config.movementDistance };
-  const touch = useDragHandle
-    ? { delay: config.touchHoldDelayMs, tolerance: config.touchHoldTolerance }
-    : movement;
-
-  return { mouse: movement, touch };
+  return {
+    // Sorting is vertical; the transform modifier only runs after activation.
+    mouse: { distance: { y: config.movementDistance } },
+    touch: useDragHandle
+      ? { delay: config.touchHoldDelayMs, tolerance: config.touchHoldTolerance }
+      : { distance: config.movementDistance },
+  };
 }

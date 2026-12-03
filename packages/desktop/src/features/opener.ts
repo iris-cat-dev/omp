@@ -9,6 +9,7 @@ import { createExternalAppRuntime, type ExternalAppRuntime } from "./external-ap
 import { getDesktopSettingsStore } from "../settings/desktop-settings-electron.js";
 import type { DesktopSettingsStore } from "../settings/desktop-settings.js";
 import { openSystemBrowser } from "./system-browser.js";
+import { createWindowsChatPathHandler } from "./windows-chat-path.js";
 
 const ALLOWED_EXTERNAL_URL_PROTOCOLS: Record<string, true> = { "http:": true, "https:": true };
 // Electron may launch these targets rather than showing their contents.
@@ -112,7 +113,10 @@ async function resolveWorkspacePath(
 }
 
 interface IpcHandlerRegistry {
-  handle(channel: string, listener: (event: unknown, ...args: unknown[]) => unknown): void;
+  handle(
+    channel: string,
+    listener: (event: Electron.IpcMainInvokeEvent, ...args: unknown[]) => unknown,
+  ): void;
 }
 
 interface BrowserOpenerOptions {
@@ -155,17 +159,12 @@ export function registerOpenerHandlers(options: BrowserOpenerOptions = {}): void
     });
   });
 
-  ipc.handle("paseo:opener:openPath", async (_event, input: unknown) => {
-    const { target, revealOnly } = await resolveWorkspacePath(input);
-    if (revealOnly) {
-      shell.showItemInFolder(target);
-      return;
-    }
-    if (/\.html?$/i.test(target) && (await stat(target)).isFile()) {
+  const openDocument = async (target: string, html: boolean) => {
+    if (html) {
       const settings = await (options.settingsStore ?? getDesktopSettingsStore()).get();
       await openBrowserTarget(
         settings.browser.target,
-        pathToFileURL(target).href,
+        pathToFileURL(target, { windows: runtime.platform === "win32" }).href,
         runtime,
         options.openSystemUrl ?? ((url) => openSystemBrowser(url, runtime)),
         settings.browser.custom,
@@ -176,6 +175,19 @@ export function registerOpenerHandlers(options: BrowserOpenerOptions = {}): void
     if (error) {
       throw new Error(error);
     }
+  };
+
+  if (runtime.platform === "win32") {
+    ipc.handle("paseo:opener:openWindowsChatPath", createWindowsChatPathHandler(openDocument));
+  }
+
+  ipc.handle("paseo:opener:openPath", async (_event, input: unknown) => {
+    const { target, revealOnly } = await resolveWorkspacePath(input);
+    if (revealOnly) {
+      shell.showItemInFolder(target);
+      return;
+    }
+    await openDocument(target, /\.html?$/i.test(target) && (await stat(target)).isFile());
   });
 
   ipc.handle("paseo:opener:revealPath", async (_event, input: unknown) => {

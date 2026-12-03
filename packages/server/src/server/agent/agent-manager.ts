@@ -197,10 +197,7 @@ export type AgentRunCancellationResult =
   | { status: "settled" }
   | { status: "refused" };
 
-interface PreparedSessionConfig {
-  storedConfig: AgentSessionConfig;
-  launchConfig: AgentSessionConfig;
-}
+type ManagedLaunchContext = AgentLaunchContext & { agentId: string };
 
 interface NormalizeConfigOptions {
   resolveDefaultModel?: boolean;
@@ -1761,11 +1758,7 @@ export class AgentManager {
       config = { ...config, featureValues };
     }
     await this.deleteAgentState(resolvedAgentId);
-    const { storedConfig, launchConfig } = await this.prepareSessionConfig(
-      config,
-      resolvedAgentId,
-      options?.env,
-    );
+    const storedConfig = await this.normalizeConfig(config, { env: options.env });
     this.requireEnabledProvider(storedConfig.provider);
     const client = await this.requireAvailableClient({
       provider: storedConfig.provider,
@@ -1778,7 +1771,7 @@ export class AgentManager {
       options.labels,
       options.workspaceId,
     );
-    const providerLaunchConfig = this.resolveProviderLaunchConfig(launchConfig, launchContext);
+    const providerLaunchConfig = this.resolveProviderLaunchConfig(client, storedConfig, launchContext);
     const createOptions = this.buildCreateSessionOptions(options);
     const session = await client.createSession(providerLaunchConfig, launchContext, createOptions);
     await this.requireExternalMcpSupport(session, storedConfig);
@@ -1888,10 +1881,7 @@ export class AgentManager {
     ) {
       throw new Error(TEAM_WORKER_MANAGED);
     }
-    const { storedConfig, launchConfig } = await this.prepareSessionConfig(
-      mergedConfig,
-      resolvedAgentId,
-    );
+    const storedConfig = await this.normalizeConfig(stripInternalPaseoMcpServer(mergedConfig));
 
     const client = this.requireClient(handle.provider);
     const available = await client.isAvailable();
@@ -1914,7 +1904,7 @@ export class AgentManager {
           saved?.labels ?? options?.labels,
           options?.workspaceId ?? saved?.workspaceId ?? undefined,
         );
-    const providerLaunchConfig = this.resolveProviderLaunchConfig(launchConfig, launchContext);
+    const providerLaunchConfig = this.resolveProviderLaunchConfig(client, storedConfig, launchContext);
     const session = await client.resumeSession(
       handle,
       providerLaunchConfig,
@@ -1974,15 +1964,9 @@ export class AgentManager {
       throw new Error(`Provider '${input.provider}' does not support importing sessions`);
     }
 
-    const { storedConfig, launchConfig } = await this.prepareSessionConfig(
-      {
-        provider: input.provider,
-        cwd: input.cwd,
-      },
-      resolvedAgentId,
-    );
+    const storedConfig = await this.normalizeConfig({ provider: input.provider, cwd: input.cwd });
     const launchContext = await this.buildLaunchContext(resolvedAgentId, client, storedConfig);
-    const providerLaunchConfig = this.resolveProviderLaunchConfig(launchConfig, launchContext);
+    const providerLaunchConfig = this.resolveProviderLaunchConfig(client, storedConfig, launchContext);
     const imported = await client.importSession(
       {
         providerHandleId: input.providerHandleId,
@@ -2074,7 +2058,7 @@ export class AgentManager {
       sandbox: existing.config.sandbox ?? overrides?.sandbox,
       provider,
     } as AgentSessionConfig;
-    const { storedConfig, launchConfig } = await this.prepareSessionConfig(refreshConfig, agentId);
+    const storedConfig = await this.normalizeConfig(refreshConfig);
     const launchContext = await this.buildLaunchContext(
       agentId,
       client,
@@ -2083,7 +2067,7 @@ export class AgentManager {
       existing.labels,
       existing.workspaceId ?? undefined,
     );
-    const providerLaunchConfig = this.resolveProviderLaunchConfig(launchConfig, launchContext);
+    const providerLaunchConfig = this.resolveProviderLaunchConfig(client, storedConfig, launchContext);
 
     const session = handle
       ? await client.resumeSession(handle, providerLaunchConfig, launchContext)
@@ -7331,25 +7315,6 @@ export class AgentManager {
     }
   }
 
-  private async prepareSessionConfig(
-    config: AgentSessionConfig,
-    agentId: string,
-    env?: Record<string, string>,
-  ): Promise<PreparedSessionConfig> {
-    const storedConfig = await this.normalizeConfig(stripInternalPaseoMcpServer(config), { env });
-    const launchConfig = storedConfig.sandbox
-      ? { ...storedConfig }
-      : this.applyDaemonAppendSystemPrompt(
-          withRuntimePaseoMcpServer({
-            config: storedConfig,
-            agentId,
-            mcpBaseUrl: this.mcpBaseUrl,
-            mcpAuthToken: this.mcpAuthToken,
-          }),
-        );
-    return { storedConfig, launchConfig };
-  }
-
   private applyDaemonAppendSystemPrompt(config: AgentSessionConfig): AgentSessionConfig {
     const daemonAppendSystemPrompt = this.appendSystemPrompt.trim();
     const next = { ...config };
@@ -7370,8 +7335,8 @@ export class AgentManager {
     env?: Record<string, string>,
     labels?: Record<string, string>,
     workspaceId?: string,
-  ): Promise<AgentLaunchContext> {
-    const context: AgentLaunchContext = {
+  ): Promise<ManagedLaunchContext> {
+    const context: ManagedLaunchContext = {
       agentId,
       env: {
         ...env,
@@ -7434,10 +7399,19 @@ export class AgentManager {
   }
 
   private resolveProviderLaunchConfig(
-    launchConfig: AgentSessionConfig,
-    launchContext: AgentLaunchContext,
+    client: AgentClient,
+    storedConfig: AgentSessionConfig,
+    launchContext: ManagedLaunchContext,
   ): AgentSessionConfig {
-    return launchContext.paseoTools ? stripInternalPaseoMcpServer(launchConfig) : launchConfig;
+    if (storedConfig.sandbox) return { ...storedConfig };
+    const config = this.applyDaemonAppendSystemPrompt(storedConfig);
+    if (client.capabilities.supportsMcpServers === false || launchContext.paseoTools) return config;
+    return withRuntimePaseoMcpServer({
+      config,
+      agentId: launchContext.agentId,
+      mcpBaseUrl: this.mcpBaseUrl,
+      mcpAuthToken: this.mcpAuthToken,
+    });
   }
 
   private async requireAvailableClient(options: { provider: AgentProvider }): Promise<AgentClient> {

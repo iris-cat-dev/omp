@@ -5430,13 +5430,34 @@ export class Session {
       projection?: TimelineProjectionMode;
       onlyUserMessages?: boolean;
     },
+    { restoreAntigravity = false } = {},
   ): Promise<AgentTimelineLoad> {
     await this.agentManager.waitForAgentClose?.(agentId);
     const persistedHistory = await this.readPersistedOmpHistory(agentId, options);
     if (persistedHistory) {
       return persistedHistory;
     }
-    const snapshot = this.agentManager.getAgent(agentId);
+    let snapshot = this.agentManager.getAgent(agentId);
+    if (
+      restoreAntigravity &&
+      !snapshot?.historyPrimed &&
+      (!snapshot || snapshot.provider === "antigravity")
+    ) {
+      const record = await this.agentStorage.get(agentId);
+      if (
+        record?.provider === "antigravity" &&
+        !record.internal &&
+        this.isProviderVisibleToClient(record.provider) &&
+        record.persistence?.provider === record.provider &&
+        toAgentPersistenceHandle(this.agentManager.getRegisteredProviderIds(), record.persistence)
+      ) {
+        snapshot = await ensureAgentLoaded(agentId, {
+          agentManager: this.agentManager,
+          agentStorage: this.agentStorage,
+          logger: this.sessionLogger,
+        });
+      }
+    }
     if (!snapshot) {
       const record = await this.agentStorage.get(agentId);
       if (!record || record.internal) throw new Error(`Agent not found: ${agentId}`);
@@ -8220,12 +8241,16 @@ export class Session {
         }
       }
 
-      const loadedTimeline = await this.loadAgentTimeline(msg.agentId, {
-        direction,
-        ...(cursor ? { cursor } : {}),
-        limit: pageLimit,
-        projection,
-      });
+      const loadedTimeline = await this.loadAgentTimeline(
+        msg.agentId,
+        {
+          direction,
+          ...(cursor ? { cursor } : {}),
+          limit: pageLimit,
+          projection,
+        },
+        { restoreAntigravity: true },
+      );
       const selectedTimeline = this.selectTimelineProjection({
         agentId: msg.agentId,
         projection,

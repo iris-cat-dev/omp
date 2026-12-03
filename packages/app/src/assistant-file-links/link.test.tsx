@@ -48,6 +48,8 @@ vi.mock("react-native-unistyles", () => ({
 
 const mocks = vi.hoisted(() => ({
   localDaemon: true,
+  windows: false,
+  openWindowsChatPath: vi.fn(async (_input: { path: string; locale: string }) => {}),
   openPath: vi.fn(async (_input: { path: string; workspaceRoot: string }) => {}),
   revealPath: vi.fn(async (_input: { path: string; workspaceRoot: string }) => {}),
   listTargets: vi.fn(async () => [
@@ -65,7 +67,11 @@ const mocks = vi.hoisted(() => ({
 vi.mock("@/hooks/use-is-local-daemon", () => ({ useIsLocalDaemon: () => mocks.localDaemon }));
 vi.mock("@/desktop/host", () => ({
   getDesktopHost: () => ({
-    opener: { openPath: mocks.openPath, revealPath: mocks.revealPath },
+    opener: {
+      openPath: mocks.openPath,
+      openWindowsChatPath: mocks.windows ? mocks.openWindowsChatPath : undefined,
+      revealPath: mocks.revealPath,
+    },
     editor: { listTargets: mocks.listTargets, openTarget: mocks.openTarget },
     menu: { showContextMenu: mocks.showContextMenu },
   }),
@@ -133,6 +139,8 @@ afterEach(() => {
 });
 beforeEach(() => {
   mocks.localDaemon = true;
+  mocks.windows = false;
+  mocks.openWindowsChatPath.mockReset().mockResolvedValue(undefined);
   mocks.openPath.mockReset().mockResolvedValue(undefined);
   mocks.revealPath.mockReset().mockResolvedValue(undefined);
   getDirectorySuggestions.mockReset().mockResolvedValue({ entries: [], error: null });
@@ -211,6 +219,47 @@ describe("assistant Markdown links in the DOM", () => {
     );
     expect(mocks.openPath).not.toHaveBeenCalled();
     expect(openedFiles).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["C:/work/demo/setup.exe", "C:/work/demo/setup.exe"],
+    [
+      "file:///C:/Users/test/Downloads/%E5%AE%89%E8%A3%85%20%E5%8C%85.msix",
+      "C:/Users/test/Downloads/安装 包.msix",
+    ],
+    ["C:/Users/test/Downloads/report.pdf", "C:/Users/test/Downloads/report.pdf"],
+    ["file:///C:/Users/test/Downloads/deliverables/", "C:/Users/test/Downloads/deliverables/"],
+  ])(
+    "handles a Windows left click and keeps right click reveal-only for %s",
+    async (href, path) => {
+      const workspaceRoot = "C:/work/demo";
+      mocks.windows = true;
+      renderLink(href, "Delivery", { workspaceRoot });
+      const link = screen.getByText("Delivery");
+      fireEvent.click(link);
+      expect(mocks.openWindowsChatPath).toHaveBeenCalledWith({ path, locale: "en" });
+      expect(mocks.openPath).not.toHaveBeenCalled();
+      expect(mocks.revealPath).not.toHaveBeenCalled();
+      expect(openedFiles).not.toHaveBeenCalled();
+
+      mocks.openWindowsChatPath.mockClear();
+      mocks.showContextMenu.mockResolvedValueOnce("reveal-in-file-manager");
+      fireEvent.contextMenu(link);
+      await waitFor(() => expect(mocks.revealPath).toHaveBeenCalledWith({ path, workspaceRoot }));
+      expect(mocks.openWindowsChatPath).not.toHaveBeenCalled();
+    },
+  );
+
+  it("never sends a remote Windows path to a native opener, even inside the workspace", () => {
+    mocks.windows = true;
+    mocks.localDaemon = false;
+    renderLink("C:/work/demo/setup.exe", "Remote installer", { workspaceRoot: "C:/work/demo" });
+    const link = screen.getByText("Remote installer");
+    fireEvent.click(link);
+    expect(fireEvent.contextMenu(link)).toBe(true);
+    expect(mocks.openWindowsChatPath).not.toHaveBeenCalled();
+    expect(mocks.openPath).not.toHaveBeenCalled();
+    expect(mocks.revealPath).not.toHaveBeenCalled();
   });
 
   it("resolves an inline-code link on right-click without requiring hover", async () => {

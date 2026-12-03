@@ -10,6 +10,7 @@ export type MessageInputKeyboardActionKind = "focus" | "send" | "mode-cycle";
 export type KeyboardActionId =
   | "agent.interrupt"
   | "agent.new"
+  | "window.new"
   | "workspace.tab.menu.open"
   | "workspace.tab.target.agent"
   | "workspace.tab.target.changes"

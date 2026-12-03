@@ -17,6 +17,8 @@ Manage project layouts and conversation ownership, work with files and terminals
 
 Click a project in the workspace sidebar to expand or collapse its conversation list. The folder icon shows the current state. On macOS, **Cmd-click** focuses the project without changing its expansion state. The sidebar remains global, while center tabs, right panel, bottom terminal panel, selections, and split sizes are saved per project and host.
 
+In the project-grouped sidebar, drag a project header up or down with the mouse to reorder it. Moving the mouse only sideways does not start a reorder. In a long list, hold the dragged project near the top or bottom edge to scroll.
+
 In iPad browsers, an expanded folder's header stays at the top of the project list while you scroll through its conversations. Tap the header to collapse the folder without scrolling back.
 
 Switching projects restores panels without closing conversations, terminating terminals, or archiving workspaces. Unsent drafts and unsaved editors survive. Files and terminals retain their owning checkout even when two worktrees have identical relative paths. Empty projects can be focused without creating workspaces; **New conversation** creates the first draft.
@@ -122,6 +124,10 @@ Drop external UTF-8 text files onto history or ordinary areas to open local read
 Long Markdown previews scroll inside the file pane, keeping the toolbar and file metadata visible while the final paragraph remains reachable.
 
 Ordinary local Desktop Files-tree HTML/HTM clicks use the selected external browser, matching chat links. Explicit source-line links retain internal source viewing. Dropped read-only content previews are a separate intentional **Preview / Source** surface.
+
+On Windows Desktop, a left click on a chat link from the local daemon can open a directly named local directory or supported document (such as PDF, Office files, images, HTML, or an archive), including in Downloads outside the workspace. An `.exe`, `.msi`, or `.msix` opens a Windows confirmation with the full resolved path and **Run installer**, **Show in File Explorer**, and **Cancel**. Cancel is the default; Desktop checks the file again before handing it to Windows and leaves Windows security prompts in place.
+
+Windows does not open scripts, shortcuts, unknown file types, or paths redirected by symlinks or junctions through this action. For an existing target, the left-click dialog explains the restriction and offers **Show in File Explorer** or **Copy path**. Text and source links still open in the file pane, right-click reveal never opens the target, and paths from remote workspaces are never handed to the local Windows opener.
 
 ## File discovery and editing
 

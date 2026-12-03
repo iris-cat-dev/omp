@@ -37,13 +37,13 @@ export function withRuntimePaseoMcpServer(params: {
    */
   mcpAuthToken: string | null;
 }): AgentSessionConfig {
-  const storedConfig = stripInternalPaseoMcpServer(params.config);
-  if (!params.mcpBaseUrl || storedConfig.mcpServers?.[PASEO_MCP_SERVER_NAME]) {
-    return storedConfig;
+  const { config } = params;
+  if (!params.mcpBaseUrl || config.mcpServers?.[PASEO_MCP_SERVER_NAME]) {
+    return config;
   }
 
   return {
-    ...storedConfig,
+    ...config,
     mcpServers: {
       [PASEO_MCP_SERVER_NAME]: {
         type: "http",
@@ -52,7 +52,7 @@ export function withRuntimePaseoMcpServer(params: {
           ? { headers: { Authorization: `Bearer ${params.mcpAuthToken}` } }
           : {}),
       },
-      ...storedConfig.mcpServers,
+      ...config.mcpServers,
     },
   };
 }
@@ -63,7 +63,13 @@ function isInternalPaseoMcpServer(config: McpServerConfig): boolean {
   }
 
   try {
-    return new URL(config.url).pathname === PASEO_MCP_PATHNAME;
+    const url = new URL(config.url);
+    // The daemon's saved runtime URL is plain HTTP and identifies its calling agent.
+    return (
+      url.protocol === "http:" &&
+      url.pathname === PASEO_MCP_PATHNAME &&
+      !!url.searchParams.get("callerAgentId")
+    );
   } catch {
     return false;
   }

@@ -694,8 +694,14 @@ describe("OMP Team over the Desktop daemon", () => {
     const fixture = await createTeamFixture(models);
     const { client, runtime } = fixture;
     try {
+      // Toggle injection after the daemon binds TCP so the real config hook sets its MCP base URL.
+      await client.patchDaemonConfig({ mcp: { injectIntoAgents: false } });
+      const { config } = await client.patchDaemonConfig({ mcp: { injectIntoAgents: true } });
+      expect(config.mcp).toMatchObject({ enabled: true, injectIntoAgents: true });
+
       const leadId = await fixture.createLead(manualSetup);
       const lead = await runtime.turn(leadId);
+      expect(lead.session.activeToolSetRequests.at(-1)).toContain("team_dispatch");
       const [active, waiting] = await dispatch(
         lead,
         assignment("writer", { files: ["drafts"] }),
@@ -762,7 +768,14 @@ describe("OMP Team over the Desktop daemon", () => {
       await client.setAgentFeature(leadId, "workflow_mode", "standard");
       await client.sendAgentMessage(leadId, "Continue as an ordinary chat.");
       const ordinary = await runtime.turn(leadId, 2);
+      expect(ordinary.session).toBe(lead.session);
       expect(ordinary.session.state.sessionFile).toBe(lead.session.state.sessionFile);
+      expect(ordinary.session.hostToolSetRequests.at(-1)).toContainEqual(
+        expect.objectContaining({ name: "list_agents" }),
+      );
+      expect(await hostResult(ordinary, "list_agents")).toMatchObject({
+        agents: expect.arrayContaining([expect.objectContaining({ id: leadId, provider: "omp" })]),
+      });
       await ordinary.finish("Ordinary chat result.");
       expect((await getTeam(client, { op: "get", leadId })).cycle?.phase).toBe("stopped");
     } finally {

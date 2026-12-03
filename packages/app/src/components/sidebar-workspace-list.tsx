@@ -1387,9 +1387,9 @@ function ProjectHeaderRowBody({
     isTouchInteraction && styles.projectRowTouch,
     sticky && styles.projectRowSticky,
     sticky && WEB_STICKY_PROJECT_HEADER,
-    isDragging && styles.projectRowDragging,
     effectiveHovered && styles.projectRowHovered,
     isPressed && styles.projectRowPressed,
+    isDragging && styles.projectRowDragging,
   ];
   const rowChildren = (
     <View style={styles.projectRowLeft}>
@@ -3355,11 +3355,7 @@ const styles = StyleSheet.create((theme) => {
     },
     projectRowDragging: {
       backgroundColor: theme.colors.surface2,
-      borderWidth: 1,
-      borderColor: theme.colors.border,
-      transform: [{ scale: 1.02 }],
       zIndex: 3,
-      ...theme.shadow.md,
     },
     projectRowLeft: {
       flexDirection: "row",

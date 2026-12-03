@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { usePathname, useRouter } from "expo-router";
 import { getIsElectronRuntime } from "@/constants/layout";
+import { getDesktopHost } from "@/desktop/host";
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
 import { setCommandCenterFocusRestoreElement } from "@/utils/command-center-focus-restore";
 import { navigateToWorkspace } from "@/stores/navigation-active-workspace-store";
@@ -53,10 +54,20 @@ export function useKeyboardShortcuts({
   const pathname = usePathname();
   const router = useRouter();
   const resetModifiers = useKeyboardShortcutsStore((s) => s.resetModifiers);
-  const { overrides } = useKeyboardShortcutOverrides();
-  const bindings = useMemo(() => buildEffectiveBindings(overrides), [overrides]);
-  const shortcutsAvailable = keyboardShortcutsAvailable({ isNative, isCompact: isMobile });
   const isDesktopApp = getIsElectronRuntime();
+  const { overrides, isLoaded: shortcutsLoaded } = useKeyboardShortcutOverrides({
+    syncDesktopWindows: isDesktopApp,
+  });
+  const appShortcutsEnabled =
+    enabled && keyboardShortcutsAvailable({ isNative, isCompact: isMobile });
+  const bindings = useMemo(() => {
+    if (!appShortcutsEnabled && !isDesktopApp) return [];
+    const effective = buildEffectiveBindings(overrides);
+    // Window creation also works from compact or hostless desktop windows.
+    return appShortcutsEnabled
+      ? effective
+      : effective.filter(({ action }) => action === "window.new");
+  }, [appShortcutsEnabled, isDesktopApp, overrides]);
   const isMac = getShortcutOs() === "mac";
   const chordStateRef = useRef<ChordState>({
     candidateIndices: [],
@@ -75,8 +86,7 @@ export function useKeyboardShortcuts({
   }, [activeWorkspaceSelection]);
 
   useEffect(() => {
-    if (!enabled) return;
-    if (!shortcutsAvailable) return;
+    if (!appShortcutsEnabled && !isDesktopApp) return;
 
     // Only the modifier that actually performs the workspace-index jump on this
     // runtime should reveal the sidebar number badges (Alt on web, Cmd on
@@ -157,6 +167,14 @@ export function useKeyboardShortcuts({
         case "open-project-picker":
           void openProjectPickerAction();
           return true;
+        case "open-new-window": {
+          const windowBridge = getDesktopHost()?.window;
+          if (!shortcutsLoaded || !windowBridge?.openNew) return false;
+          void windowBridge.openNew().catch((error) => {
+            console.error("[window] failed to create window from shortcut", error);
+          });
+          return true;
+        }
         case "callback":
           callbacksByName[action.name]?.();
           return true;
@@ -325,9 +343,9 @@ export function useKeyboardShortcuts({
       document.removeEventListener("visibilitychange", handleBlurOrHide);
     };
   }, [
+    appShortcutsEnabled,
     bindings,
     cycleTheme,
-    enabled,
     exitFocusMode,
     activeWorkspaceSelection,
     isDesktopApp,
@@ -339,7 +357,7 @@ export function useKeyboardShortcuts({
     pathname,
     resetModifiers,
     router,
-    shortcutsAvailable,
+    shortcutsLoaded,
     toggleAgentList,
     toggleBothSidebars,
   ]);

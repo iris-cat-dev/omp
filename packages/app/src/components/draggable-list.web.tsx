@@ -134,21 +134,20 @@ function SortableItemInner<T>({
   // dnd-kit can set `scaleX/scaleY` on the active item when dragging over a
   // differently-sized droppable. For variable-height rows this can look like
   // the "ghost" stretches. Keep the dragged item's size stable by zeroing
-  // out the dnd-kit scaling component.
-  const baseTransform = CSS.Transform.toString(
+  // out the dnd-kit scaling component. Scaling full-width rows can also
+  // create horizontal overflow that dnd-kit tries to auto-scroll.
+  const itemTransform = CSS.Transform.toString(
     transform && isDragging ? { ...transform, scaleX: 1, scaleY: 1 } : transform,
   );
-  const scaleTransform = isDragging ? "scale(1.02)" : "";
-  const combinedTransform = [baseTransform, scaleTransform].filter(Boolean).join(" ");
 
   const style = useMemo(
     () => ({
-      transform: combinedTransform || undefined,
+      transform: itemTransform,
       transition,
       opacity: isDragging ? 0.9 : 1,
       zIndex: isDragging ? 1000 : 1,
     }),
-    [combinedTransform, transition, isDragging],
+    [itemTransform, transition, isDragging],
   );
   const stableAttributes = useShallowStableRecord(attributes as unknown as Record<string, unknown>);
   const stableListeners = useStableListenerRecord(
