@@ -223,6 +223,7 @@ class AntigravitySession implements AgentSession {
       const caps = process.initialization.agentCapabilities;
       this.capabilities.supportsSessionPersistence =
         caps?.loadSession === true || caps?.sessionCapabilities?.resume != null;
+      let creationReturnedOptions = false;
       if (existingId) {
         const replay = new Replay(initial ? this.#history : null);
         acceptUpdate = ({ sessionId, update }) => {
@@ -230,12 +231,24 @@ class AntigravitySession implements AgentSession {
         };
         await this.#reopen(process, existingId, initial, replay);
       } else {
-        await this.#create(process);
+        creationReturnedOptions = await this.#create(process);
+      }
+      acceptUpdate = (notification) => this.#onUpdate(notification);
+      for (const notification of earlyUpdates) {
+        // A creation response supersedes earlier config snapshots, but some peers
+        // only advertise options through notifications.
+        if (!creationReturnedOptions || notification.update.sessionUpdate !== "config_option_update") {
+          this.#onUpdate(notification);
+        }
+      }
+      earlyUpdates.length = 0;
+      if (!existingId) {
+        const model = this.#config.featureValues?.model ?? this.#config.model;
+        const thinking = this.#config.featureValues?.thinking ?? this.#config.thinkingOptionId;
+        if (typeof model === "string") await this.#setOption(process, "model", model);
+        if (typeof thinking === "string") await this.#setOption(process, "thinking", thinking);
       }
       this.#process = process;
-      acceptUpdate = (notification) => this.#onUpdate(notification);
-      for (const notification of earlyUpdates) this.#onUpdate(notification);
-      earlyUpdates.length = 0;
       return process;
     } catch (error) {
       await process.close();
@@ -271,7 +284,7 @@ class AntigravitySession implements AgentSession {
     this.#commands = replay.commands ?? this.#commands;
   }
 
-  async #create(process: AcpProcess): Promise<void> {
+  async #create(process: AcpProcess): Promise<boolean> {
     const result = await process.connection.agent.request<NewSessionResponse, NewSessionRequest>(
       "session/new",
       { cwd: this.#config.cwd, mcpServers: [] },
@@ -280,10 +293,7 @@ class AntigravitySession implements AgentSession {
     if (!result.sessionId) throw new Error("Antigravity returned no session ID.");
     this.#id = result.sessionId;
     this.#options = result.configOptions ?? [];
-    const model = this.#config.featureValues?.model ?? this.#config.model;
-    const thinking = this.#config.featureValues?.thinking ?? this.#config.thinkingOptionId;
-    if (typeof model === "string") await this.#setOption(process, "model", model);
-    if (typeof thinking === "string") await this.#setOption(process, "thinking", thinking);
+    return result.configOptions != null;
   }
 
   subscribe(callback: (event: AgentStreamEvent) => void): () => void {
