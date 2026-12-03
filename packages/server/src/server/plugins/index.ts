@@ -5,8 +5,16 @@ import type { DesktopPluginCatalogEntry, DesktopPluginApprovalSchema, DesktopPlu
 import { z } from "zod";
 import type { DaemonConfigStore } from "../daemon-config-store.js";
 import { PluginRuntime, type PluginOmpSessionHost } from "./runtime.js";
-import { inspectPluginPackage, compilePlugin, compilePackageEntries, type InspectedPluginPackage, type CompiledPluginBundles } from "@omp-desktop/plugin/compiler";
+import type { InspectedPluginPackage, CompiledPluginBundles } from "@omp-desktop/plugin/compiler";
 import { PluginDataStore, type ApprovalIdentity } from "./storage.js";
+
+type PluginCompilerModule = typeof import("@omp-desktop/plugin/compiler");
+let pluginCompilerPromise: Promise<PluginCompilerModule> | null = null;
+function loadPluginCompiler(): Promise<PluginCompilerModule> {
+  // Cold-start deferral: keep esbuild/@omp-desktop/plugin compiler off daemon boot until a plugin is inspected or compiled.
+  pluginCompilerPromise ??= import("@omp-desktop/plugin/compiler");
+  return pluginCompilerPromise;
+}
 import type { PaseoToolDefinition } from "../agent/tools/types.js";
 import type { PluginAgentPromptSelection } from "@omp-desktop/plugin/server";
 import { SandboxFileLeases } from "./sandbox-file-leases.js";
@@ -91,6 +99,7 @@ export class PluginService {
  }
  private async discover(id:string){
   try{
+   const { inspectPluginPackage, compilePlugin, compilePackageEntries } = await loadPluginCompiler();
    const directory = path.resolve(this.source(id).path);
    const info = await inspectPluginPackage(directory);
    const source = this.source(id);
@@ -133,8 +142,9 @@ export class PluginService {
  }
  listPlugins():PluginListItem[]{return this.catalog().map(item=>({...item,path:item.source.path}));}
  getLogs(id:string){this.source(id);return this.runtime.getLogs(id);}
- async inspectDirectory(directory:string){const info=await inspectPluginPackage(path.resolve(directory));return{id:info.id,version:info.version,metadata:info.metadata,capabilities:info.capabilities,format:info.format};}
+ async inspectDirectory(directory:string){const { inspectPluginPackage } = await loadPluginCompiler();const info=await inspectPluginPackage(path.resolve(directory));return{id:info.id,version:info.version,metadata:info.metadata,capabilities:info.capabilities,format:info.format};}
  async installDirectory(input:{path:string;id?:string;trusted?:boolean;enabled?:boolean;approval?:Approval}){
+  const { inspectPluginPackage } = await loadPluginCompiler();
   const directory=path.resolve(input.path);const info=await inspectPluginPackage(directory);const id=PluginIdSchema.parse(input.id??info.id);
   if(info.metadata?.owner==="desktop")throw new Error("Install this package in the local Desktop profile");
   if(input.trusted!==true && !input.approval)throw new Error("Installing executable plugin code requires explicit trust approval");
@@ -150,6 +160,7 @@ export class PluginService {
  }
  async approvePlugin(id:string,approval:Approval,expectedInstallation:DesktopPluginExpectedInstallation){return this.enqueue(id,async()=>{
   if(this.source(id).path!==expectedInstallation.sourcePath||(this.runtime.generation?.(id)??0)!==expectedInstallation.generation)throw new Error("Plugin installation changed during trust approval");
+  const { inspectPluginPackage } = await loadPluginCompiler();
   const info=await inspectPluginPackage(path.resolve(this.source(id).path));
   if(this.source(id).path!==expectedInstallation.sourcePath||info.id!==expectedInstallation.packageId||(this.runtime.generation?.(id)??0)!==expectedInstallation.generation)throw new Error("Plugin installation changed during trust approval");
   if(info.metadata?.owner==="desktop")throw new Error("Install Desktop-owned packages in the local Desktop profile");

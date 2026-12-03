@@ -2,19 +2,19 @@ import { resolve, dirname, basename } from "path";
 import { existsSync, realpathSync } from "fs";
 import { lstat, open as openFile, readFile, readlink, stat as statFile } from "fs/promises";
 import { TTLCache } from "@isaacs/ttlcache";
-import { isLanguageSupported } from "@omp-desktop/highlight";
 import type { CheckoutCommit, CheckoutCommitFile } from "@omp-desktop/protocol/messages";
 import {
   parseGitHubRemoteIdentity,
   parseGitRemoteLocation,
 } from "@omp-desktop/protocol/git-remote";
 import type { Logger } from "pino";
-import type { ParsedDiffFile } from "../server/utils/diff-highlighter.js";
+import type { ParsedDiffFile } from "../server/utils/diff-highlighter-async.js";
 import {
   highlightDiffWithFileContent,
+  isHighlightLanguageSupported,
   parseAndHighlightDiff,
   parseDiff,
-} from "../server/utils/diff-highlighter.js";
+} from "../server/utils/diff-highlighter-async.js";
 import { parseGitHubRepoFromRemote } from "../server/workspace-git-metadata.js";
 import { createGitHubService } from "../services/github-service.js";
 import type {
@@ -3019,8 +3019,8 @@ async function readTrackedHighlightContents(
     const parsed = parsedTrackedByPath.get(change.path);
     if (
       !parsed?.hunks.length ||
-      !isLanguageSupported(change.path) ||
-      trackedPlaceholderByPath.has(change.path)
+      trackedPlaceholderByPath.has(change.path) ||
+      !(await isHighlightLanguageSupported(change.path))
     ) {
       continue;
     }

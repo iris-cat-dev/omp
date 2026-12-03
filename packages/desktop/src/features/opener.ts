@@ -10,6 +10,7 @@ import { getDesktopSettingsStore } from "../settings/desktop-settings-electron.j
 import type { DesktopSettingsStore } from "../settings/desktop-settings.js";
 import { openSystemBrowser } from "./system-browser.js";
 import { createWindowsChatPathHandler } from "./windows-chat-path.js";
+import { waitForLoginShellEnv } from "../login-shell-env.js";
 
 const ALLOWED_EXTERNAL_URL_PROTOCOLS: Record<string, true> = { "http:": true, "https:": true };
 // Electron may launch these targets rather than showing their contents.
@@ -136,6 +137,7 @@ export async function openExternalUrl(
   if (!isAllowedExternalUrl(url)) {
     throw new Error("Unsupported external URL");
   }
+  await waitForLoginShellEnv();
   const settingsStore = options.settingsStore ?? getDesktopSettingsStore();
   const settings = await settingsStore.get();
   await openBrowserTarget(
@@ -150,7 +152,10 @@ export async function openExternalUrl(
 export function registerOpenerHandlers(options: BrowserOpenerOptions = {}): void {
   const ipc = options.ipc ?? ipcMain;
   const runtime = options.runtime ?? defaultBrowserRuntime;
-  ipc.handle("paseo:opener:listBrowsers", () => listBrowserTargets(runtime));
+  ipc.handle("paseo:opener:listBrowsers", async () => {
+    await waitForLoginShellEnv();
+    return listBrowserTargets(runtime);
+  });
   ipc.handle("paseo:opener:openUrl", async (_event, url: unknown) => {
     await openExternalUrl(url, {
       runtime,
@@ -161,6 +166,7 @@ export function registerOpenerHandlers(options: BrowserOpenerOptions = {}): void
 
   const openDocument = async (target: string, html: boolean) => {
     if (html) {
+      await waitForLoginShellEnv();
       const settings = await (options.settingsStore ?? getDesktopSettingsStore()).get();
       await openBrowserTarget(
         settings.browser.target,

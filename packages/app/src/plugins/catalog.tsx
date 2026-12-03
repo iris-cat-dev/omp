@@ -6,7 +6,6 @@ import type { DesktopPluginCatalogEntry } from "@omp-desktop/protocol/desktop-pl
 import { useHostRuntimeSnapshot } from "@/runtime/host-runtime";
 import { hasPluginClientTrust, subscribePluginClientTrust } from "./client-trust";
 import { setupPluginClient } from "./context";
-import { loadTrustedPluginClient } from "./load";
 import { pluginClientRegistry, pluginInstanceKey } from "./registry";
 
 export interface DaemonPluginCatalogSnapshot {
@@ -122,6 +121,9 @@ export function HostPluginCatalogBridge({ hostId }: { hostId: string }) {
         pluginClientRegistry.begin(key, scope);
         running.set(key, { signature, bundle, scope });
         try {
+          // Cold-start bundle split: load the plugin runtime and full Lucide barrel only when a plugin activates.
+          const { loadTrustedPluginClient } = await import("./load");
+          if (!isDesired(key, candidate) || scope.signal.aborted) { await stop(key); continue; }
           const instance = await setupPluginClient({ hostId, installation: entry, format: entry.format, mode, scope, services: pluginServices(client!, entry, scope, mode), setup: loadTrustedPluginClient(bundle), changed: () => pluginClientRegistry.changed(key) });
           if (!instance || !isDesired(key, candidate) || scope.signal.aborted) { await stop(key); continue; }
           pluginClientRegistry.replace(instance);

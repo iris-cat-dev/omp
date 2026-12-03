@@ -20,11 +20,7 @@ import {
   wallpaperFailure,
   WallpaperError,
 } from "./files.js";
-import {
-  wallpaperMediaRegistry,
-  type WallpaperDocumentOwner,
-  type WallpaperMediaRegistry,
-} from "./media-registry.js";
+import type { WallpaperDocumentOwner, WallpaperMediaRegistry } from "./media-registry.js";
 import { authorizeLocalPlugin } from "../plugins/local-runtime-electron.js";
 import { getCommittedWallpaperDocumentIdentity } from "./media-request-authorization.js";
 
@@ -41,31 +37,21 @@ export interface WallpaperCommandDependencies {
   beforeAcquire?: (event: IpcMainInvokeEvent, request: WallpaperRequest<"setBackground" | "setPreviews">, owner: WallpaperDocumentOwner, purpose: "background" | "previews") => number;
 }
 
-export function registerWallpaperWindow(
-  window: BrowserWindow,
-  registry = wallpaperMediaRegistry,
-): void {
-  const contents = window.webContents;
-  // Revoke before a replacement document can request resources, even if navigation fails.
-  contents.on("did-start-navigation", (_event, _url, isSameDocument, isMainFrame) => {
-    if (isMainFrame && !isSameDocument) dispose();
-  });
-  contents.on("did-frame-navigate", (_event, _url, _status, _text, isMainFrame) => {
-    if (!isMainFrame) return;
-    const owner = registry.getOwner(contents);
-    // Preserve a canonical Request's pending binding; its native commit is the same tuple.
-    if (owner?.nativeIdentity) return;
-    const identity = getCommittedWallpaperDocumentIdentity(contents);
-    if (identity) registry.bindNativeDocument(contents, identity);
-    else if (!owner) registry.activateOwner(contents);
-  });
-  const dispose = () => {
-    const owner = registry.getOwner(contents);
-    if (owner) registry.disposeOwner(owner);
-  };
-  contents.on("render-process-gone", dispose);
-  contents.once("destroyed", dispose);
-  window.once("closed", dispose);
+function isCurrentMainFrame(event: IpcMainInvokeEvent): boolean {
+  return !event.sender.isDestroyed() && !!event.senderFrame && !event.senderFrame.detached &&
+    event.senderFrame === event.sender.mainFrame;
+}
+
+function assertCommittedOwner(contents: BrowserWindow["webContents"], owner: WallpaperDocumentOwner): void {
+  if (!owner.nativeIdentity) return;
+  const committed = getCommittedWallpaperDocumentIdentity(contents);
+  if (!committed) {
+    throw new WallpaperError("unsupported", "This runtime does not expose committed native document identity for local wallpaper media.");
+  }
+  if (committed.contentsId !== owner.nativeIdentity.contentsId || committed.frameId !== owner.nativeIdentity.frameId ||
+      committed.navigationToken !== owner.nativeIdentity.navigationToken) {
+    throw new WallpaperError("stale-document", "The requesting document has not committed the current wallpaper owner.");
+  }
 }
 
 type CommandHandlers = {
@@ -80,10 +66,28 @@ export function createWallpaperCommandHandler(dependencies: WallpaperCommandDepe
   const { registry, store } = dependencies;
   const pickers = new WeakSet<WallpaperDocumentOwner>();
   const validateFile = dependencies.validateFile ?? validateWallpaperFile;
+  const authorize = dependencies.authorize ?? authorizeLocalPlugin;
+  let libraryLoaded = false;
+  async function getLibrary() {
+    const library = await store.getWallpaperLibrary();
+    libraryLoaded = true;
+    return library;
+  }
+  function assertAuthorized(
+    event: IpcMainInvokeEvent,
+    request: { installationId: string; generation: number },
+    purpose: "background" | "manage",
+  ): void {
+    try {
+      authorize(event, request.installationId, request.generation, purpose, "wallpaper.media", "wallpaper");
+    } catch (error) {
+      throw new WallpaperError("unauthorized", error instanceof Error ? error.message : "Wallpaper capability was revoked.");
+    }
+  }
   const extensions = Object.entries(WALLPAPER_MEDIA_TYPES);
   const handlers: CommandHandlers = {
     getContext: (_request, owner) => ({ epoch: owner.epoch }),
-    getLibrary: () => store.getWallpaperLibrary(),
+    getLibrary,
     importLegacy: async (request) => {
       let file = null;
       let reason: string | null = null;
@@ -128,13 +132,11 @@ export function createWallpaperCommandHandler(dependencies: WallpaperCommandDepe
         }
         if (!registry.isCurrent(owner))
           throw new WallpaperError("stale-document", "The picker document has changed.");
-        try {
-          (dependencies.authorize ?? authorizeLocalPlugin)({ sender: window.webContents,
-            senderFrame: window.webContents.mainFrame } as IpcMainInvokeEvent,
-            request.installationId, request.generation, "manage", "wallpaper.media", "wallpaper");
-        } catch (error) {
-          throw new WallpaperError("unauthorized", error instanceof Error ? error.message : "Wallpaper capability was revoked.");
-        }
+        assertAuthorized(
+          { sender: window.webContents, senderFrame: window.webContents.mainFrame } as IpcMainInvokeEvent,
+          request,
+          "manage",
+        );
         if (selection.canceled) {
           return {
             library: await store.getWallpaperLibrary(),
@@ -185,13 +187,7 @@ export function createWallpaperCommandHandler(dependencies: WallpaperCommandDepe
     const window = dependencies
       .getMainWindows()
       .find((candidate) => candidate.webContents === event.sender);
-    if (
-      !window ||
-      event.sender.isDestroyed() ||
-      !event.senderFrame ||
-      event.senderFrame.detached ||
-      event.senderFrame !== event.sender.mainFrame
-    ) {
+    if (!window || !isCurrentMainFrame(event)) {
       return {
         ok: false,
         code: "invalid-request",
@@ -201,36 +197,36 @@ export function createWallpaperCommandHandler(dependencies: WallpaperCommandDepe
     const owner = registry.getOwner(event.sender);
     if (!owner)
       return { ok: false, code: "stale-document", message: "No active wallpaper document." };
-    if (owner.nativeIdentity) {
-      const committed = getCommittedWallpaperDocumentIdentity(event.sender);
-      if (!committed) return { ok: false, code: "unsupported", message: "This runtime does not expose committed native document identity for local wallpaper media." };
-      if (committed.contentsId !== owner.nativeIdentity.contentsId || committed.frameId !== owner.nativeIdentity.frameId ||
-          committed.navigationToken !== owner.nativeIdentity.navigationToken) {
-        return { ok: false, code: "stale-document", message: "The requesting document has not committed the current wallpaper owner." };
-      }
-    }
-    const parsed = WallpaperRequestSchemas[command].safeParse(args);
-    if (!parsed.success)
-      return { ok: false, code: "invalid-request", message: "Invalid wallpaper request." };
-    const request = parsed.data as WallpaperRequest<K>;
     try {
+      assertCommittedOwner(event.sender, owner);
+      const parsed = WallpaperRequestSchemas[command].safeParse(args);
+      if (!parsed.success)
+        return { ok: false, code: "invalid-request", message: "Invalid wallpaper request." };
+      const request = parsed.data as WallpaperRequest<K>;
+      const isMediaCommand = command === "setBackground" || command === "setPreviews";
       const purpose = command === "setBackground" &&
         (request as WallpaperRequest<"setBackground">).candidateId !== null ? "background" : "manage";
-      (dependencies.authorize ?? authorizeLocalPlugin)(event, request.installationId,
-        request.generation, purpose, "wallpaper.media", "wallpaper");
-    } catch (error) {
-      return { ok: false, code: "unauthorized", message: error instanceof Error ? error.message : "Wallpaper capability was revoked." };
-    }
-    if ("epoch" in request && request.epoch !== owner.epoch) {
-      return { ok: false, code: "stale-document", message: "The document has changed." };
-    }
-    if ((command === "getContext" || command === "setBackground" || command === "setPreviews") && !owner.nativeIdentity) {
-      return { ok: false, code: "unsupported", message: "This runtime does not expose native document identity for local wallpaper media." };
-    }
-    try {
-      if ((command === "setBackground" || command === "setPreviews") && dependencies.beforeAcquire) {
-        const mediaRequest = request as WallpaperRequest<"setBackground" | "setPreviews">;
-        mediaRequest.revision = dependencies.beforeAcquire(event, mediaRequest, owner, command === "setBackground" ? "background" : "previews");
+      assertAuthorized(event, request, purpose);
+      if ("epoch" in request && request.epoch !== owner.epoch) {
+        return { ok: false, code: "stale-document", message: "The document has changed." };
+      }
+      if ((command === "getContext" || isMediaCommand) && !owner.nativeIdentity) {
+        return { ok: false, code: "unsupported", message: "This runtime does not expose native document identity for local wallpaper media." };
+      }
+      if (isMediaCommand) {
+        if (!libraryLoaded) {
+          // The store publishes persisted candidates to the registry before the lease is acquired.
+          await getLibrary();
+          if (!registry.isCurrent(owner) || !isCurrentMainFrame(event)) {
+            throw new WallpaperError("stale-document", "The document has changed.");
+          }
+          assertCommittedOwner(event.sender, owner);
+          assertAuthorized(event, request, purpose);
+        }
+        if (dependencies.beforeAcquire) {
+          const mediaRequest = request as WallpaperRequest<"setBackground" | "setPreviews">;
+          mediaRequest.revision = dependencies.beforeAcquire(event, mediaRequest, owner, command === "setBackground" ? "background" : "previews");
+        }
       }
       return { ok: true, data: await handlers[command](request, owner, window) };
     } catch (error) {

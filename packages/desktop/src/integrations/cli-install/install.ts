@@ -4,8 +4,10 @@ import log from "electron-log/main";
 import { resolveCliInstallSourcePath } from "./path.js";
 import { getBundledCliShimPath, getCliTargetPath, getLocalBinDir } from "./paths.js";
 import { ensurePathInShellRc } from "./shell-rc.js";
+import { waitForLoginShellEnv } from "../../login-shell-env.js";
 
 export async function installCli(): Promise<void> {
+  await waitForLoginShellEnv();
   const targetPath = getCliTargetPath();
   const shimPath = getBundledCliShimPath();
   const installSourcePath = resolveCliInstallSourcePath({

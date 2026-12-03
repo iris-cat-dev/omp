@@ -1,14 +1,83 @@
+import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
-
-import type { loadPersistedConfig } from "../src/server/persisted-config.js";
 
 const DEFAULT_DAEMON_LOG_FILENAME = "daemon.log";
 const DEFAULT_LOG_ROTATE_SIZE = "10m";
 const DEFAULT_LOG_ROTATE_MAX_FILES = 3;
 
+export interface SupervisorLogConfigInput {
+  log?: {
+    file?: {
+      path?: string;
+      rotate?: {
+        maxSize?: string;
+        maxFiles?: number;
+      };
+    };
+  };
+}
+
+/**
+ * Lightweight reader for the supervisor process so it does not import persisted-config
+ * (and zod/protocol schemas) just to locate daemon.log before spawning the worker.
+ */
+export function readSupervisorLogConfig(paseoHome: string): SupervisorLogConfigInput {
+  const configPath = path.join(paseoHome, "config.json");
+  if (!existsSync(configPath)) {
+    return {};
+  }
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(configPath, "utf-8"));
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return {};
+    }
+    const log = (parsed as Record<string, unknown>).log;
+    if (!log || typeof log !== "object" || Array.isArray(log)) {
+      return {};
+    }
+    const file = (log as Record<string, unknown>).file;
+    if (!file || typeof file !== "object" || Array.isArray(file)) {
+      return {};
+    }
+    const fileRecord = file as Record<string, unknown>;
+    const configuredPath =
+      typeof fileRecord.path === "string" && fileRecord.path.length > 0
+        ? fileRecord.path
+        : undefined;
+    let rotate: { maxSize?: string; maxFiles?: number } | undefined;
+    const rawRotate = fileRecord.rotate;
+    if (rawRotate && typeof rawRotate === "object" && !Array.isArray(rawRotate)) {
+      const rotateRecord = rawRotate as Record<string, unknown>;
+      const maxSize =
+        typeof rotateRecord.maxSize === "string" && rotateRecord.maxSize.length > 0
+          ? rotateRecord.maxSize
+          : undefined;
+      const maxFiles =
+        typeof rotateRecord.maxFiles === "number" &&
+        Number.isInteger(rotateRecord.maxFiles) &&
+        rotateRecord.maxFiles > 0
+          ? rotateRecord.maxFiles
+          : undefined;
+      if (maxSize !== undefined || maxFiles !== undefined) {
+        rotate = { maxSize, maxFiles };
+      }
+    }
+    return {
+      log: {
+        file: {
+          path: configuredPath,
+          rotate,
+        },
+      },
+    };
+  } catch {
+    return {};
+  }
+}
+
 export function resolveSupervisorLogFile(
   paseoHome: string,
-  persistedConfig: ReturnType<typeof loadPersistedConfig>,
+  persistedConfig: SupervisorLogConfigInput,
   env: NodeJS.ProcessEnv = process.env,
 ) {
   const configuredFile = persistedConfig.log?.file;

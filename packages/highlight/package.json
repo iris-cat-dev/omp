@@ -13,6 +13,11 @@
       "types": "./dist/index.d.ts",
       "source": "./src/index.ts",
       "default": "./dist/index.js"
+    },
+    "./themes": {
+      "types": "./dist/themes-entry.d.ts",
+      "source": "./src/themes-entry.ts",
+      "default": "./dist/themes-entry.js"
     }
   },
   "publishConfig": {

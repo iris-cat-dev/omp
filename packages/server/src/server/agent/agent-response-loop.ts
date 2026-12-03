@@ -1,7 +1,36 @@
 import { z } from "zod";
-import Ajv, { type ErrorObject, type Options as AjvOptions } from "ajv";
+import type { ErrorObject, Options as AjvOptions } from "ajv";
 import type { AgentProvider, AgentSessionConfig } from "./agent-sdk-types.js";
 import type { AgentManager } from "./agent-manager.js";
+
+type AjvConstructor = new (options?: AjvOptions) => {
+  compile: (input: JsonSchema) => ((value: unknown) => boolean) & {
+    errors?: ErrorObject[] | null;
+  };
+};
+
+function extractDefaultExport(value: unknown): unknown {
+  return typeof value === "object" && value !== null && "default" in value
+    ? Reflect.get(value, "default")
+    : undefined;
+}
+
+let ajvConstructorPromise: Promise<AjvConstructor> | null = null;
+function loadAjvConstructor(): Promise<AjvConstructor> {
+  // Cold-start deferral: keep ajv off daemon boot until a raw JSON Schema validator is needed.
+  if (!ajvConstructorPromise) {
+    ajvConstructorPromise = import("ajv").then((mod) => {
+      const candidate =
+        typeof mod.default === "function"
+          ? mod.default
+          : typeof mod.Ajv === "function"
+            ? mod.Ajv
+            : extractDefaultExport(mod.default);
+      return candidate as unknown as AjvConstructor;
+    });
+  }
+  return ajvConstructorPromise;
+}
 
 export interface StructuredGenerationLogger {
   info: (obj: object, msg?: string) => void;
@@ -109,7 +138,10 @@ function isZodSchema(value: unknown): value is z.ZodType {
   return typeof (value as z.ZodType | undefined)?.safeParse === "function";
 }
 
-function buildZodValidator<T>(schema: z.ZodType, schemaName: string): SchemaValidator<T> {
+function resolveJsonSchema(schema: z.ZodType | JsonSchema, schemaName: string): JsonSchema {
+  if (!isZodSchema(schema)) {
+    return schema;
+  }
   const jsonSchema = z.toJSONSchema(schema, {
     target: "draft-07",
     unrepresentable: "any",
@@ -118,6 +150,11 @@ function buildZodValidator<T>(schema: z.ZodType, schemaName: string): SchemaVali
   if (typeof jsonSchema.title !== "string") {
     jsonSchema.title = schemaName;
   }
+  return jsonSchema;
+}
+
+function buildZodValidator<T>(schema: z.ZodType, schemaName: string): SchemaValidator<T> {
+  const jsonSchema = resolveJsonSchema(schema, schemaName);
   return {
     jsonSchema,
     validate: (value) => {
@@ -134,14 +171,8 @@ function buildZodValidator<T>(schema: z.ZodType, schemaName: string): SchemaVali
   };
 }
 
-function buildJsonSchemaValidator<T>(schema: JsonSchema): SchemaValidator<T> {
-  const AjvConstructor = Ajv as unknown as {
-    new (options?: AjvOptions): {
-      compile: (input: JsonSchema) => ((value: unknown) => boolean) & {
-        errors?: ErrorObject[] | null;
-      };
-    };
-  };
+async function buildJsonSchemaValidator<T>(schema: JsonSchema): Promise<SchemaValidator<T>> {
+  const AjvConstructor = await loadAjvConstructor();
   const ajv = new AjvConstructor({ allErrors: true, strict: false });
   const validate = ajv.compile(schema);
   return {
@@ -162,10 +193,10 @@ function buildJsonSchemaValidator<T>(schema: JsonSchema): SchemaValidator<T> {
   };
 }
 
-function buildValidator<T>(
+async function buildValidator<T>(
   schema: z.ZodType<T> | JsonSchema,
   schemaName: string,
-): SchemaValidator<T> {
+): Promise<SchemaValidator<T>> {
   if (isZodSchema(schema)) {
     return buildZodValidator(schema, schemaName);
   }
@@ -187,8 +218,8 @@ export function buildStructuredAgentResponsePrompt(options: {
   schema: z.ZodType | JsonSchema;
   schemaName?: string;
 }): string {
-  const validator = buildValidator(options.schema, options.schemaName ?? "Response");
-  return buildBasePrompt(options.prompt, validator.jsonSchema);
+  const jsonSchema = resolveJsonSchema(options.schema, options.schemaName ?? "Response");
+  return buildBasePrompt(options.prompt, jsonSchema);
 }
 
 function buildRetryPrompt(basePrompt: string, errors: string[]): string {
@@ -308,7 +339,7 @@ export async function getStructuredAgentResponse<T>(
   options: StructuredAgentResponseOptions<T>,
 ): Promise<T> {
   const { caller, prompt, schema, maxRetries = 2, schemaName = "Response" } = options;
-  const validator = buildValidator(schema, schemaName);
+  const validator = await buildValidator(schema, schemaName);
   const basePrompt = buildBasePrompt(prompt, validator.jsonSchema);
 
   let attemptPrompt = basePrompt;

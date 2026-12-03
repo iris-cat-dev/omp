@@ -1,16 +1,16 @@
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, readdir, realpath, writeFile } from "node:fs/promises";
-import { app, dialog, ipcMain, type IpcMainInvokeEvent } from "electron";
+import { app, dialog, type IpcMainInvokeEvent } from "electron";
 import { z } from "zod";
-import { isPluginReleaseOperation, type PluginActivationScope, type PluginNativeApi, type PluginNativeOverlayRequest, type PluginNativeOverlayLease, type PluginNativeOverlayWireRequest } from "@omp-desktop/plugin/server";
+import type * as PluginServer from "@omp-desktop/plugin/server";
+import type { PluginActivationScope, PluginNativeApi, PluginNativeOverlayRequest, PluginNativeOverlayLease, PluginNativeOverlayWireRequest } from "@omp-desktop/plugin/server";
 import { LocalPluginActionSchema, LocalPluginInvocationSchema, LocalPluginPatchSchema, LocalPluginSelectionSchema, LocalPluginDirectoryInstallSchema, LocalPluginRecordSchema, LocalPluginClientScopeSchema, type LocalPluginRecord, type LocalPluginSnapshot, type LocalPluginDirectoryInstall, type LocalPluginPatch } from "@omp-desktop/protocol/desktop-local-plugins";
-import { isWallpaperCommand, type WallpaperCommand } from "@omp-desktop/protocol/desktop-wallpaper";
+import type * as WallpaperProtocol from "@omp-desktop/protocol/desktop-wallpaper";
 import { getDesktopSettingsStore, launchAtLoginController } from "../settings/desktop-settings-electron.js";
-import { getMainWindows, getMainWindowDocumentVersion, isMainWindowSender, onMainWindowRemoved, selectMainWindow } from "../window/main-windows.js";
+import { getMainWindows, onMainWindowRemoved, selectMainWindow } from "../window/main-windows.js";
 import { wallpaperMediaRegistry, type WallpaperDocumentOwner } from "../wallpaper/media-registry.js";
-import { createWallpaperCommandHandler } from "../wallpaper/commands.js";
-import { getCommittedWallpaperDocumentIdentity } from "../wallpaper/media-request-authorization.js";
+import type * as WallpaperCommands from "../wallpaper/commands.js";
 import { WallpaperError } from "../wallpaper/files.js";
 import { LocalPluginRuntime } from "./local-runtime.js";
 import { acquireNativeOverlay, getNativeOverlayDocument, NATIVE_OVERLAY_CSP } from "./native-overlay.js";
@@ -20,11 +20,11 @@ import { LocalPluginSecrets, LocalPluginSecretRequestSchema } from "./secrets.js
 import { registerPluginNativeMenu, unregisterPluginNativeMenu, revokePluginNativeMenus, releasePluginDocumentMenus, releasePluginClientMenus } from "./native-menu.js";
 import { LocalPluginClientScopes, type ClientScopeBinding } from "./client-scopes.js";
 import { clearPluginNativeData } from "./native-entry.js";
+import { requireLocalPluginDocument as requireMainFrame, type LocalPluginAction, type LocalPluginHandler, type LocalPluginNavigation } from "./local-runtime-host.js";
+import { waitForLoginShellEnv } from "../login-shell-env.js";
 
-interface Navigation { openApp(): void | Promise<void>; openAgent(target: { serverId: string; agentId: string }): void | Promise<void>; startupBarrier: Promise<void> }
-let navigation: Navigation | undefined;
+let navigation: LocalPluginNavigation | undefined;
 let runtime: LocalPluginRuntime | undefined;
-let initializing: Promise<void> | undefined;
 let logs: LocalPluginLogs | undefined;
 let secrets: LocalPluginSecrets | undefined;
 const events = new Map<string, Set<(payload: unknown) => void>>();
@@ -144,7 +144,7 @@ function serviceNative(record: LocalPluginRecord, scope: PluginActivationScope):
 }
 const WireOverlaySchema: z.ZodType<PluginNativeOverlayWireRequest> = z.object({ id: z.string().min(1), html: z.string().max(1024 * 1024), width: z.number().int().min(1).max(4096), height: z.number().int().min(1).max(4096), position: z.object({ x: z.number().finite(), y: z.number().finite() }).nullable(), state: z.unknown(), actionMethod: z.string().min(1), positionMethod: z.string().min(1) });
 async function workerHostCall(record: LocalPluginRecord, scope: PluginActivationScope, mode: "active" | "manage", worker: LocalPluginWorkerBridge, operation: string, input: unknown): Promise<unknown> {
-  if (operation === "overlay.release" && isPluginReleaseOperation(operation, input)) {
+  if (operation === "overlay.release" && (require("@omp-desktop/plugin/server") as typeof PluginServer).isPluginReleaseOperation(operation, input)) {
     const { leaseId } = z.object({ leaseId: z.string() }).parse(input);
     const owned = wireOverlays.get(leaseId);
     if (!owned || owned.installationId !== record.id || owned.generation !== scope.generation) throw new Error("Overlay lease does not belong to this plugin generation.");
@@ -183,46 +183,28 @@ async function workerHostCall(record: LocalPluginRecord, scope: PluginActivation
   return result;
 }
 export interface LocalPluginAuthorization { installationId: string; generation: number; documentEpoch: number; webContentsId: number }
-function requireMainFrame(event: IpcMainInvokeEvent, expectedEpoch?: number): number {
-  if (!isMainWindowSender(event.sender) || event.sender.isDestroyed() || !event.senderFrame || event.senderFrame.detached || event.senderFrame !== event.sender.mainFrame) throw new Error("Plugin operation requires a main application document.");
-  const window = getMainWindows().find((window) => window.webContents === event.sender)!;
-  const owner = wallpaperMediaRegistry.getOwner(event.sender);
-  const committed = getCommittedWallpaperDocumentIdentity(event.sender);
-  if (owner?.nativeIdentity) {
-    if (!committed) throw new Error("Committed native document identity is unavailable.");
-    if (committed.contentsId !== owner.nativeIdentity.contentsId || committed.frameId !== owner.nativeIdentity.frameId ||
-        committed.navigationToken !== owner.nativeIdentity.navigationToken) throw new Error("Plugin document has not committed the current native owner.");
-  } else if (committed) throw new Error("Plugin native document is not active.");
-  const epoch = getMainWindowDocumentVersion(window);
-  if (epoch === undefined || (expectedEpoch !== undefined && epoch !== expectedEpoch)) throw new Error("Plugin document was replaced.");
-  return epoch;
-}
 export function authorizeLocalPlugin(event: IpcMainInvokeEvent, installationId: string, generation: number, purpose: "manage" | "background" | "active", capability?: string, extensionId?: string): LocalPluginAuthorization {
   const documentEpoch = requireMainFrame(event), local = getLocalPluginRuntime();
   local.assertAuthorized(installationId, generation, purpose, capability);
   if (purpose === "background" && extensionId && local.getSnapshot().backgroundProvider?.extensionId !== extensionId) throw new Error("This background extension is not selected.");
   return { installationId, generation, documentEpoch, webContentsId: event.sender.id };
 }
-export async function setupLocalPlugins(options: Navigation): Promise<void> {
+export async function setupLocalPlugins(options: LocalPluginNavigation): Promise<void> {
+  await waitForLoginShellEnv();
   navigation = options;
-  if (!initializing) initializing = (async () => {
-    const local = getLocalPluginRuntime(), store = getDesktopSettingsStore();
-    local.subscribeRevocations((id, generation) => { clientScopes.revokeInstallation(id, generation); wallpaperMediaRegistry.revokeInstallation(id, generation); revokePluginNativeMenus(id, generation); });
-    let selection = (await store.getPlugins()).backgroundProvider;
-    store.subscribePlugins((document) => {
-      if (selection && (selection.installationId !== document.backgroundProvider?.installationId || selection.extensionId !== document.backgroundProvider?.extensionId)) { const previous = local.getSnapshot().installations.find(({ id }) => id === selection!.installationId); if (previous) wallpaperMediaRegistry.revokeBackground(previous.id, previous.generation); }
-      selection = document.backgroundProvider;
-      for (const record of document.installations) { emit(`storage:${record.id}`, { revision: record.revision, values: record.config }); emit(`selection:${record.id}`, selection?.installationId === record.id); }
-    });
-    local.subscribe((snapshot) => { for (const window of getMainWindows()) { try { if (!window.webContents.isDestroyed()) window.webContents.send("paseo:event:desktop-plugins-changed", snapshot); } catch { /* Closed documents release their own leases. */ } } });
-    onMainWindowRemoved(releaseLocalPluginDocument);
-    registerLocalPluginIpc();
-    await local.initialize();
-  })();
-  return initializing;
+  const local = getLocalPluginRuntime(), store = getDesktopSettingsStore();
+  local.subscribeRevocations((id, generation) => { clientScopes.revokeInstallation(id, generation); wallpaperMediaRegistry.revokeInstallation(id, generation); revokePluginNativeMenus(id, generation); });
+  let selection = (await store.getPlugins()).backgroundProvider;
+  store.subscribePlugins((document) => {
+    if (selection && (selection.installationId !== document.backgroundProvider?.installationId || selection.extensionId !== document.backgroundProvider?.extensionId)) { const previous = local.getSnapshot().installations.find(({ id }) => id === selection!.installationId); if (previous) wallpaperMediaRegistry.revokeBackground(previous.id, previous.generation); }
+    selection = document.backgroundProvider;
+    for (const record of document.installations) { emit(`storage:${record.id}`, { revision: record.revision, values: record.config }); emit(`selection:${record.id}`, selection?.installationId === record.id); }
+  });
+  local.subscribe((snapshot) => { for (const window of getMainWindows()) { try { if (!window.webContents.isDestroyed()) window.webContents.send("paseo:event:desktop-plugins-changed", snapshot); } catch { /* Closed documents release their own leases. */ } } });
+  onMainWindowRemoved(releaseLocalPluginDocument);
+  await local.initialize();
 }
 export function releaseLocalPluginDocument(senderId: number): void { clientScopes.releaseDocument(senderId); releasePluginDocumentMenus(senderId); emit("window:removed", senderId); }
-export function subscribeLocalPluginRevocations(listener: (id: string, generation: number) => void): () => void { return getLocalPluginRuntime().subscribeRevocations(listener); }
 export async function installLocalPluginDirectory(raw: LocalPluginDirectoryInstall): Promise<LocalPluginSnapshot> {
   const input = LocalPluginDirectoryInstallSchema.parse(raw), inspected = await inspectLocalPluginDirectory(input.directory), local = getLocalPluginRuntime(), store = getDesktopSettingsStore();
   if (local.getSnapshot().revision !== input.expectedRevision) throw new Error("Plugin registry changed. Reload it before installing.");
@@ -240,12 +222,9 @@ async function refreshDirectoryInstallation(record: LocalPluginRecord, installed
   if (document.installations.find(({ id }) => id === record.id)?.revision !== record.revision) throw new Error("Plugin installation changed.");
   await store.installPlugin({ ...record, installed, version: inspected.version, format: inspected.format, metadata: inspected.metadata, declaredCapabilities: inspected.capabilities, grantedCapabilities: record.grantedCapabilities.filter((capability) => inspected.capabilities.includes(capability)), trusted: record.trusted && sameApproval }, document.revision);
 }
-let ipcRegistered = false;
-function registerLocalPluginIpc(): void {
-  if (ipcRegistered) return;
-  ipcRegistered = true;
+export function createLocalPluginIpcHandlers(): Record<LocalPluginAction, LocalPluginHandler> {
   const wallpaperActors = new WeakMap<IpcMainInvokeEvent, ClientScopeBinding>();
-  const invokeWallpaper = createWallpaperCommandHandler({ registry: wallpaperMediaRegistry, store: getDesktopSettingsStore(), getMainWindows, showOpenDialog: (window, options) => dialog.showOpenDialog(window, options), beforeAcquire: (event, request, owner, purpose) => {
+  const wallpaperDeps: WallpaperCommands.WallpaperCommandDependencies = { registry: wallpaperMediaRegistry, store: getDesktopSettingsStore(), getMainWindows, showOpenDialog: (window, options) => dialog.showOpenDialog(window, options), beforeAcquire: (event, request, owner, purpose) => {
     const binding = wallpaperActors.get(event);
     if (!binding) throw new Error("Wallpaper acquisition has no client activation.");
     clientScopes.assertCurrent(binding);
@@ -258,19 +237,9 @@ function registerLocalPluginIpc(): void {
     if (clearing) ownership?.delete(key);
     else { const holdings = ownership ?? new Map<string, ClientScopeBinding>(); holdings.set(key, binding); mediaClientOwners.set(owner, holdings); }
     return wallpaperMediaRegistry.nextPluginDocumentRevision(owner, request.installationId, request.generation, purpose);
-  } });
-  ipcMain.handle("omp:plugins:bind", (event) => ({ documentEpoch: requireMainFrame(event) }));
-  ipcMain.handle("omp:plugins:openClientScope", async (event, raw) => { const input = LocalPluginClientScopeSchema.parse(raw); requireMainFrame(event, input.documentEpoch); await initializing; requireMainFrame(event, input.documentEpoch); getLocalPluginRuntime().assertAuthorized(input.installationId, input.generation, input.mode === "active" ? "active" : "manage"); clientScopes.open(input, event.sender.id); });
-  ipcMain.handle("omp:plugins:releaseClientScope", (event, raw) => { const input = LocalPluginClientScopeSchema.omit({ mode: true }).parse(raw); requireMainFrame(event, input.documentEpoch); clientScopes.close(input, event.sender.id); });
-  ipcMain.handle("omp:plugins:startup-ready", async (event) => { const epoch = requireMainFrame(event); await initializing; await navigation!.startupBarrier; requireMainFrame(event, epoch); getLocalPluginRuntime().startupReady(); });
-  ipcMain.handle("omp:plugins:get", async (event) => { requireMainFrame(event); await initializing; return getLocalPluginRuntime().getSnapshot(); });
-  ipcMain.handle("omp:plugins:patch", async (event, raw) => { requireMainFrame(event); await initializing; return patchLocalPlugin(LocalPluginPatchSchema.parse(raw)); });
-  ipcMain.handle("omp:plugins:inspectDirectory", async (event, raw) => { requireMainFrame(event); return inspectLocalPluginDirectory(z.object({ directory: z.string() }).parse(raw).directory); });
-  ipcMain.handle("omp:plugins:installDirectory", async (event, raw) => { requireMainFrame(event); await initializing; return installLocalPluginDirectory(LocalPluginDirectoryInstallSchema.parse(raw)); });
-  ipcMain.handle("omp:plugins:getLogs", async (event, raw) => { requireMainFrame(event); const { installationId } = z.object({ installationId: z.string() }).parse(raw); if (!getLocalPluginRuntime().getSnapshot().installations.some(({ id }) => id === installationId)) throw new Error("Plugin is not installed."); return pluginLogs().get(installationId); });
-  ipcMain.handle("omp:plugins:selectBackground", async (event, raw) => { requireMainFrame(event); await initializing; const input = LocalPluginSelectionSchema.parse(raw), local = getLocalPluginRuntime(); if (local.getSnapshot().revision !== input.expectedRevision) throw new Error("Plugin registry changed."); const document = await getDesktopSettingsStore().getPlugins(); await getDesktopSettingsStore().selectPluginBackground(input.provider, document.revision); return local.getSnapshot(); });
-  for (const action of ["reload", "remove", "reinstall", "clearData"] as const) ipcMain.handle(`omp:plugins:${action}`, async (event, raw) => {
-    requireMainFrame(event); await initializing;
+  } };
+  let invokeWallpaper: ReturnType<typeof WallpaperCommands.createWallpaperCommandHandler> | undefined;
+  const changeInstallation = (action: "reload" | "remove" | "reinstall" | "clearData"): LocalPluginHandler => async (_event, raw) => {
     const input = LocalPluginActionSchema.parse(raw), local = getLocalPluginRuntime(), store = getDesktopSettingsStore();
     const record = local.getSnapshot().installations.find(({ id }) => id === input.installationId);
     if (!record || record.revision !== input.expectedRevision) throw new Error("Plugin installation changed.");
@@ -292,8 +261,8 @@ function registerLocalPluginIpc(): void {
       await local.resume(record.id);
     }
     return local.getSnapshot();
-  });
-  ipcMain.handle("omp:plugins:invoke", async (event, raw) => {
+  };
+  const invoke: LocalPluginHandler = async (event, raw) => {
     const input = LocalPluginInvocationSchema.parse(raw), epoch = requireMainFrame(event, input.documentEpoch), local = getLocalPluginRuntime();
     const binding = clientScopes.accept(input, event.sender.id);
     try {
@@ -313,11 +282,13 @@ function registerLocalPluginIpc(): void {
       else if (input.method === "secret") { requireCapability(record, "secrets.scoped"); if (LocalPluginSecretRequestSchema.parse(input.input).operation === "get") throw new Error("Renderer clients cannot read plugin secrets."); result = await pluginSecrets().invoke(record.id, input.input, authorizeCommit); }
       else if (input.method === "wallpaper:selection") result = local.getSnapshot().backgroundProvider?.installationId === record.id && local.getSnapshot().backgroundProvider?.extensionId === "wallpaper";
       else if (input.method.startsWith("wallpaper:")) {
+        const { isWallpaperCommand } = require("@omp-desktop/protocol/desktop-wallpaper") as typeof WallpaperProtocol;
         const command = input.method.slice("wallpaper:".length);
         if (!isWallpaperCommand(command)) throw new Error("Unknown wallpaper command.");
         const request = z.record(z.string(), z.unknown()).parse(input.input ?? {});
+        invokeWallpaper ??= (require("../wallpaper/commands.js") as typeof WallpaperCommands).createWallpaperCommandHandler(wallpaperDeps);
         wallpaperActors.set(event, binding);
-        try { result = await invokeWallpaper(event, command as WallpaperCommand, { ...request, installationId: record.id, generation: input.generation }); }
+        try { result = await invokeWallpaper(event, command, { ...request, installationId: record.id, generation: input.generation }); }
         finally { wallpaperActors.delete(event); }
       } else result = await local.invoke(record.id, input.generation, input.method, input.input);
       requireMainFrame(event, epoch);
@@ -325,11 +296,27 @@ function registerLocalPluginIpc(): void {
       local.assertAuthorized(record.id, input.generation, "manage");
       return result;
     } finally { clientScopes.finish(binding); }
-  });
+  };
+  return {
+    bind: (event) => ({ documentEpoch: requireMainFrame(event) }),
+    openClientScope: (event, raw) => { const input = LocalPluginClientScopeSchema.parse(raw); requireMainFrame(event, input.documentEpoch); getLocalPluginRuntime().assertAuthorized(input.installationId, input.generation, input.mode === "active" ? "active" : "manage"); clientScopes.open(input, event.sender.id); },
+    releaseClientScope: (event, raw) => { const input = LocalPluginClientScopeSchema.omit({ mode: true }).parse(raw); requireMainFrame(event, input.documentEpoch); clientScopes.close(input, event.sender.id); },
+    "startup-ready": async (event) => { const epoch = requireMainFrame(event); await navigation!.startupBarrier; requireMainFrame(event, epoch); getLocalPluginRuntime().startupReady(); },
+    get: () => getLocalPluginRuntime().getSnapshot(),
+    patch: (_event, raw) => patchLocalPluginCommand(raw),
+    inspectDirectory: (_event, raw) => inspectLocalPluginDirectory(z.object({ directory: z.string() }).parse(raw).directory),
+    installDirectory: (_event, raw) => installLocalPluginDirectory(LocalPluginDirectoryInstallSchema.parse(raw)),
+    getLogs: (_event, raw) => { const { installationId } = z.object({ installationId: z.string() }).parse(raw); if (!getLocalPluginRuntime().getSnapshot().installations.some(({ id }) => id === installationId)) throw new Error("Plugin is not installed."); return pluginLogs().get(installationId); },
+    selectBackground: async (_event, raw) => { const input = LocalPluginSelectionSchema.parse(raw), local = getLocalPluginRuntime(); if (local.getSnapshot().revision !== input.expectedRevision) throw new Error("Plugin registry changed."); const document = await getDesktopSettingsStore().getPlugins(); await getDesktopSettingsStore().selectPluginBackground(input.provider, document.revision); return local.getSnapshot(); },
+    reload: changeInstallation("reload"),
+    remove: changeInstallation("remove"),
+    reinstall: changeInstallation("reinstall"),
+    clearData: changeInstallation("clearData"),
+    invoke,
+  };
 }
-export function createLocalPluginCommandHandlers() { return { get_desktop_plugins: () => getLocalPluginRuntime().getSnapshot(), patch_desktop_plugin: (raw: unknown) => patchLocalPlugin(LocalPluginPatchSchema.parse(raw)) }; }
-export function requireLocalPluginCommandDocument(event: IpcMainInvokeEvent): void { requireMainFrame(event); }
-export async function handleLocalPluginResource(hostname: string, pathname: string): Promise<Response | null> {
+export function patchLocalPluginCommand(raw: unknown): Promise<LocalPluginSnapshot> { return patchLocalPlugin(LocalPluginPatchSchema.parse(raw)); }
+export function handleLocalPluginResource(hostname: string, pathname: string): Response | null {
   if (hostname === "overlay" && pathname.startsWith("/plugin-overlay/")) {
     const html = getNativeOverlayDocument(pathname);
     return html ? new Response(html, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "content-security-policy": NATIVE_OVERLAY_CSP } }) : new Response("Not found", { status: 404 });

@@ -1,16 +1,10 @@
 import type { Command } from "commander";
 import { createRequire } from "node:module";
-import { getOrCreateServerId, findExecutable, execCommand } from "@omp-desktop/server";
-import { connectToDaemon } from "../../utils/client.js";
+import { findExecutable, execCommand } from "@omp-desktop/server";
 import type { CommandOptions, ListResult, OutputSchema } from "../../output/index.js";
-import {
-  isLocalDaemonStarting,
-  resolveLocalDaemonState,
-  type LocalDaemonState,
-} from "./local-daemon.js";
+import { resolveLocalDaemonState, type LocalDaemonState } from "./local-daemon.js";
+import { probeLocalDaemon, resolveLocalServerId, type DaemonProbe } from "./status-probe.js";
 import { resolveNodePathFromPid } from "./runtime-toolchain.js";
-
-const DAEMON_STATUS_PROBE_TIMEOUT_MS = 1500;
 
 interface ProviderBinaryStatus {
   label: string;
@@ -21,8 +15,8 @@ interface ProviderBinaryStatus {
 
 interface DaemonStatus {
   serverId: string | null;
-  localDaemon: "starting" | "running" | "stopped" | "stale_pid" | "unresponsive";
-  connectedDaemon: "reachable" | "unreachable" | "auth_required" | "auth_failed" | "not_probed";
+  localDaemon: DaemonProbe["localDaemon"];
+  connectedDaemon: DaemonProbe["connectedDaemon"];
   home: string;
   listen: string;
   relay: string;
@@ -201,157 +195,7 @@ function resolveOwnerLabel(uid: number | undefined, hostname: string | undefined
   return `${uidPart}@${hostPart}`;
 }
 
-interface DaemonProbeResult {
-  connectedDaemon: DaemonStatus["connectedDaemon"];
-  localDaemonOverride?: DaemonStatus["localDaemon"];
-  daemonVersion?: string | null;
-  desktopDistributionIdentity?: string | null;
-  daemonNodeOverride?: string;
-  daemonProviders?: ProviderBinaryStatus[];
-  relayStatus?: string;
-  note?: string;
-}
-
-type DaemonAuthProbeFailure = "auth_required" | "auth_failed";
-
-function classifyDaemonAuthProbeFailure(error: unknown): DaemonAuthProbeFailure | null {
-  if (!(error instanceof Error)) return null;
-  if (error.message === "Password required") return "auth_required";
-  if (error.message === "Incorrect password") return "auth_failed";
-  return null;
-}
-
-function describeDaemonAuthProbeFailure(host: string, failure: DaemonAuthProbeFailure): string {
-  if (failure === "auth_required") {
-    return `Daemon is reachable at ${host} but requires a password. Set PASEO_PASSWORD and retry.`;
-  }
-  return `Daemon is reachable at ${host} but the supplied password was rejected. Check PASEO_PASSWORD and retry.`;
-}
-
-async function probeDaemonOverWebsocket(args: {
-  host: string;
-  state: ReturnType<typeof resolveLocalDaemonState>;
-}): Promise<DaemonProbeResult> {
-  const { host, state } = args;
-  let client: Awaited<ReturnType<typeof connectToDaemon>>;
-  try {
-    client = await connectToDaemon({ host, timeout: 1500 });
-  } catch (error) {
-    const authFailure = classifyDaemonAuthProbeFailure(error);
-    if (authFailure) {
-      return {
-        connectedDaemon: authFailure,
-        note: describeDaemonAuthProbeFailure(host, authFailure),
-      };
-    }
-
-    if (state.running) {
-      return {
-        connectedDaemon: "unreachable",
-        localDaemonOverride: "unresponsive",
-        note: `Local daemon PID is running but websocket at ${host} is not reachable`,
-      };
-    }
-    return { connectedDaemon: "unreachable" };
-  }
-
-  const daemonVersion = client.getLastServerInfoMessage()?.version ?? null;
-  try {
-    const statusPayload = await client.getDaemonStatus({
-      timeout: DAEMON_STATUS_PROBE_TIMEOUT_MS,
-    });
-    const desktopDistributionIdentity =
-      typeof statusPayload.desktopDistributionIdentity === "string"
-        ? statusPayload.desktopDistributionIdentity
-        : null;
-    const labelMap = new Map(PROVIDER_BINARIES.map((p) => [p.binary, p.label]));
-    const daemonProviders = statusPayload.providers.map((p) => ({
-      label: labelMap.get(p.provider) ?? p.provider,
-      path: p.available ? "available" : null,
-      version: p.available ? null : (p.error ?? null),
-      source: "daemon" as const,
-    }));
-    const relayStatus =
-      statusPayload.relay == null
-        ? undefined
-        : selectRelayStatus({
-            persisted: relayConfigFromLocalState(state),
-            live: statusPayload.relay,
-          });
-
-    if (!state.running) {
-      return {
-        connectedDaemon: "reachable",
-        daemonVersion: statusPayload.version ?? daemonVersion,
-        desktopDistributionIdentity,
-        daemonNodeOverride: statusPayload.nodePath,
-        daemonProviders,
-        relayStatus,
-        note: state.pidInfo
-          ? `Connected daemon is reachable at ${host} even though local daemon PID ${state.pidInfo.pid} is stale`
-          : `Connected daemon is reachable at ${host} but no local daemon PID file was found`,
-      };
-    }
-
-    return {
-      connectedDaemon: "reachable",
-      daemonVersion: statusPayload.version ?? daemonVersion,
-      desktopDistributionIdentity,
-      daemonNodeOverride: statusPayload.nodePath,
-      daemonProviders,
-      relayStatus,
-    };
-  } catch {
-    return {
-      connectedDaemon: "reachable",
-      daemonVersion,
-      note: state.running
-        ? `Local daemon PID is running but daemon detail request to ${host} failed`
-        : `Connected daemon websocket is reachable at ${host} but daemon status request failed`,
-    };
-  } finally {
-    await client.close().catch(() => {});
-  }
-}
-
-interface ProbeMergeState {
-  probe: DaemonProbeResult;
-  connectedDaemon: DaemonStatus["connectedDaemon"];
-  localDaemon: DaemonStatus["localDaemon"];
-  daemonNode: string;
-  daemonVersion: string | null;
-  daemonProviders: ProviderBinaryStatus[] | undefined;
-  relayStatus: string;
-  note: string | undefined;
-}
-
-function applyProbeToStatus(input: ProbeMergeState): Omit<ProbeMergeState, "probe"> {
-  const { probe } = input;
-  return {
-    connectedDaemon: probe.connectedDaemon,
-    localDaemon: probe.localDaemonOverride ?? input.localDaemon,
-    daemonNode: probe.daemonNodeOverride ?? input.daemonNode,
-    daemonVersion: probe.daemonVersion !== undefined ? probe.daemonVersion : input.daemonVersion,
-    daemonProviders: probe.daemonProviders ?? input.daemonProviders,
-    relayStatus: probe.relayStatus ?? input.relayStatus,
-    note: probe.note ? appendNote(input.note, probe.note) : input.note,
-  };
-}
-
-function resolveServerIdSafely(home: string): { serverId: string | null; error: string | null } {
-  try {
-    return { serverId: getOrCreateServerId(home), error: null };
-  } catch (error) {
-    return {
-      serverId: null,
-      error: `serverId unavailable: ${shortenMessage(normalizeError(error))}`,
-    };
-  }
-}
-
-async function resolveDaemonNodeLabel(
-  state: ReturnType<typeof resolveLocalDaemonState>,
-): Promise<string> {
+async function resolveDaemonNodeLabel(state: LocalDaemonState): Promise<string> {
   if (!state.running) return "-";
   if (!state.pidInfo?.pid) return "unknown (no PID available)";
   const fromPid = await resolveNodePathFromPid(state.pidInfo.pid);
@@ -366,9 +210,7 @@ interface RelayStatusConfig {
   publicUseTls: boolean;
 }
 
-function relayConfigFromLocalState(
-  state: ReturnType<typeof resolveLocalDaemonState>,
-): RelayStatusConfig {
+function relayConfigFromLocalState(state: LocalDaemonState): RelayStatusConfig {
   return {
     enabled: state.relayEnabled,
     endpoint: state.relayEndpoint,
@@ -390,70 +232,38 @@ export function selectRelayStatus(input: {
 
 export type StatusResult = ListResult<StatusRow>;
 
-function resolveLocalStatus(state: LocalDaemonState): DaemonStatus["localDaemon"] {
-  if (isLocalDaemonStarting(state)) return "starting";
-  return state.running ? "running" : "stopped";
-}
-
 export async function runStatusCommand(
   options: CommandOptions,
   _command: Command,
 ): Promise<StatusResult> {
   const home = typeof options.home === "string" ? options.home : undefined;
   const state = resolveLocalDaemonState({ home });
-  const daemonTarget = state.listen.trim();
-
+  const probe = await probeLocalDaemon(state, true);
+  const { localDaemon, connectedDaemon, daemonVersion, desktopDistributionIdentity, details } =
+    probe;
+  let { note } = probe;
   const owner = resolveOwnerLabel(state.pidInfo?.uid, state.pidInfo?.hostname);
-  let daemonNode = await resolveDaemonNodeLabel(state);
+  const daemonNode = details?.nodePath ?? (await resolveDaemonNodeLabel(state));
   const cliNode = process.execPath;
-  let localDaemon = resolveLocalStatus(state);
-  let connectedDaemon: DaemonStatus["connectedDaemon"] = "not_probed";
-  let daemonVersion: string | null = null;
-  let desktopDistributionIdentity: string | null = null;
-  let daemonProviders: ProviderBinaryStatus[] | undefined;
-  let relayStatus = selectRelayStatus({ persisted: relayConfigFromLocalState(state) });
-  let note: string | undefined;
-  if (localDaemon === "starting") {
-    note = "Local daemon supervisor is running; waiting for worker readiness";
-  }
-
-  if (!state.running && state.stalePidFile && state.pidInfo) {
-    localDaemon = "stale_pid";
-    note = `Stale PID file found for PID ${state.pidInfo.pid}`;
-  }
-
-  if (daemonTarget && localDaemon !== "starting") {
-    const probe = await probeDaemonOverWebsocket({ host: daemonTarget, state });
-    desktopDistributionIdentity = probe.desktopDistributionIdentity ?? null;
-    ({
-      connectedDaemon,
-      localDaemon,
-      daemonNode,
-      daemonVersion,
-      daemonProviders,
-      relayStatus,
-      note,
-    } = applyProbeToStatus({
-      probe,
-      connectedDaemon,
-      localDaemon,
-      daemonNode,
-      daemonVersion,
-      daemonProviders,
-      relayStatus,
-      note,
-    }));
-  }
+  const relayStatus = selectRelayStatus({
+    persisted: relayConfigFromLocalState(state),
+    live: details?.relay ?? undefined,
+  });
 
   const cliVersion = resolveCliVersion();
 
-  const serverIdResult = resolveServerIdSafely(state.home);
-  const serverId = serverIdResult.serverId;
-  if (serverIdResult.error) {
-    note = appendNote(note, serverIdResult.error);
+  const { serverId, error } = resolveLocalServerId(state.home);
+  if (error !== null) {
+    note = appendNote(note, `serverId unavailable: ${shortenMessage(normalizeError(error))}`);
   }
 
-  const providers = daemonProviders ?? (await checkProviderBinaries());
+  const providers: ProviderBinaryStatus[] =
+    details?.providers.map((p) => ({
+      label: PROVIDER_BINARIES.find(({ binary }) => binary === p.provider)?.label ?? p.provider,
+      path: p.available ? "available" : null,
+      version: p.available ? null : (p.error ?? null),
+      source: "daemon",
+    })) ?? (await checkProviderBinaries());
 
   const daemonStatus: DaemonStatus = {
     serverId,

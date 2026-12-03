@@ -33,6 +33,7 @@ import { asUint8Array, decodeBinaryFrame } from "@omp-desktop/protocol/binary-fr
 import type { TerminalActivity } from "@omp-desktop/protocol/terminal-activity";
 import type { HostnamesConfig } from "./hostnames.js";
 import { isHostnameAllowed } from "./hostnames.js";
+import { resolveDesktopDistributionIdentity } from "./paseo-env.js";
 import {
   Session,
   type SessionLifecycleIntent,
@@ -1766,6 +1767,7 @@ export class PaseoWebSocketServer {
       version: this.daemonVersion,
       // COMPAT(desktopManaged): added in v0.1.X, remove optional parsing after 2027-01-16.
       desktopManaged: this.daemonRuntimeConfig?.desktopManaged === true,
+      desktopDistributionIdentity: resolveDesktopDistributionIdentity(process.env),
       ...(terminalWindowsPtyOptions ? { windowsPty: terminalWindowsPtyOptions } : {}),
       features: {
         gzipJsonMessages: supportsJsonCompression(),

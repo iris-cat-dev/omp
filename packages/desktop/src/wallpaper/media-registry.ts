@@ -1,14 +1,13 @@
 import { randomUUID } from "node:crypto";
-import {
-  getWallpaperMediaType,
-  type WallpaperCandidate,
-  type WallpaperLibrary,
-  type WallpaperLeaseScope,
-  type WallpaperMediaDescriptor,
-  type WallpaperPreviewFailure,
-  type WallpaperValidatedFile,
+import type {
+  WallpaperCandidate,
+  WallpaperLibrary,
+  WallpaperLeaseScope,
+  WallpaperMediaDescriptor,
+  WallpaperPreviewFailure,
+  WallpaperValidatedFile,
 } from "@omp-desktop/protocol/desktop-wallpaper";
-import { mapWallpaperFiles, validateWallpaperFile, wallpaperFailure, WallpaperError } from "./files.js";
+import { loadWallpaperMediaTypeLookup, mapWallpaperFiles, validateWallpaperFile, wallpaperFailure, WallpaperError } from "./files.js";
 
 type Purpose = WallpaperLeaseScope["purpose"];
 export interface WallpaperInstallationBinding {
@@ -196,6 +195,7 @@ export class WallpaperMediaRegistry {
         return { candidateId, file: null, failure: wallpaperFailure(error) };
       }
     });
+    const getWallpaperMediaType = loadWallpaperMediaTypeLookup();
     if (!this.isCurrent(owner, epoch)) throw new WallpaperError("stale-document", "The document has changed.");
     if (owner.installations.get(binding.installationId) !== lease) throw new WallpaperError("unauthorized", "The installation generation was revoked.");
     if (holding.revision !== revision) throw new WallpaperError("superseded", "The media intent was superseded.");

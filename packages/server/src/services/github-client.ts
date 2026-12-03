@@ -1,9 +1,17 @@
-import { Octokit } from "@octokit/rest";
+import type { Octokit } from "@octokit/rest";
 import { isGitHubHost, parseGitRemoteLocation } from "@omp-desktop/protocol/git-remote";
 import { runGitCommand } from "../utils/run-git-command.js";
 import { resolveSshHostname } from "../utils/ssh-hostname.js";
 import { ForgeAuthenticationError } from "./forge-cli-command.js";
 import { createTimeoutFetch, GitHubAuthManager, normalizeGitHubHost } from "./github-auth.js";
+
+type OctokitRestModule = typeof import("@octokit/rest");
+let octokitRestPromise: Promise<OctokitRestModule> | null = null;
+function loadOctokitRestModule(): Promise<OctokitRestModule> {
+  // Cold-start deferral: keep @octokit/rest off daemon boot until a GitHub API request runs.
+  octokitRestPromise ??= import("@octokit/rest");
+  return octokitRestPromise;
+}
 
 const GIT_REMOTE_READ_TIMEOUT_MS = 5_000;
 
@@ -101,6 +109,7 @@ export class GitHubClientFactory {
       return { host: config.host, octokit: cached.octokit };
     }
 
+    const { Octokit } = await loadOctokitRestModule();
     const octokit = new Octokit({
       auth: credential.token,
       baseUrl: config.apiBaseUrl,

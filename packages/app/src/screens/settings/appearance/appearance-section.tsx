@@ -8,7 +8,7 @@ import {
   SYNTAX_THEME_OPTIONS,
   type SyntaxThemeId,
   type SyntaxThemeOption,
-} from "@omp-desktop/highlight";
+} from "@omp-desktop/highlight/themes";
 import {
   DropdownMenu,
   DropdownMenuContent,

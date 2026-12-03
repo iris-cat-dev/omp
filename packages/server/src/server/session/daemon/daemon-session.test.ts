@@ -1,7 +1,7 @@
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, test } from "vitest";
+import { afterEach, describe, expect, test, vi } from "vitest";
 import pino from "pino";
 import {
   DaemonSession,
@@ -17,6 +17,7 @@ import type { DaemonConfigReloadResult } from "../../daemon-config-store.js";
 const tempDirs: string[] = [];
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   for (const dir of tempDirs.splice(0)) {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -184,6 +185,8 @@ describe("DaemonSession", () => {
   });
 
   test("status reports identity, runtime config, and providers with errors normalized to null", async () => {
+    vi.stubEnv("PASEO_DESKTOP_MANAGED", "1");
+    vi.stubEnv("PASEO_DESKTOP_DISTRIBUTION_IDENTITY", "public");
     const { subsystem, emitted } = makeSubsystem({
       serverId: "srv-1",
       daemonVersion: "1.2.3",
@@ -203,6 +206,7 @@ describe("DaemonSession", () => {
           requestId: "s-1",
           serverId: "srv-1",
           version: "1.2.3",
+          desktopDistributionIdentity: "public",
           pid: process.pid,
           nodePath: process.execPath,
           startedAt: null,
@@ -218,6 +222,7 @@ describe("DaemonSession", () => {
   });
 
   test("status falls back to null fields and an empty provider list when listing rejects", async () => {
+    vi.stubEnv("PASEO_DESKTOP_MANAGED", "0");
     const { subsystem, emitted } = makeSubsystem({
       serverId: "srv-1",
       daemonVersion: "1.2.3",
@@ -236,6 +241,7 @@ describe("DaemonSession", () => {
           requestId: "s-2",
           serverId: "srv-1",
           version: "1.2.3",
+          desktopDistributionIdentity: null,
           pid: process.pid,
           nodePath: process.execPath,
           startedAt: null,

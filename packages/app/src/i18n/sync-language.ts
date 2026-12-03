@@ -11,16 +11,24 @@ export const reportI18nError: I18nErrorReporter = (message, error) => {
   console.error(message, error);
 };
 
+const pendingLocaleByController = new WeakMap<I18nLanguageController, SupportedLocale>();
+
 export function ensureI18nLanguageForRender(
   locale: SupportedLocale,
   i18n: I18nLanguageController,
   reportError: I18nErrorReporter = reportI18nError,
 ): void {
-  if (i18n.language === locale) {
+  if (i18n.language === locale || pendingLocaleByController.get(i18n) === locale) {
     return;
   }
 
-  i18n
+  pendingLocaleByController.set(i18n, locale);
+  void i18n
     .changeLanguage(locale)
-    .catch((error) => reportError("[i18n] Failed to change language", error));
+    .catch((error) => reportError("[i18n] Failed to change language", error))
+    .finally(() => {
+      if (pendingLocaleByController.get(i18n) === locale) {
+        pendingLocaleByController.delete(i18n);
+      }
+    });
 }

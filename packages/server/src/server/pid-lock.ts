@@ -3,24 +3,54 @@ import type { FileHandle } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { hostname } from "node:os";
-import { z } from "zod";
 
-export const pidLockInfoSchema = z.object({
-  pid: z.number(),
-  startedAt: z.string(),
-  hostname: z.string(),
-  uid: z.number(),
-  listen: z.string().nullable(),
-  desktopManaged: z.boolean().optional(),
-  ready: z.boolean().optional(),
-  heartbeat: z.literal(true).optional(),
-});
-
-export interface PidLockInfo extends z.infer<typeof pidLockInfoSchema> {}
+export interface PidLockInfo {
+  pid: number;
+  startedAt: string;
+  hostname: string;
+  uid: number;
+  listen: string | null;
+  desktopManaged?: boolean;
+  ready?: boolean;
+  heartbeat?: true;
+}
 
 function parsePidLockInfo(raw: unknown): PidLockInfo | null {
-  const result = pidLockInfoSchema.safeParse(raw);
-  return result.success ? result.data : null;
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return null;
+  }
+  const obj = raw as Record<string, unknown>;
+  if (
+    typeof obj.pid !== "number" ||
+    !Number.isFinite(obj.pid) ||
+    typeof obj.startedAt !== "string" ||
+    typeof obj.hostname !== "string" ||
+    typeof obj.uid !== "number" ||
+    !Number.isFinite(obj.uid) ||
+    (obj.listen !== null && typeof obj.listen !== "string")
+  ) {
+    return null;
+  }
+  if (obj.desktopManaged !== undefined && typeof obj.desktopManaged !== "boolean") {
+    return null;
+  }
+  if (obj.ready !== undefined && typeof obj.ready !== "boolean") {
+    return null;
+  }
+  if (obj.heartbeat !== undefined && obj.heartbeat !== true) {
+    return null;
+  }
+  const parsed: PidLockInfo = {
+    pid: obj.pid,
+    startedAt: obj.startedAt,
+    hostname: obj.hostname,
+    uid: obj.uid,
+    listen: obj.listen,
+  };
+  if (obj.desktopManaged !== undefined) parsed.desktopManaged = obj.desktopManaged;
+  if (obj.ready !== undefined) parsed.ready = obj.ready;
+  if (obj.heartbeat === true) parsed.heartbeat = true;
+  return parsed;
 }
 
 function isErrnoException(err: unknown): err is NodeJS.ErrnoException {

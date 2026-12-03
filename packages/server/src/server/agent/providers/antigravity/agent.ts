@@ -1,20 +1,39 @@
 import { randomUUID } from "node:crypto";
-import {
-  client,
-  RequestError,
-  type ContentBlock,
-  type LoadSessionRequest,
-  type LoadSessionResponse,
-  type NewSessionRequest,
-  type NewSessionResponse,
-  type RequestPermissionRequest,
-  type RequestPermissionResponse,
-  type ResumeSessionRequest,
-  type ResumeSessionResponse,
-  type SessionConfigOption,
-  type SessionNotification,
-  type ToolCallUpdate,
+import type {
+  ContentBlock,
+  LoadSessionRequest,
+  LoadSessionResponse,
+  NewSessionRequest,
+  NewSessionResponse,
+  RequestError as AcpRequestError,
+  RequestPermissionRequest,
+  RequestPermissionResponse,
+  ResumeSessionRequest,
+  ResumeSessionResponse,
+  SessionConfigOption,
+  SessionNotification,
+  ToolCallUpdate,
 } from "@agentclientprotocol/sdk";
+
+type AcpSdkModule = typeof import("@agentclientprotocol/sdk");
+let loadedAcpSdk: AcpSdkModule | null = null;
+let acpSdkPromise: Promise<AcpSdkModule> | null = null;
+
+function loadAcpSdk(): Promise<AcpSdkModule> {
+  if (loadedAcpSdk) {
+    return Promise.resolve(loadedAcpSdk);
+  }
+  // Cold-start deferral: keep @agentclientprotocol/sdk off daemon boot until an Antigravity session opens.
+  acpSdkPromise ??= import("@agentclientprotocol/sdk").then((mod) => {
+    loadedAcpSdk = mod;
+    return mod;
+  });
+  return acpSdkPromise;
+}
+
+function isAcpRequestError(error: unknown): error is AcpRequestError {
+  return loadedAcpSdk !== null && error instanceof loadedAcpSdk.RequestError;
+}
 import type {
   AgentCapabilityFlags,
   AgentClient,
@@ -90,9 +109,9 @@ interface PendingPermission {
 }
 
 function safeAcpError(error: unknown, action: string): Error {
-  if (error instanceof RequestError && error.code === AUTH_REQUIRED) return new Error(SIGN_IN);
+  if (isAcpRequestError(error) && error.code === AUTH_REQUIRED) return new Error(SIGN_IN);
   // Peer error messages and data may contain credentials or local configuration.
-  const code = error instanceof RequestError ? ` (ACP ${error.code})` : "";
+  const code = isAcpRequestError(error) ? ` (ACP ${error.code})` : "";
   return new Error(`Antigravity could not ${action}${code}.`);
 }
 
@@ -210,6 +229,7 @@ class AntigravitySession implements AgentSession {
     let acceptUpdate: (notification: SessionNotification) => void = (notification) => {
       earlyUpdates.push(notification);
     };
+    const { client } = await loadAcpSdk();
     const app = client()
       .onNotification("session/update", ({ params }) => acceptUpdate(params))
       .onRequest("session/request_permission", ({ params }) => this.#requestPermission(params));
@@ -639,7 +659,7 @@ class AntigravitySession implements AgentSession {
       .catch(async (error: unknown) => {
         // After an uncertain control operation, reopen the durable session rather
         // than trusting a stale choice while the subprocess may still apply it.
-        if (error instanceof RequestError && error.code === -32800) await process.close();
+        if (isAcpRequestError(error) && error.code === -32800) await process.close();
         throw safeAcpError(error, `change ${id}`);
       });
     this.#replaceOptions(result.configOptions);

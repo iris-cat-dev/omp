@@ -1,11 +1,17 @@
-import {
-  type ClientApp,
-  type ClientConnection,
-  type InitializeResponse,
-  ndJsonStream,
-  PROTOCOL_VERSION,
+import type {
+  ClientApp,
+  ClientConnection,
+  InitializeResponse,
 } from "@agentclientprotocol/sdk";
 import { constants } from "node:fs";
+
+type AcpSdkModule = typeof import("@agentclientprotocol/sdk");
+let acpSdkPromise: Promise<AcpSdkModule> | null = null;
+function loadAcpSdk(): Promise<AcpSdkModule> {
+  // Cold-start deferral: keep @agentclientprotocol/sdk off daemon boot until an Antigravity session opens.
+  acpSdkPromise ??= import("@agentclientprotocol/sdk");
+  return acpSdkPromise;
+}
 import { access, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { delimiter, extname, isAbsolute, resolve } from "node:path";
@@ -142,6 +148,7 @@ export async function openAcpProcess(options: {
 
   try {
     if (!child.stdin || !child.stdout) throw new Error("Could not open Antigravity ACP stdio");
+    const { ndJsonStream, PROTOCOL_VERSION } = await loadAcpSdk();
     connection = app.connect(
       ndJsonStream(
         Writable.toWeb(child.stdin) as WritableStream<Uint8Array>,

@@ -1,8 +1,5 @@
 import { app, ipcMain } from "electron";
-import {
-  PluginClientTrustRequestSchema,
-  type PluginClientTrustInstallation,
-} from "@omp-desktop/protocol/plugin-client-trust";
+import type * as PluginClientTrust from "@omp-desktop/protocol/plugin-client-trust";
 import { getMainWindows, isMainWindowSender } from "../window/main-windows.js";
 import { createPluginClientTrustStore } from "./client-trust-store.js";
 
@@ -21,11 +18,12 @@ export function registerPluginClientTrustIpc(appUrl: string): void {
         frame !== event.sender.mainFrame || !isAppDocument(frame.url)) {
       throw new Error("Plugin client trust requires the main application document.");
     }
+    const { PluginClientTrustRequestSchema } = require("@omp-desktop/protocol/plugin-client-trust") as typeof PluginClientTrust;
     const request = PluginClientTrustRequestSchema.parse(input);
     const result = await access(request);
     const { action, hostId, installationId } = request.operation;
     if (result !== null && action !== "check") {
-      const change: PluginClientTrustInstallation = { hostId, installationId };
+      const change: PluginClientTrust.PluginClientTrustInstallation = { hostId, installationId };
       for (const { webContents } of getMainWindows()) {
         try {
           const target = webContents.mainFrame;

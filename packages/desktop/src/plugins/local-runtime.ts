@@ -1,4 +1,5 @@
-import { createActivationScope, type PluginActivationScope } from "@omp-desktop/plugin/server";
+import type * as PluginServer from "@omp-desktop/plugin/server";
+import type { PluginActivationScope } from "@omp-desktop/plugin/server";
 import type { PluginNativeApi, PluginServiceContext, PluginServiceSetup, PluginStorageSnapshot } from "@omp-desktop/plugin";
 import type { DesktopSettingsStore } from "../settings/desktop-settings.js";
 import type { LocalPluginDocument, LocalPluginRecord, LocalPluginSnapshot, LocalPluginStatus } from "../settings/plugin-records.js";
@@ -103,6 +104,7 @@ export class LocalPluginRuntime {
         const updated = await this.store.advancePluginGeneration(listed.id);
         this.document = updated;
         const record = updated.installations.find(({ id }) => id === listed.id)!;
+        const { createActivationScope } = require("@omp-desktop/plugin/server") as typeof PluginServer;
         instance = { record, scope: createActivationScope(record.generation), status: record.enabled ? "waiting" : "disabled", error: null, started: false, handlers: new Map() };
         this.instances.set(record.id, instance);
         if (!record.installed || !record.trusted || record.declaredCapabilities.some((capability) => !record.grantedCapabilities.includes(capability))) continue;

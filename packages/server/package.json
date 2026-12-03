@@ -28,10 +28,25 @@
       "source": "./src/server/persisted-config.ts",
       "default": "./dist/server/server/persisted-config.js"
     },
+    "./config": {
+      "types": "./dist/server/server/config.d.ts",
+      "source": "./src/server/config.ts",
+      "default": "./dist/server/server/config.js"
+    },
+    "./server-id": {
+      "types": "./dist/server/server/server-id.d.ts",
+      "source": "./src/server/server-id.ts",
+      "default": "./dist/server/server/server-id.js"
+    },
     "./utils/spawn": {
       "types": "./dist/server/utils/spawn.d.ts",
       "source": "./src/utils/spawn.ts",
       "default": "./dist/server/utils/spawn.js"
+    },
+    "./utils/tree-kill": {
+      "types": "./dist/server/utils/tree-kill.d.ts",
+      "source": "./src/utils/tree-kill.ts",
+      "default": "./dist/server/utils/tree-kill.js"
     },
     "./utils/tool-call-parsers": {
       "types": "./dist/server/utils/tool-call-parsers.d.ts",

@@ -5,10 +5,43 @@ import { open, rm } from "fs/promises";
 import { randomUUID } from "node:crypto";
 import { hostname as getHostname } from "node:os";
 import path from "node:path";
-import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import type { Logger } from "pino";
 import { z } from "zod";
 import { createBranchChangeRouteHandler } from "./script-route-branch-handler.js";
+
+type AgentMcpServerModule = typeof import("./agent/mcp-server.js");
+type McpStreamableHttpModule = typeof import("@modelcontextprotocol/sdk/server/streamableHttp.js");
+type PaseoToolsModule = typeof import("./agent/tools/paseo-tools.js");
+type RelayRuntimeModule = typeof import("./relay-runtime.js");
+
+let agentMcpServerModulePromise: Promise<AgentMcpServerModule> | null = null;
+let mcpStreamableHttpModulePromise: Promise<McpStreamableHttpModule> | null = null;
+let paseoToolsModulePromise: Promise<PaseoToolsModule> | null = null;
+let relayRuntimeModulePromise: Promise<RelayRuntimeModule> | null = null;
+
+function loadAgentMcpServerModule(): Promise<AgentMcpServerModule> {
+  // Cold-start deferral: keep @modelcontextprotocol/sdk server modules off daemon boot until MCP is hit.
+  agentMcpServerModulePromise ??= import("./agent/mcp-server.js");
+  return agentMcpServerModulePromise;
+}
+
+function loadMcpStreamableHttpModule(): Promise<McpStreamableHttpModule> {
+  // Cold-start deferral: keep StreamableHTTPServerTransport off daemon boot until /mcp/agents is hit.
+  mcpStreamableHttpModulePromise ??= import("@modelcontextprotocol/sdk/server/streamableHttp.js");
+  return mcpStreamableHttpModulePromise;
+}
+
+function loadPaseoToolsModule(): Promise<PaseoToolsModule> {
+  // Cold-start deferral: load agent tool catalog definitions only when an agent or MCP session requests them.
+  paseoToolsModulePromise ??= import("./agent/tools/paseo-tools.js");
+  return paseoToolsModulePromise;
+}
+
+function loadRelayRuntimeModule(): Promise<RelayRuntimeModule> {
+  // Cold-start deferral: skip relay transport modules until relay is enabled.
+  relayRuntimeModulePromise ??= import("./relay-runtime.js");
+  return relayRuntimeModulePromise;
+}
 
 export type ListenTarget =
   | { type: "tcp"; host: string; port: number }
@@ -133,11 +166,7 @@ import { AgentStorage } from "./agent/agent-storage.js";
 import { TeamStore } from "./agent/team/store.js";
 import { TeamService } from "./agent/team/service.js";
 import { attachAgentStoragePersistence } from "./persistence-hooks.js";
-import { createAgentMcpServer } from "./agent/mcp-server.js";
-import {
-  createPaseoToolCatalog,
-  type PaseoToolHostDependencies,
-} from "./agent/tools/paseo-tools.js";
+import type { PaseoToolHostDependencies } from "./agent/tools/paseo-tools.js";
 import type { PaseoToolRuntimeContext } from "./agent/tools/types.js";
 import { ProviderSnapshotManager } from "./agent/provider-snapshot-manager.js";
 import { LocalModelBridge } from "./local-model-bridge.js";
@@ -172,7 +201,7 @@ import { wrapSessionMessage, type SessionOutboundMessage } from "./messages.js";
 import type { TerminalManager } from "../terminal/terminal-manager.js";
 import { createConfiguredTerminalManager } from "../terminal/terminal-manager-factory.js";
 import { loadOrCreateDaemonKeyPair } from "./daemon-keypair.js";
-import { createRelayRuntime, type RelayRuntime } from "./relay-runtime.js";
+import type { RelayRuntime } from "./relay-runtime.js";
 import type { PushNotificationSender } from "./push/index.js";
 import { getOrCreateServerId } from "./server-id.js";
 import { resolveDaemonVersion } from "./daemon-version.js";
@@ -680,6 +709,8 @@ export async function createPaseoDaemon(
   const serverId = getOrCreateServerId(config.paseoHome, { logger });
   const daemonKeyPair = await loadOrCreateDaemonKeyPair(config.paseoHome, logger);
   let relayRuntime: RelayRuntime | null = null;
+  let relayRuntimeInitPromise: Promise<void> | null = null;
+  let daemonStopping = false;
   const managedProcesses = createBootstrapManagedProcessRegistry(config, logger);
   // Reconcile the helper-process ledger in the background so it never blocks the
   // daemon from coming up; terminating a live leftover can take a few seconds.
@@ -1337,8 +1368,10 @@ export async function createPaseoDaemon(
     callerAgentId: runtime.callerAgentId,
     logger,
   });
-  const createAgentToolCatalog = (runtime: PaseoToolRuntimeContext) =>
-    createPaseoToolCatalog(createAgentToolHostDependencies(runtime));
+  const createAgentToolCatalog = async (runtime: PaseoToolRuntimeContext) => {
+    const { createPaseoToolCatalog } = await loadPaseoToolsModule();
+    return createPaseoToolCatalog(createAgentToolHostDependencies(runtime));
+  };
   agentManager.setPaseoToolCatalogFactory(createAgentToolCatalog);
   agentManager.setPaseoToolsEnabled(config.mcpInjectIntoAgents !== false);
 
@@ -1348,6 +1381,10 @@ export async function createPaseoDaemon(
     const agentMcpRoute = "/mcp/agents";
 
     const createAgentMcpSession = async (callerAgentId?: string) => {
+      const [{ createAgentMcpServer }, { StreamableHTTPServerTransport }] = await Promise.all([
+        loadAgentMcpServerModule(),
+        loadMcpStreamableHttpModule(),
+      ]);
       const agentMcpServer = await createAgentMcpServer(
         createAgentToolHostDependencies({ callerAgentId }),
       );
@@ -1614,21 +1651,42 @@ export async function createPaseoDaemon(
               .start()
               .catch((error) => logger.error({ err: error }, "Plugin startup failed"));
             wsServer.beginAcceptingConnections();
-            relayRuntime = createRelayRuntime({
-              config: getRelayConfig(),
-              logger,
-              attachSocket: async (ws, metadata) => {
-                if (!wsServer) {
-                  ws.close(1012, "Daemon is not accepting connections");
-                  return;
-                }
-                await wsServer.attachExternalSocket(ws, metadata);
-              },
-              serverId,
-              daemonKeyPair: daemonKeyPair.keyPair,
-            });
+            const syncRelayRuntime = () => {
+              const relayConfig = getRelayConfig();
+              if (relayRuntime) {
+                relayRuntime.updateConfig(relayConfig);
+                return;
+              }
+              if (!relayConfig.enabled || daemonStopping || relayRuntimeInitPromise) {
+                return;
+              }
+              relayRuntimeInitPromise = loadRelayRuntimeModule()
+                .then(({ createRelayRuntime }) => {
+                  if (daemonStopping) return;
+                  relayRuntime = createRelayRuntime({
+                    config: getRelayConfig(),
+                    logger,
+                    attachSocket: async (ws, metadata) => {
+                      if (!wsServer) {
+                        ws.close(1012, "Daemon is not accepting connections");
+                        return;
+                      }
+                      await wsServer.attachExternalSocket(ws, metadata);
+                    },
+                    serverId,
+                    daemonKeyPair: daemonKeyPair.keyPair,
+                  });
+                })
+                .catch((error) => {
+                  logger.error({ err: error }, "Failed to initialize relay runtime");
+                })
+                .finally(() => {
+                  relayRuntimeInitPromise = null;
+                });
+            };
+            syncRelayRuntime();
             daemonConfigStore.onChange(() => {
-              relayRuntime?.updateConfig(getRelayConfig());
+              syncRelayRuntime();
             });
           };
 
@@ -1659,6 +1717,7 @@ export async function createPaseoDaemon(
   };
 
   const stop = async () => {
+    daemonStopping = true;
     unsubscribeWorkspaceTitles();
     workspaceReconciliation.dispose();
     scriptHealthMonitor.stop();
@@ -1669,9 +1728,11 @@ export async function createPaseoDaemon(
     agentManager.prepareForShutdown();
     teams.shutdown();
     visualFeedbackService.close();
-    const relayStopped = relayRuntime?.stop().catch((error) => {
-      logger.warn({ err: error }, "Failed to stop relay transport");
-    });
+    const relayStopped = (relayRuntimeInitPromise ?? Promise.resolve())
+      .then(() => relayRuntime?.stop())
+      .catch((error) => {
+        logger.warn({ err: error }, "Failed to stop relay transport");
+      });
     await closeAllAgents(logger, agentManager);
     await agentManager.flushForShutdown().catch(() => undefined);
     detachAgentStoragePersistence();

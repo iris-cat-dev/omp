@@ -1,10 +1,19 @@
 import { EventEmitter } from "node:events";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { DEFAULT_DESKTOP_SETTINGS } from "../settings/desktop-settings";
-import { getBundledCliShimPath } from "../integrations/cli-install/paths";
-import { createDaemonCommandHandlers, stopDesktopDaemonViaCli } from "./daemon-manager";
+import {
+  resetLoginShellEnvForTesting,
+  startLoginShellEnvInheritance,
+} from "../login-shell-env";
+import {
+  createDaemonCommandHandlers,
+  prestartDesktopDaemon,
+  resetDesktopDaemonPrestartForTesting,
+  stopDesktopDaemonViaCli,
+} from "./daemon-manager";
 
 const mocks = vi.hoisted(() => ({
   paseoHome: "/tmp/paseo-desktop-daemon-manager-test-home",
@@ -15,7 +24,7 @@ const mocks = vi.hoisted(() => ({
       keepRunningAfterQuit: true,
     },
   },
-  runExternalCliJsonCommand: vi.fn(),
+  daemonOperation: vi.fn(),
   prepareForAppUpdate: vi.fn(),
   runExternalCliTextCommand: vi.fn(),
   createNodeEntrypointInvocation: vi.fn(() => ({
@@ -81,13 +90,12 @@ vi.mock("./runtime-paths.js", () => ({
 }));
 
 vi.mock("./cli/external.js", () => ({
-  runExternalCliJsonCommand: mocks.runExternalCliJsonCommand,
+  runExternalCliJsonCommand: (args: string[]) => mocks.daemonOperation(args),
   runExternalCliTextCommand: mocks.runExternalCliTextCommand,
 }));
 
-vi.mock("../plugins/local-runtime-electron.js", () => ({
-  createLocalPluginCommandHandlers: () => ({}),
-  requireLocalPluginCommandDocument: vi.fn(),
+vi.mock("@omp-desktop/cli/dist/commands/daemon/status-probe.js", () => ({
+  queryLocalDaemonStatus: () => mocks.daemonOperation("status"),
 }));
 
 function desktopSettingsWithManagement(enabled: boolean) {
@@ -124,9 +132,11 @@ function scheduleFailedStartup(child: MockChildProcess): void {
 
 describe("daemon-manager commands", () => {
   beforeEach(() => {
+    resetDesktopDaemonPrestartForTesting();
+    resetLoginShellEnvForTesting();
     mocks.settings = DEFAULT_DESKTOP_SETTINGS;
     mocks.prepareForAppUpdate.mockReset().mockResolvedValue(undefined);
-    mocks.runExternalCliJsonCommand.mockReset();
+    mocks.daemonOperation.mockReset();
     mocks.runExternalCliTextCommand.mockReset();
     mocks.createNodeEntrypointInvocation.mockReset();
     mocks.createNodeEntrypointInvocation.mockReturnValue({
@@ -162,13 +172,13 @@ describe("daemon-manager commands", () => {
       "Built-in daemon management is disabled.",
     );
 
-    expect(mocks.runExternalCliJsonCommand).not.toHaveBeenCalled();
+    expect(mocks.daemonOperation).not.toHaveBeenCalled();
     expect(mocks.spawnProcess).not.toHaveBeenCalled();
   });
 
   it("keeps stop callable while built-in daemon management is disabled", async () => {
     mocks.settings = desktopSettingsWithManagement(false);
-    mocks.runExternalCliJsonCommand.mockResolvedValue({
+    mocks.daemonOperation.mockResolvedValue({
       localDaemon: "stopped",
       serverId: "",
     });
@@ -189,11 +199,10 @@ describe("daemon-manager commands", () => {
       error: null,
     });
 
-    expect(mocks.runExternalCliJsonCommand).toHaveBeenCalledWith(["daemon", "status", "--json"]);
   });
 
   it("keeps a live supervisor visibly starting even if its endpoint is reachable", async () => {
-    mocks.runExternalCliJsonCommand.mockResolvedValue({
+    mocks.daemonOperation.mockResolvedValue({
       localDaemon: "starting",
       connectedDaemon: "reachable",
       serverId: "warming-up",
@@ -213,6 +222,41 @@ describe("daemon-manager commands", () => {
     expect(mocks.spawnProcess).not.toHaveBeenCalled();
   });
 
+  it("shares startup status checks and verifies the spawned supervisor as soon as it is ready", async () => {
+    vi.useFakeTimers();
+    const initialStatus = Promise.withResolvers<unknown>();
+    const child = createMockChildProcess();
+    mocks.spawnProcess.mockReturnValue(child);
+    mocks.daemonOperation.mockReturnValueOnce(initialStatus.promise).mockResolvedValue({
+      localDaemon: "running",
+      connectedDaemon: "reachable",
+      serverId: "ready",
+      pid: child.pid,
+      listen: "127.0.0.1:6767",
+      desktopManaged: true,
+      desktopDistributionIdentity: "public",
+    });
+    const handlers = createDaemonCommandHandlers({ prepareForAppUpdate: mocks.prepareForAppUpdate });
+    const status = handlers.desktop_daemon_status();
+    const firstStart = handlers.start_desktop_daemon();
+    const secondStart = handlers.start_desktop_daemon();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.daemonOperation).toHaveBeenCalledTimes(1);
+
+    initialStatus.resolve({ localDaemon: "stopped" });
+    await expect(status).resolves.toMatchObject({ status: "stopped" });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(mocks.spawnProcess).toHaveBeenCalledTimes(1);
+    expect(mocks.daemonOperation).toHaveBeenCalledTimes(1);
+
+    child.emit("message", { type: "paseo:ready", listen: "127.0.0.1:6767" });
+    await expect(Promise.all([firstStart, secondStart])).resolves.toEqual([
+      expect.objectContaining({ status: "running", pid: child.pid }),
+      expect.objectContaining({ status: "running", pid: child.pid }),
+    ]);
+    expect(mocks.daemonOperation).toHaveBeenCalledTimes(2);
+  });
+
   it("waits for an already-starting supervisor without spawning or reclaiming its lock", async () => {
     vi.useFakeTimers();
     const starting = {
@@ -223,7 +267,7 @@ describe("daemon-manager commands", () => {
       listen: "127.0.0.1:6767",
       desktopManaged: true,
     };
-    mocks.runExternalCliJsonCommand
+    mocks.daemonOperation
       .mockResolvedValueOnce(starting)
       .mockResolvedValueOnce(starting)
       .mockResolvedValue({
@@ -242,7 +286,7 @@ describe("daemon-manager commands", () => {
     await expect(result).resolves.toMatchObject({ status: "running", pid: 4242 });
     expect(mocks.spawnProcess).not.toHaveBeenCalled();
     expect(mocks.createNodeEntrypointInvocation).not.toHaveBeenCalled();
-    expect(mocks.runExternalCliJsonCommand).not.toHaveBeenCalledWith(
+    expect(mocks.daemonOperation).not.toHaveBeenCalledWith(
       expect.arrayContaining(["stop"]),
     );
   });
@@ -259,9 +303,9 @@ describe("daemon-manager commands", () => {
         listen: "127.0.0.1:6767",
         desktopManaged: true,
       };
-      mocks.runExternalCliJsonCommand.mockResolvedValue(starting);
+      mocks.daemonOperation.mockResolvedValue(starting);
       if (startup === "detached") {
-        mocks.runExternalCliJsonCommand.mockResolvedValueOnce({ localDaemon: "stopped" });
+        mocks.daemonOperation.mockResolvedValueOnce({ localDaemon: "stopped" });
         mocks.spawnProcess.mockReturnValue(createMockChildProcess());
       }
       const handlers = createDaemonCommandHandlers({
@@ -273,7 +317,7 @@ describe("daemon-manager commands", () => {
       await rejection;
 
       expect(mocks.spawnProcess).toHaveBeenCalledTimes(startup === "detached" ? 1 : 0);
-      expect(mocks.runExternalCliJsonCommand).not.toHaveBeenCalledWith(
+      expect(mocks.daemonOperation).not.toHaveBeenCalledWith(
         expect.arrayContaining(["stop"]),
       );
       await expect(handlers.desktop_daemon_status()).resolves.toMatchObject({
@@ -287,7 +331,7 @@ describe("daemon-manager commands", () => {
     "rejects when a warming supervisor becomes %s without spawning a replacement",
     async (localDaemon) => {
       vi.useFakeTimers();
-      mocks.runExternalCliJsonCommand
+      mocks.daemonOperation
         .mockResolvedValueOnce({ localDaemon: "starting", desktopManaged: true, pid: 4242 })
         .mockResolvedValue({ localDaemon, connectedDaemon: "unreachable", desktopManaged: true });
       const handlers = createDaemonCommandHandlers({
@@ -300,7 +344,7 @@ describe("daemon-manager commands", () => {
       await rejection;
 
       expect(mocks.spawnProcess).not.toHaveBeenCalled();
-      expect(mocks.runExternalCliJsonCommand).not.toHaveBeenCalledWith(
+      expect(mocks.daemonOperation).not.toHaveBeenCalledWith(
         expect.arrayContaining(["stop"]),
       );
     },
@@ -329,7 +373,7 @@ describe("daemon-manager commands", () => {
     "does not fulfill readiness with a $boundary",
     async ({ connectedDaemon, serverId, listen }) => {
       vi.useFakeTimers();
-      mocks.runExternalCliJsonCommand
+      mocks.daemonOperation
         .mockResolvedValueOnce({ localDaemon: "starting", desktopManaged: true, pid: 4242 })
         .mockResolvedValue({
           localDaemon: "running",
@@ -350,15 +394,15 @@ describe("daemon-manager commands", () => {
       await rejection;
 
       expect(mocks.spawnProcess).not.toHaveBeenCalled();
-      expect(mocks.runExternalCliJsonCommand).not.toHaveBeenCalledWith(
+      expect(mocks.daemonOperation).not.toHaveBeenCalledWith(
         expect.arrayContaining(["stop"]),
       );
     },
   );
 
-  it("includes status-command failure diagnostics when readiness cannot be established", async () => {
+  it("includes status probe failure diagnostics when readiness cannot be established", async () => {
     vi.useFakeTimers();
-    mocks.runExternalCliJsonCommand
+    mocks.daemonOperation
       .mockResolvedValueOnce({ localDaemon: "starting", desktopManaged: true, pid: 4242 })
       .mockRejectedValue(new Error("daemon status unavailable"));
     const handlers = createDaemonCommandHandlers({
@@ -371,7 +415,7 @@ describe("daemon-manager commands", () => {
     await rejection;
 
     expect(mocks.spawnProcess).not.toHaveBeenCalled();
-    expect(mocks.runExternalCliJsonCommand).not.toHaveBeenCalledWith(
+    expect(mocks.daemonOperation).not.toHaveBeenCalledWith(
       expect.arrayContaining(["stop"]),
     );
   });
@@ -379,7 +423,7 @@ describe("daemon-manager commands", () => {
   it.each([null, `private-three-plugins:${"a".repeat(64)}`])(
     "preserves a warming daemon when readiness reveals incompatible identity %s",
     async (identity) => {
-      mocks.runExternalCliJsonCommand
+      mocks.daemonOperation
         .mockResolvedValueOnce({
           localDaemon: "starting",
           connectedDaemon: "not_probed",
@@ -404,7 +448,7 @@ describe("daemon-manager commands", () => {
         "different or unverified OMP Desktop distribution",
       );
       expect(mocks.spawnProcess).not.toHaveBeenCalled();
-      expect(mocks.runExternalCliJsonCommand).not.toHaveBeenCalledWith(
+      expect(mocks.daemonOperation).not.toHaveBeenCalledWith(
         expect.arrayContaining(["stop"]),
       );
     },
@@ -421,7 +465,7 @@ describe("daemon-manager commands", () => {
       desktopManaged: true,
       desktopDistributionIdentity: "public",
     };
-    mocks.runExternalCliJsonCommand
+    mocks.daemonOperation
       .mockResolvedValueOnce({ ...ready, localDaemon: "starting", daemonVersion: null })
       .mockResolvedValueOnce(ready)
       .mockResolvedValueOnce(ready)
@@ -439,7 +483,7 @@ describe("daemon-manager commands", () => {
     await expect(handlers.start_desktop_daemon()).rejects.toThrow(
       "Daemon failed to start: exit code 1",
     );
-    expect(mocks.runExternalCliJsonCommand).toHaveBeenNthCalledWith(
+    expect(mocks.daemonOperation).toHaveBeenNthCalledWith(
       4,
       expect.arrayContaining(["daemon", "stop"]),
     );
@@ -447,7 +491,7 @@ describe("daemon-manager commands", () => {
   });
 
   it("allows an explicit stop while the managed worker is still starting", async () => {
-    mocks.runExternalCliJsonCommand
+    mocks.daemonOperation
       .mockResolvedValueOnce({
         localDaemon: "starting",
         connectedDaemon: "not_probed",
@@ -463,14 +507,49 @@ describe("daemon-manager commands", () => {
     });
 
     await expect(handlers.stop_desktop_daemon()).resolves.toMatchObject({ status: "stopped" });
-    expect(mocks.runExternalCliJsonCommand).toHaveBeenNthCalledWith(
+    expect(mocks.daemonOperation).toHaveBeenNthCalledWith(
       2,
       expect.arrayContaining(["daemon", "stop"]),
     );
   });
 
+  it("reports a fresh state after stopping even if an earlier status read is still pending", async () => {
+    const stopping = Promise.withResolvers<void>();
+    const stopped = Promise.withResolvers<unknown>();
+    const previousStarted = Promise.withResolvers<void>();
+    const stale = Promise.withResolvers<unknown>();
+    const running = {
+      localDaemon: "running",
+      connectedDaemon: "reachable",
+      pid: 4242,
+      desktopManaged: true,
+    };
+    mocks.daemonOperation
+      .mockResolvedValueOnce(running)
+      .mockImplementationOnce(() => {
+        stopping.resolve();
+        return stopped.promise;
+      })
+      .mockImplementationOnce(() => {
+        previousStarted.resolve();
+        return stale.promise;
+      })
+      .mockResolvedValueOnce({ localDaemon: "stopped" });
+    const handlers = createDaemonCommandHandlers({ prepareForAppUpdate: mocks.prepareForAppUpdate });
+
+    const stop = handlers.stop_desktop_daemon();
+    await stopping.promise;
+    const previousStatus = handlers.desktop_daemon_status();
+    await previousStarted.promise;
+    stopped.resolve({ action: "stopped" });
+    await nextTurn();
+    stale.resolve(running);
+    await expect(previousStatus).resolves.toMatchObject({ status: "running" });
+    await expect(stop).resolves.toMatchObject({ status: "stopped" });
+  });
+
   it("routes running desktop daemon stops through external CLI daemon stop", async () => {
-    mocks.runExternalCliJsonCommand
+    mocks.daemonOperation
       .mockResolvedValueOnce({
         localDaemon: "running",
         serverId: "server-1",
@@ -500,12 +579,7 @@ describe("daemon-manager commands", () => {
       error: null,
     });
 
-    expect(mocks.runExternalCliJsonCommand).toHaveBeenNthCalledWith(1, [
-      "daemon",
-      "status",
-      "--json",
-    ]);
-    expect(mocks.runExternalCliJsonCommand).toHaveBeenNthCalledWith(2, [
+    expect(mocks.daemonOperation).toHaveBeenNthCalledWith(2, [
       "daemon",
       "stop",
       "--json",
@@ -514,11 +588,6 @@ describe("daemon-manager commands", () => {
       "--force",
       "--kill-timeout",
       "5",
-    ]);
-    expect(mocks.runExternalCliJsonCommand).toHaveBeenNthCalledWith(3, [
-      "daemon",
-      "status",
-      "--json",
     ]);
     expect(mocks.logInfo).toHaveBeenCalledWith(
       "[desktop daemon]",
@@ -548,7 +617,7 @@ describe("daemon-manager commands", () => {
   });
 
   it("routes stale reachable desktop daemon stops through external CLI daemon stop", async () => {
-    mocks.runExternalCliJsonCommand
+    mocks.daemonOperation
       .mockResolvedValueOnce({
         localDaemon: "stale_pid",
         connectedDaemon: "reachable",
@@ -581,7 +650,7 @@ describe("daemon-manager commands", () => {
       error: null,
     });
 
-    expect(mocks.runExternalCliJsonCommand).toHaveBeenNthCalledWith(2, [
+    expect(mocks.daemonOperation).toHaveBeenNthCalledWith(2, [
       "daemon",
       "stop",
       "--json",
@@ -594,7 +663,7 @@ describe("daemon-manager commands", () => {
   });
 
   it("records the renderer stop reason when stopping the desktop daemon", async () => {
-    mocks.runExternalCliJsonCommand
+    mocks.daemonOperation
       .mockResolvedValueOnce({
         localDaemon: "running",
         serverId: "server-1",
@@ -631,7 +700,7 @@ describe("daemon-manager commands", () => {
   it.each([null, `private-three-plugins:${"a".repeat(64)}`])(
     "does not reuse or terminate a same-version daemon with incompatible identity %s",
     async (identity) => {
-      mocks.runExternalCliJsonCommand.mockResolvedValue({
+      mocks.daemonOperation.mockResolvedValue({
         localDaemon: "running",
         connectedDaemon: "reachable",
         serverId: "other-distribution",
@@ -647,7 +716,7 @@ describe("daemon-manager commands", () => {
 
       await expect(handlers.start_desktop_daemon()).rejects.toBeInstanceOf(Error);
       expect(mocks.spawnProcess).not.toHaveBeenCalled();
-      expect(mocks.runExternalCliJsonCommand).not.toHaveBeenCalledWith(
+      expect(mocks.daemonOperation).not.toHaveBeenCalledWith(
         expect.arrayContaining(["stop"]),
       );
     },
@@ -656,7 +725,7 @@ describe("daemon-manager commands", () => {
   it.each([null, `private-three-plugins:${"a".repeat(64)}`])(
     "does not automatically restart a different-version daemon with incompatible identity %s",
     async (identity) => {
-      mocks.runExternalCliJsonCommand.mockResolvedValue({
+      mocks.daemonOperation.mockResolvedValue({
         localDaemon: "running",
         connectedDaemon: "reachable",
         serverId: "other-distribution",
@@ -672,7 +741,7 @@ describe("daemon-manager commands", () => {
 
       await expect(handlers.start_desktop_daemon()).rejects.toBeInstanceOf(Error);
       expect(mocks.spawnProcess).not.toHaveBeenCalled();
-      expect(mocks.runExternalCliJsonCommand).not.toHaveBeenCalledWith(
+      expect(mocks.daemonOperation).not.toHaveBeenCalledWith(
         expect.arrayContaining(["stop"]),
       );
     },
@@ -681,7 +750,7 @@ describe("daemon-manager commands", () => {
   it.each([null, `private-three-plugins:${"a".repeat(64)}`])(
     "preserves an incompatible managed daemon during automatic quit: %s",
     async (identity) => {
-      mocks.runExternalCliJsonCommand.mockResolvedValue({
+      mocks.daemonOperation.mockResolvedValue({
         localDaemon: "running",
         connectedDaemon: "reachable",
         serverId: "other-distribution",
@@ -694,14 +763,14 @@ describe("daemon-manager commands", () => {
 
       await stopDesktopDaemonViaCli("quit");
 
-      expect(mocks.runExternalCliJsonCommand).not.toHaveBeenCalledWith(
+      expect(mocks.daemonOperation).not.toHaveBeenCalledWith(
         expect.arrayContaining(["stop"]),
       );
     },
   );
 
   it("still stops a verified matching managed daemon during automatic quit", async () => {
-    mocks.runExternalCliJsonCommand.mockResolvedValue({
+    mocks.daemonOperation.mockResolvedValue({
       localDaemon: "running",
       connectedDaemon: "reachable",
       serverId: "matching-distribution",
@@ -714,11 +783,11 @@ describe("daemon-manager commands", () => {
 
     await stopDesktopDaemonViaCli("quit");
 
-    expect(mocks.runExternalCliJsonCommand).toHaveBeenCalledWith(expect.arrayContaining(["stop"]));
+    expect(mocks.daemonOperation).toHaveBeenCalledWith(expect.arrayContaining(["stop"]));
   });
 
   it("uses a stale reachable desktop daemon when the version matches", async () => {
-    mocks.runExternalCliJsonCommand.mockResolvedValue({
+    mocks.daemonOperation.mockResolvedValue({
       localDaemon: "stale_pid",
       connectedDaemon: "reachable",
       serverId: "server-1",
@@ -750,7 +819,7 @@ describe("daemon-manager commands", () => {
   });
 
   it("preserves a replacement daemon whose identity changes before automatic restart", async () => {
-    mocks.runExternalCliJsonCommand
+    mocks.daemonOperation
       .mockResolvedValueOnce({
         localDaemon: "running",
         connectedDaemon: "reachable",
@@ -777,13 +846,14 @@ describe("daemon-manager commands", () => {
 
     await expect(handlers.start_desktop_daemon()).rejects.toBeInstanceOf(Error);
     expect(mocks.spawnProcess).not.toHaveBeenCalled();
-    expect(mocks.runExternalCliJsonCommand).not.toHaveBeenCalledWith(
+    expect(mocks.daemonOperation).not.toHaveBeenCalledWith(
       expect.arrayContaining(["stop"]),
     );
   });
 
   it("restarts a stale reachable desktop daemon when the version differs", async () => {
-    mocks.runExternalCliJsonCommand
+    const child = createMockChildProcess();
+    mocks.daemonOperation
       .mockResolvedValueOnce({
         localDaemon: "stale_pid",
         connectedDaemon: "reachable",
@@ -815,14 +885,17 @@ describe("daemon-manager commands", () => {
         localDaemon: "running",
         connectedDaemon: "reachable",
         serverId: "server-2",
-        pid: 8888,
+        pid: child.pid,
         listen: "127.0.0.1:6767",
         hostname: "dev-host",
         daemonVersion: "1.2.3",
         desktopManaged: true,
         desktopDistributionIdentity: "public",
       });
-    mocks.spawnProcess.mockReturnValue(createMockChildProcess());
+    mocks.spawnProcess.mockImplementation(() => {
+      setImmediate(() => child.emit("message", { type: "paseo:ready", listen: "127.0.0.1:6767" }));
+      return child;
+    });
     const handlers = createDaemonCommandHandlers({
       prepareForAppUpdate: mocks.prepareForAppUpdate,
     });
@@ -832,7 +905,7 @@ describe("daemon-manager commands", () => {
       status: "running",
       listen: "127.0.0.1:6767",
       hostname: "dev-host",
-      pid: 8888,
+      pid: child.pid,
       home: mocks.paseoHome,
       version: "1.2.3",
       desktopManaged: true,
@@ -840,7 +913,7 @@ describe("daemon-manager commands", () => {
       error: null,
     });
 
-    expect(mocks.runExternalCliJsonCommand).toHaveBeenNthCalledWith(3, [
+    expect(mocks.daemonOperation).toHaveBeenNthCalledWith(3, [
       "daemon",
       "stop",
       "--json",
@@ -853,13 +926,13 @@ describe("daemon-manager commands", () => {
     expect(mocks.spawnProcess).toHaveBeenCalled();
   });
 
-  it("starts the managed daemon detached from desktop stdio and reports daemon log failures", async () => {
+  it("reports the supervisor exit and recent daemon logs on startup failure", async () => {
     mkdirSync(mocks.paseoHome, { recursive: true });
     writeFileSync(
       `${mocks.paseoHome}/daemon.log`,
       ["old log line", "recent daemon failure"].join("\n"),
     );
-    mocks.runExternalCliJsonCommand.mockResolvedValue({
+    mocks.daemonOperation.mockResolvedValue({
       localDaemon: "stopped",
       connectedDaemon: "unreachable",
       serverId: "",
@@ -886,27 +959,10 @@ describe("daemon-manager commands", () => {
     expect(message).toContain("Daemon failed to start: exit code 1");
     expect(recentLogsLabel?.split(/[\\/]/).at(-1)).toBe("daemon.log");
     expect(message).toContain("recent daemon failure");
-    expect(mocks.createNodeEntrypointInvocation).toHaveBeenCalledWith(
-      expect.objectContaining({ args: [] }),
-    );
-    expect(mocks.spawnProcess).toHaveBeenCalledWith(
-      "node",
-      [],
-      expect.objectContaining({
-        detached: true,
-        stdio: ["ignore", "ignore", "ignore"],
-        envOverlay: expect.objectContaining({
-          PASEO_CLI: getBundledCliShimPath(),
-          PASEO_WEB_UI_ENABLED: "false",
-          OMP_DESKTOP_SDK_ROOT: "/tmp/resources/omp-sdk/node_modules/@oh-my-pi/pi-coding-agent",
-          OMP_COMMAND: undefined,
-        }),
-      }),
-    );
   });
 
   it("passes stale lock reclaim only after a live desktop daemon is confirmed unresponsive", async () => {
-    mocks.runExternalCliJsonCommand.mockResolvedValue({
+    mocks.daemonOperation.mockResolvedValue({
       localDaemon: "unresponsive",
       connectedDaemon: "unreachable",
       serverId: "",
@@ -931,8 +987,8 @@ describe("daemon-manager commands", () => {
     );
   });
 
-  it("does not pass stale lock reclaim when the status command fails", async () => {
-    mocks.runExternalCliJsonCommand.mockRejectedValue(new Error("status command failed"));
+  it("does not pass stale lock reclaim when the status probe fails", async () => {
+    mocks.daemonOperation.mockRejectedValue(new Error("status probe failed"));
     mocks.spawnProcess.mockImplementation(() => {
       const child = createMockChildProcess();
       scheduleFailedStartup(child);
@@ -965,5 +1021,199 @@ describe("daemon-manager commands", () => {
         "\n",
       ),
     });
+  });
+
+  it("reuses an in-flight prestart when renderer invokes start_desktop_daemon", async () => {
+    const child = createMockChildProcess();
+    child.pid = process.pid;
+    mocks.spawnProcess.mockReturnValue(child);
+    mocks.daemonOperation
+      .mockResolvedValueOnce({ localDaemon: "stopped" })
+      .mockResolvedValue({
+        localDaemon: "running",
+        connectedDaemon: "reachable",
+        serverId: "prestarted",
+        pid: child.pid,
+        listen: "127.0.0.1:6767",
+        daemonVersion: "1.2.3",
+        desktopManaged: true,
+        desktopDistributionIdentity: "public",
+      });
+    const handlers = createDaemonCommandHandlers({
+      prepareForAppUpdate: mocks.prepareForAppUpdate,
+    });
+
+    const prestart = prestartDesktopDaemon();
+    const ipcStart = handlers.start_desktop_daemon();
+    await nextTurn();
+    await nextTurn();
+    expect(mocks.spawnProcess).toHaveBeenCalledTimes(1);
+
+    child.emit("message", { type: "paseo:ready", listen: "127.0.0.1:6767" });
+    await expect(ipcStart).resolves.toMatchObject({
+      status: "running",
+      serverId: "prestarted",
+      pid: child.pid,
+    });
+    await prestart;
+    expect(mocks.daemonOperation).toHaveBeenCalledTimes(2);
+
+    // Subsequent start_desktop_daemon does not reuse the already-consumed prestart.
+    await expect(handlers.start_desktop_daemon()).resolves.toMatchObject({
+      status: "running",
+      serverId: "prestarted",
+    });
+    expect(mocks.daemonOperation).toHaveBeenCalledTimes(3);
+  });
+
+  it("hands off a completed verified prestart once, and rechecks on subsequent calls", async () => {
+    mocks.daemonOperation.mockResolvedValue({
+      localDaemon: "running",
+      connectedDaemon: "reachable",
+      serverId: "already-live",
+      pid: process.pid,
+      listen: "127.0.0.1:6767",
+      daemonVersion: "1.2.3",
+      desktopManaged: true,
+      desktopDistributionIdentity: "public",
+    });
+    const handlers = createDaemonCommandHandlers({
+      prepareForAppUpdate: mocks.prepareForAppUpdate,
+    });
+
+    await prestartDesktopDaemon();
+    expect(mocks.daemonOperation).toHaveBeenCalledTimes(1);
+
+    await expect(handlers.start_desktop_daemon()).resolves.toMatchObject({
+      status: "running",
+      serverId: "already-live",
+      pid: process.pid,
+    });
+    // Single-use handoff avoided an extra status probe.
+    expect(mocks.daemonOperation).toHaveBeenCalledTimes(1);
+
+    await expect(handlers.start_desktop_daemon()).resolves.toMatchObject({
+      status: "running",
+      serverId: "already-live",
+    });
+    expect(mocks.daemonOperation).toHaveBeenCalledTimes(2);
+  });
+
+  it("discards a prestarted handoff if stopped or if built-in daemon management is disabled", async () => {
+    mocks.daemonOperation.mockResolvedValue({
+      localDaemon: "running",
+      connectedDaemon: "reachable",
+      serverId: "live-prestart",
+      pid: process.pid,
+      listen: "127.0.0.1:6767",
+      daemonVersion: "1.2.3",
+      desktopManaged: true,
+      desktopDistributionIdentity: "public",
+    });
+    const handlers = createDaemonCommandHandlers({
+      prepareForAppUpdate: mocks.prepareForAppUpdate,
+    });
+
+    await prestartDesktopDaemon();
+    mocks.settings = desktopSettingsWithManagement(false);
+    await expect(handlers.start_desktop_daemon()).rejects.toThrow(
+      "Built-in daemon management is disabled.",
+    );
+
+    mocks.settings = desktopSettingsWithManagement(true);
+    mocks.daemonOperation.mockClear();
+    await prestartDesktopDaemon();
+    expect(mocks.daemonOperation).toHaveBeenCalledTimes(1);
+
+    await handlers.stop_desktop_daemon();
+    const callsAfterStop = mocks.daemonOperation.mock.calls.length;
+    await handlers.start_desktop_daemon();
+    expect(mocks.daemonOperation.mock.calls.length).toBeGreaterThan(callsAfterStop);
+  });
+
+  it("falls back to a fresh start when prestart fails or its PID is no longer alive", async () => {
+    mocks.daemonOperation.mockResolvedValueOnce({
+      localDaemon: "running",
+      connectedDaemon: "reachable",
+      serverId: "dead-prestart",
+      pid: 999_999_999,
+      listen: "127.0.0.1:6767",
+      daemonVersion: "1.2.3",
+      desktopManaged: true,
+      desktopDistributionIdentity: "public",
+    });
+    const handlers = createDaemonCommandHandlers({
+      prepareForAppUpdate: mocks.prepareForAppUpdate,
+    });
+
+    await prestartDesktopDaemon();
+    expect(mocks.daemonOperation).toHaveBeenCalledTimes(1);
+
+    mocks.daemonOperation.mockResolvedValueOnce({
+      localDaemon: "running",
+      connectedDaemon: "reachable",
+      serverId: "fresh-live",
+      pid: process.pid,
+      listen: "127.0.0.1:6767",
+      daemonVersion: "1.2.3",
+      desktopManaged: true,
+      desktopDistributionIdentity: "public",
+    });
+    await expect(handlers.start_desktop_daemon()).resolves.toMatchObject({
+      serverId: "fresh-live",
+    });
+    expect(mocks.daemonOperation).toHaveBeenCalledTimes(2);
+
+    // Prestart errors never reject to callers.
+    mocks.settings = desktopSettingsWithManagement(false);
+    await expect(prestartDesktopDaemon()).resolves.toBeUndefined();
+  });
+
+  it("waits for async login-shell env resolution before probing or spawning the daemon", async () => {
+    const env: NodeJS.ProcessEnv = { SHELL: "/bin/zsh", PATH: "/usr/bin" };
+    let releaseShell!: () => void;
+    const shellGate = new Promise<void>((resolve) => {
+      releaseShell = resolve;
+    });
+    const shellTask = startLoginShellEnvInheritance({
+      env,
+      platform: "darwin",
+      logger: { info: vi.fn(), warn: vi.fn() },
+      runShellCommand: async (_shell, args) => {
+        await shellGate;
+        const shellCommand = String(args.at(-1) ?? "");
+        const marker = /"([0-9a-f]{12})"/.exec(shellCommand)?.[1] ?? "";
+        return {
+          stdout: `${marker}${JSON.stringify({ ...env, PATH: "/resolved/bin" })}${marker}`,
+          stderr: "",
+          status: 0,
+          signal: null,
+        };
+      },
+    });
+
+    mocks.daemonOperation.mockResolvedValue({
+      localDaemon: "running",
+      connectedDaemon: "reachable",
+      serverId: "env-ready",
+      pid: process.pid,
+      listen: "127.0.0.1:6767",
+      daemonVersion: "1.2.3",
+      desktopManaged: true,
+      desktopDistributionIdentity: "public",
+    });
+    const handlers = createDaemonCommandHandlers({
+      prepareForAppUpdate: mocks.prepareForAppUpdate,
+    });
+
+    const startPromise = handlers.start_desktop_daemon();
+    await nextTurn();
+    await nextTurn();
+    expect(mocks.daemonOperation).not.toHaveBeenCalled();
+
+    releaseShell();
+    await shellTask;
+    await expect(startPromise).resolves.toMatchObject({ serverId: "env-ready" });
+    expect(mocks.daemonOperation).toHaveBeenCalledTimes(1);
   });
 });

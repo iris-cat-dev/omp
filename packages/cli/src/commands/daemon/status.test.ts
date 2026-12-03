@@ -6,6 +6,7 @@ import type * as Server from "@omp-desktop/server";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { runStatusCommand, selectRelayStatus } from "./status.js";
 import { stopLocalDaemon } from "./local-daemon.js";
+import { queryLocalDaemonStatus } from "./status-probe.js";
 
 const mocks = vi.hoisted(() => ({
   connectToDaemon: vi.fn(),
@@ -20,9 +21,15 @@ vi.mock("../../utils/client.js", () => ({
 
 vi.mock("@omp-desktop/server", async (importOriginal) => ({
   ...(await importOriginal<typeof Server>()),
-  getOrCreateServerId: () => "test-server",
   findExecutable: async () => null,
   execCommand: vi.fn(),
+}));
+
+vi.mock("@omp-desktop/server/server-id", () => ({
+  getOrCreateServerId: () => "test-server",
+}));
+
+vi.mock("@omp-desktop/server/utils/tree-kill", () => ({
   killProcessTree: mocks.killProcessTree,
 }));
 
@@ -111,6 +118,42 @@ describe("managed supervisor startup status", () => {
     expect(mocks.connectToDaemon).toHaveBeenCalledTimes(1);
     expect(close).toHaveBeenCalledTimes(1);
   });
+
+  test.each(["public", null, undefined])(
+    "uses authenticated hello identity %s and queries details only when omitted",
+    async (identity) => {
+      const home = await mkdtemp(path.join(os.tmpdir(), "omp-daemon-status-hello-"));
+      homes.push(home);
+      await writeFile(
+        path.join(home, "omp-desktop.pid"),
+        JSON.stringify({
+          pid: process.pid,
+          ready: true,
+          desktopManaged: true,
+          listen: "127.0.0.1:1",
+        }),
+      );
+      mocks.connectToDaemon.mockResolvedValue({
+        getLastServerInfoMessage: () => ({
+          version: "1.2.3",
+          desktopDistributionIdentity: identity,
+        }),
+        getDaemonStatus: async () => ({
+          version: "1.0.0",
+          desktopDistributionIdentity: "legacy-desktop",
+        }),
+        close: async () => undefined,
+      });
+
+      await expect(queryLocalDaemonStatus(home)).resolves.toMatchObject({
+        localDaemon: "running",
+        connectedDaemon: "reachable",
+        pid: process.pid,
+        daemonVersion: identity === undefined ? "1.0.0" : "1.2.3",
+        desktopDistributionIdentity: identity === undefined ? "legacy-desktop" : identity,
+      });
+    },
+  );
 
   test("does not report a dead managed supervisor as starting", async () => {
     const home = await mkdtemp(path.join(os.tmpdir(), "omp-daemon-status-dead-"));

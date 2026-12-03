@@ -13,22 +13,12 @@ import {
   keymap,
   lineNumbers,
 } from "@codemirror/view";
-import { createCodeMirrorHighlightStyle, type HighlightStyle } from "@omp-desktop/highlight";
+import { createCodeMirrorHighlightStyle } from "@omp-desktop/highlight";
 import { createCursorSearchPanel } from "./search-panel.web";
 import { fileEditorKeymap } from "./keymap.web";
+import type { EditorVisualTheme } from "./theme-types";
 
-export interface EditorVisualTheme {
-  colorScheme: "light" | "dark";
-  background: string;
-  foreground: string;
-  cursor: string;
-  foregroundMuted: string;
-  border: string;
-  selection: string;
-  monoFont: string;
-  codeFontSize: number;
-  syntax: Record<HighlightStyle, string>;
-}
+export type { EditorVisualTheme } from "./theme-types";
 
 export function editorBaseExtensions(onSave: () => void) {
   return [

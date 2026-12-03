@@ -1,14 +1,11 @@
-import React, { useMemo, type CSSProperties } from "react";
-import "katex/dist/katex.min.css";
-import "./styles.css";
-import { installMathFonts } from "./fonts.web";
+import React, { lazy, Suspense, useMemo, type CSSProperties } from "react";
 import { MARKDOWN_COPY_MATH_SOURCE_ATTRIBUTE } from "@/assistant-selection-copy/markup";
-import { renderMathToHtml } from "./render";
 import type { MarkdownMathProps } from "./types";
 
-installMathFonts();
+// Cold-start bundle split: defer KaTeX and its font assets until math is rendered.
+const LazyMarkdownMath = lazy(() => import("./host-impl.web"));
 
-function cssTextStyle({
+function fallbackCssTextStyle({
   inheritedStyles,
   textStyle,
 }: Pick<MarkdownMathProps, "inheritedStyles" | "textStyle">): CSSProperties {
@@ -22,24 +19,33 @@ function cssTextStyle({
   };
 }
 
-export function MarkdownMath({ tex, displayMode, inheritedStyles, textStyle }: MarkdownMathProps) {
-  const html = useMemo(() => renderMathToHtml(tex, displayMode), [displayMode, tex]);
+export function MarkdownMath(props: MarkdownMathProps) {
+  const { tex, displayMode, inheritedStyles, textStyle } = props;
   const style = useMemo(
-    () => cssTextStyle({ inheritedStyles, textStyle }),
+    () => fallbackCssTextStyle({ inheritedStyles, textStyle }),
     [inheritedStyles, textStyle],
   );
   const source = displayMode ? `\\[\n${tex}\n\\]` : `\\(${tex}\\)`;
   const commonProps = {
     "aria-label": tex,
     [MARKDOWN_COPY_MATH_SOURCE_ATTRIBUTE]: source,
-    dangerouslySetInnerHTML: { __html: html },
     role: "math",
     style,
   } as const;
 
-  return displayMode ? (
-    <div className="omp-math-block" {...commonProps} />
+  const fallback = displayMode ? (
+    <div className="omp-math-block" {...commonProps}>
+      {tex}
+    </div>
   ) : (
-    <span className="omp-math-inline" {...commonProps} />
+    <span className="omp-math-inline" {...commonProps}>
+      {tex}
+    </span>
+  );
+
+  return (
+    <Suspense fallback={fallback}>
+      <LazyMarkdownMath {...props} />
+    </Suspense>
   );
 }

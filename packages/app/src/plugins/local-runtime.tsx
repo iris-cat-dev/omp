@@ -7,7 +7,6 @@ import { listenToDesktopEvent } from "@/desktop/electron/events";
 import { useLocalDaemonServerId } from "@/hooks/use-is-local-daemon";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { setupPluginClient } from "./context";
-import { loadTrustedPluginClient } from "./load";
 import { pluginClientRegistry, pluginInstanceKey, pluginExtensionKey } from "./registry";
 import { getLocalPluginControl, type LocalPluginEnvironment } from "./local-control";
 
@@ -97,6 +96,9 @@ export function LocalPluginCatalogBridge() {
           scope.signal.addEventListener("abort", cancel, { once: true });
           void bridge.openClientScope({ ...binding, mode }).then(resolve, reject).finally(() => scope.signal.removeEventListener("abort", cancel));
           await promise;
+          if (!isDesired(key, candidate) || scope.signal.aborted) { stop(key); continue; }
+          // Cold-start bundle split: load the plugin runtime and full Lucide barrel only when a plugin activates.
+          const { loadTrustedPluginClient } = await import("./load");
           if (!isDesired(key, candidate) || scope.signal.aborted) { stop(key); continue; }
           const setup = loadTrustedPluginClient(bundle!);
           const instance = await setupPluginClient({

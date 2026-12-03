@@ -17,11 +17,11 @@ import type {
   ToolCallDetail,
 } from "@omp-desktop/protocol/agent-types";
 import { buildLineDiff, parseUnifiedDiff, type DiffLine } from "@/utils/tool-call-parsers";
-import { highlightDiffLines } from "@/utils/diff-highlight";
 import { hasMeaningfulToolCallDetail } from "@/utils/tool-call-detail-state";
 import { inlineUnistylesStyle } from "@/styles/unistyles-inline-style";
 import { CODE_SURFACE_DATASET } from "@/styles/code-surface";
-import { extensionFromPath, highlightToKeyedLines } from "@/utils/highlight-cache";
+import { extensionFromPath } from "@/utils/highlight-extension";
+import { useLazyHighlighter } from "@/utils/lazy-highlight";
 import { HighlightedLines } from "./highlighted-content";
 import { DiffViewer } from "./diff-viewer";
 import { getCodeInsets } from "./code-insets";
@@ -139,13 +139,15 @@ function useDetailStyles(
 }
 
 function useDiffLines(detail: ToolCallDetail | undefined): DiffLine[] | undefined {
+  const editFilePath = detail?.type === "edit" ? detail.filePath : null;
+  const highlighter = useLazyHighlighter(extensionFromPath(editFilePath) !== null);
   return useMemo(() => {
     if (!detail || detail.type !== "edit") return undefined;
     const diffLines = detail.unifiedDiff
       ? parseUnifiedDiff(detail.unifiedDiff)
       : buildLineDiff(detail.oldString ?? "", detail.newString ?? "");
-    return highlightDiffLines(diffLines, detail.filePath);
-  }, [detail]);
+    return highlighter ? highlighter.highlightDiffLines(diffLines, detail.filePath) : diffLines;
+  }, [detail, highlighter]);
 }
 
 interface ShellDetailProps {
@@ -572,9 +574,11 @@ function ScrollableTextSection({
   filePath,
   startLine,
 }: ScrollableContentProps) {
+  const extension = extensionFromPath(filePath);
+  const highlighter = useLazyHighlighter(extension !== null);
   const keyedLines = useMemo(
-    () => (filePath ? highlightToKeyedLines(content, extensionFromPath(filePath)) : null),
-    [content, filePath],
+    () => (highlighter && extension ? highlighter.highlightToKeyedLines(content, extension) : null),
+    [highlighter, content, extension],
   );
   const body = (
     <ScrollView

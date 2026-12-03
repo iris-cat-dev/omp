@@ -1,19 +1,12 @@
 import { highlightCode, type HighlightToken } from "@omp-desktop/highlight";
+import type { KeyedLine } from "./highlight-extension";
+
+export { extensionFromPath, type KeyedLine, type KeyedToken } from "./highlight-extension";
 
 // Shared, theme-independent tokenization + cache for syntax highlighting.
 // Used by markdown code blocks, file preview, and tool-call detail blocks
 // (Edit diff / Write / Read). Colors are applied at render time, so the cache
 // key is just (extension, code) and one entry serves both light and dark.
-
-export interface KeyedToken {
-  key: string;
-  token: HighlightToken;
-}
-
-export interface KeyedLine {
-  key: string;
-  tokens: KeyedToken[];
-}
 
 // Above this, highlighting a whole document on the main thread risks a visible
 // stall when a large Read/Write block is expanded. Callers fall back to plain
@@ -85,14 +78,4 @@ function toKeyedLine(tokens: HighlightToken[], lineIndex: number): KeyedLine {
 export function highlightToKeyedLines(code: string, ext: string | null): KeyedLine[] | null {
   const lines = tokenizeToLines(code, ext);
   return lines ? lines.map(toKeyedLine) : null;
-}
-
-// Extension for grammar selection from a file path. We only need the suffix —
-// absolute vs relative paths are equivalent here.
-export function extensionFromPath(filePath: string | null | undefined): string | null {
-  if (!filePath) return null;
-  const name = filePath.split(/[\\/]/).pop() ?? filePath;
-  const dot = name.lastIndexOf(".");
-  if (dot <= 0 || dot === name.length - 1) return null;
-  return name.slice(dot + 1).toLowerCase();
 }

@@ -1,5 +1,22 @@
-import { Agent, ProxyAgent, type Dispatcher } from "undici";
+import type { Agent, Dispatcher, ProxyAgent } from "undici";
 import type { ProxyPolicy } from "@omp-desktop/protocol/provider-config";
+
+interface UndiciAgentConstructors {
+  Agent: typeof Agent;
+  ProxyAgent: typeof ProxyAgent;
+}
+
+let undiciAgentsPromise: Promise<UndiciAgentConstructors> | null = null;
+function loadUndiciModule(): Promise<UndiciAgentConstructors> {
+  // Cold-start deferral: keep undici Agent/ProxyAgent off daemon boot until an outbound proxied request runs.
+  if (!undiciAgentsPromise) {
+    undiciAgentsPromise = import("undici").then((mod) => ({
+      Agent: mod.Agent,
+      ProxyAgent: mod.ProxyAgent,
+    }));
+  }
+  return undiciAgentsPromise;
+}
 
 interface ProxyFetchOptions {
   getProxyPolicy(): ProxyPolicy | undefined;
@@ -12,7 +29,7 @@ export function createProxyFetch(options: ProxyFetchOptions): typeof fetch {
   const fetchApi = options.fetch ?? fetch;
   const dispatchers = new Map<string, Dispatcher>();
 
-  return (input, init) => {
+  return async (input, init) => {
     const policy = options.getProxyPolicy();
     const route = policy?.providers?.[options.provider ?? ""] ?? policy?.default;
     const url = new URL(input instanceof Request ? input.url : input.toString());
@@ -20,8 +37,12 @@ export function createProxyFetch(options: ProxyFetchOptions): typeof fetch {
     const proxyUrl = policy?.enabled && route?.mode === "proxy" && !bypass ? route.url : "";
     let dispatcher = dispatchers.get(proxyUrl);
     if (!dispatcher) {
-      dispatcher = proxyUrl ? new ProxyAgent(proxyUrl) : new Agent();
-      dispatchers.set(proxyUrl, dispatcher);
+      const { Agent, ProxyAgent } = await loadUndiciModule();
+      dispatcher = dispatchers.get(proxyUrl);
+      if (!dispatcher) {
+        dispatcher = proxyUrl ? new ProxyAgent(proxyUrl) : new Agent();
+        dispatchers.set(proxyUrl, dispatcher);
+      }
     }
     return fetchApi(input, { ...init, dispatcher } as RequestInit);
   };

@@ -9,9 +9,8 @@ import {
   updatePidLock,
 } from "../src/server/pid-lock.js";
 import { resolvePaseoHome } from "../src/server/paseo-home.js";
-import { loadPersistedConfig } from "../src/server/persisted-config.js";
 import { runSupervisor } from "./supervisor.js";
-import { resolveSupervisorLogFile } from "./supervisor-log-config.js";
+import { readSupervisorLogConfig, resolveSupervisorLogFile } from "./supervisor-log-config.js";
 
 process.title = "Paseo Supervisor";
 
@@ -107,8 +106,8 @@ async function main(): Promise<void> {
       : null;
 
   const paseoHome = resolvePaseoHome(workerEnv);
-  const persistedConfig = loadPersistedConfig(paseoHome);
-  const supervisorLogFile = resolveSupervisorLogFile(paseoHome, persistedConfig, workerEnv);
+  const supervisorLogConfig = readSupervisorLogConfig(paseoHome);
+  const supervisorLogFile = resolveSupervisorLogFile(paseoHome, supervisorLogConfig, workerEnv);
 
   try {
     await acquirePidLock(paseoHome, null, {
@@ -174,6 +173,9 @@ async function main(): Promise<void> {
     logFile: supervisorLogFile,
     onWorkerReady: async ({ listen }) => {
       await updatePidLock(paseoHome, { listen, ready: true }, { ownerPid: process.pid });
+      // The detached Desktop parent only uses IPC to learn when the worker
+      // can be probed. Losing that parent must not stop the supervisor.
+      if (process.connected) process.send?.({ type: "paseo:ready", listen }, () => {});
     },
     onWorkerNotReady: async () => {
       await updatePidLock(paseoHome, { ready: false }, { ownerPid: process.pid });

@@ -1,4 +1,4 @@
-import { isSyntaxThemeId, type SyntaxThemeId } from "@omp-desktop/highlight";
+import { isSyntaxThemeId, type SyntaxThemeId } from "@omp-desktop/highlight/themes";
 import type { ActiveTurnBehavior } from "@omp-desktop/protocol/messages";
 import type { QueryClient } from "@tanstack/react-query";
 import type { DesktopSettings } from "@/desktop/settings/desktop-settings";

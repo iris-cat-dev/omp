@@ -1,4 +1,4 @@
-import { parseDiff } from "../server/utils/diff-highlighter.js";
+import { parseDiff } from "../server/utils/diff-parser.js";
 import { runGitCommand } from "./run-git-command.js";
 
 const READ_ONLY_GIT_ENV = { GIT_OPTIONAL_LOCKS: "0", GIT_TERMINAL_PROMPT: "0" };

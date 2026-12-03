@@ -1,12 +1,18 @@
-import { useCallback, useMemo } from "react";
+import { lazy, Suspense, useCallback, useMemo } from "react";
 import { useRouter } from "expo-router";
 import { Pressable, ScrollView, Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import { X } from "lucide-react-native";
 import { MenuHeader } from "@/components/headers/menu-header";
-import { LocalFilePreview } from "@/components/file-drop/local-file-preview";
 import { LOCAL_FILE_PREVIEW_WORKSPACE_KEY } from "@/components/file-drop/external-file-drop-preview";
+
+// Cold-start bundle split: defer local file preview dependencies until this route is opened.
+const LazyLocalFilePreview = lazy(() =>
+  import("@/components/file-drop/local-file-preview").then((mod) => ({
+    default: mod.LocalFilePreview,
+  })),
+);
 import {
   collectAllTabs,
   findPaneById,
@@ -59,7 +65,9 @@ export default function LocalFilePreviewRoute() {
         ))}
       </ScrollView>
       {activeTab?.target.kind === "local_file" ? (
-        <LocalFilePreview previewId={activeTab.target.previewId} />
+        <Suspense fallback={<View style={styles.container} />}>
+          <LazyLocalFilePreview previewId={activeTab.target.previewId} />
+        </Suspense>
       ) : (
         <View style={styles.empty}>
           <Text style={styles.hint}>{t("externalFilePreview.dropHint")}</Text>

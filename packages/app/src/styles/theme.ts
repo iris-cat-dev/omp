@@ -1,5 +1,5 @@
 import { Platform } from "react-native";
-import { darkHighlightColors, lightHighlightColors } from "@omp-desktop/highlight";
+import { darkHighlightColors, lightHighlightColors } from "@omp-desktop/highlight/themes";
 
 export const baseColors = {
   // Base colors

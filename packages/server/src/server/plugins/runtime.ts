@@ -4,10 +4,39 @@ import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
 import type pino from "pino";
 import type { PluginLogEntry } from "@omp-desktop/protocol/messages";
-import { inspectPluginPackage, compilePlugin, compilePackageEntries, type InspectedPluginPackage, type CompiledPluginBundles } from "@omp-desktop/plugin/compiler";
-import { PluginLogRedactor, type PluginInstallation } from "@omp-desktop/plugin/server";
-import { getPluginWorkerUrl, PluginOutputCapture, type PluginProcessMessage, type PluginProcessRequest } from "@omp-desktop/plugin/worker";
+import type { InspectedPluginPackage, CompiledPluginBundles } from "@omp-desktop/plugin/compiler";
+import type { PluginLogRedactor, PluginInstallation } from "@omp-desktop/plugin/server";
+import type { PluginOutputCapture, PluginProcessMessage, PluginProcessRequest } from "@omp-desktop/plugin/worker";
 import { PluginSessionSocket } from "./session-socket.js";
+
+type PluginCompilerModule = typeof import("@omp-desktop/plugin/compiler");
+type PluginServerModule = typeof import("@omp-desktop/plugin/server");
+type PluginWorkerModule = typeof import("@omp-desktop/plugin/worker");
+
+interface LoadedPluginModules {
+  compiler: PluginCompilerModule;
+  server: PluginServerModule;
+  worker: PluginWorkerModule;
+}
+
+let loadedPluginModules: LoadedPluginModules | null = null;
+let pluginModulesPromise: Promise<LoadedPluginModules> | null = null;
+
+function loadPluginModules(): Promise<LoadedPluginModules> {
+  if (loadedPluginModules) {
+    return Promise.resolve(loadedPluginModules);
+  }
+  // Cold-start deferral: keep plugin compiler/server/worker packages off daemon boot until a plugin starts.
+  pluginModulesPromise ??= Promise.all([
+    import("@omp-desktop/plugin/compiler"),
+    import("@omp-desktop/plugin/server"),
+    import("@omp-desktop/plugin/worker"),
+  ]).then(([compiler, server, worker]) => {
+    loadedPluginModules = { compiler, server, worker };
+    return loadedPluginModules;
+  });
+  return pluginModulesPromise;
+}
 
 const REQUEST_TIMEOUT_MS = 30_000;
 const MAX_LOG_ENTRIES = 500;
@@ -73,7 +102,10 @@ export interface PluginOmpSessionHost {
 }
 
 function resolveWorkerUrl(): URL {
-  return getPluginWorkerUrl();
+  if (!loadedPluginModules) {
+    throw new Error("Plugin worker modules must be loaded before spawning a plugin child");
+  }
+  return loadedPluginModules.worker.getPluginWorkerUrl();
 }
 
 function resolveWorkerExecArgv(): string[] {
@@ -158,7 +190,10 @@ export class PluginRuntime {
   private logRedactor(id: string): PluginLogRedactor {
     let redactor = this.logRedactors.get(id);
     if (!redactor) {
-      redactor = new PluginLogRedactor();
+      if (!loadedPluginModules) {
+        throw new Error("Plugin server modules must be loaded before creating a log redactor");
+      }
+      redactor = new loadedPluginModules.server.PluginLogRedactor();
       this.logRedactors.set(id, redactor);
     }
     return redactor;
@@ -186,6 +221,7 @@ export class PluginRuntime {
     this.starting.set(pluginId, starting);
     const publish = () => !cancelled && canPublish();
     try {
+      await loadPluginModules();
       this.appendLog(pluginId, "stdout", "[omp] Loading plugin");
       const loaded = await this.loadDirectoryPlugin(pluginId, configuredPath, packageInfo, grantedCapabilities, publish, mode, preparedBundles, cancel => {
         interrupt = cancel;
@@ -281,20 +317,21 @@ export class PluginRuntime {
     preparedBundles?:CompiledPluginBundles,
     registerCancel: (cancel: () => void) => void = () => {},
   ): Promise<LoadedPlugin> {
+    const { compiler, worker } = await loadPluginModules();
     const directory = path.resolve(configuredPath);
-    const packageInfo=suppliedPackage??await inspectPluginPackage(directory);
+    const packageInfo=suppliedPackage??await compiler.inspectPluginPackage(directory);
     if(packageInfo.metadata?.owner==="desktop")throw new Error("Desktop-owned service must run in the Desktop profile, not daemon");
     const serviceEntry = packageInfo.serviceEntry;
     if(!serviceEntry)throw new Error("Plugin does not declare a service entry");
     const generation=(this.generations.get(pluginId)??0)+(mode==="manage"?0:1);
     this.generations.set(pluginId,generation);
     const installation:PluginInstallation={id:pluginId,packageId:packageInfo.id,owner:"daemon",version:packageInfo.version,generation,enabled:mode==="active",declaredCapabilities:packageInfo.capabilities,grantedCapabilities};
-    const bundles=preparedBundles??(packageInfo.format==="legacy"?await compilePlugin(packageInfo.serviceEntry!):await compilePackageEntries(packageInfo));
+    const bundles=preparedBundles??(packageInfo.format==="legacy"?await compiler.compilePlugin(packageInfo.serviceEntry!):await compiler.compilePackageEntries(packageInfo));
     if(!canPublish())throw new Error(`Plugin start cancelled: ${pluginId}`);
     const sessionHost = this.sessionHost;
     if (!sessionHost) throw new Error("Plugin Omp session host is not attached");
     const child = this.spawnChild();
-    const outputCapture = new PluginOutputCapture(child, (stream, message, truncated) => {
+    const outputCapture = new worker.PluginOutputCapture(child, (stream, message, truncated) => {
       this.appendLog(pluginId, stream, message, truncated);
     });
     const sessionSocket = new PluginSessionSocket(child);

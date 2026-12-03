@@ -226,9 +226,16 @@ import {
   abortOmpHostTools,
   clearOmpHostToolState,
   handleOmpHostToolRuntimeEvent,
-  setOmpHostTools,
   waitForOmpHostToolsIdle,
-} from "./host-tools.js";
+} from "./host-tools-runtime.js";
+
+type OmpHostToolsModule = typeof import("./host-tools.js");
+let ompHostToolsModulePromise: Promise<OmpHostToolsModule> | null = null;
+function loadOmpHostToolsModule(): Promise<OmpHostToolsModule> {
+  // Cold-start deferral: keep @modelcontextprotocol/sdk zod-to-json-schema helpers off daemon boot.
+  ompHostToolsModulePromise ??= import("./host-tools.js");
+  return ompHostToolsModulePromise;
+}
 import { OmpSubagentIndex } from "./subagent-index.js";
 import {
   mapOmpToolDetail,
@@ -3087,6 +3094,7 @@ export class OmpAgentSession implements AgentSession {
     if (!this.runtimeSession.setActiveTools) throw new Error(OMP_TEAM_BACKEND_REQUIRED);
     const required = team ? await this.readDesktopTeamToolNames(next) : [];
     if (next !== previous) {
+      const { setOmpHostTools } = await loadOmpHostToolsModule();
       const registered = await setOmpHostTools(this.runtimeSession, catalog, team);
       const expected = catalog?.tools;
       if (
@@ -6333,6 +6341,7 @@ export class OmpAgentClient implements AgentClient {
     if (!catalog) {
       return;
     }
+    const { setOmpHostTools } = await loadOmpHostToolsModule();
     await setOmpHostTools(runtimeSession, catalog);
   }
 

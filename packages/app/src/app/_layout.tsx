@@ -409,7 +409,8 @@ function DesktopWindowContentReadySignal() {
   const notified = useRef(false);
 
   useEffect(() => {
-    const notify = getDesktopHost()?.window?.contentReady;
+    const host = getDesktopHost();
+    const notify = host?.window?.contentReady;
     if (isLoading || !notify || notified.current || !isWeb) return;
     const signalContentReady = notify;
     let firstFrame = 0;
@@ -428,6 +429,12 @@ function DesktopWindowContentReadySignal() {
         presenting = false;
       }
     }
+    if (host?.platform === "darwin") {
+      // React has committed the layout. The native host requests and waits for
+      // a fresh frame; a hidden renderer cannot reliably produce one on its own.
+      void notifyContentReady();
+      return;
+    }
     const afterContentPaint = () => {
       if (scheduled) return;
       scheduled = true;
@@ -435,8 +442,7 @@ function DesktopWindowContentReadySignal() {
         secondFrame = requestAnimationFrame(() => void notifyContentReady());
       });
     };
-    // Hidden mini-electron windows may never report a paint entry or run animation frames.
-    // Settings have loaded and React has committed this tree, so do not hide indefinitely.
+    // Do not hide indefinitely if this platform does not deliver a paint entry.
     const fallback = window.setTimeout(() => void notifyContentReady(), 2_000);
     const observer =
       typeof PerformanceObserver !== "undefined" &&

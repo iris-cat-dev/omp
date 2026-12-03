@@ -261,8 +261,8 @@ function extractAgentProviderSettings(
 interface ResolveRelayInput {
   env: NodeJS.ProcessEnv;
   persisted: PersistedConfig;
-  cliRelayEnabled: boolean | undefined;
-  cliRelayUseTls: boolean | undefined;
+  cliRelayEnabled?: boolean;
+  cliRelayUseTls?: boolean;
   enabledFallback: boolean;
 }
 
@@ -291,7 +291,7 @@ function resolveTlsFromEnv(
   return persistedValue ?? fallback;
 }
 
-function resolveRelayConfig(input: ResolveRelayInput): ResolvedRelay {
+export function resolveRelayConfig(input: ResolveRelayInput): ResolvedRelay {
   const environmentEnabled = parseBooleanEnv(input.env.PASEO_RELAY_ENABLED);
   const enabled =
     input.cliRelayEnabled ??
@@ -440,13 +440,13 @@ function resolveTrustedProxiesConfig(
 // - /path/to/socket (Unix socket)
 // - unix:///path/to/socket (Unix socket)
 // Default is TCP at 127.0.0.1:6770
-function resolveListenAddress(
+export function resolveListenAddress(
   env: NodeJS.ProcessEnv,
-  cli: CliConfigOverrides | undefined,
-  persisted: ReturnType<typeof loadPersistedConfig>,
+  persisted: PersistedConfig,
+  cliListen?: string,
 ): string {
   return (
-    cli?.listen ??
+    cliListen ??
     env.PASEO_LISTEN ??
     persisted.daemon?.listen ??
     `127.0.0.1:${env.PORT ?? DEFAULT_PORT}`
@@ -598,7 +598,7 @@ export function resolveConfigFromPersisted(
   const cli = resolvedOptions.cli;
   const relayEnabledFallback = resolvedOptions.relayEnabledFallback ?? false;
 
-  const listen = resolveListenAddress(env, cli, persisted);
+  const listen = resolveListenAddress(env, persisted, cli?.listen);
   const {
     mcpEnabled,
     mcpInjectIntoAgents,

@@ -1,17 +1,22 @@
 import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
-import {
-  WallpaperLibrarySchema,
-  WallpaperMigrationSchema,
-  type WallpaperAddedCandidates,
-  type WallpaperCandidate,
-  type WallpaperLegacyResult,
-  type WallpaperLibrary,
-  type WallpaperMigration,
-  type WallpaperRemoveResult,
-  type WallpaperValidatedFile,
+import type {
+  WallpaperAddedCandidates,
+  WallpaperCandidate,
+  WallpaperLegacyResult,
+  WallpaperLibrary,
+  WallpaperMigration,
+  WallpaperRemoveResult,
+  WallpaperValidatedFile,
 } from "@omp-desktop/protocol/desktop-wallpaper";
+import type * as WallpaperSchemas from "@omp-desktop/protocol/desktop-wallpaper";
+
+import type {
+  LocalPluginDocument,
+  LocalPluginRecord,
+  LocalPluginPatch,
+} from "@omp-desktop/protocol/desktop-local-plugins";
 
 import type { AppReleaseChannel } from "../features/auto-updater.js";
 import {
@@ -20,7 +25,13 @@ import {
   type BrowserTargetId,
   type CustomBrowserConfig,
 } from "../features/browser-targets.js";
-import { applyLocalPluginPatch, clonePluginDocument, createLocalPluginDocument, parseLocalPluginDocument, validatePluginConfig, type LocalPluginDocument, type LocalPluginRecord, type LocalPluginPatch } from "./plugin-records.js";
+import {
+  applyLocalPluginPatch,
+  clonePluginDocument,
+  createLocalPluginDocument,
+  parseLocalPluginDocument,
+  validatePluginConfig,
+} from "./plugin-records.js";
 
 export interface DesktopSettings {
   releaseChannel: AppReleaseChannel;
@@ -53,11 +64,11 @@ interface DesktopSettingsPatch {
   window?: Partial<DesktopSettings["window"]>;
 }
 
-interface PersistedDesktopSettingsDocument {
+interface DesktopSettingsDocument {
   version: 1;
   settings: DesktopSettings;
-  wallpaperLibrary: WallpaperLibrary;
-  plugins: LocalPluginDocument;
+  wallpaperLibrary?: WallpaperLibrary;
+  plugins?: LocalPluginDocument;
   migrations: {
     legacyRendererSettingsImported: boolean;
     // Installs created before the stop-on-quit default persisted the old
@@ -65,9 +76,13 @@ interface PersistedDesktopSettingsDocument {
     // would only reach fresh installs. Reset it once; a later explicit toggle
     // persists this flag and is never overridden again.
     daemonStopOnQuitDefaultApplied: boolean;
-    wallpaperImported: WallpaperMigration | null;
+    wallpaperImported?: WallpaperMigration | null;
   };
 }
+
+type PersistedDesktopSettingsDocument = Required<Omit<DesktopSettingsDocument, "migrations">> & {
+  migrations: Required<DesktopSettingsDocument["migrations"]>;
+};
 
 export interface DesktopSettingsStore {
   get(): Promise<DesktopSettings>;
@@ -164,7 +179,7 @@ function buildDefaultDocument(): PersistedDesktopSettingsDocument {
       daemon: { ...DEFAULT_DESKTOP_SETTINGS.daemon },
       window: { ...DEFAULT_DESKTOP_SETTINGS.window },
     },
-    wallpaperLibrary: { version: 1, revision: 0, items: [] },
+    wallpaperLibrary: createEmptyWallpaperLibrary(),
     plugins: createLocalPluginDocument(),
     migrations: {
       legacyRendererSettingsImported: false,
@@ -172,6 +187,10 @@ function buildDefaultDocument(): PersistedDesktopSettingsDocument {
       wallpaperImported: null,
     },
   };
+}
+
+function createEmptyWallpaperLibrary(): WallpaperLibrary {
+  return { version: 1, revision: 0, items: [] };
 }
 
 function coerceNotificationSettings(input: unknown): Partial<DesktopSettings["notifications"]> {
@@ -361,27 +380,7 @@ function hasLegacyRendererOwnedPatch(patch: DesktopSettingsPatch): boolean {
   return patch.releaseChannel !== undefined || patch.daemon?.manageBuiltInDaemon !== undefined;
 }
 
-class InvalidWallpaperDataError extends Error {
-  constructor(
-    readonly settings: DesktopSettings,
-    cause: unknown,
-  ) {
-    super("Invalid persisted wallpaper data.", { cause });
-    this.name = "InvalidWallpaperDataError";
-  }
-}
-
-class InvalidLocalPluginDataError extends Error {
-  constructor(readonly settings: DesktopSettings, cause: unknown) {
-    super("Invalid persisted local plugin data.", { cause });
-    this.name = "InvalidLocalPluginDataError";
-  }
-}
-
-function coerceDocument(input: unknown): PersistedDesktopSettingsDocument {
-  if (!isRecord(input)) {
-    throw new TypeError("Invalid desktop settings document.");
-  }
+function coerceDocument(input: Record<string, unknown>): DesktopSettingsDocument {
   if (Object.hasOwn(input, "migrations") && !isRecord(input.migrations)) {
     throw new TypeError("Invalid desktop settings migrations.");
   }
@@ -397,35 +396,7 @@ function coerceDocument(input: unknown): PersistedDesktopSettingsDocument {
     migrations.daemonStopOnQuitDefaultApplied = true;
   }
 
-  let wallpaperLibrary: WallpaperLibrary;
-  let wallpaperImported: WallpaperMigration | null = null;
-  try {
-    wallpaperLibrary = Object.hasOwn(input, "wallpaperLibrary")
-      ? WallpaperLibrarySchema.parse(input.wallpaperLibrary)
-      : { version: 1, revision: 0, items: [] };
-    if (
-      isRecord(input.migrations) &&
-      Object.hasOwn(input.migrations, "wallpaperImported") &&
-      input.migrations.wallpaperImported !== null
-    ) {
-      wallpaperImported = WallpaperMigrationSchema.parse(input.migrations.wallpaperImported);
-    }
-  } catch (error) {
-    // Ordinary read-only preferences remain usable, but no invalid library is cached or written.
-    throw new InvalidWallpaperDataError(settings, error);
-  }
-  let plugins: LocalPluginDocument;
-  try {
-    plugins = Object.hasOwn(input, "plugins") ? parseLocalPluginDocument(input.plugins) : createLocalPluginDocument();
-  } catch (error) { throw new InvalidLocalPluginDataError(settings, error); }
-
-  return {
-    version: 1,
-    settings,
-    wallpaperLibrary,
-    plugins,
-    migrations: { ...migrations, wallpaperImported },
-  };
+  return { version: 1, settings, migrations };
 }
 
 export function createDesktopSettingsStore({
@@ -436,8 +407,9 @@ export function createDesktopSettingsStore({
   onWallpaperLibraryCommitted?: (library: WallpaperLibrary) => void;
 }): DesktopSettingsStore {
   const filePath = path.join(userDataPath, DESKTOP_SETTINGS_FILENAME);
-  let cachedDocument: PersistedDesktopSettingsDocument | null = null;
+  let cachedDocument: DesktopSettingsDocument | null = null;
   let preservedDocument: Record<string, unknown> | null = null;
+  let wallpaperLibraryPublished = false;
   let operationQueue: Promise<unknown> = Promise.resolve();
   const listeners = new Set<(settings: DesktopSettings) => void>();
   const wallpaperListeners = new Set<(library: WallpaperLibrary) => void>();
@@ -527,7 +499,7 @@ export function createDesktopSettingsStore({
 
   async function persistDocument(
     document: PersistedDesktopSettingsDocument,
-    publish: "load" | "change" | null = null,
+    libraryChanged = false,
   ): Promise<void> {
     await mkdir(userDataPath, { recursive: true });
     const tempFilePath = `${filePath}.tmp.${process.pid}.${randomUUID()}`;
@@ -545,7 +517,7 @@ export function createDesktopSettingsStore({
       throw error;
     }
     cachedDocument = document;
-    if (publish) publishLibrary(document.wallpaperLibrary, publish === "change");
+    if (libraryChanged) publishLibrary(document.wallpaperLibrary, true);
   }
 
   function notify(settings: DesktopSettings): void {
@@ -558,7 +530,7 @@ export function createDesktopSettingsStore({
     }
   }
 
-  async function loadDocument(): Promise<PersistedDesktopSettingsDocument> {
+  async function loadDocument(): Promise<DesktopSettingsDocument> {
     if (cachedDocument) {
       return cachedDocument;
     }
@@ -571,33 +543,96 @@ export function createDesktopSettingsStore({
         throw error;
       }
       const document = buildDefaultDocument();
-      await persistDocument(document, "load");
+      await persistDocument(document);
       return document;
     }
     const input: unknown = JSON.parse(raw);
+    if (!isRecord(input)) {
+      throw new TypeError("Invalid desktop settings document.");
+    }
     const document = coerceDocument(input);
-    preservedDocument = isRecord(input) ? input : null;
+    preservedDocument = input;
     cachedDocument = document;
-    publishLibrary(document.wallpaperLibrary, false);
     return document;
+  }
+
+  function loadWallpaperDomain(document: DesktopSettingsDocument): WallpaperLibrary {
+    if (document.wallpaperLibrary) return document.wallpaperLibrary;
+
+    const rawLibrary = preservedDocument && Object.hasOwn(preservedDocument, "wallpaperLibrary")
+      ? preservedDocument.wallpaperLibrary
+      : undefined;
+    const rawMigrations = preservedDocument?.migrations;
+    const rawBinding = isRecord(rawMigrations) && Object.hasOwn(rawMigrations, "wallpaperImported")
+      ? rawMigrations.wallpaperImported
+      : undefined;
+    let library: WallpaperLibrary;
+    let binding: WallpaperMigration | null = null;
+    if (rawLibrary !== undefined || rawBinding != null) {
+      // Loading preferences alone should not evaluate the wallpaper schemas.
+      const { WallpaperLibrarySchema, WallpaperMigrationSchema } =
+        require("@omp-desktop/protocol/desktop-wallpaper") as typeof WallpaperSchemas;
+      try {
+        library = rawLibrary === undefined
+          ? createEmptyWallpaperLibrary()
+          : WallpaperLibrarySchema.parse(rawLibrary);
+        if (rawBinding != null) binding = WallpaperMigrationSchema.parse(rawBinding);
+      } catch (cause) {
+        throw new Error("Invalid persisted wallpaper data.", { cause });
+      }
+    } else {
+      library = createEmptyWallpaperLibrary();
+    }
+    document.wallpaperLibrary = library;
+    document.migrations.wallpaperImported = binding;
+    return library;
+  }
+
+  function loadPluginDomain(document: DesktopSettingsDocument): LocalPluginDocument {
+    if (document.plugins) return document.plugins;
+
+    const rawPlugins = preservedDocument && Object.hasOwn(preservedDocument, "plugins")
+      ? preservedDocument.plugins
+      : undefined;
+    if (rawPlugins === undefined) {
+      document.plugins = createLocalPluginDocument();
+    } else {
+      try {
+        document.plugins = parseLocalPluginDocument(rawPlugins);
+      } catch (cause) {
+        throw new Error("Invalid persisted local plugin data.", { cause });
+      }
+    }
+    return document.plugins;
+  }
+
+  function publishInitialLibrary(library: WallpaperLibrary): void {
+    if (wallpaperLibraryPublished) return;
+    wallpaperLibraryPublished = true;
+    publishLibrary(library, false);
+  }
+
+  function validateForWrite(
+    document: DesktopSettingsDocument,
+    purpose?: "wallpaper",
+  ): PersistedDesktopSettingsDocument {
+    // Even an unrelated write replaces both sections of the shared document.
+    const library = loadWallpaperDomain(document);
+    loadPluginDomain(document);
+    if (purpose === "wallpaper") publishInitialLibrary(library);
+    // Both loaders fill their validated sections in place; do not copy the document.
+    return document as PersistedDesktopSettingsDocument;
   }
 
   return {
     get(): Promise<DesktopSettings> {
-      return serialize(async () => {
-        try {
-          return copySettings((await loadDocument()).settings);
-        } catch (error) {
-          if (error instanceof InvalidWallpaperDataError || error instanceof InvalidLocalPluginDataError) return copySettings(error.settings);
-          throw error;
-        }
-      });
+      return serialize(async () => copySettings((await loadDocument()).settings));
     },
 
     patch(patch: unknown): Promise<DesktopSettings> {
       return serialize(async () => {
         const coercedPatch = coerceDesktopSettingsPatch(patch);
-        const current = await loadDocument();
+        const current = validateForWrite(await loadDocument());
         const next = mergeDesktopSettings(current.settings, coercedPatch);
         await persistDocument({
           ...current,
@@ -616,9 +651,10 @@ export function createDesktopSettingsStore({
 
     migrateLegacyRendererSettings(legacySettings: unknown): Promise<DesktopSettings> {
       return serialize(async () => {
-        const current = await loadDocument();
-        if (current.migrations.legacyRendererSettingsImported)
-          return copySettings(current.settings);
+        const document = await loadDocument();
+        if (document.migrations.legacyRendererSettingsImported)
+          return copySettings(document.settings);
+        const current = validateForWrite(document);
         const next = mergeDesktopSettings(
           current.settings,
           pickDesktopSettingsFromLegacyRendererSettings(legacySettings),
@@ -634,12 +670,12 @@ export function createDesktopSettingsStore({
     },
 
     getPlugins(): Promise<LocalPluginDocument> {
-      return serialize(async () => clonePluginDocument((await loadDocument()).plugins));
+      return serialize(async () => clonePluginDocument(loadPluginDomain(await loadDocument())));
     },
 
     patchPlugin(patch, authorize): Promise<LocalPluginDocument> {
       return serialize(async () => {
-        const current = await loadDocument();
+        const current = validateForWrite(await loadDocument());
         authorize?.();
         const plugins = applyLocalPluginPatch(current.plugins, patch);
         await persistDocument({ ...current, plugins });
@@ -656,7 +692,7 @@ export function createDesktopSettingsStore({
 
     selectPluginBackground(provider, expectedRevision): Promise<LocalPluginDocument> {
       return serialize(async () => {
-        const current = await loadDocument();
+        const current = validateForWrite(await loadDocument());
         if (current.plugins.revision !== expectedRevision) throw new Error("Plugin registry changed. Reload it before selecting a background.");
         if (provider && current.plugins.installations.some((record) => record.id === provider.installationId && record.source.type !== "local")) throw new Error("Legacy bundled plugins cannot provide a background.");
         if (provider && !current.plugins.installations.some(({ id }) => id === provider.installationId)) throw new Error("Background provider is not installed.");
@@ -672,7 +708,7 @@ export function createDesktopSettingsStore({
 
     advancePluginGeneration(installationId): Promise<LocalPluginDocument> {
       return serialize(async () => {
-        const current = await loadDocument();
+        const current = validateForWrite(await loadDocument());
         const plugins = clonePluginDocument(current.plugins);
         const record = plugins.installations.find(({ id }) => id === installationId);
         if (!record) throw new Error("Plugin installation is not installed.");
@@ -687,7 +723,7 @@ export function createDesktopSettingsStore({
 
     setPluginInstalled(installationId, installed, expectedRevision): Promise<LocalPluginDocument> {
       return serialize(async () => {
-        const current = await loadDocument();
+        const current = validateForWrite(await loadDocument());
         const plugins = applyLocalPluginPatch(current.plugins, { installationId, expectedRevision, patch: { enabled: false } });
         const record = plugins.installations.find(({ id }) => id === installationId)!;
         record.installed = installed;
@@ -700,7 +736,7 @@ export function createDesktopSettingsStore({
     installPlugin(record, expectedRevision): Promise<LocalPluginDocument> {
       return serialize(async () => {
         if (record.source.type !== "local") throw new Error("Only folder plugins can be installed.");
-        const current = await loadDocument();
+        const current = validateForWrite(await loadDocument());
         if (current.plugins.revision !== expectedRevision) throw new Error("Plugin registry changed. Reload it before installing.");
         const plugins = clonePluginDocument(current.plugins);
         const existing = plugins.installations.find(({ id }) => id === record.id);
@@ -716,7 +752,7 @@ export function createDesktopSettingsStore({
 
     resetPluginConfiguration(installationId, config, expectedRevision): Promise<LocalPluginDocument> {
       return serialize(async () => {
-        const current = await loadDocument();
+        const current = validateForWrite(await loadDocument());
         const plugins = applyLocalPluginPatch(current.plugins, { installationId, expectedRevision, patch: { enabled: false } });
         const record = plugins.installations.find(({ id }) => id === installationId)!;
         record.config = validatePluginConfig(config);
@@ -727,7 +763,11 @@ export function createDesktopSettingsStore({
     },
 
     getWallpaperLibrary(): Promise<WallpaperLibrary> {
-      return serialize(async () => copyLibrary((await loadDocument()).wallpaperLibrary));
+      return serialize(async () => {
+        const library = loadWallpaperDomain(await loadDocument());
+        publishInitialLibrary(library);
+        return copyLibrary(library);
+      });
     },
 
     addWallpaperCandidates(files): Promise<WallpaperAddedCandidates> {
@@ -738,10 +778,10 @@ export function createDesktopSettingsStore({
         kind,
       }));
       return serialize(async () => {
-        const current = await loadDocument();
+        const current = validateForWrite(await loadDocument(), "wallpaper");
         const result = appendCandidates(current.wallpaperLibrary, input);
         if (result.added.length) {
-          await persistDocument({ ...current, wallpaperLibrary: result.library }, "change");
+          await persistDocument({ ...current, wallpaperLibrary: result.library }, true);
         }
         return {
           library: copyLibrary(result.library),
@@ -754,7 +794,7 @@ export function createDesktopSettingsStore({
     removeWallpaperCandidates(candidateIds): Promise<WallpaperRemoveResult> {
       const ids = new Set(candidateIds);
       return serialize(async () => {
-        const current = await loadDocument();
+        const current = validateForWrite(await loadDocument(), "wallpaper");
         const removedCandidateIds = current.wallpaperLibrary.items
           .filter((item) => ids.has(item.candidateId))
           .map((item) => item.candidateId);
@@ -766,7 +806,7 @@ export function createDesktopSettingsStore({
           revision: incrementRevision(current.wallpaperLibrary.revision),
           items: current.wallpaperLibrary.items.filter((item) => !ids.has(item.candidateId)),
         };
-        await persistDocument({ ...current, wallpaperLibrary: library }, "change");
+        await persistDocument({ ...current, wallpaperLibrary: library }, true);
         return { library: copyLibrary(library), removedCandidateIds };
       });
     },
@@ -774,7 +814,7 @@ export function createDesktopSettingsStore({
     importLegacyWallpaper(file, reason): Promise<WallpaperLegacyResult> {
       const input = file ? { ...file } : null;
       return serialize(async () => {
-        const current = await loadDocument();
+        const current = validateForWrite(await loadDocument(), "wallpaper");
         if (current.migrations.wallpaperImported) {
           return {
             ...current.migrations.wallpaperImported,
@@ -792,7 +832,7 @@ export function createDesktopSettingsStore({
             wallpaperLibrary: result.library,
             migrations: { ...current.migrations, wallpaperImported: binding },
           },
-          result.added.length ? "change" : null,
+          result.added.length > 0,
         );
         return { ...binding, library: copyLibrary(result.library) };
       });

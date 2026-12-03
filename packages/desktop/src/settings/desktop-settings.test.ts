@@ -710,7 +710,11 @@ describe("desktop-settings", () => {
       },
     });
     await restarted.get();
-    expect(loaded).toEqual([await restarted.getWallpaperLibrary()]);
+    expect(loaded).toEqual([]);
+    const library = await restarted.getWallpaperLibrary();
+    expect(loaded).toEqual([library]);
+    await restarted.getWallpaperLibrary();
+    expect(loaded).toEqual([library]);
   });
 
   it("initializes missing wallpaper fields without rewriting reads and preserves them through settings migration", async () => {
@@ -735,6 +739,53 @@ describe("desktop-settings", () => {
     expect(await restarted.importLegacyWallpaper(null, "absent")).toEqual(imported);
     expect((await restarted.get()).releaseChannel).toBe("beta");
   });
+
+  it.each(["wallpaper", "plugin"] as const)(
+    "reads a healthy domain independently of damaged %s data but rejects writes to the shared file",
+    async (damagedDomain) => {
+      const userDataPath = await createTempUserDataDir();
+      directories.add(userDataPath);
+      const file = settingsFilePath(userDataPath);
+      const wallpaperLibrary: WallpaperLibrary = { version: 1, revision: 4, items: [] };
+      const plugins = {
+        revision: 5,
+        backgroundProvider: null,
+        backgroundSelectionEdited: false,
+        installations: [],
+      };
+      const raw = JSON.stringify({
+        version: 1,
+        settings: { releaseChannel: "beta" },
+        wallpaperLibrary: damagedDomain === "wallpaper" ? null : wallpaperLibrary,
+        plugins: damagedDomain === "plugin" ? null : plugins,
+      });
+      await writeFile(file, raw);
+      const published: WallpaperLibrary[] = [];
+      const store = createDesktopSettingsStore({
+        userDataPath,
+        onWallpaperLibraryCommitted: (library) => published.push(library),
+      });
+
+      expect((await store.get()).releaseChannel).toBe("beta");
+      expect(published).toEqual([]);
+      if (damagedDomain === "wallpaper") {
+        await expect(store.getPlugins()).resolves.toEqual(plugins);
+        await expect(store.getWallpaperLibrary()).rejects.toThrow("Invalid persisted wallpaper data");
+        await expect(store.selectPluginBackground(null, plugins.revision)).rejects.toThrow(
+          "Invalid persisted wallpaper data",
+        );
+        expect(published).toEqual([]);
+      } else {
+        await expect(store.getWallpaperLibrary()).resolves.toEqual(wallpaperLibrary);
+        await expect(store.getPlugins()).rejects.toThrow("Invalid persisted local plugin data");
+        await expect(store.importLegacyWallpaper(null, "absent")).rejects.toThrow(
+          "Invalid persisted local plugin data",
+        );
+        expect(published).toEqual([wallpaperLibrary]);
+      }
+      expect(await readFile(file, "utf8")).toBe(raw);
+    },
+  );
 
   it("returns the first persisted migration binding after renderer crash, removal and same-path re-add", async () => {
     const userDataPath = await createTempUserDataDir();

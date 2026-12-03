@@ -10,11 +10,12 @@ import type {
 } from "electron";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createDesktopSettingsStore } from "../settings/desktop-settings.js";
-import { createWallpaperCommandHandler, registerWallpaperWindow } from "./commands.js";
+import { createWallpaperCommandHandler } from "./commands.js";
 import { validateWallpaperFile } from "./files.js";
 import { WallpaperMediaRegistry } from "./media-registry.js";
 import { createWallpaperMediaResponse } from "./media-response.js";
 import { bindWallpaperProtocolDocument, getWallpaperMediaRequestOwner } from "./media-request-authorization.js";
+import { registerWallpaperWindow } from "./window.js";
 
 const roots: string[] = [];
 const binding = { installationId: "wallpaper", generation: 1 };
@@ -62,7 +63,6 @@ async function fixture() {
     userDataPath: root,
     onWallpaperLibraryCommitted: (library) => registry.updateLibrary(library),
   });
-  await store.getWallpaperLibrary();
   const first = windowFixture(registry);
   const second = windowFixture(registry);
   registerWallpaperWindow(first.window, registry);
@@ -107,6 +107,62 @@ afterEach(async () => {
 });
 
 describe("wallpaper native commands", () => {
+  it.each(["setBackground", "setPreviews"] as const)(
+    "loads persisted candidates before the first %s lease without loading them for getContext",
+    async (command) => {
+      const { root, first, registry, handle } = await fixture();
+      const writer = createDesktopSettingsStore({ userDataPath: root });
+      const file = await validateWallpaperFile(await mediaFile(root, "persisted.png"));
+      const { added: [{ candidateId }] } = await writer.addWallpaperCandidates([file]);
+      const updateLibrary = vi.spyOn(registry, "updateLibrary");
+      const { epoch } = registry.getOwner(first.contents)!;
+
+      expect(await handle(first.event, "getContext", binding)).toEqual({ ok: true, data: { epoch } });
+      expect(updateLibrary).not.toHaveBeenCalled();
+
+      const request = { ...binding, epoch, revision: 0 };
+      if (command === "setBackground") {
+        expect(await handle(first.event, command, { ...request, candidateId })).toMatchObject({
+          ok: true, data: { media: { candidateId } },
+        });
+      } else {
+        expect(await handle(first.event, command, { ...request, candidateIds: [candidateId] })).toMatchObject({
+          ok: true, data: { media: [{ candidateId }], rejected: [] },
+        });
+      }
+      expect(updateLibrary).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each(["stale-document", "unauthorized"] as const)(
+    "rejects a %s lease before claiming client ownership if invalidated while the library loads",
+    async (code) => {
+      const { first, registry, store, dependencies } = await fixture();
+      const started = deferred<void>();
+      const unblock = deferred<void>();
+      const getLibrary = store.getWallpaperLibrary.bind(store);
+      vi.spyOn(store, "getWallpaperLibrary").mockImplementationOnce(async () => {
+        started.resolve();
+        await unblock.promise;
+        return getLibrary();
+      });
+      const beforeAcquire = vi.fn(() => 0);
+      const handle = createWallpaperCommandHandler({ ...dependencies, beforeAcquire });
+      const owner = registry.getOwner(first.contents)!;
+      const pending = handle(first.event, "setPreviews", { ...binding, epoch: owner.epoch, revision: 0, candidateIds: [] });
+      await started.promise;
+      if (code === "stale-document") {
+        first.commit();
+      } else {
+        dependencies.authorize.mockImplementation(() => { throw new Error("Capability revoked."); });
+      }
+      unblock.resolve();
+      expect(await pending).toMatchObject({ ok: false, code });
+      expect(beforeAcquire).not.toHaveBeenCalled();
+      expect(owner.installations.size).toBe(0);
+    },
+  );
+
   it("requires the registered sender's real main frame and current epoch without creating owners from getContext", async () => {
     const { handle, first, second, registry, showOpenDialog, store } = await fixture();
     const firstOwner = registry.getOwner(first.contents)!;

@@ -465,7 +465,13 @@ Windows Node SDK hosts query `GetConsoleWindow` through the packaged Koffi backe
 
 Apple Silicon startup streams local frontend assets in bounded chunks up to 1 MiB, avoiding repeated small-file-read overhead. The main window stays native-hidden until the renderer has painted a branded startup surface and the runtime has copied that frame into the AppKit backing store, avoiding an unpainted first reveal.
 
-Mermaid, WebSocket response validation, and terminal emulation load on first use instead of inflating the startup entry. Desktop daemon setup imports only its configuration/runtime helpers; updater and CLI-install graphs also stay off the first-window path. Login-shell environment inheritance and daemon readiness checks are unchanged.
+Mermaid, WebSocket response validation, terminal emulation, KaTeX math rendering, Settings screens, non-English i18n locales, the full Lucide namespace barrel (for external plugins), and a single shared `@omp-desktop/highlight` + CodeMirror/Vim/Lezer web bundle load on first use instead of inflating the startup entry (theme definitions stay available via `@omp-desktop/highlight/themes`). Desktop daemon setup imports only its configuration/runtime helpers; updater, CLI-install, `editor-targets`, and `remote-ssh` IPC implementations stay off the first-window path via lazy typed `require`.
+
+On macOS and Linux, login-shell environment inheritance starts asynchronously in the background after synchronously resolving `SHELL`, so it never blocks `app.whenReady()` or first-window creation; callers that spawn subprocesses or inspect user PATH (daemon startup, opener, CLI launcher install, local plugin runtime, editor targets, and remote SSH) await that in-flight resolution before proceeding. In packaged builds with the managed built-in daemon enabled, Desktop starts the daemon in parallel right after initial `mainWindow.loadURL()` begins, with a bounded prestart handoff (`15 s`) consumed by the renderer's first `start_desktop_daemon` request; daemon readiness and distribution-identity checks remain unchanged.
+
+The local daemon supervisor reads its log configuration directly without loading the full persisted-config graph, and `pid-lock` validates lock metadata without `zod`. Daemon cold boot keeps optional/on-demand packages off `bootstrap.js` via cached dynamic `import()`—including MCP transport/tool schemas, relay runtime (loaded only when relay is enabled), plugin compiler/server/worker runtimes, server-side `@omp-desktop/highlight`, `ajv`, `undici`, `qrcode`, `@napi-rs/keyring`, `@octokit/*`, and `@agentclientprotocol/sdk`.
+
+Reading ordinary preferences for the first window does not evaluate the wallpaper or local-plugin schemas. The three sections still share `desktop-settings.json` and its serialized, atomic writes: reads validate only the requested section, while writes validate all three sections before replacing the file. The wallpaper library enters the media registry on first use, before a lease is issued. Local-plugin IPC is registered before navigation, but initializes the plugin runtime on the first request after the first main window is presented. It rechecks the requesting document across that wait; plugin activation still waits for the renderer's `startup-ready` signal.
 
 Packaged GUI startup installs the `omp-desktop` command-line launcher after the first window is created. Each startup repairs an outdated launcher without rewriting an unchanged one; installation failures appear in the main-process log. Development launches and CLI passthrough do not install it. Settings no longer include an Integrations page or manual CLI installation controls.
 
@@ -648,6 +654,33 @@ macOS runtime builds omit Blink Inspector/CDP. The smoke uses a disposable Node 
 Cold-start checks wait for worker readiness before requiring `running` and `reachable`. The smoke checks macOS Dock visibility and second-instance daemon preservation, loads the Node SDK from an App copy outside the checkout, and verifies concurrent RPC sessions and the CLI/terminal path. It installs an external folder through Settings → Plugins → Add plugin → From folder, selects **This Desktop** when an installation target is shown, confirms trust, verifies initial disabled state, enables it, observes the real worker and client RPC, then disables it. The after-sign run uses a legacy profile to prove historical preinstalled records remain saved, hidden and unexecuted, including rejection of direct activation requests; fresh-profile checks cover an empty initial registry. Neither profile requires packaged plugin implementations or pet resources.
 
 The JSON report records the direct legacy activation refusal in `plugins.legacyActivationError`.
+
+#### Launch timing
+
+Measure native window visibility separately from navigation readiness. On macOS,
+the renderer requests presentation after React commits the settings-ready
+layout. The main process waits for `prepareToShow()` to produce a fresh frame
+before revealing the window; it does not wait for animation frames from a
+hidden renderer. The first frame can still be a startup screen while the local
+daemon and the initial route are loading.
+
+Desktop status requests share an in-flight probe. It reads the local PID lock
+and configured listener without resolving provider SDKs, then verifies the
+daemon over the existing authenticated WebSocket. New workers carry the
+distribution identity in their hello response; older workers are checked
+via the status RPC. The interactive `daemon status` command still collects
+its full diagnostic report.
+
+A detached supervisor signals readiness only after the worker is listening
+and the ready PID lock is committed. Desktop verifies the API, distribution
+identity, and supervisor PID before reporting `running`. A timeout does not
+terminate the supervisor.
+
+For before/after comparisons, launch each signed package via LaunchServices
+with separate temporary HOME, user data and daemon state. Compare the first
+visible window and the renderer's `startup-ready` signal, and verify the
+destination view with a native capture. `ready-to-show` and `did-finish-load`
+do not measure either endpoint.
 
 #### Native window-close interactions
 

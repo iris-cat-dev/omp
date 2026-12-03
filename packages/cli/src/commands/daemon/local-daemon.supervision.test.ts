@@ -46,7 +46,7 @@ class FakeDaemonRuntime implements DaemonLaunchRuntime {
   }
 
   resolveHome(env: NodeJS.ProcessEnv): string {
-    return env.PASEO_HOME ?? "/tmp/paseo";
+    return env.OMP_DESKTOP_HOME ?? env.PASEO_HOME ?? "/tmp/paseo";
   }
 
   spawnDetached(
@@ -198,7 +198,7 @@ describe("local daemon launch supervision", () => {
       daemon: {
         relay: {
           endpoint: "10.0.0.5:51185",
-          publicEndpoint: "paseo.example.com",
+          publicEndpoint: "paseo.example.com:444",
           useTls: false,
           publicUseTls: true,
         },
@@ -207,7 +207,7 @@ describe("local daemon launch supervision", () => {
 
     const state = resolveLocalDaemonState({ home });
 
-    expect(state.relayEndpoint).toBe("paseo.example.com");
+    expect(state.relayEndpoint).toBe("paseo.example.com:444");
     expect(state.relayUseTls).toBe(false);
     expect(state.relayPublicUseTls).toBe(true);
   });

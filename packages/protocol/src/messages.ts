@@ -4274,6 +4274,7 @@ export const ServerInfoStatusPayloadSchema = z
     version: ServerInfoVersionSchema.optional(),
     // COMPAT(desktopManaged): added in v0.1.X, remove optional parsing after 2027-01-16.
     desktopManaged: z.boolean().optional(),
+    desktopDistributionIdentity: z.string().nullable().optional(),
     // COMPAT(windowsPty): added in v0.4.2; older daemons omit Windows PTY resize metadata.
     windowsPty: z
       .object({

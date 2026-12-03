@@ -5,12 +5,13 @@ import { MarkdownTextSpan } from "@/components/markdown-text";
 import * as Clipboard from "expo-clipboard";
 import { Check, Copy } from "lucide-react-native";
 import { useTranslation } from "react-i18next";
-import type { HighlightToken } from "@omp-desktop/highlight";
+import type { HighlightToken } from "@omp-desktop/highlight/themes";
 import { isNative, isWeb } from "@/constants/platform";
 import { useShowPersistentActions } from "@/hooks/use-fine-pointer";
 import { syntaxTokenStyleFor } from "@/styles/syntax-token-styles";
 import { CODE_SURFACE_DATASET } from "@/styles/code-surface";
-import { highlightToKeyedLines, type KeyedLine } from "@/utils/highlight-cache";
+import type { KeyedLine } from "@/utils/highlight-extension";
+import { useLazyHighlighter } from "@/utils/lazy-highlight";
 import {
   markdownCopyCodeBlockDataSet,
   markdownCopyDataSet,
@@ -73,9 +74,11 @@ export const HighlightedCodeBlock = React.memo(function HighlightedCodeBlock({
     [language],
   );
 
+  const extension = useMemo(() => fenceLanguageToExtension(language), [language]);
+  const highlighter = useLazyHighlighter(extension !== null);
   const keyedLines = useMemo<KeyedLine[] | null>(
-    () => highlightToKeyedLines(renderedCode, fenceLanguageToExtension(language)),
-    [renderedCode, language],
+    () => (highlighter ? highlighter.highlightToKeyedLines(renderedCode, extension) : null),
+    [highlighter, renderedCode, extension],
   );
 
   const showPersistentActions = useShowPersistentActions();

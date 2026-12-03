@@ -1,6 +1,6 @@
 import { open, realpath, type FileHandle } from "node:fs/promises";
 import { Readable } from "node:stream";
-import { getWallpaperMediaType } from "@omp-desktop/protocol/desktop-wallpaper";
+import { loadWallpaperMediaTypeLookup } from "./files.js";
 import type { RegisteredWallpaperMedia, WallpaperDocumentOwner, WallpaperMediaRegistry } from "./media-registry.js";
 
 function parseByteRange(header: string, size: number): { start: number; end: number } | null {
@@ -44,9 +44,10 @@ async function openAuthorizedWallpaperFile(
   media: Readonly<RegisteredWallpaperMedia>,
 ): Promise<{ file: FileHandle; size: number } | null> {
   const canonicalPath = await realpath(media.path);
+  if (canonicalPath !== media.path) return null;
+  const getWallpaperMediaType = loadWallpaperMediaTypeLookup();
   const type = getWallpaperMediaType(canonicalPath);
   if (
-    canonicalPath !== media.path ||
     !type ||
     type.kind !== media.kind ||
     type.mime !== media.mime

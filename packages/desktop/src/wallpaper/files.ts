@@ -1,11 +1,19 @@
 import { constants } from "node:fs";
 import { access, realpath, stat } from "node:fs/promises";
 import path from "node:path";
-import {
-  getWallpaperMediaType,
-  type WallpaperErrorCode,
-  type WallpaperValidatedFile,
+import type {
+  getWallpaperMediaType as GetWallpaperMediaType,
+  WallpaperErrorCode,
+  WallpaperValidatedFile,
 } from "@omp-desktop/protocol/desktop-wallpaper";
+import type * as WallpaperProtocol from "@omp-desktop/protocol/desktop-wallpaper";
+
+let wallpaperMediaTypeLookup: typeof GetWallpaperMediaType | undefined;
+
+export function loadWallpaperMediaTypeLookup(): typeof GetWallpaperMediaType {
+  // A static import would load the protocol's Zod schemas during window and protocol setup.
+  return (wallpaperMediaTypeLookup ??= (require("@omp-desktop/protocol/desktop-wallpaper") as typeof WallpaperProtocol).getWallpaperMediaType);
+}
 
 export class WallpaperError extends Error {
   constructor(
@@ -34,6 +42,7 @@ export async function validateWallpaperFile(
     if (!(await stat(canonicalPath)).isFile()) {
       throw new WallpaperError("invalid-file", "The selected path is not a regular file.");
     }
+    const getWallpaperMediaType = loadWallpaperMediaTypeLookup();
     const media = getWallpaperMediaType(canonicalPath);
     if (!media) throw new WallpaperError("unsupported", "This media type is not supported.");
     await access(canonicalPath, constants.R_OK);

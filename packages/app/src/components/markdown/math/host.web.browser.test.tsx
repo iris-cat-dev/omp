@@ -1,7 +1,7 @@
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type { TextStyle } from "react-native";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { applyRootUiFont } from "@/appearance/apply-root-font.web";
 import { darkTheme, lightTheme } from "@/styles/theme";
 import { MarkdownMath } from "./host.web";
@@ -54,6 +54,9 @@ describe("chat math appearance", () => {
           </>,
         ),
       );
+      await vi.waitFor(() => {
+        expect(container.querySelector(".katex")).not.toBeNull();
+      });
       await document.fonts.ready;
 
       const katex = container.querySelector<HTMLElement>(".katex")!;

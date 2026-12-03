@@ -5,6 +5,7 @@ import { app, dialog, ipcMain, powerMonitor } from "electron";
 import log from "electron-log/main";
 import { resolvePaseoHome } from "@omp-desktop/server/paseo-home";
 import { spawnProcess } from "@omp-desktop/server/utils/spawn";
+import type * as StatusProbe from "@omp-desktop/cli/dist/commands/daemon/status-probe.js";
 import {
   copyAttachmentFileToManagedStorage,
   deleteManagedAttachmentFile,
@@ -45,16 +46,18 @@ import {
 } from "../integrations/legacy-skill-selection.js";
 import { tailFile } from "../diagnostics/tail-file.js";
 import { wallpaperMediaRegistry } from "../wallpaper/media-registry.js";
-import { createWallpaperCommandHandler } from "../wallpaper/commands.js";
-import { isWallpaperCommand } from "@omp-desktop/protocol/desktop-wallpaper";
+import type * as WallpaperCommands from "../wallpaper/commands.js";
+import type * as WallpaperProtocol from "@omp-desktop/protocol/desktop-wallpaper";
 import { getMainWindows } from "../window/main-windows.js";
-import { createLocalPluginCommandHandlers, requireLocalPluginCommandDocument } from "../plugins/local-runtime-electron.js";
+import type { registerLocalPluginHost } from "../plugins/local-runtime-host.js";
 import { DESKTOP_DISTRIBUTION_IDENTITY } from "../distribution.js";
+import { waitForLoginShellEnv } from "../login-shell-env.js";
 const DAEMON_LOG_FILENAME = "daemon.log";
 const STARTUP_POLL_INTERVAL_MS = 200;
 const STARTUP_POLL_MAX_ATTEMPTS = 150;
 const ATTACHMENT_GC_MINIMUM_AGE_MS = 60 * 60 * 1000;
-const DETACHED_STARTUP_GRACE_MS = 1200;
+const DETACHED_READINESS_TIMEOUT_MS = 30_000;
+const PRESTART_HANDOFF_TTL_MS = 15_000;
 
 type DesktopDaemonState = "starting" | "running" | "stopped" | "errored";
 const DESKTOP_DAEMON_STOP_REASON_VALUES = [
@@ -183,6 +186,8 @@ async function runDesktopDaemonStopViaCli({
   });
 
   const cliResult = await runExternalCliJsonCommand(DESKTOP_DAEMON_STOP_CLI_ARGS);
+  // A status command started during shutdown cannot describe its result.
+  statusQuery = undefined;
   const statusAfter = resolveStatusAfter ? await resolveDesktopDaemonStatus() : null;
 
   logDesktopDaemonLifecycle("desktop daemon stop completed", {
@@ -197,6 +202,8 @@ async function runDesktopDaemonStopViaCli({
 export async function stopDesktopDaemonViaCli(
   reason: DesktopDaemonStopReason = DEFAULT_DESKTOP_DAEMON_STOP_REASON,
 ): Promise<void> {
+  invalidatePrestartedDaemon();
+  await waitForLoginShellEnv();
   let statusBefore: DesktopDaemonStatus | undefined;
   if (reason === "quit") {
     statusBefore = await resolveDesktopDaemonStatus();
@@ -274,14 +281,28 @@ function classifyDesktopDaemonState(
   return localDaemon === "unresponsive" ? "errored" : "stopped";
 }
 
+let statusProbeModule: Promise<typeof StatusProbe> | undefined;
+let statusQuery: Promise<StatusProbe.LocalDaemonStatus> | undefined;
+
+function queryDaemonStatus(home: string): Promise<StatusProbe.LocalDaemonStatus> {
+  if (statusQuery) return statusQuery;
+  // Keep the transport and its schemas out of the synchronous main entry.
+  statusProbeModule ??= import("@omp-desktop/cli/dist/commands/daemon/status-probe.js");
+  const query = statusProbeModule
+    .then(({ queryLocalDaemonStatus }) => queryLocalDaemonStatus(home))
+    .finally(() => {
+      if (statusQuery === query) statusQuery = undefined;
+    });
+  statusQuery = query;
+  return query;
+}
+
 async function resolveDaemonStatus(requireApiReachable = false): Promise<DesktopDaemonStatus> {
+  await waitForLoginShellEnv();
   const home = getPaseoHome();
 
   try {
-    const payload = (await runExternalCliJsonCommand(["daemon", "status", "--json"])) as Record<
-      string,
-      unknown
-    >;
+    const payload = await queryDaemonStatus(home);
     const localDaemon = typeof payload.localDaemon === "string" ? payload.localDaemon : "stopped";
     const connectedDaemon =
       typeof payload.connectedDaemon === "string" ? payload.connectedDaemon : "not_probed";
@@ -309,7 +330,7 @@ async function resolveDaemonStatus(requireApiReachable = false): Promise<Desktop
     };
   } catch (error) {
     const errorMessage = error instanceof Error ? error.message : String(error);
-    logDesktopDaemonLifecycle("resolveStatus CLI command failed", { error: errorMessage });
+    logDesktopDaemonLifecycle("daemon status probe failed", { error: errorMessage });
     return {
       serverId: "",
       status: "stopped",
@@ -378,10 +399,15 @@ function buildStartupFailureError(result: {
   return new Error(parts.join("\n\n"));
 }
 
-async function pollForRunningDaemon(): Promise<DesktopDaemonStatus> {
+async function pollForRunningDaemon(
+  expectedPid?: number,
+  signal?: AbortSignal,
+): Promise<DesktopDaemonStatus> {
   let lastStatus: DesktopDaemonStatus | null = null;
   for (let attempt = 0; attempt < STARTUP_POLL_MAX_ATTEMPTS; attempt += 1) {
+    signal?.throwIfAborted();
     const status = await resolveDaemonStatus(true);
+    signal?.throwIfAborted();
     lastStatus = status;
     if (attempt === 0 || attempt === STARTUP_POLL_MAX_ATTEMPTS - 1 || attempt % 10 === 9) {
       logDesktopDaemonLifecycle("polling daemon status after detached start", {
@@ -396,6 +422,7 @@ async function pollForRunningDaemon(): Promise<DesktopDaemonStatus> {
     if (
       status.status === "running" &&
       status.serverId.trim() &&
+      (expectedPid === undefined || status.pid === expectedPid) &&
       status.listen?.trim() &&
       status.distributionIdentity === DESKTOP_DISTRIBUTION_IDENTITY
     ) {
@@ -408,6 +435,51 @@ async function pollForRunningDaemon(): Promise<DesktopDaemonStatus> {
       `${lastStatus?.error ? ` (${lastStatus.error})` : ""}. Existing supervisor was not stopped.`,
   );
 }
+
+async function waitForDetachedDaemon(child: ChildProcess): Promise<DesktopDaemonStatus> {
+  const controller = new AbortController();
+  const { promise, resolve, reject } = Promise.withResolvers<DesktopDaemonStatus>();
+  const timeout = setTimeout(() => {
+    reject(
+      new Error("Timed out waiting for desktop daemon readiness. Existing supervisor was not stopped."),
+    );
+  }, DETACHED_READINESS_TIMEOUT_MS);
+  const onError = (error: Error) =>
+    reject(buildStartupFailureError({ code: null, signal: null, error }));
+  const onExit = (code: number | null, signal: NodeJS.Signals | null) =>
+    reject(buildStartupFailureError({ code, signal }));
+  const onMessage = (message: unknown) => {
+    if (
+      !message ||
+      typeof message !== "object" ||
+      !("type" in message) ||
+      message.type !== "paseo:ready"
+    ) {
+      return;
+    }
+    child.off("message", onMessage);
+    statusQuery = undefined;
+    logDesktopDaemonLifecycle("detached supervisor ready; verifying daemon connection", {
+      childPid: child.pid,
+    });
+    void pollForRunningDaemon(child.pid, controller.signal).then(resolve, reject);
+  };
+
+  child.on("error", onError);
+  child.once("exit", onExit);
+  child.on("message", onMessage);
+  try {
+    return await promise;
+  } finally {
+    controller.abort();
+    clearTimeout(timeout);
+    if (child.connected) child.disconnect();
+    child.off("message", onMessage);
+    child.off("exit", onExit);
+    child.off("error", onError);
+  }
+}
+
 function createDaemonEnvironment(invocationEnv: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const sdkRoot = resolveDesktopSdkRoot(invocationEnv);
   return {
@@ -421,8 +493,90 @@ function createDaemonEnvironment(invocationEnv: NodeJS.ProcessEnv): NodeJS.Proce
   };
 }
 
-async function startDaemon(): Promise<DesktopDaemonStatus> {
+let daemonStart: Promise<DesktopDaemonStatus> | undefined;
+let daemonStartConsumedByIpc = false;
+let prestartGeneration = 0;
+let prestartedDaemon: { status: DesktopDaemonStatus; expiresAt: number } | undefined;
+
+function invalidatePrestartedDaemon(): void {
+  prestartGeneration += 1;
+  prestartedDaemon = undefined;
+}
+
+export function resetDesktopDaemonPrestartForTesting(): void {
+  invalidatePrestartedDaemon();
+  daemonStart = undefined;
+  daemonStartConsumedByIpc = false;
+}
+
+function startDaemon(): Promise<DesktopDaemonStatus> {
+  if (!daemonStart) {
+    daemonStartConsumedByIpc = false;
+    daemonStart = startDaemonOnce().finally(() => {
+      daemonStart = undefined;
+    });
+  }
+  return daemonStart;
+}
+
+async function startDaemonForIpc(): Promise<DesktopDaemonStatus> {
+  if (daemonStart) {
+    daemonStartConsumedByIpc = true;
+    return daemonStart;
+  }
+
+  const cached = prestartedDaemon;
+  prestartedDaemon = undefined;
+  if (cached) {
+    await waitForLoginShellEnv();
+    assertBuiltInDaemonManagementEnabled(await getDesktopSettingsStore().get());
+    if (
+      Date.now() <= cached.expiresAt &&
+      cached.status.home === getPaseoHome() &&
+      cached.status.pid !== null &&
+      isProcessRunning(cached.status.pid) &&
+      isMatchingManagedDaemon(cached.status) &&
+      !shouldRestartForVersion(cached.status)
+    ) {
+      logDesktopDaemonLifecycle("reusing verified prestarted daemon", {
+        pid: cached.status.pid,
+        listen: cached.status.listen,
+        serverId: cached.status.serverId || null,
+      });
+      return cached.status;
+    }
+  }
+
+  daemonStartConsumedByIpc = true;
+  return startDaemon();
+}
+
+export async function prestartDesktopDaemon(): Promise<void> {
+  const generation = prestartGeneration;
+  try {
+    const status = await startDaemon();
+    if (
+      generation === prestartGeneration &&
+      !daemonStartConsumedByIpc &&
+      status.status === "running" &&
+      status.pid !== null &&
+      isMatchingManagedDaemon(status)
+    ) {
+      prestartedDaemon = {
+        status,
+        expiresAt: Date.now() + PRESTART_HANDOFF_TTL_MS,
+      };
+    }
+  } catch (error) {
+    logDesktopDaemonLifecycle("daemon prestart failed; deferring to renderer startup", {
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
+async function startDaemonOnce(): Promise<DesktopDaemonStatus> {
   assertBuiltInDaemonManagementEnabled(await getDesktopSettingsStore().get());
+  await waitForLoginShellEnv();
 
   let current = await resolveDesktopDaemonStatus();
   logDesktopDaemonLifecycle("initial status check before start", {
@@ -480,7 +634,7 @@ async function startDaemon(): Promise<DesktopDaemonStatus> {
     envMode: "internal",
     env: invocation.env,
     envOverlay,
-    stdio: ["ignore", "ignore", "ignore"],
+    stdio: ["ignore", "ignore", "ignore", "ipc"],
   });
 
   logDesktopDaemonLifecycle("detached spawn returned", {
@@ -491,52 +645,13 @@ async function startDaemon(): Promise<DesktopDaemonStatus> {
 
   child.unref();
 
-  type GraceResult =
-    | { exitedEarly: false }
-    | { exitedEarly: true; code: number | null; signal: string | null; error?: Error };
-
-  const result = await new Promise<GraceResult>((resolve) => {
-    let settled = false;
-    const finish = (value: GraceResult) => {
-      if (settled) return;
-      settled = true;
-      resolve(value);
-    };
-
-    const timer = setTimeout(() => finish({ exitedEarly: false }), DETACHED_STARTUP_GRACE_MS);
-
-    child.once("error", (error) => {
-      clearTimeout(timer);
-      finish({ exitedEarly: true, code: null, signal: null, error });
-    });
-    child.once("exit", (code, signal) => {
-      clearTimeout(timer);
-      finish({ exitedEarly: true, code, signal });
-    });
-  });
-
-  logDesktopDaemonLifecycle("detached startup grace period completed", {
-    childPid: child.pid ?? null,
-    exitedEarly: result.exitedEarly,
-    ...(result.exitedEarly
-      ? {
-          exitCode: result.code,
-          signal: result.signal,
-          error: result.error?.message ?? null,
-        }
-      : {}),
-  });
-
-  if (result.exitedEarly) {
-    throw buildStartupFailureError(result);
-  }
-
-  return pollForRunningDaemon();
+  return waitForDetachedDaemon(child);
 }
 
 export async function stopDesktopDaemon(
   reason: DesktopDaemonStopReason = DEFAULT_DESKTOP_DAEMON_STOP_REASON,
 ): Promise<DesktopDaemonStatus> {
+  invalidatePrestartedDaemon();
   const status = await resolveDesktopDaemonStatus();
   if (status.status !== "running" && status.status !== "starting") {
     logDesktopDaemonLifecycle("desktop daemon stop skipped", {
@@ -561,6 +676,7 @@ export async function stopDesktopDaemon(
 }
 
 async function restartDaemon(): Promise<DesktopDaemonStatus> {
+  invalidatePrestartedDaemon();
   assertBuiltInDaemonManagementEnabled(await getDesktopSettingsStore().get());
   await stopDesktopDaemon("restart");
   return startDaemon();
@@ -575,6 +691,7 @@ function getDaemonLogs(): DesktopDaemonLogs {
 }
 
 async function getCliDaemonStatus(): Promise<string> {
+  await waitForLoginShellEnv();
   return await runExternalCliTextCommand(["daemon", "status"]);
 }
 
@@ -609,13 +726,12 @@ export function createDaemonCommandHandlers({
       settingsStore: getDesktopSettingsStore(),
       launchAtLoginController,
     }),
-    ...createLocalPluginCommandHandlers(),
     desktop_get_runtime_info: () => ({
       appVersion: resolveDesktopAppVersion(),
       runningUnderARM64Translation: isRunningUnderARM64Translation(),
     }),
     desktop_daemon_status: () => resolveDesktopDaemonStatus(),
-    start_desktop_daemon: () => startDaemon(),
+    start_desktop_daemon: () => startDaemonForIpc(),
     stop_desktop_daemon: (args) => stopDesktopDaemon(parseDesktopDaemonStopReason(args)),
     restart_desktop_daemon: () => restartDaemon(),
     desktop_daemon_logs: () => getDaemonLogs(),
@@ -671,26 +787,32 @@ export function createDaemonCommandHandlers({
   };
 }
 
-export function registerDaemonManager(deps: { prepareForAppUpdate: () => Promise<void> }): void {
+export function registerDaemonManager(deps: {
+  prepareForAppUpdate: () => Promise<void>;
+  localPlugins: ReturnType<typeof registerLocalPluginHost>;
+}): void {
   const handlers = createDaemonCommandHandlers(deps);
   const attachmentReferences = new ManagedAttachmentReferenceRegistry();
   let attachmentGarbageCollectionTail: Promise<void> = Promise.resolve();
-  const handleWallpaperCommand = createWallpaperCommandHandler({
-    registry: wallpaperMediaRegistry,
-    store: getDesktopSettingsStore(),
-    getMainWindows,
-    showOpenDialog: (window, options) => dialog.showOpenDialog(window, options),
-  });
+  let handleWallpaperCommand: ReturnType<typeof WallpaperCommands.createWallpaperCommandHandler> | undefined;
 
   ipcMain.handle("paseo:invoke", async (event, command: string, args?: Record<string, unknown>) => {
     if (command.startsWith("paseo:wallpaper:")) {
+      const { isWallpaperCommand } = require("@omp-desktop/protocol/desktop-wallpaper") as typeof WallpaperProtocol;
       const wallpaperCommand = command.slice("paseo:wallpaper:".length);
       if (!isWallpaperCommand(wallpaperCommand)) {
         return { ok: false, code: "invalid-request", message: "Unknown wallpaper command." };
       }
+      handleWallpaperCommand ??= (require("../wallpaper/commands.js") as typeof WallpaperCommands).createWallpaperCommandHandler({
+        registry: wallpaperMediaRegistry,
+        store: getDesktopSettingsStore(),
+        getMainWindows,
+        showOpenDialog: (window, options) => dialog.showOpenDialog(window, options),
+      });
       return handleWallpaperCommand(event, wallpaperCommand, args);
     }
-    if (Object.hasOwn(createLocalPluginCommandHandlers(), command)) requireLocalPluginCommandDocument(event);
+    if (command === "get_desktop_plugins") return deps.localPlugins.getSnapshot(event);
+    if (command === "patch_desktop_plugin") return deps.localPlugins.patch(event, args);
     if (command === "garbage_collect_attachment_files") {
       const ownerId = event.sender.id;
       const ownerSession = event.sender.session;

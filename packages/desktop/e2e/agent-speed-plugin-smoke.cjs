@@ -61,7 +61,7 @@ async function runNative() {
   protocol.registerSchemesAsPrivileged([{ scheme: "omp-desktop", privileges: { standard: true, secure: true, supportFetchAPI: true } }]);
   await app.whenReady();
   assert.ok(process.versions.miniElectron, "Use the real mini-electron runtime");
-  const host = require(path.join(repo, "packages/desktop/dist/plugins/local-runtime-electron.js"));
+  const { registerLocalPluginHost } = require(path.join(repo, "packages/desktop/dist/plugins/local-runtime-host.js"));
   const native = require(path.join(repo, "packages/desktop/dist/plugins/native-entry.js"));
   const mainWindows = require(path.join(repo, "packages/desktop/dist/window/main-windows.js"));
   const nativeErrors = [];
@@ -70,7 +70,7 @@ async function runNative() {
     this.webContents.on("preload-error", (_event, preload, error) => { nativeErrors.push({ preload, error: String(error) }); console.error("Native preload error:", preload, error); });
     return loadUrl.apply(this, arguments_);
   };
-  const wallpaper = require(path.join(repo, "packages/desktop/dist/wallpaper/commands.js"));
+  const wallpaper = require(path.join(repo, "packages/desktop/dist/wallpaper/window.js"));
   const wallpaperProtocol = require(path.join(repo, "packages/desktop/dist/wallpaper/media-protocol.js"));
   protocol.handle("omp-desktop", async request => {
     const url = new URL(request.url);
@@ -82,11 +82,14 @@ async function runNative() {
   const main = new BrowserWindow({ width: 640, height: 240, show: false, webPreferences: { preload: path.join(repo, "packages/desktop/dist/preload.js"), sandbox: true, contextIsolation: true, nodeIntegration: false } });
   mainWindows.registerMainWindow(main);
   wallpaper.registerWallpaperWindow(main);
-  await host.setupLocalPlugins({ startupBarrier: Promise.resolve(), openApp: async () => {}, openAgent: async () => {} });
-  ownedNativeRuntime = host.getLocalPluginRuntime();
+  const { promise: presented, resolve: present } = Promise.withResolvers();
+  ownedNativeRuntime = registerLocalPluginHost({ startupBarrier: Promise.resolve(), openApp: async () => {}, openAgent: async () => {} }, presented);
   await main.loadURL("omp-desktop://app/native-plugin-smoke");
   const evaluate = source => main.webContents.executeJavaScript(source);
   const snapshot = () => evaluate("window.paseoDesktop.plugins.getSnapshot()");
+  const openingSnapshot = snapshot();
+  present();
+  assert.deepEqual((await openingSnapshot).installations, []);
   const current = async () => (await snapshot()).installations.find(record => record.id === "agent-speed");
   const directory = path.join(repo, "plugins/agent-speed");
   const inspected = await evaluate(`window.paseoDesktop.plugins.inspectDirectory({directory:${JSON.stringify(directory)}})`);

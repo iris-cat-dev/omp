@@ -1,5 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
-import { loadConfig, resolvePaseoHome } from "@omp-desktop/server";
+import { resolveListenAddress } from "@omp-desktop/server/config";
+import { resolvePaseoHome } from "@omp-desktop/server/paseo-home";
+import { loadPersistedConfig } from "@omp-desktop/server/persisted-config";
 import {
   buildDaemonWebSocketUrl,
   buildRelayWebSocketUrl,
@@ -156,13 +158,16 @@ function resolveConfiguredIpcDaemonHost(env: NodeJS.ProcessEnv, paseoHome: strin
     return pidHost;
   }
 
-  const config = loadConfig(paseoHome, { env });
-  const configuredHost = normalizeDaemonHost(config.listen);
+  const configuredHost = normalizeDaemonHost(
+    resolveListenAddress(env, loadPersistedConfig(paseoHome)),
+  );
   return isIpcDaemonHost(configuredHost) ? configuredHost : null;
 }
 
 function resolveConfiguredTcpDaemonHost(env: NodeJS.ProcessEnv, paseoHome: string): string | null {
-  const configuredHost = normalizeDaemonHost(loadConfig(paseoHome, { env }).listen);
+  const configuredHost = normalizeDaemonHost(
+    resolveListenAddress(env, loadPersistedConfig(paseoHome)),
+  );
   if (!isTcpDaemonHost(configuredHost)) {
     return null;
   }

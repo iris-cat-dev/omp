@@ -4,7 +4,7 @@ import { StyleSheet } from "react-native-unistyles";
 import { isWeb } from "@/constants/platform";
 import { CODE_SURFACE_DATASET } from "@/styles/code-surface";
 import { syntaxTokenStyleFor } from "@/styles/syntax-token-styles";
-import type { KeyedLine, KeyedToken } from "@/utils/highlight-cache";
+import type { KeyedLine, KeyedToken } from "@/utils/highlight-extension";
 
 // Line height kept in sync with the plain `scrollText` style in
 // tool-call-details so a highlighted block lines up with an unhighlighted

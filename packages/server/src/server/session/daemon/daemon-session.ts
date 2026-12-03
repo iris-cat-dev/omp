@@ -1,6 +1,7 @@
 import type pino from "pino";
 import type { ProviderAvailability } from "../../agent/agent-manager.js";
 import type { SessionInboundMessage, SessionOutboundMessage } from "../../messages.js";
+import { resolveDesktopDistributionIdentity } from "../../paseo-env.js";
 import { getPidLockInfo } from "../../pid-lock.js";
 import { generateLocalPairingOffer } from "../../pairing-offer.js";
 import {
@@ -169,10 +170,7 @@ export class DaemonSession {
           requestId: msg.requestId,
           serverId: this.serverId ?? "",
           version: this.daemonVersion ?? null,
-          desktopDistributionIdentity:
-            process.env.PASEO_DESKTOP_MANAGED === "1"
-              ? (process.env.PASEO_DESKTOP_DISTRIBUTION_IDENTITY ?? null)
-              : null,
+          desktopDistributionIdentity: resolveDesktopDistributionIdentity(process.env),
           pid: process.pid,
           nodePath: process.execPath,
           startedAt: pidInfo?.startedAt ?? null,
@@ -189,10 +187,7 @@ export class DaemonSession {
           requestId: msg.requestId,
           serverId: this.serverId ?? "",
           version: this.daemonVersion ?? null,
-          desktopDistributionIdentity:
-            process.env.PASEO_DESKTOP_MANAGED === "1"
-              ? (process.env.PASEO_DESKTOP_DISTRIBUTION_IDENTITY ?? null)
-              : null,
+          desktopDistributionIdentity: resolveDesktopDistributionIdentity(process.env),
           pid: process.pid,
           nodePath: process.execPath,
           startedAt: null,

@@ -2,11 +2,11 @@ import { spawnSync, type ChildProcess } from "node:child_process";
 import { existsSync, readFileSync, unlinkSync } from "node:fs";
 import { createRequire } from "node:module";
 import path from "node:path";
-import { killProcessTree, loadConfig, resolvePaseoHome, spawnProcess } from "@omp-desktop/server";
-import {
-  DEFAULT_RELAY_ENDPOINT,
-  shouldUseTlsForDefaultHostedRelay,
-} from "@omp-desktop/protocol/daemon-endpoints";
+import { resolveListenAddress, resolveRelayConfig } from "@omp-desktop/server/config";
+import { resolvePaseoHome } from "@omp-desktop/server/paseo-home";
+import { loadPersistedConfig } from "@omp-desktop/server/persisted-config";
+import { spawnProcess } from "@omp-desktop/server/utils/spawn";
+import { killProcessTree } from "@omp-desktop/server/utils/tree-kill";
 import { tryConnectToDaemon } from "../../utils/client.js";
 
 export interface DaemonStartOptions {
@@ -542,8 +542,6 @@ export function resolveLocalDaemonState(options: { home?: string } = {}): LocalD
     // Status should reflect local persisted config + pid file, not inherited daemon env overrides.
     // This is CLI-side defensive scrubbing; the daemon RPC is authoritative when available.
     PASEO_LISTEN: undefined,
-    PASEO_HOSTNAMES: undefined,
-    PASEO_ALLOWED_HOSTS: undefined,
     PASEO_RELAY_ENABLED: undefined,
     PASEO_RELAY_ENDPOINT: undefined,
     PASEO_RELAY_PUBLIC_ENDPOINT: undefined,
@@ -551,27 +549,22 @@ export function resolveLocalDaemonState(options: { home?: string } = {}): LocalD
     PASEO_RELAY_PUBLIC_USE_TLS: undefined,
   };
   const home = resolvePaseoHome(env);
-  const config = loadConfig(home, { env });
+  // A client only needs listener metadata, not SDK discovery or runtime credentials.
+  const persisted = loadPersistedConfig(home);
+  const relay = resolveRelayConfig({ env, persisted, enabledFallback: false });
   const pidPath = pidFilePath(home);
   const logPath = path.join(home, DAEMON_LOG_FILENAME);
   const pidInfo = existsSync(pidPath) ? readPidFile(pidPath) : null;
   const running = pidInfo ? isProcessRunning(pidInfo.pid) : false;
-  const listen = pidInfo?.listen ?? config.listen;
+  const listen = pidInfo?.listen ?? resolveListenAddress(env, persisted);
 
   return {
     home,
     listen,
-    relayEnabled: config.relayEnabled ?? false,
-    relayEndpoint: config.relayPublicEndpoint ?? config.relayEndpoint ?? DEFAULT_RELAY_ENDPOINT,
-    relayUseTls:
-      config.relayUseTls ??
-      shouldUseTlsForDefaultHostedRelay(config.relayEndpoint ?? DEFAULT_RELAY_ENDPOINT),
-    relayPublicUseTls:
-      config.relayPublicUseTls ??
-      config.relayUseTls ??
-      shouldUseTlsForDefaultHostedRelay(
-        config.relayPublicEndpoint ?? config.relayEndpoint ?? DEFAULT_RELAY_ENDPOINT,
-      ),
+    relayEnabled: relay.enabled,
+    relayEndpoint: relay.publicEndpoint,
+    relayUseTls: relay.useTls,
+    relayPublicUseTls: relay.publicUseTls,
     logPath,
     pidPath,
     pidInfo,

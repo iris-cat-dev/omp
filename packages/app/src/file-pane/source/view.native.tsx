@@ -4,7 +4,7 @@ import { StyleSheet } from "react-native-unistyles";
 import { highlightCode, type HighlightToken } from "@omp-desktop/highlight";
 import { syntaxTokenStyleFor } from "@/styles/syntax-token-styles";
 import type { WorkspaceFileLocation } from "@/workspace/file-open";
-import type { EditorVisualTheme } from "../editor/extensions.web";
+import type { EditorVisualTheme } from "../editor/theme-types";
 import { selectSourcePresentation } from "./presentation";
 
 interface FileSourceViewProps {

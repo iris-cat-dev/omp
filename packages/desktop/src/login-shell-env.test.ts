@@ -1,18 +1,23 @@
-import type { SpawnSyncReturns } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { inheritLoginShellEnv } from "./login-shell-env";
+import {
+  applyResolvedLoginShell,
+  inheritLoginShellEnv,
+  resetLoginShellEnvForTesting,
+  startLoginShellEnvInheritance,
+  waitForLoginShellEnv,
+  type RunShellCommand,
+  type ShellCommandResult,
+} from "./login-shell-env";
 
 const zsh = "/bin/zsh";
 const describeIfZsh = existsSync(zsh) ? describe : describe.skip;
 const basePath = "/usr/bin:/bin:/usr/sbin:/sbin";
 const fakeHome = path.join(os.tmpdir(), "paseo-login-shell-env-fake-home");
-type LoginShellEnvInput = NonNullable<Parameters<typeof inheritLoginShellEnv>[0]>;
-type LoginShellSpawnSync = NonNullable<LoginShellEnvInput["spawnSync"]>;
 
 interface TestClock {
   advance: (ms: number) => void;
@@ -72,21 +77,19 @@ function createTestClock(): TestClock {
   };
 }
 
-function spawnResult(fields: SpawnResultFields): SpawnSyncReturns<string> {
+function spawnResult(fields: SpawnResultFields): ShellCommandResult {
   const stdout = fields.stdout ?? "";
   const stderr = fields.stderr ?? "";
   return {
-    pid: 0,
-    output: [null, stdout, stderr],
     stdout,
     stderr,
     status: fields.status === undefined ? 0 : fields.status,
     signal: fields.signal ?? null,
     error: fields.error,
-  } satisfies SpawnSyncReturns<string>;
+  } satisfies ShellCommandResult;
 }
 
-function successResult(shellCommand: string, env: NodeJS.ProcessEnv): SpawnSyncReturns<string> {
+function successResult(shellCommand: string, env: NodeJS.ProcessEnv): ShellCommandResult {
   const marker = markerFromShellCommand(shellCommand);
   const stdout = `${marker}${JSON.stringify(env)}${marker}`;
   return spawnResult({ stdout });
@@ -112,25 +115,67 @@ async function createShellHome(): Promise<string> {
 }
 
 describe("login shell env retry behavior", () => {
-  it("applies the interactive env without retrying", () => {
+  afterEach(() => {
+    resetLoginShellEnvForTesting();
+  });
+
+  it("synchronously resolves the macOS account shell and awaits background env resolution", async () => {
+    const env: NodeJS.ProcessEnv = { ...createEnv(fakeHome), SHELL: "/bin/sh" };
+    const logger = new RecordingLoginShellLogger();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const runShellCommand: RunShellCommand = async (_shell, args) => {
+      await gate;
+      return successResult(String(args.at(-1)), { ...env, PATH: "/async/bin:/usr/bin" });
+    };
+
+    const pending = startLoginShellEnvInheritance({
+      env,
+      logger,
+      platform: "darwin",
+      runShellCommand,
+      userInfo: () => ({ ...os.userInfo(), shell: zsh }),
+    });
+
+    // SHELL is already upgraded synchronously before the child finishes so preload sees it.
+    expect(env.SHELL).toBe(zsh);
+    expect(env.PATH).toBe(basePath);
+
+    let waited = false;
+    const waiting = waitForLoginShellEnv().then(() => {
+      waited = true;
+    });
+    await Promise.resolve();
+    expect(waited).toBe(false);
+
+    release();
+    await Promise.all([pending, waiting]);
+    expect(waited).toBe(true);
+    expect(env.PATH).toBe("/async/bin:/usr/bin");
+    expect(applyResolvedLoginShell({ env: { SHELL: "/bin/sh" }, platform: "win32" })).toBeNull();
+  });
+
+  it("applies the interactive env without retrying", async () => {
     const env = createEnv(fakeHome);
     const logger = new RecordingLoginShellLogger();
     const clock = createTestClock();
     const calls: RecordedSpawn[] = [];
     const interactivePath = "/interactive/bin:/usr/bin:/bin";
-    const spawnSync: LoginShellSpawnSync = (shell, args, options) => {
-      const recordedArgs = Array.isArray(args) ? args.map(String) : [];
+    const runShellCommand: RunShellCommand = (shell, args, options) => {
+      const recordedArgs = args.map(String);
       calls.push({
-        argv0: options?.argv0,
+        argv0: options.argv0,
         shell: String(shell),
         args: recordedArgs,
-        timeoutMs: options?.timeout,
+        timeoutMs: options.timeout,
       });
       clock.advance(5);
       return successResult(String(recordedArgs.at(-1)), { ...env, PATH: interactivePath });
     };
 
-    inheritLoginShellEnv({ env, logger, now: clock.now, platform: "darwin", spawnSync });
+    await inheritLoginShellEnv({ env, logger, now: clock.now, platform: "darwin", runShellCommand });
 
     expect(env.PATH).toBe(interactivePath);
     expect(calls).toHaveLength(1);
@@ -158,21 +203,21 @@ describe("login shell env retry behavior", () => {
     expect(logger.warnings).toEqual([]);
   });
 
-  it("uses the macOS account login shell when the GUI environment reports /bin/sh", () => {
+  it("uses the macOS account login shell when the GUI environment reports /bin/sh", async () => {
     const env = { ...createEnv(fakeHome), SHELL: "/bin/sh" };
     const logger = new RecordingLoginShellLogger();
     const shells: string[] = [];
-    const spawnSync: LoginShellSpawnSync = (shell, args) => {
+    const runShellCommand: RunShellCommand = (shell, args) => {
       shells.push(String(shell));
-      const shellCommand = String(Array.isArray(args) ? args.at(-1) : "");
+      const shellCommand = String(args.at(-1) ?? "");
       return successResult(shellCommand, env);
     };
 
-    inheritLoginShellEnv({
+    await inheritLoginShellEnv({
       env,
       logger,
       platform: "darwin",
-      spawnSync,
+      runShellCommand,
       userInfo: () => ({ ...os.userInfo(), shell: zsh }),
     });
 
@@ -180,23 +225,23 @@ describe("login shell env retry behavior", () => {
     expect(env.SHELL).toBe(zsh);
   });
 
-  it("retries non-interactively after an interactive timeout", () => {
+  it("retries non-interactively after an interactive timeout", async () => {
     const env = createEnv(fakeHome);
     const logger = new RecordingLoginShellLogger();
     const clock = createTestClock();
     const calls: RecordedSpawn[] = [];
     const nonInteractivePath = "/login/bin:/usr/bin:/bin";
-    const timeoutError = Object.assign(new Error("spawnSync ETIMEDOUT"), {
+    const timeoutError = Object.assign(new Error("spawn ETIMEDOUT"), {
       code: "ETIMEDOUT",
     });
     let timedOutStdout = "";
-    const spawnSync: LoginShellSpawnSync = (shell, args, options) => {
-      const recordedArgs = Array.isArray(args) ? args.map(String) : [];
+    const runShellCommand: RunShellCommand = (shell, args, options) => {
+      const recordedArgs = args.map(String);
       calls.push({
-        argv0: options?.argv0,
+        argv0: options.argv0,
         shell: String(shell),
         args: recordedArgs,
-        timeoutMs: options?.timeout,
+        timeoutMs: options.timeout,
       });
 
       if (calls.length === 1) {
@@ -215,7 +260,7 @@ describe("login shell env retry behavior", () => {
       return successResult(String(recordedArgs.at(-1)), { ...env, PATH: nonInteractivePath });
     };
 
-    inheritLoginShellEnv({ env, logger, now: clock.now, platform: "darwin", spawnSync });
+    await inheritLoginShellEnv({ env, logger, now: clock.now, platform: "darwin", runShellCommand });
 
     expect(env.PATH).toBe(nonInteractivePath);
     expect(calls).toHaveLength(2);
@@ -255,20 +300,20 @@ describe("login shell env retry behavior", () => {
     expectNoRawStdout(logger.warnings[0]?.fields ?? {});
   });
 
-  it("retries non-interactively when the interactive marker is missing", () => {
+  it("retries non-interactively when the interactive marker is missing", async () => {
     const env = createEnv(fakeHome);
     const logger = new RecordingLoginShellLogger();
     const clock = createTestClock();
     const calls: RecordedSpawn[] = [];
     const nonInteractivePath = "/profile/bin:/usr/bin:/bin";
     const missingMarkerStdout = "switched shells before command\n";
-    const spawnSync: LoginShellSpawnSync = (shell, args, options) => {
-      const recordedArgs = Array.isArray(args) ? args.map(String) : [];
+    const runShellCommand: RunShellCommand = (shell, args, options) => {
+      const recordedArgs = args.map(String);
       calls.push({
-        argv0: options?.argv0,
+        argv0: options.argv0,
         shell: String(shell),
         args: recordedArgs,
-        timeoutMs: options?.timeout,
+        timeoutMs: options.timeout,
       });
 
       if (calls.length === 1) {
@@ -280,7 +325,7 @@ describe("login shell env retry behavior", () => {
       return successResult(String(recordedArgs.at(-1)), { ...env, PATH: nonInteractivePath });
     };
 
-    inheritLoginShellEnv({ env, logger, now: clock.now, platform: "darwin", spawnSync });
+    await inheritLoginShellEnv({ env, logger, now: clock.now, platform: "darwin", runShellCommand });
 
     expect(env.PATH).toBe(nonInteractivePath);
     expect(calls).toHaveLength(2);
@@ -310,21 +355,21 @@ describe("login shell env retry behavior", () => {
     expectNoRawStdout(logger.warnings[0]?.fields ?? {});
   });
 
-  it("keeps the inherited env after both attempts fail", () => {
+  it("keeps the inherited env after both attempts fail", async () => {
     const env = createEnv(fakeHome);
     const logger = new RecordingLoginShellLogger();
     const clock = createTestClock();
     const calls: RecordedSpawn[] = [];
-    const spawnError = Object.assign(new Error("spawnSync ENOENT"), {
+    const spawnError = Object.assign(new Error("spawn ENOENT"), {
       code: "ENOENT",
     });
-    const spawnSync: LoginShellSpawnSync = (shell, args, options) => {
-      const recordedArgs = Array.isArray(args) ? args.map(String) : [];
+    const runShellCommand: RunShellCommand = (shell, args, options) => {
+      const recordedArgs = args.map(String);
       calls.push({
-        argv0: options?.argv0,
+        argv0: options.argv0,
         shell: String(shell),
         args: recordedArgs,
-        timeoutMs: options?.timeout,
+        timeoutMs: options.timeout,
       });
 
       if (calls.length === 1) {
@@ -340,7 +385,7 @@ describe("login shell env retry behavior", () => {
       });
     };
 
-    inheritLoginShellEnv({ env, logger, now: clock.now, platform: "darwin", spawnSync });
+    await inheritLoginShellEnv({ env, logger, now: clock.now, platform: "darwin", runShellCommand });
 
     expect(env.PATH).toBe(basePath);
     expect(calls).toHaveLength(2);
@@ -381,7 +426,7 @@ describe("login shell env retry behavior", () => {
     expectNoRawStdout(logger.warnings[2]?.fields ?? {});
   });
 
-  it("uses the configured shell env timeout", () => {
+  it("uses the configured shell env timeout", async () => {
     const env = {
       ...createEnv(fakeHome),
       PASEO_SHELL_ENV_TIMEOUT_MS: "1234",
@@ -390,19 +435,19 @@ describe("login shell env retry behavior", () => {
     const clock = createTestClock();
     const calls: RecordedSpawn[] = [];
     const configuredPath = "/configured/bin:/usr/bin:/bin";
-    const spawnSync: LoginShellSpawnSync = (shell, args, options) => {
-      const recordedArgs = Array.isArray(args) ? args.map(String) : [];
+    const runShellCommand: RunShellCommand = (shell, args, options) => {
+      const recordedArgs = args.map(String);
       calls.push({
-        argv0: options?.argv0,
+        argv0: options.argv0,
         shell: String(shell),
         args: recordedArgs,
-        timeoutMs: options?.timeout,
+        timeoutMs: options.timeout,
       });
       clock.advance(4);
       return successResult(String(recordedArgs.at(-1)), { ...env, PATH: configuredPath });
     };
 
-    inheritLoginShellEnv({ env, logger, now: clock.now, platform: "darwin", spawnSync });
+    await inheritLoginShellEnv({ env, logger, now: clock.now, platform: "darwin", runShellCommand });
 
     expect(env.PATH).toBe(configuredPath);
     expect(calls).toHaveLength(1);
@@ -419,7 +464,7 @@ describe("login shell env retry behavior", () => {
     });
   });
 
-  it("uses argv0 for the non-interactive tcsh login retry", () => {
+  it("uses argv0 for the non-interactive tcsh login retry", async () => {
     const env = {
       ...createEnv(fakeHome),
       SHELL: "/bin/tcsh",
@@ -428,13 +473,13 @@ describe("login shell env retry behavior", () => {
     const clock = createTestClock();
     const calls: RecordedSpawn[] = [];
     const nonInteractivePath = "/tcsh/login/bin:/usr/bin:/bin";
-    const spawnSync: LoginShellSpawnSync = (shell, args, options) => {
-      const recordedArgs = Array.isArray(args) ? args.map(String) : [];
+    const runShellCommand: RunShellCommand = (shell, args, options) => {
+      const recordedArgs = args.map(String);
       calls.push({
-        argv0: options?.argv0,
+        argv0: options.argv0,
         shell: String(shell),
         args: recordedArgs,
-        timeoutMs: options?.timeout,
+        timeoutMs: options.timeout,
       });
 
       if (calls.length === 1) {
@@ -446,7 +491,7 @@ describe("login shell env retry behavior", () => {
       return successResult(String(recordedArgs.at(-1)), { ...env, PATH: nonInteractivePath });
     };
 
-    inheritLoginShellEnv({ env, logger, now: clock.now, platform: "darwin", spawnSync });
+    await inheritLoginShellEnv({ env, logger, now: clock.now, platform: "darwin", runShellCommand });
 
     expect(env.PATH).toBe(nonInteractivePath);
     expect(calls).toHaveLength(2);
@@ -488,7 +533,7 @@ describeIfZsh("login shell env", () => {
     const env = createEnv(home);
     const logger = new RecordingLoginShellLogger();
 
-    inheritLoginShellEnv({ env, logger });
+    await inheritLoginShellEnv({ env, logger });
 
     expect(env.PATH?.split(path.delimiter)[0]).toBe(binDir);
     expect(logger.infos.map((entry) => entry.message)).toEqual([
@@ -518,7 +563,7 @@ describeIfZsh("login shell env", () => {
     const env = createEnv(home);
     const logger = new RecordingLoginShellLogger();
 
-    inheritLoginShellEnv({ env, logger });
+    await inheritLoginShellEnv({ env, logger });
 
     expect(env.PASEO_TEST_ZSHRC_LOADED).toBe("1");
     expect(logger.infos.map((entry) => entry.message)).toEqual([
@@ -536,7 +581,7 @@ describeIfZsh("login shell env", () => {
     const env = createEnv(home);
     const logger = new RecordingLoginShellLogger();
 
-    inheritLoginShellEnv({ env, logger });
+    await inheritLoginShellEnv({ env, logger });
 
     expect(env.PATH).toBe(basePath);
     expect(logger.infos.map((entry) => entry.message)).toEqual(["[login-shell-env] start"]);
@@ -585,26 +630,24 @@ describeIfZsh("login shell env", () => {
     const logger = new RecordingLoginShellLogger();
     const timedOutPath = path.join(home, "timed-out");
     let stdout = "";
-    const timeoutError = Object.assign(new Error("spawnSync ETIMEDOUT"), {
+    const timeoutError = Object.assign(new Error("spawn ETIMEDOUT"), {
       code: "ETIMEDOUT",
     });
-    const spawnSync: LoginShellSpawnSync = (_shell, args) => {
-      const shellCommand = String(Array.isArray(args) ? args.at(-1) : "");
+    const runShellCommand: RunShellCommand = (_shell, args) => {
+      const shellCommand = String(args.at(-1) ?? "");
       const marker = markerFromShellCommand(shellCommand);
       stdout = `${marker}${JSON.stringify({ ...env, PATH: timedOutPath })}${marker}`;
 
       return {
-        pid: 0,
-        output: [stdout, stdout, ""],
         stdout,
         stderr: "",
         status: null,
         signal: "SIGTERM",
         error: timeoutError,
-      } satisfies SpawnSyncReturns<string>;
+      } satisfies ShellCommandResult;
     };
 
-    inheritLoginShellEnv({ env, logger, spawnSync });
+    await inheritLoginShellEnv({ env, logger, runShellCommand });
 
     expect(env.PATH).toBe(basePath);
     expect(logger.infos.map((entry) => entry.message)).toEqual(["[login-shell-env] start"]);

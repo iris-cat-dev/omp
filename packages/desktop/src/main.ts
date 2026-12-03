@@ -4,7 +4,7 @@ import log from "electron-log/main";
 log.transports.console.level = "info";
 log.initialize({ spyRendererConsole: true });
 
-import { inheritLoginShellEnv } from "./login-shell-env.js";
+import { startLoginShellEnvInheritance } from "./login-shell-env.js";
 import type * as AppUpdater from "./features/auto-updater.js";
 import type * as CliInstall from "./integrations/cli-install/install.js";
 
@@ -27,7 +27,6 @@ import {
   Tray,
   type NativeImage,
 } from "electron";
-import { registerDaemonManager } from "./daemon/daemon-manager.js";
 import { parsePassthroughCliArgsFromArgv, runPassthroughCli } from "./daemon/cli/passthrough.js";
 import { closeAllTransportSessions } from "./daemon/local-transport.js";
 import {
@@ -41,7 +40,7 @@ import {
   setupDefaultContextMenu,
   setupDragDropPrevention,
 } from "./window/window-manager.js";
-import { registerWallpaperWindow } from "./wallpaper/commands.js";
+import { registerWallpaperWindow } from "./wallpaper/window.js";
 import { handleWallpaperProtocolRequest } from "./wallpaper/media-protocol.js";
 import { BackgroundModeController } from "./window/background-mode.js";
 import { CloseChoiceRequestBroker } from "./window/close-choice-request.js";
@@ -74,6 +73,8 @@ import { getDesktopSettingsStore } from "./settings/desktop-settings-electron.js
 import { clampWindowStateToWorkAreas, createWindowStateStore } from "./settings/window-state.js";
 import {
   isDesktopManagedDaemonRunningSync,
+  prestartDesktopDaemon,
+  registerDaemonManager,
   stopDesktopDaemonViaCli,
 } from "./daemon/daemon-manager.js";
 import {
@@ -94,6 +95,7 @@ import {
   isMainWindowSender,
   registerMainWindow,
   selectMainWindow,
+  firstMainWindowPresented,
   getMainWindowDocumentVersion,
   markMainWindowDocumentLoaded,
   markMainWindowContentReady,
@@ -101,7 +103,7 @@ import {
   beginMainWindowShutdown,
   markMainWindowLoading,
 } from "./window/main-windows.js";
-import { getLocalPluginRuntime, setupLocalPlugins, handleLocalPluginResource, releaseLocalPluginDocument } from "./plugins/local-runtime-electron.js";
+import { registerLocalPluginHost } from "./plugins/local-runtime-host.js";
 import { registerPluginClientTrustIpc } from "./plugins/client-trust-ipc.js";
 import {
   getPluginNativeTrayItems,
@@ -137,6 +139,7 @@ let resolveBootstrapComplete: () => void;
 const bootstrapComplete = new Promise<void>((resolve) => {
   resolveBootstrapComplete = resolve;
 });
+let localPlugins: ReturnType<typeof registerLocalPluginHost> | undefined;
 let bootstrapIsComplete = false;
 
 app.setName(APP_NAME);
@@ -400,6 +403,7 @@ async function createWindow(
     initialRoute?: string | null;
     pendingOpenProjectPath?: string | null;
     restoreWindowState?: boolean;
+    onNavigationStarted?: () => void;
   } = {},
   canCreate?: () => boolean,
 ): Promise<BrowserWindow> {
@@ -450,9 +454,9 @@ async function createWindow(
   const webContentsId = mainWindow.webContents.id;
   let initialDocumentVersion: number | undefined;
   let captureInitialNavigation = false;
-  mainWindow.webContents.once("destroyed", () => releaseLocalPluginDocument(webContentsId));
+  mainWindow.webContents.once("destroyed", () => localPlugins?.releaseDocument(webContentsId));
   mainWindow.webContents.on("render-process-gone", (_event, details) => {
-    releaseLocalPluginDocument(webContentsId);
+    localPlugins?.releaseDocument(webContentsId);
     if (!presentedMainWindows.has(mainWindow)) {
       failInitialWindowPresentation(mainWindow, new Error(`Renderer exited: ${details.reason}`));
       return;
@@ -475,7 +479,7 @@ async function createWindow(
         captureInitialNavigation = false;
       }
       agentNavigationInbox.windowLoading(webContentsId);
-      releaseLocalPluginDocument(webContentsId);
+      localPlugins?.releaseDocument(webContentsId);
     }
   });
   mainWindow.on("closed", () => {
@@ -506,7 +510,9 @@ async function createWindow(
     const initialUrl = getInitialWindowUrl(options.initialRoute);
     initialDocumentVersion = getMainWindowDocumentVersion(mainWindow);
     captureInitialNavigation = process.platform === "win32";
-    await mainWindow.loadURL(initialUrl);
+    const loadPromise = mainWindow.loadURL(initialUrl);
+    options.onNavigationStarted?.();
+    await loadPromise;
     captureInitialNavigation = false;
     if (process.platform === "win32") {
       markMainWindowDocumentLoaded(mainWindow, initialDocumentVersion);
@@ -756,18 +762,6 @@ async function bootstrap(): Promise<void> {
   }
 
   await app.whenReady();
-  try {
-    await getDesktopSettingsStore().getWallpaperLibrary();
-  } catch (error) {
-    log.error("[wallpaper] failed to load candidate library", error);
-  }
-  try {
-    await clearRetiredBrowserProfiles(session, (partition, error) => {
-      log.warn("[browser-profile] failed to clear retired partition", { partition, error });
-    });
-  } catch (error) {
-    log.warn("[browser-profile] failed to locate retired partitions", { error });
-  }
 
   const appDistDir = getAppDistDir();
   protocol.handle(APP_SCHEME, async (request) => {
@@ -780,8 +774,9 @@ async function bootstrap(): Promise<void> {
 
     const wallpaperResponse = await handleWallpaperProtocolRequest(request, url, app.isPackaged ? null : new URL(DEV_SERVER_URL).origin);
     if (wallpaperResponse) return wallpaperResponse;
-    const pluginResource = await handleLocalPluginResource(hostname, decodedPath);
-    if (pluginResource) return pluginResource;
+    if (decodedPath.startsWith("/plugin-overlay/")) {
+      return localPlugins?.handleOverlay(hostname, decodedPath) ?? new Response("Not found", { status: 404 });
+    }
 
     // Chromium can occasionally request the exported entrypoint directly.
     // Canonicalize it back to the route URL so Expo Router sees `/`, not `/index.html`.
@@ -807,7 +802,8 @@ async function bootstrap(): Promise<void> {
 
   await applyAppIcon();
   const settingsStore = getDesktopSettingsStore();
-  backgroundModeController.setTrayEnabled((await settingsStore.get()).window.showSystemTray);
+  const initialSettings = await settingsStore.get();
+  backgroundModeController.setTrayEnabled(initialSettings.window.showSystemTray);
   settingsStore.subscribe((settings) => {
     backgroundModeController.setTrayEnabled(settings.window.showSystemTray);
   });
@@ -819,7 +815,12 @@ async function bootstrap(): Promise<void> {
     },
   });
   ensureNotificationCenterRegistration();
-  registerDaemonManager({ prepareForAppUpdate: prepareDesktopToQuit });
+  localPlugins = registerLocalPluginHost({
+    startupBarrier: bootstrapComplete,
+    openApp: async () => { await bootstrapComplete; await focusOrCreateWindow(); },
+    openAgent: async (target) => { await bootstrapComplete; focusExistingWindowOnAgent(target); },
+  }, firstMainWindowPresented);
+  registerDaemonManager({ prepareForAppUpdate: prepareDesktopToQuit, localPlugins });
   registerWindowManager();
   registerDialogHandlers();
   registerNotificationHandlers();
@@ -828,15 +829,6 @@ async function bootstrap(): Promise<void> {
   registerRemoteSshHandlers();
   registerScreenshotHandler();
   registerPluginClientTrustIpc(getInitialWindowUrl());
-  try {
-    await setupLocalPlugins({
-      startupBarrier: bootstrapComplete,
-      openApp: async () => { await bootstrapComplete; await focusOrCreateWindow(); },
-      openAgent: async (target) => { await bootstrapComplete; focusExistingWindowOnAgent(target); },
-    });
-  } catch (error) {
-    log.error("[desktop-plugins] Local plugin startup failed", error);
-  }
 
   // In-app "Open in new window": opens a window that lands on the given project
   // via the same open-project flow as a CLI launch (no move, no ownership).
@@ -853,12 +845,28 @@ async function bootstrap(): Promise<void> {
   // The first window of the session restores and persists saved geometry.
   const initialAgentNavigation = pendingAgentNavigation;
   pendingAgentNavigation = null;
+  const shouldPrestartBuiltInDaemon =
+    app.isPackaged &&
+    initialSettings.daemon.manageBuiltInDaemon &&
+    !process.env.EXPO_PUBLIC_LOCAL_DAEMON?.trim();
   await createWindow({
     initialRoute: initialAgentNavigation ? buildAgentDeepLinkRoute(initialAgentNavigation) : null,
     pendingOpenProjectPath,
     restoreWindowState: true,
+    onNavigationStarted: shouldPrestartBuiltInDaemon
+      ? () => {
+          void prestartDesktopDaemon();
+        }
+      : undefined,
   });
   pendingOpenProjectPath = null;
+
+  // Only retired partitions are touched; never delay initial navigation for them.
+  void clearRetiredBrowserProfiles(session, (partition, error) => {
+    log.warn("[browser-profile] failed to clear retired partition", { partition, error });
+  }).catch((error) => {
+    log.warn("[browser-profile] failed to locate retired partitions", { error });
+  });
 
   // Protocol + IPC handlers and the first window now exist: release any
   // second-instance launches that arrived during cold start.
@@ -891,7 +899,7 @@ void (async () => {
   await runDesktopStartup({
     hasPendingGuiLaunchRequest: Boolean(pendingOpenProjectPath || pendingAgentNavigation),
     runCliPassthroughIfRequested,
-    inheritLoginShellEnv,
+    inheritLoginShellEnv: () => startLoginShellEnvInheritance(),
     bootstrapGui: bootstrap,
   });
 })().catch((error) => {
@@ -907,7 +915,7 @@ function showDaemonShutdownDialog(): void {
 }
 
 async function prepareDesktopToQuit(): Promise<void> {
-  await getLocalPluginRuntime().dispose();
+  await localPlugins?.dispose();
   mainWindowsQuitting = true;
   rendererLossRecoveryController.beginShutdown();
   beginMainWindowShutdown();

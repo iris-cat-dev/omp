@@ -13,6 +13,8 @@ const mainWindowStates = new WeakMap<BrowserWindow, MainWindowState>();
 let mainWindowsShuttingDown = false;
 const removalListeners = new Set<(senderId: number) => void>();
 let mainWindowCreation: Promise<BrowserWindow> | null = null;
+const firstPresentation = Promise.withResolvers<void>();
+export const firstMainWindowPresented = firstPresentation.promise;
 
 function clearPresentationTimer(state: MainWindowState): void {
   clearTimeout(state.presentationTimer);
@@ -36,7 +38,10 @@ export function registerMainWindow(window: BrowserWindow): void {
   const stopFirstPresentation = () => finishFirstPresentation(state);
   // An explicit close/hide must win even when it keeps the native window alive
   // in the tray. A later document load must not re-arm its first presentation.
-  window.on("show", stopFirstPresentation);
+  window.on("show", () => {
+    stopFirstPresentation();
+    firstPresentation.resolve();
+  });
   window.on("hide", stopFirstPresentation);
   window.on("close", stopFirstPresentation);
   window.on("minimize", stopFirstPresentation);
@@ -119,6 +124,8 @@ export function showMainWindow(window: BrowserWindow, focus = true): void {
   if (window.isMinimized()) window.restore();
   if (!window.isVisible()) window.show();
   if (focus) window.focus();
+  // mini-electron can show the native window without emitting Electron's show event.
+  if (window.isVisible()) firstPresentation.resolve();
 }
 
 export function markMainWindowContentReady(window: BrowserWindow): void {

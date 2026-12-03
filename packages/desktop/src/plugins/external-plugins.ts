@@ -1,5 +1,5 @@
 import { realpath } from "node:fs/promises";
-import { inspectPluginPackage, compilePlugin, compilePackageEntries } from "@omp-desktop/plugin/compiler";
+import type * as PluginCompiler from "@omp-desktop/plugin/compiler";
 import { IsolatedPluginWorker } from "@omp-desktop/plugin/worker";
 import type { PluginActivationScope } from "@omp-desktop/plugin/host";
 import type { LocalPluginRecord, LocalPluginDirectoryInspection } from "@omp-desktop/protocol/desktop-local-plugins";
@@ -8,6 +8,7 @@ import type { LocalPluginLogs } from "./logs.js";
 import { createPluginNativeEntry, type PluginNativeEntryDependencies } from "./native-entry.js";
 
 export async function inspectLocalPluginDirectory(directory: string): Promise<LocalPluginDirectoryInspection> {
+  const { inspectPluginPackage } = require("@omp-desktop/plugin/compiler") as typeof PluginCompiler;
   const inspected = await inspectPluginPackage(await realpath(directory));
   if (inspected.metadata && inspected.metadata.owner !== "desktop") throw new Error("This package belongs to a daemon. Select a daemon installation target.");
   return inspected;
@@ -27,6 +28,7 @@ export async function loadExternalLocalPlugin(record: LocalPluginRecord, scope: 
   const inspected = await inspectLocalPluginDirectory(record.source.identity);
   scope.assertCurrent();
   if (inspected.id !== record.packageId || inspected.version !== record.version || inspected.capabilities.some((capability) => !record.grantedCapabilities.includes(capability))) throw new Error("Plugin source changed its version, identity or capabilities. Inspect and approve this source before reloading.");
+  const { compilePlugin, compilePackageEntries } = require("@omp-desktop/plugin/compiler") as typeof PluginCompiler;
   const bundles = inspected.format === "legacy" ? await compilePlugin(inspected.serviceEntry!) : await compilePackageEntries(inspected);
   scope.assertCurrent();
   if (inspected.nativeEntry && !dependencies.native) throw new Error("Desktop native host integration is unavailable.");

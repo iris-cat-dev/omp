@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { HighlightToken } from "@omp-desktop/highlight";
+import type { HighlightToken } from "@omp-desktop/highlight/themes";
 
 export interface DiffSegment {
   text: string;

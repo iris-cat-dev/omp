@@ -80,3 +80,9 @@ export function resolvePaseoNodeEnv(env: NodeJS.ProcessEnv): PaseoNodeEnv | unde
   const value = env[PASEO_NODE_ENV];
   return value === "development" || value === "production" || value === "test" ? value : undefined;
 }
+
+export function resolveDesktopDistributionIdentity(env: NodeJS.ProcessEnv): string | null {
+  return env.PASEO_DESKTOP_MANAGED === "1"
+    ? (env.PASEO_DESKTOP_DISTRIBUTION_IDENTITY ?? null)
+    : null;
+}

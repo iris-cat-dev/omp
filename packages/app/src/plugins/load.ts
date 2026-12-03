@@ -9,8 +9,11 @@ import * as PluginSdk from "@omp-desktop/plugin";
 import * as PluginServerSdk from "@omp-desktop/plugin/server";
 import * as OmpClient from "@omp-desktop/client";
 import * as ReactI18next from "react-i18next";
-import * as LucideIcons from "lucide-react-native";
 import type { PluginClientSetup } from "@omp-desktop/plugin";
+import { LucideIcons } from "./icons-registry";
+import { setLoadedPluginIcons } from "./icons-store";
+
+setLoadedPluginIcons(LucideIcons);
 
 const sharedModules: Record<string, unknown> = {
   react: React,

@@ -1,10 +1,40 @@
-import { createOAuthDeviceAuth } from "@octokit/auth-oauth-device";
-import { request } from "@octokit/request";
-import { Octokit } from "@octokit/rest";
-import { AsyncEntry } from "@napi-rs/keyring";
 import { normalizeHost } from "@omp-desktop/protocol/git-remote";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
+
+type KeyringModule = typeof import("@napi-rs/keyring");
+type OctokitDeviceAuthModule = typeof import("@octokit/auth-oauth-device");
+type OctokitRequestModule = typeof import("@octokit/request");
+type OctokitRestModule = typeof import("@octokit/rest");
+
+let keyringModulePromise: Promise<KeyringModule> | null = null;
+let octokitDeviceAuthPromise: Promise<OctokitDeviceAuthModule> | null = null;
+let octokitRequestPromise: Promise<OctokitRequestModule> | null = null;
+let octokitRestPromise: Promise<OctokitRestModule> | null = null;
+
+function loadKeyringModule(): Promise<KeyringModule> {
+  // Cold-start deferral: avoid loading native keyring addon until GitHub credentials are accessed.
+  keyringModulePromise ??= import("@napi-rs/keyring");
+  return keyringModulePromise;
+}
+
+function loadOctokitDeviceAuthModule(): Promise<OctokitDeviceAuthModule> {
+  // Cold-start deferral: load GitHub OAuth device flow client only when signing in.
+  octokitDeviceAuthPromise ??= import("@octokit/auth-oauth-device");
+  return octokitDeviceAuthPromise;
+}
+
+function loadOctokitRequestModule(): Promise<OctokitRequestModule> {
+  // Cold-start deferral: load @octokit/request only when initiating GitHub OAuth device login.
+  octokitRequestPromise ??= import("@octokit/request");
+  return octokitRequestPromise;
+}
+
+function loadOctokitRestModule(): Promise<OctokitRestModule> {
+  // Cold-start deferral: load @octokit/rest only when validating a GitHub token.
+  octokitRestPromise ??= import("@octokit/rest");
+  return octokitRestPromise;
+}
 
 const GITHUB_CREDENTIAL_SERVICE = "omp-desktop.github";
 const GITHUB_LOGIN_TIMEOUT_MS = 16 * 60 * 1_000;
@@ -139,6 +169,7 @@ export class KeyringGitHubCredentialStore implements GitHubCredentialStore {
   async get(host: string): Promise<GitHubCredential | null> {
     const normalizedHost = normalizeGitHubHost(host);
     try {
+      const { AsyncEntry } = await loadKeyringModule();
       const value = await new AsyncEntry(GITHUB_CREDENTIAL_SERVICE, normalizedHost).getPassword();
       if (!value) return null;
       return StoredCredentialSchema.parse(JSON.parse(value));
@@ -157,6 +188,7 @@ export class KeyringGitHubCredentialStore implements GitHubCredentialStore {
       host: normalizeGitHubHost(credential.host),
     });
     try {
+      const { AsyncEntry } = await loadKeyringModule();
       await new AsyncEntry(GITHUB_CREDENTIAL_SERVICE, parsed.host).setPassword(
         JSON.stringify(parsed),
       );
@@ -171,6 +203,7 @@ export class KeyringGitHubCredentialStore implements GitHubCredentialStore {
   async delete(host: string): Promise<void> {
     const normalizedHost = normalizeGitHubHost(host);
     try {
+      const { AsyncEntry } = await loadKeyringModule();
       await new AsyncEntry(GITHUB_CREDENTIAL_SERVICE, normalizedHost).deleteCredential();
     } catch (error) {
       if (isMissingKeyringEntryError(error)) return;
@@ -325,6 +358,10 @@ export class GitHubAuthManager {
       rejectStart = reject;
     });
     let verificationReceived = false;
+    const [{ request }, { createOAuthDeviceAuth }] = await Promise.all([
+      loadOctokitRequestModule(),
+      loadOctokitDeviceAuthModule(),
+    ]);
     const oauthRequest = request.defaults({
       baseUrl: hostConfig.apiBaseUrl,
       request: { fetch: createTimeoutFetch(controller.signal) },
@@ -490,6 +527,7 @@ export class GitHubAuthManager {
     token: string,
     parentSignal: AbortSignal,
   ): Promise<{ id: number; login: string }> {
+    const { Octokit } = await loadOctokitRestModule();
     const octokit = new Octokit({
       auth: token,
       baseUrl: hostConfig.apiBaseUrl,
