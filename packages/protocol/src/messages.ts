@@ -49,6 +49,7 @@ import {
 import { TerminalActivitySchema } from "./terminal-activity.js";
 import { CLIENT_CAPS } from "./client-capabilities.js";
 import { AGENT_LIFECYCLE_STATUSES } from "./agent-lifecycle.js";
+import { AgentSandboxSchema } from "./agent-sandbox.js";
 import { MAX_EXPLICIT_AGENT_TITLE_CHARS } from "./agent-title-limits.js";
 import { AgentProviderSchema } from "./provider-manifest.js";
 import { ProviderRuntimeSettingsSchema, ProxyPolicySchema } from "./provider-config.js";
@@ -601,16 +602,7 @@ const ToolPolicySchema = z
   })
   .strict();
 
-export const AgentSandboxSchema = z
-  .object({
-    root: z.string().min(1),
-    javascript: z.boolean().optional(),
-    network: z.literal("public").optional(),
-    imageGeneration: z.boolean().optional(),
-  })
-  .strict();
-
-export type AgentSandbox = z.infer<typeof AgentSandboxSchema>;
+export { AgentSandboxSchema, type AgentSandbox } from "./agent-sandbox.js";
 
 const AgentSessionConfigSchema = z.object({
   provider: AgentProviderSchema,

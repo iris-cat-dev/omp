@@ -2,7 +2,10 @@ import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { pathToFileURL } from "node:url";
-import { resolveOmpRuntimeHelperPath } from "./sdk-host-command.js";
+import {
+  resolveOmpCodexCatalogPreloadPath,
+  resolveOmpRuntimeHelperPath,
+} from "./sdk-host-command.js";
 import { OMP_SDK_TEAM_WORKER_REQUIRED } from "./sdk-host-protocol.js";
 import { z } from "zod";
 import {
@@ -158,13 +161,6 @@ export function hasOmpUltrafastCommand(commands: readonly OmpRpcSlashCommand[]):
       (command.subcommands?.some((subcommand) => subcommand.name === "ultra") === true ||
         /\bultra\b/.test(command.input?.hint ?? "")),
   );
-}
-
-export function resolveOmpCodexCatalogPreloadPath(
-  moduleUrl: string | URL = import.meta.url,
-  pathExists: (path: string) => boolean = existsSync,
-): string {
-  return resolveOmpRuntimeHelperPath("codex-catalog-preload", moduleUrl, pathExists);
 }
 
 function installCodexCatalogPreload(launch: OmpRuntimeLaunch): void {

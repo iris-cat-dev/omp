@@ -13,7 +13,7 @@ vi.mock("./sdk-installation.js", () => ({
     rpcEntry: "/sdk/rpc.mjs",
   }),
 }));
-vi.mock("./cli-runtime.js", () => ({
+vi.mock("./sdk-host-command.js", () => ({
   resolveOmpCodexCatalogPreloadPath: () => "/trusted-preload",
 }));
 const originalArgv = process.argv;

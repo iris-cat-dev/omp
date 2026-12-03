@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { ProxyPolicySchema } from "@omp-desktop/protocol/provider-config";
-import { AgentSandboxSchema } from "@omp-desktop/protocol/messages";
+import { AgentSandboxSchema } from "@omp-desktop/protocol/agent-sandbox";
 
 export const OMP_SDK_ROOT_ENV = "OMP_DESKTOP_SDK_ROOT";
 export const OMP_SDK_LAUNCH_ENV = "OMP_DESKTOP_SDK_LAUNCH";

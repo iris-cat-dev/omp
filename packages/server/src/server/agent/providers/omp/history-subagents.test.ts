@@ -310,7 +310,7 @@ describe("native persisted subagent recovery", () => {
     },
   );
 
-  test("discovery projections follow append, active-branch switches, off-branch metadata, and rewrites", async () => {
+  test.each(["discovery", "timeline"] as const)("reuses the %s cache on append and rejects divergent branches or rewrites", async (seed) => {
     const { parent, child } = fixture();
     writeMessages(parent, taskDispatch("spawn", { results: [{ id: "Worker", exitCode: 0 }] }));
     writeMessages(child("Worker"), [
@@ -319,7 +319,18 @@ describe("native persisted subagent recovery", () => {
     writeMessages(child("Other"), [
       { role: "assistant", content: [{ type: "text", text: "Other answer" }] },
     ]);
-    await recover({ sessionFile: parent, provider: "omp" });
+    if (seed === "timeline") {
+      await readOmpHistoryPage({
+        sessionFile: parent,
+        provider: "omp",
+        runtimeSettings: ompHistoryRuntimeSettings,
+        epoch: "cold-open",
+        timestamp: "2026-10-01T00:00:00Z",
+        options: { direction: "tail", limit: 1 },
+      });
+    } else {
+      await recover({ sessionFile: parent, provider: "omp" });
+    }
     const beforeAppend = getOmpColdHistoryStats(parent)!;
     appendFileSync(
       parent,

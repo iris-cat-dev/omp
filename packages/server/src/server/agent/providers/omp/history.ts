@@ -149,6 +149,30 @@ async function readColdHistoryBody(journal: OmpIndexedJournal, io: ColdHistoryIo
   return entry;
 }
 
+// Each SDK entry read opens its own file handle. Overlap short reads without
+// prefetching a whole journal or several large tool/image records at once.
+async function* readBranchEntries(
+  branch: readonly OmpIndexedEntry[],
+  start: number,
+  readEntry: (ref: OmpIndexedEntry) => Promise<OmpSessionEntry>,
+): AsyncGenerator<OmpSessionEntry> {
+  let index = start;
+  while (index < branch.length) {
+    const pending: Promise<OmpSessionEntry>[] = [];
+    let bytes = 0;
+    do {
+      const ref = branch[index++]!;
+      pending.push(readEntry(ref));
+      bytes += ref.length;
+    } while (
+      index < branch.length &&
+      pending.length < 8 &&
+      bytes + branch[index]!.length <= 1024 * 1024
+    );
+    yield* await Promise.all(pending);
+  }
+}
+
 /** Uses the selected SDK's pure journal module, never a host process or a second scanner. */
 export async function openOmpIndexedJournal(
   sessionFile: string,
@@ -196,13 +220,12 @@ export function getOmpColdHistoryStats(sessionFile: string): OmpColdHistoryStats
   return undefined;
 }
 
-function coldHistoryEvents(entry: OmpSessionEntry, mapper: OmpHistoryMapper, provider: AgentProvider, nativeHeaderMs: number | null): AgentStreamEvent[] {
+function coldHistoryEvents(entry: OmpSessionEntry, message: OmpAgentMessage | null, mapper: OmpHistoryMapper, provider: AgentProvider, nativeHeaderMs: number | null): AgentStreamEvent[] {
   const timestamp = normalizeProviderReplayTimestamp(entry.timestamp);
   const artifact = readOmpPlanReview(entry);
   const supplementalItem = artifact ? mapOmpPlanReview(artifact) : readLocalSubmission(entry);
   if (supplementalItem) return [{ type: "timeline", provider, item: supplementalItem, ...(timestamp ? { timestamp } : {}) }];
   if (entry.type === "compaction") return [{ type: "timeline", provider, item: { type: "compaction", status: "completed", ...(typeof entry.tokensBefore === "number" ? { preTokens: entry.tokensBefore } : {}) }, ...(timestamp ? { timestamp } : {}) }];
-  const message = mapEntryMessage(entry);
   if (!message) return [];
   return mapper.mapMessages([message], { countNativeUsage: observeNativeHistoryUsage(message, timestamp, nativeHeaderMs) })
     .filter((event) => event.type === "timeline" && !(event.item.type === "user_message" && isSystemInjectedEnvelope(event.item.text)))
@@ -279,9 +302,11 @@ export async function readOmpHistoryPage(input: OmpHistoryPageInput): Promise<Ag
       }
       mapper.restoreHistoryPosition(userIndex, assistantIndex, false);
     }
-    for (let branchIndex = start; branchIndex < branch.length; branchIndex++) {
+    const entries = readBranchEntries(branch, start, (ref) => readColdHistoryBody(journal, io, ref, "catalog"));
+    let nextIndex = start;
+    for await (const entry of entries) {
+      const branchIndex = nextIndex++;
       const ref = branch[branchIndex]!;
-      const entry = await readColdHistoryBody(journal, io, ref, "catalog");
       const message = mapEntryMessage(entry);
       const discoveryMessage = captureOmpSubagentMessage(message);
       if (discoveryMessage) subagentMessages.push(discoveryMessage);
@@ -307,7 +332,7 @@ export async function readOmpHistoryPage(input: OmpHistoryPageInput): Promise<Ag
           mapper.restoreHistoryPosition(beforeUser, beforeAssistant, false);
         }
       }
-      const events = coldHistoryEvents(entry, mapper, input.provider, nativeHeaderMs);
+      const events = coldHistoryEvents(entry, message, mapper, input.provider, nativeHeaderMs);
       for (let eventIndex = 0; eventIndex < events.length; eventIndex++) {
         const event = events[eventIndex]!;
         if (event.type !== "timeline") continue;
@@ -334,8 +359,18 @@ export async function readOmpHistoryPage(input: OmpHistoryPageInput): Promise<Ag
   let selected: ColdHistorySource[];
   if (input.projection === "projected") {
     const page = selectProjectedTimelinePage({ rows: catalog.sources.map((source) => source.row), bounds: window, direction: effectiveDirection, ...(cursor && !reset ? { cursorSeq: cursor.seq } : {}), limit });
-    const ranges = page.entries.flatMap((entry) => entry.sourceSeqRanges);
-    selected = catalog.sources.filter((source) => ranges.some((range) => source.row.seq >= range.startSeq && source.row.seq <= range.endSeq));
+    // Catalog seqs are contiguous and one-based. Visit only the selected ranges;
+    // tool lifecycle rows can belong to the same display entry across a gap.
+    const ranges = page.entries.flatMap((entry) => entry.sourceSeqRanges)
+      .sort((left, right) => left.startSeq - right.startSeq);
+    selected = [];
+    let nextSeq = 1;
+    for (const range of ranges) {
+      for (let seq = Math.max(nextSeq, range.startSeq); seq <= range.endSeq; seq++) {
+        selected.push(catalog.sources[seq - 1]!);
+      }
+      nextSeq = Math.max(nextSeq, range.endSeq + 1);
+    }
   } else {
     const candidates = catalog.sources.filter((source) => effectiveDirection === "after" ? source.row.seq > (cursor?.seq ?? 0) : effectiveDirection === "before" ? source.row.seq < (cursor?.seq ?? window.nextSeq) : true);
     selected = limit === 0 ? candidates : effectiveDirection === "after" ? candidates.slice(0, limit) : candidates.slice(-limit);
@@ -371,7 +406,7 @@ export async function readOmpHistoryPage(input: OmpHistoryPageInput): Promise<Ag
         const entry = await readBody(source.entryId);
         const message = mapEntryMessage(entry);
         if (message) await resolveMessageImageBlobs(message, input.blobDir, (bytes) => { io.pageBlobBytesRead += bytes; io.pageBlobReads++; });
-        return coldHistoryEvents(entry, mapper, input.provider, nativeHeaderMs);
+        return coldHistoryEvents(entry, message, mapper, input.provider, nativeHeaderMs);
       })();
       mappedEntries.set(source.entryId, events);
     }
@@ -1015,13 +1050,24 @@ export async function readActiveOmpSubagentMessages(
     return catalog.branchIds.every((id, index) => id === branch[index]?.id && catalog.branchChecksums[index] === branch[index]?.checksum);
   };
   const timeline = journal.getProjection<ColdHistoryCatalog>(coldHistoryProjectionKey(provider));
-  if (timeline?.subagentMessages && prefixMatches(timeline) && timeline.branchIds.length === branch.length && timeline.sourceSize === journal.sourceSize) return timeline.subagentMessages;
+  // Opening a cold page already captured discovery records. Resuming can append
+  // entries before this read; reuse the longest checksum-verified branch prefix.
+  let start = 0;
+  let previous: readonly OmpAgentMessage[] | undefined;
+  if (timeline?.subagentMessages && prefixMatches(timeline)) {
+    previous = timeline.subagentMessages;
+    start = timeline.branchIds.length;
+    if (start === branch.length) return previous;
+  }
   const cached = journal.getProjection<OmpSubagentDiscoveryCatalog>(subagentDiscoveryProjectionKey);
-  const incremental = cached && prefixMatches(cached) ? cached : undefined;
-  if (incremental && incremental.branchIds.length === branch.length && incremental.sourceSize === journal.sourceSize) return incremental.messages;
-  const messages = incremental ? incremental.messages.slice() : [];
+  if (cached && cached.branchIds.length >= start && prefixMatches(cached)) {
+    previous = cached.messages;
+    start = cached.branchIds.length;
+    if (start === branch.length) return previous;
+  }
+  const messages = previous?.slice() ?? [];
   const io = getColdHistoryIo(journal);
-  for (let index = incremental?.branchIds.length ?? 0; index < branch.length; index++) {
+  for (let index = start; index < branch.length; index++) {
     const ref = branch[index]!;
     const role = ref.metadata.message?.role;
     // The journal does not index assistant content. Inspect one candidate at a time and immediately discard unrelated payloads.
@@ -1050,7 +1096,8 @@ export async function readActiveOmpEntryChain(
   const journal = await openOmpIndexedJournal(sessionFile, runtimeSettings);
   if (journal.header) onSessionHeader?.(journal.header);
   const chain: OmpSessionEntry[] = [];
-  for (const ref of journal.branch(activeEntryId)) chain.push(await journal.readEntry(ref));
+  const entries = readBranchEntries(journal.branch(activeEntryId), 0, (ref) => journal.readEntry(ref));
+  for await (const entry of entries) chain.push(entry);
   return chain;
 }
 

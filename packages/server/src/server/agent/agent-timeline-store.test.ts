@@ -365,6 +365,24 @@ describe("InMemoryAgentTimelineStore", () => {
     ).toMatchObject({ rows: [], revisedRows: [] });
   });
 
+  it("indexes restored and appended prompts by their first submitted row in the current timeline", () => {
+    const store = new InMemoryAgentTimelineStore();
+    const item = { type: "user_message" as const, clientMessageId: "dup", text: "first" };
+    store.initialize("agent", { items: [item, { ...item, text: "second" }] });
+    store.append("agent", { ...item, text: "third" });
+    expect(store.getSubmittedUserMessage("agent", "dup")?.item).toEqual(item);
+    expect(
+      store.updateSubmittedUserMessage("agent", "dup", { rewindStatus: "unavailable" })?.seq,
+    ).toBe(1);
+
+    store.initialize("agent");
+    expect(store.getSubmittedUserMessage("agent", "dup")).toBeNull();
+    store.append("agent", { ...item, text: "new epoch" });
+    expect(store.getSubmittedUserMessage("agent", "dup")?.item).toEqual({
+      ...item, text: "new epoch",
+    });
+  });
+
   it("acknowledges old-seq revisions independently, including bounded pages and reconnects", () => {
     const store = new InMemoryAgentTimelineStore();
     const running: ToolCallTimelineItem = {

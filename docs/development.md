@@ -187,6 +187,11 @@ Node RPC hosts persist the native session header before reporting startup ready,
 
 The remote-runtime smoke starts a real Node RPC host without provider credentials, reads the journal before annotation, checks persistence at acknowledgment, and verifies the same entry after cold resume without creating model messages.
 
+The conversation host validates its launch options without importing the
+Desktop RPC client or the full wire protocol. Workflow image generation runs
+in a separate Node entry point, so a normal send does not load its dependencies.
+Both paths use the selected SDK installation.
+
 SDK sessions enable `set_ask_dialog` before startup completes. One RPC `extension_ui_request` with `method: "ask"` carries the entire question group. Desktop renders the existing question tabs and returns an ordered `answers` array of `{ id, selectedOptions, customInput? }`, preserving original option labels and separate custom input. IDs keep repeated headers distinct; comma-containing labels remain individual selections. Invalid or incomplete answers leave the permission pending, and closing the form cancels the group. Legacy external CLI startup retains its existing select/editor path. Rebuild the Desktop backend and renderer, then recreate existing sessions to load this bridge change.
 
 Unsubmitted choices and custom text belong to the pending question group in the renderer. They survive question navigation and conversation remounts in the same Desktop window, and are cleared when the request ends.
@@ -275,6 +280,15 @@ agents through CLI. Missing packages/artifacts report the cold-history
 prerequisite, with no scanner fallback or host startup. Tests may select their
 independent built stage through `OMP_DESKTOP_TEST_SDK_ROOT`; production environment
 sanitization remains unchanged.
+
+Full branch replay and first-time page indexing read journal records in order,
+overlapping at most eight reads and 1 MiB of indexed payload per batch (an
+oversized record is read alone). Warm projected pages read only the selected
+sequence ranges and their tool dependencies. If activation appends to the same
+branch, subagent discovery reuses the checksum-verified prefix from the cold
+page rather than rereading old assistant messages. Live timelines index submitted
+messages by client ID so restoring acknowledgments does not rescan all rows
+for each message.
 
 Missing historical image blobs do not block history loading or the next prompt.
 Desktop replay and cold pages replace only the missing attachment with an

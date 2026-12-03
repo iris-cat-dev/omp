@@ -1117,6 +1117,68 @@ describe("OMP history mapper", () => {
     }
   });
 
+  test("reads only the canonical ranges of a projected tool page", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "omp-interleaved-history-"));
+    const sessionFile = join(dir, "session.jsonl");
+    try {
+      const calls = ["a", "b"];
+      const entries = [
+        { type: "session", id: "root" },
+        {
+          type: "message",
+          id: "calls",
+          parentId: "root",
+          message: {
+            role: "assistant",
+            content: calls.map((id) => ({
+              type: "toolCall", id, name: "bash", arguments: { command: "pwd" },
+            })),
+          },
+        },
+        ...calls.map((id, i) => ({
+          type: "message",
+          id,
+          parentId: i ? "a" : "calls",
+          message: {
+            role: "toolResult",
+            toolCallId: id,
+            toolName: "bash",
+            content: [{ type: "text", text: id }],
+            isError: false,
+          },
+        })),
+      ];
+      writeFileSync(sessionFile, entries.map((entry) => JSON.stringify(entry)).join("\n") + "\n");
+      const client = new OmpAgentClient({
+        logger: pino({ level: "silent" }),
+        runtimeSettings: ompHistoryRuntimeSettings,
+      });
+      const input = {
+        sessionFile,
+        provider: "omp" as const,
+        epoch: "tool-page",
+        timestamp: "2026-10-01T00:00:00Z",
+        projection: "projected" as const,
+      };
+      const { epoch } = await client.readHistoryPage({
+        ...input, options: { direction: "tail", limit: 1 },
+      });
+      const pages = [["after", 0, [1, 3]], ["before", 5, [2, 4]]] as const;
+      for (const [direction, cursorSeq, expected] of pages) {
+        const before = getOmpColdHistoryStats(sessionFile)!.pageEntriesParsed;
+        const page = await client.readHistoryPage({
+          ...input,
+          options: { direction, cursor: { epoch, seq: cursorSeq, contentVersion: 0 }, limit: 1 },
+        });
+        expect(page.rows.map((row) => row.seq)).toEqual(expected);
+        // Both the running row and result need the same assistant call body.
+        expect(getOmpColdHistoryStats(sessionFile)!.pageEntriesParsed - before).toBe(2);
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test("replays partial attachment loss without changing journal identities or cached page counts", async () => {
     const dir = mkdtempSync(join(tmpdir(), "omp-missing-image-history-"));
     const sessionFile = join(dir, "session.jsonl");

@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { readFile, realpath } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { pathToFileURL } from "node:url";
 import {
   GeneratedImageSchema,
   IMAGE_GENERATION_TIMEOUT_MS,
@@ -80,13 +81,13 @@ export async function generateWorkflowImage(
   }
 
   const env = createProviderEnv({ runtimeSettings: options?.runtimeSettings });
-  const [command, ...args] = await resolveOmpSdkHostCommand().catch(() => {
+  const [command, ...args] = await resolveOmpSdkHostCommand("generate-workflow-image").catch(() => {
     throw new WorkflowImageError("sdk");
   });
   const timeout = AbortSignal.timeout(IMAGE_GENERATION_TIMEOUT_MS);
   const requestSignal = AbortSignal.any([signal, timeout]);
   requestSignal.throwIfAborted();
-  const child = spawn(command, [...args, "--workflow-image"], {
+  const child = spawn(command, args, {
     env: {
       ...env,
       ELECTRON_RUN_AS_NODE: "1",
@@ -354,8 +355,8 @@ async function generateInSdkHost(
   }
 }
 
-/** Called only by the private, single-use SDK child command, never by a chat turn. */
-export async function runOmpWorkflowImageHost(): Promise<void> {
+/** The image-only worker owns its SDK and proxy dependencies; chat hosts never import them. */
+async function runOmpWorkflowImageHost(): Promise<void> {
   if (!process.send) throw new WorkflowImageError("sdk");
   const controller = new AbortController();
   const disconnect = () => controller.abort();
@@ -385,4 +386,13 @@ export async function runOmpWorkflowImageHost(): Promise<void> {
     process.removeListener("message", receive);
     process.removeListener("disconnect", disconnect);
   }
+}
+
+if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
+  void runOmpWorkflowImageHost().catch((error: unknown) => {
+    process.stderr.write(
+      `${error instanceof Error ? (error.stack ?? error.message) : String(error)}\n`,
+      () => process.exit(1),
+    );
+  });
 }

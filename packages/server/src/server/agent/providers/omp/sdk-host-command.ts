@@ -20,11 +20,17 @@ export function resolveOmpRuntimeHelperPath(
   );
 }
 
+export function resolveOmpCodexCatalogPreloadPath(): string {
+  return resolveOmpRuntimeHelperPath("codex-catalog-preload", import.meta.url);
+}
+
 /** Resolve Desktop's compiled Node host, never an external OMP executable. */
-export async function resolveOmpSdkHostCommand(): Promise<[string, ...string[]]> {
+export async function resolveOmpSdkHostCommand(
+  entry: "sdk-host" | "generate-workflow-image" = "sdk-host",
+): Promise<[string, ...string[]]> {
   const candidates = [
-    new URL("./sdk-host.js", import.meta.url),
-    new URL("../../../../../dist/server/server/agent/providers/omp/sdk-host.js", import.meta.url),
+    new URL(`./${entry}.js`, import.meta.url),
+    new URL(`../../../../../dist/server/server/agent/providers/omp/${entry}.js`, import.meta.url),
   ];
   for (const candidate of candidates) {
     const compiled = fileURLToPath(candidate).replace(/\.asar(?=[/\\]|$)/, ".asar.unpacked");

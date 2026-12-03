@@ -16,10 +16,10 @@ import { OmpHistoryMapper } from "./message-history.js";
 import {
   OmpCliRuntime,
   hasOmpUltrafastCommand,
-  resolveOmpCodexCatalogPreloadPath,
   resolveOmpServiceTierExtensionPath,
   startOmpRpcSession,
 } from "./cli-runtime.js";
+import { resolveOmpCodexCatalogPreloadPath } from "./sdk-host-command.js";
 import type { OmpRuntimeLaunch, OmpRuntimeRetirement } from "./runtime.js";
 import type { ProviderRuntimeSettings } from "../../provider-launch-config.js";
 import { streamOmpHistory } from "./history.js";

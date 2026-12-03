@@ -50,6 +50,7 @@ function toolCallRow(row: AgentTimelineRow, call: MaterializedToolCall): AgentTi
 interface AgentTimelineState {
   epoch: string;
   rows: AgentTimelineRow[];
+  submittedMessageIndices: Map<string, number>;
   nextSeq: number;
   contentVersion: number;
   toolCalls: Map<string, MaterializedToolCall>;
@@ -74,6 +75,16 @@ function estimateResidentBytes(value: unknown): number {
     }
   }
   return bytes;
+}
+
+function indexSubmittedMessage(
+  indices: Map<string, number>,
+  item: AgentTimelineItem,
+  rowIndex: number,
+): void {
+  if (item.type !== "user_message" || item.clientMessageId === undefined) return;
+  // Imported timelines can contain duplicate IDs. Reconciliation targets the first row.
+  if (!indices.has(item.clientMessageId)) indices.set(item.clientMessageId, rowIndex);
 }
 
 function cloneRow(row: AgentTimelineRow): AgentTimelineRow {
@@ -319,7 +330,12 @@ export class InMemoryAgentTimelineStore {
       : this.buildRowsFromItems(options?.items ?? [], options?.nextSeq ?? 1, timestamp);
     const nextSeq = options?.nextSeq ?? (rows.length ? rows[rows.length - 1].seq + 1 : 1);
     let contentVersion = 0;
-    for (const row of rows) contentVersion = Math.max(contentVersion, row.contentVersion ?? 0);
+    const submittedMessageIndices = new Map<string, number>();
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i];
+      contentVersion = Math.max(contentVersion, row.contentVersion ?? 0);
+      indexSubmittedMessage(submittedMessageIndices, row.item, i);
+    }
     for (const row of rows) {
       if (row.contentVersion === undefined) row.contentVersion = ++contentVersion;
     }
@@ -327,6 +343,7 @@ export class InMemoryAgentTimelineStore {
     this.states.set(agentId, {
       epoch: options?.epoch ?? randomUUID(),
       rows,
+      submittedMessageIndices,
       nextSeq,
       contentVersion,
       ...toolCallState,
@@ -339,7 +356,7 @@ export class InMemoryAgentTimelineStore {
 
   getRetainedBytes(agentId: string): number {
     const state = this.requireState(agentId);
-    let bytes = estimateResidentBytes(state.rows);
+    let bytes = estimateResidentBytes(state.rows) + 48 * state.submittedMessageIndices.size;
     for (const context of state.contextsAtBoundary.values())
       bytes += estimateResidentBytes(context);
     for (const context of state.pendingToolContexts.values())
@@ -356,11 +373,9 @@ export class InMemoryAgentTimelineStore {
   }
 
   getSubmittedUserMessage(agentId: string, clientMessageId: string): AgentTimelineRow | null {
-    const row = this.requireState(agentId).rows.find(
-      (candidate) =>
-        candidate.item.type === "user_message" &&
-        candidate.item.clientMessageId === clientMessageId,
-    );
+    const state = this.requireState(agentId);
+    const index = state.submittedMessageIndices.get(clientMessageId);
+    const row = index === undefined ? undefined : state.rows[index];
     return row ? cloneRow(row) : null;
   }
 
@@ -370,11 +385,8 @@ export class InMemoryAgentTimelineStore {
     update: { rewindStatus: AgentUserMessageRewindStatus; providerMessageId?: string },
   ): AgentTimelineRow | null {
     const state = this.requireState(agentId);
-    const index = state.rows.findIndex(
-      (candidate) =>
-        candidate.item.type === "user_message" &&
-        candidate.item.clientMessageId === clientMessageId,
-    );
+    const index = state.submittedMessageIndices.get(clientMessageId);
+    if (index === undefined) return null;
     const row = state.rows[index];
     if (!row || row.item.type !== "user_message") return null;
     const providerMessageId = row.providerMessageId ?? update.providerMessageId;
@@ -496,6 +508,7 @@ export class InMemoryAgentTimelineStore {
         : {}),
     };
     state.nextSeq += 1;
+    indexSubmittedMessage(state.submittedMessageIndices, item, state.rows.length);
     state.rows.push(row);
     return cloneRow(row);
   }

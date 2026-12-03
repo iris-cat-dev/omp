@@ -347,15 +347,33 @@ export function selectTimelineWindowByProjectedLimit(input: {
   direction: TimelineLimitDirection;
   limit: number;
 }): ProjectedWindowSelection {
-  const { rows, direction } = input;
-  const limit = Math.max(0, Math.floor(input.limit));
-  const canonical = makeCanonicalEntries(rows);
-  const projectedAll = mergeReasoningChunks(mergeAssistantChunks(collapseToolLifecycle(canonical)));
+  const projected = projectTimelineRows({ rows: input.rows, mode: "projected" });
+  return selectWindowWithRows(input, projected);
+}
+
+function selectWindowWithRows(
+  input: { rows: readonly AgentTimelineRow[]; direction: TimelineLimitDirection; limit: number },
+  projected: TimelineProjectionEntry[],
+): ProjectedWindowSelection {
+  const window = selectProjectedWindow(projected, input.direction, input.limit);
+  const { minSeq, maxSeq } = window;
+  const selectedRows =
+    minSeq === null || maxSeq === null
+      ? []
+      : input.rows.filter((row) => row.seq >= minSeq && row.seq <= maxSeq);
+  return { ...window, selectedRows };
+}
+
+function selectProjectedWindow(
+  projectedAll: TimelineProjectionEntry[],
+  direction: TimelineLimitDirection,
+  requestedLimit: number,
+): Omit<ProjectedWindowSelection, "selectedRows"> {
+  const limit = Math.max(0, Math.floor(requestedLimit));
 
   if (projectedAll.length === 0) {
     return {
       projectedEntries: [],
-      selectedRows: [],
       minSeq: null,
       maxSeq: null,
     };
@@ -373,7 +391,6 @@ export function selectTimelineWindowByProjectedLimit(input: {
   if (projectedEntries.length === 0) {
     return {
       projectedEntries: [],
-      selectedRows: [],
       minSeq: null,
       maxSeq: null,
     };
@@ -417,11 +434,8 @@ export function selectTimelineWindowByProjectedLimit(input: {
     maxSeq = nextBounds.maxSeq;
   }
 
-  const selectedRows = rows.filter((row) => row.seq >= minSeq && row.seq <= maxSeq);
-
   return {
     projectedEntries: expandedEntries,
-    selectedRows,
     minSeq: Number.isFinite(minSeq) ? minSeq : null,
     maxSeq: Number.isFinite(maxSeq) ? maxSeq : null,
   };
@@ -573,11 +587,7 @@ export function selectProjectedTimelinePage(input: {
   }
 
   if (input.direction === "tail") {
-    const selected = selectTimelineWindowByProjectedLimit({
-      rows: input.rows,
-      direction: "tail",
-      limit,
-    });
+    const selected = selectProjectedWindow(projectedAll, "tail", limit);
     return {
       entries: selected.projectedEntries,
       startSeq: selected.minSeq,
@@ -650,11 +660,7 @@ export function selectItemsByProjectedLimit(input: {
     item,
   }));
   const projectedAll = projectTimelineRows({ rows, mode: "projected" });
-  const window = selectTimelineWindowByProjectedLimit({
-    rows,
-    direction: input.direction,
-    limit: input.limit,
-  });
+  const window = selectWindowWithRows({ ...input, rows }, projectedAll);
   return {
     items: window.selectedRows.map((row) => row.item),
     totalProjected: projectedAll.length,
