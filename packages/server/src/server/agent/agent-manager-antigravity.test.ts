@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
+import { createDaemonTestContext } from "../test-utils/daemon-test-context.js";
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import { ensureAgentLoaded } from "./agent-loading.js";
 import { AgentManager } from "./agent-manager.js";
@@ -67,8 +68,15 @@ beforeEach(async () => {
         requests.push(["session/new", params]);
         return { sessionId: NATIVE_SESSION_ID };
       })
-      .onRequest("session/load", ({ params }) => {
+      .onRequest("session/load", async ({ params, client }) => {
         requests.push(["session/load", params]);
+        await client.notify("session/update", {
+          sessionId: params.sessionId,
+          update: {
+            sessionUpdate: "user_message_chunk",
+            content: { type: "text", text: "Saved Antigravity message" },
+          },
+        });
         return {};
       });
     const connection = app.connect(peer);
@@ -114,6 +122,38 @@ test("creates and restores the same Antigravity session without the daemon MCP s
     ["session/new", { cwd: root, mcpServers: [] }],
     ["session/load", { cwd: root, mcpServers: [], sessionId: NATIVE_SESSION_ID }],
   ]);
+});
+
+test("opening a cold Antigravity timeline restores and shows the original conversation", async () => {
+  await agentManager.createAgent({ provider: "antigravity", cwd: root }, AGENT_ID, WORKSPACE);
+  await closeAgentAndFlush();
+  const saved = await agentStorage.get(AGENT_ID);
+  if (!saved) throw new Error("Expected a saved conversation");
+
+  const ctx = await createDaemonTestContext({
+    agentClients: { antigravity: new AntigravityAgentClient() },
+    mcpEnabled: false,
+  });
+  try {
+    await ctx.daemon.daemon.agentStorage.upsert(saved);
+    const pages = await Promise.all([
+      ctx.client.fetchAgentTimeline(AGENT_ID, { direction: "tail" }),
+      ctx.client.fetchAgentTimeline(AGENT_ID, { direction: "tail" }),
+    ]);
+    for (const page of pages) {
+      expect(page.error).toBeNull();
+      expect(page.agent?.id).toBe(AGENT_ID);
+      expect(page.entries.map(({ item }) => item)).toEqual([
+        expect.objectContaining({ type: "user_message", text: "Saved Antigravity message" }),
+      ]);
+    }
+    expect(requests).toEqual([
+      ["session/new", { cwd: root, mcpServers: [] }],
+      ["session/load", { cwd: root, mcpServers: [], sessionId: NATIVE_SESSION_ID }],
+    ]);
+  } finally {
+    await ctx.cleanup();
+  }
 });
 
 test.each([
