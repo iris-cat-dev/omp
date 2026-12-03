@@ -6,6 +6,7 @@ import type { OpenFileDisposition } from "@/workspace/file-open";
 import { openExternalUrl } from "@/utils/open-external-url";
 import { getDesktopHost } from "@/desktop/host";
 import { listDesktopOpenTargets } from "@/workspace/desktop-open-targets";
+import { getCurrentInterfaceLocale } from "@/i18n/i18next";
 import { isSystemAssistantPath, type InlinePathTarget } from "./parse";
 import {
   useAssistantFileLinkResolverContext,
@@ -103,9 +104,8 @@ export function useFileLink(source: AssistantFileLinkSource): UseFileLinkResult 
       openAssistantFileLink({
         source: nextSource,
         disposition,
-        context,
+        getContext: () => contextRef.current,
         queryClient,
-        localDaemon,
         formatNoFileFoundMessage: (token) => t("common.errors.noFileFound", { token }),
         formatOpenFailedMessage: (token, reason) =>
           t("common.errors.linkOpenFailed", { token, reason }),
@@ -203,9 +203,11 @@ export function useFileLink(source: AssistantFileLinkSource): UseFileLinkResult 
         const action = await showContextMenu({
           kind: "assistant-file-link",
           revealLabel: t("workspace.fileActions.revealIn", { target: fileManagerTarget.label }),
-          copyPath: canOpen
-            ? undefined
-            : { path: fileTarget.path, label: t("workspace.fileActions.copyPath") },
+          copyPath:
+            canOpen &&
+            !(getDesktopHost()?.opener?.openWindowsChatPath && isSystemAssistantPath(fileTarget))
+              ? undefined
+              : { path: fileTarget.path, label: t("workspace.fileActions.copyPath") },
         });
         if (action !== "reveal-in-file-manager" || !isCurrent()) return;
         await revealPath({ path: fileTarget.path, workspaceRoot: capturedRoot });
@@ -262,19 +264,19 @@ export function useAssistantFileLinkActions(): AssistantFileLinkActions {
 function openAssistantFileLink(input: {
   source: AssistantFileLinkSource;
   disposition: OpenFileDisposition;
-  context: AssistantFileLinkResolverContextValue;
+  getContext: () => AssistantFileLinkResolverContextValue;
   queryClient: QueryClient;
-  localDaemon: boolean;
   formatNoFileFoundMessage: (token: string) => string;
   formatOpenFailedMessage: (token: string, reason: string) => string;
   formatUnsupportedMessage: (token: string) => string;
 }): void {
-  const capturedConfig = input.context.configRef.current;
+  const { configRef, localDaemon, getDirectorySuggestions } = input.getContext();
+  const capturedConfig = configRef.current;
   const capturedResolution = classifyForResolution(input.source, {
     workspaceRoot: capturedConfig.workspaceRoot,
   });
   const reportError = (reason: string) => {
-    const current = input.context.configRef.current;
+    const current = configRef.current;
     if (
       current.serverId !== capturedConfig.serverId ||
       current.workspaceRoot !== capturedConfig.workspaceRoot
@@ -286,7 +288,7 @@ function openAssistantFileLink(input: {
     });
   };
 
-  if (!canOpenAssistantFileLink(input.source, capturedConfig.workspaceRoot, input.localDaemon)) {
+  if (!canOpenAssistantFileLink(input.source, capturedConfig.workspaceRoot, localDaemon)) {
     capturedConfig.toast?.show(input.formatUnsupportedMessage(input.source.href), {
       variant: "error",
       testID: "assistant-file-link-unsupported-toast",
@@ -300,8 +302,7 @@ function openAssistantFileLink(input: {
       disposition: input.disposition,
       capturedServerId: capturedConfig.serverId,
       capturedWorkspaceRoot: capturedConfig.workspaceRoot,
-      context: input.context,
-      localDaemon: input.localDaemon,
+      getContext: input.getContext,
     }).catch((error: unknown) => {
       reportError(error instanceof Error ? error.message : String(error));
     });
@@ -324,7 +325,7 @@ function openAssistantFileLink(input: {
             token: capturedResolution.token,
             target: capturedResolution.target,
             workspaceRoot: capturedConfig.workspaceRoot,
-            getDirectorySuggestions: input.context.getDirectorySuggestions,
+            getDirectorySuggestions,
           }),
         retry: 0,
         staleTime: Infinity,
@@ -334,8 +335,7 @@ function openAssistantFileLink(input: {
         disposition: input.disposition,
         capturedServerId: capturedConfig.serverId,
         capturedWorkspaceRoot: capturedConfig.workspaceRoot,
-        context: input.context,
-        localDaemon: input.localDaemon,
+        getContext: input.getContext,
       });
     } catch (error) {
       if (error instanceof UnresolvedFileLinkError) {
@@ -343,7 +343,7 @@ function openAssistantFileLink(input: {
           noFileFoundMessage: input.formatNoFileFoundMessage(capturedResolution.token),
           capturedServerId: capturedConfig.serverId,
           capturedWorkspaceRoot: capturedConfig.workspaceRoot,
-          context: input.context,
+          configRef,
         });
       } else {
         reportError(error instanceof Error ? error.message : String(error));
@@ -369,14 +369,14 @@ function canOpenAssistantFileLink(
     return resolution.value.kind === "external";
   }
   if (!isSystemAssistantPath(target)) return true;
+  if (!localDaemon || !workspaceRoot?.trim()) return false;
+  const opener = getDesktopHost()?.opener;
+  if (opener?.openWindowsChatPath && /^[A-Za-z]:[\\/]/.test(target.path)) return true;
   const root = workspaceRoot?.replace(/\\/g, "/").replace(/\/+$/, "");
   const path = target.path.replace(/\\/g, "/");
   const normalizeCase = (value: string) => (/^[A-Za-z]:/.test(value) ? value.toLowerCase() : value);
   return Boolean(
-    localDaemon &&
-    root &&
-    getDesktopHost()?.opener?.openPath &&
-    normalizeCase(path).startsWith(`${normalizeCase(root ?? "")}/`),
+    root && opener?.openPath && normalizeCase(path).startsWith(`${normalizeCase(root ?? "")}/`),
   );
 }
 
@@ -414,8 +414,7 @@ async function dispatchResolvedLink(input: {
   disposition: OpenFileDisposition;
   capturedServerId?: string;
   capturedWorkspaceRoot?: string;
-  context: AssistantFileLinkResolverContextValue;
-  localDaemon: boolean;
+  getContext: () => AssistantFileLinkResolverContextValue;
 }) {
   const { value } = input.resolution;
   if (value.kind === "file") {
@@ -424,8 +423,7 @@ async function dispatchResolvedLink(input: {
       disposition: input.disposition,
       capturedServerId: input.capturedServerId,
       capturedWorkspaceRoot: input.capturedWorkspaceRoot,
-      context: input.context,
-      localDaemon: input.localDaemon,
+      getContext: input.getContext,
     });
     return;
   }
@@ -434,7 +432,7 @@ async function dispatchResolvedLink(input: {
       url: value.url,
       capturedServerId: input.capturedServerId,
       capturedWorkspaceRoot: input.capturedWorkspaceRoot,
-      context: input.context,
+      configRef: input.getContext().configRef,
     });
   }
 }
@@ -444,10 +442,10 @@ async function dispatchFileTarget(input: {
   disposition: OpenFileDisposition;
   capturedServerId?: string;
   capturedWorkspaceRoot?: string;
-  context: AssistantFileLinkResolverContextValue;
-  localDaemon: boolean;
+  getContext: () => AssistantFileLinkResolverContextValue;
 }) {
-  const current = input.context.configRef.current;
+  const { configRef, localDaemon } = input.getContext();
+  const current = configRef.current;
   if (
     current.serverId !== input.capturedServerId ||
     current.workspaceRoot !== input.capturedWorkspaceRoot
@@ -455,12 +453,23 @@ async function dispatchFileTarget(input: {
     return;
   }
   if (isSystemAssistantPath(input.target)) {
-    if (!input.localDaemon || !input.capturedWorkspaceRoot) {
+    if (!localDaemon || !input.capturedWorkspaceRoot) {
       throw new Error("Local desktop file opening is unavailable.");
     }
-    const opener = getDesktopHost()?.opener?.openPath;
-    if (!opener) throw new Error("Local desktop file opening is unavailable.");
-    await opener({ path: input.target.path, workspaceRoot: input.capturedWorkspaceRoot });
+    const opener = getDesktopHost()?.opener;
+    if (opener?.openWindowsChatPath && /^[A-Za-z]:[\\/]/.test(input.target.path)) {
+      await opener.openWindowsChatPath({
+        path: input.target.path,
+        locale: getCurrentInterfaceLocale(),
+      });
+    } else if (opener?.openPath) {
+      await opener.openPath({
+        path: input.target.path,
+        workspaceRoot: input.capturedWorkspaceRoot,
+      });
+    } else {
+      throw new Error("Local desktop file opening is unavailable.");
+    }
     return;
   }
   current.onOpenWorkspaceFile?.(input.target, input.disposition);
@@ -470,9 +479,9 @@ async function dispatchExternalUrl(input: {
   url: string;
   capturedServerId?: string;
   capturedWorkspaceRoot?: string;
-  context: AssistantFileLinkResolverContextValue;
+  configRef: AssistantFileLinkResolverContextValue["configRef"];
 }) {
-  const current = input.context.configRef.current;
+  const current = input.configRef.current;
   if (
     current.serverId !== input.capturedServerId ||
     current.workspaceRoot !== input.capturedWorkspaceRoot
@@ -486,9 +495,9 @@ async function dispatchUnresolvedError(input: {
   noFileFoundMessage: string;
   capturedServerId?: string;
   capturedWorkspaceRoot?: string;
-  context: AssistantFileLinkResolverContextValue;
+  configRef: AssistantFileLinkResolverContextValue["configRef"];
 }) {
-  const current = input.context.configRef.current;
+  const current = input.configRef.current;
   if (
     current.serverId !== input.capturedServerId ||
     current.workspaceRoot !== input.capturedWorkspaceRoot
