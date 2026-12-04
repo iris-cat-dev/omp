@@ -51,6 +51,8 @@ Ordinary workspaces follow their independent OMP session's native name. The firs
 
 Double-click a sidebar conversation row to rename inline; **Enter** confirms and **Esc** cancels/restores the original. The row's Rename action uses the same editor, and tab context menus also rename. Renaming a primary conversation changes its workspace name; additional conversations retain their own titles.
 
+On a touchscreen, tap a desktop tab to switch to it. Press and hold for its context menu without switching tabs.
+
 Manual workspace names are persistent overrides, including a cleared title, and native naming cannot overwrite them after restart. Nonempty older titles without a recorded source are preserved.
 
 Accepted names update tabs immediately, without waiting for directory events, and remain visible across tab changes even for unloaded conversations or unavailable provider history. Each tab's title and rename target come from its conversation's own workspace, including mixed-workspace tabs within one project. Focus changes may change tools' active workspace, never a conversation's primary-workspace identity or saved name. Tab-width measurements do not own names or selection. Saved metadata is published for unloaded conversations, and session initialization preserves concurrent renames.
@@ -100,7 +102,7 @@ Adding or removing split panes invalidates saved resize weights with a different
 ## File selection and moves
 
 - **Ctrl/Cmd-click** toggles individual file/folder selection. **Shift-click** selects a contiguous range from the anchor; **Ctrl/Cmd+Shift-click** adds that range. These select without opening files or expanding folders.
-- macOS **Control-click** is a context menu, never selection toggle. A menu on selected entries preserves the group and anchor; on an unselected entry it selects only that row.
+- Right-click or touch and hold a row for its context menu. macOS **Control-click** also opens the menu, never toggles selection. Holding a file does not open it; a menu on selected entries preserves the group and anchor, while a menu on an unselected entry selects only that row.
 - **Select files**, selection checkboxes, and row **More actions** work on desktop and touch without modifiers or secondary clicks. In checkbox mode, folder labels still expand/collapse and file labels toggle selection instead of opening.
 - Multi-selection menus show count, **Copy path**, **Copy relative path** (one path per line), and **Delete**. Single-item rename/duplicate/download/reveal are hidden for groups; **Move selected** remains in the selection toolbar. Single-item menus retain normal actions.
 

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   canDesktopAppSidebarShare,
   resolveDesktopAppContentMinimum,
@@ -7,7 +7,9 @@ import {
   resolveRequestedSidebarWidth,
   TOUCH_DEFAULT_SIDEBAR_WIDTH,
 } from "@/components/desktop-sidebar-layout";
-import { DEFAULT_SIDEBAR_WIDTH } from "@/stores/panel-store";
+import { DEFAULT_SIDEBAR_WIDTH } from "@/stores/panel-store/state";
+
+vi.mock("@/constants/platform", () => ({ isWeb: true }));
 
 describe("desktop sidebar layout", () => {
   it("keeps a retained sidebar hidden while app chrome is suppressed", () => {
@@ -44,6 +46,20 @@ describe("desktop sidebar layout", () => {
         viewportWidth: 751,
       }),
     ).toBe(false);
+  });
+
+  it("keeps settings navigation available when the first touch enlarges the default sidebar", () => {
+    const viewportWidth = 1000;
+    const contentMinimumWidth = resolveDesktopAppContentMinimum({ isSettingsRoute: true });
+    const requestedSidebarWidth = resolveRequestedSidebarWidth({
+      sidebarWidth: DEFAULT_SIDEBAR_WIDTH,
+      isTouchInteraction: true,
+      touchWidthLimit: viewportWidth - contentMinimumWidth,
+    });
+    expect(requestedSidebarWidth).toBe(280);
+    expect(
+      canDesktopAppSidebarShare({ contentMinimumWidth, requestedSidebarWidth, viewportWidth }),
+    ).toBe(true);
   });
 
   it("imposes no content minimum outside settings", () => {

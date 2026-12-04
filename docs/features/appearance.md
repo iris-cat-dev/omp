@@ -47,6 +47,8 @@ Setup, local candidate management, file/URL formats, transparency, loading, reso
 
 Touch-enabled browsers and compact layouts expose project, conversation, tab, and file actions without hover/right-click. Workspace-header **+** adds Agent, terminal, changes, or files tabs; tab **More** offers close actions. Project/conversation menus keep desktop-context-menu actions. Mouse hover, secondary click, drag, and shortcuts continue working with peripherals.
 
+On Windows Desktop with a touch-capable native runtime, swipe to scroll chat, the sidebar, Files, or Settings. Tap to open an item, hold a sidebar row, file, or tab for its menu, and drag the sidebar handle to resize. When switching from mouse to touch in automatic mode, the first hold or resize already works. A remote client must forward actual touch rather than mouse dragging. Mouse drag still selects chat text.
+
 File explorer **Select files**, **Move selected items**, and explicit **Move here** include the workspace root. Touch actions also expose code copying and fullscreen-diagram panning. On touch/compact browsers, transcript text selection exposes **Quote** and **Ask** without hover; Desktop uses the mouse context menu instead. Tap context meter for details.
 
 App-wide **Settings → Chat behavior** contains conversation defaults; **Settings → Host connections** contains relay/pairing controls on the compact interface. Projects and provider settings remain under their selected host. See [Models and providers](models-and-providers.md), [Usage and quotas](usage-and-quotas.md), and [Workspaces, files, and Git](workspaces-files-git.md).

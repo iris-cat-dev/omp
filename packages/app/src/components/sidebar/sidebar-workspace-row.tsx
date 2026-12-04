@@ -21,7 +21,11 @@ import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspac
 import { redirectIfArchivingActiveWorkspace } from "@/utils/sidebar-workspace-archive-redirect";
 import { requireWorkspaceDirectory } from "@/utils/workspace-directory";
 import { SIDEBAR_LIST_INSET } from "@/constants/layout";
-import { useShowPersistentActions, useTouchInteraction } from "@/hooks/use-fine-pointer";
+import {
+  useAllowsTouchLongPress,
+  useShowPersistentActions,
+  useTouchInteraction,
+} from "@/hooks/use-fine-pointer";
 import { buttonControlHeight, TOUCH_LIST_ROW_HEIGHT } from "@/components/ui/control-geometry";
 import { useLongPressDragInteraction } from "@/components/sidebar/use-long-press-drag-interaction";
 import {
@@ -279,6 +283,7 @@ function WorkspaceRowBody({
 }: WorkspaceRowBodyProps) {
   const { t } = useTranslation();
   const isTouchInteraction = useTouchInteraction();
+  const allowsTouchLongPress = useAllowsTouchLongPress(isTouchInteraction);
   const [isPressed, setIsPressed] = useState(false);
   const rowDragEnabled = Boolean(drag) && !isTouchInteraction;
   const interaction = useLongPressDragInteraction({
@@ -403,7 +408,7 @@ function WorkspaceRowBody({
             <SidebarWorkspaceContextMenu
               contextMenuOpen={contextMenuOpen}
               onContextMenuOpenChange={onContextMenuOpenChange}
-              enableTouchLongPress={isTouchInteraction}
+              enableTouchLongPress={allowsTouchLongPress}
               workspace={workspace}
               hostBadgeLabel={hostBadge?.label}
               serviceSummary={serviceSummary}

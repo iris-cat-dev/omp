@@ -21,7 +21,11 @@ import { SidebarFilterEmptyState } from "@/components/sidebar/empty-states";
 import type { HostBadgeModel } from "@/hosts/appearance";
 import { isWeb as platformIsWeb, isNative as platformIsNative } from "@/constants/platform";
 import { SIDEBAR_LIST_INSET } from "@/constants/layout";
-import { useShowPersistentActions, useTouchInteraction } from "@/hooks/use-fine-pointer";
+import {
+  useAllowsTouchLongPress,
+  useShowPersistentActions,
+  useTouchInteraction,
+} from "@/hooks/use-fine-pointer";
 import { isMousePointerEvent } from "@/utils/device-input";
 import { AdaptiveRenameModal } from "@/components/rename-modal";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
@@ -377,6 +381,7 @@ function StatusGroupHeader({
 }) {
   const { t } = useTranslation();
   const isTouchInteraction = useTouchInteraction();
+  const allowsTouchLongPress = useAllowsTouchLongPress(isTouchInteraction);
   const [isHovered, setIsHovered] = useState(false);
   const toggleWorkspaceGroupCollapsed = useSidebarCollapsedSectionsStore(
     (state) => state.toggleWorkspaceGroupCollapsed,
@@ -441,7 +446,7 @@ function StatusGroupHeader({
           <ContextMenuTrigger
             {...triggerProps}
             enabledOnMobile={isTouchInteraction}
-            enableTouchLongPress={isTouchInteraction}
+            enableTouchLongPress={allowsTouchLongPress}
             accessibilityRole="button"
           >
             {content}
@@ -919,6 +924,7 @@ function StatusWorkspaceRowInnerContent({
   dragInteraction?: ReturnType<typeof useLongPressDragInteraction>;
 }) {
   const isTouchInteraction = useTouchInteraction();
+  const allowsTouchLongPress = useAllowsTouchLongPress(isTouchInteraction);
   const showPersistentActions = useShowPersistentActions();
   const [isPressed, setIsPressed] = useState(false);
   const rowDragEnabled = !isTouchInteraction;
@@ -1115,7 +1121,7 @@ function StatusWorkspaceRowInnerContent({
             <SidebarWorkspaceContextMenu
               contextMenuOpen={contextMenuOpen}
               onContextMenuOpenChange={onContextMenuOpenChange}
-              enableTouchLongPress={isTouchInteraction}
+              enableTouchLongPress={allowsTouchLongPress}
               workspace={workspace}
               leadingProjectName={projectName}
               hostBadgeLabel={hostBadge?.label}

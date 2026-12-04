@@ -628,7 +628,11 @@ function AppContainer({ children, chromeEnabled: chromeEnabledOverride }: AppCon
     isOpen: isDesktopAgentListOpen,
     canShare: canDesktopAppSidebarShare({
       contentMinimumWidth: appContentMinimumWidth,
-      requestedSidebarWidth: resolveRequestedSidebarWidth({ sidebarWidth, isTouchInteraction }),
+      requestedSidebarWidth: resolveRequestedSidebarWidth({
+        sidebarWidth,
+        isTouchInteraction,
+        touchWidthLimit: viewportWidth - appContentMinimumWidth,
+      }),
       viewportWidth,
     }),
   });

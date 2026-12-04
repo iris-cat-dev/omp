@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { Pressable, View } from "react-native";
+import { useCallback, useDeferredValue, useEffect, useRef, useState } from "react";
+import { View } from "react-native";
 import { GestureDetector, type GestureType } from "react-native-gesture-handler";
 import { StyleSheet } from "react-native-unistyles";
 import {
@@ -17,37 +17,33 @@ interface SidebarResizeHandleProps {
 }
 
 const HIGHLIGHT_DELAY_MS = 150;
-const RESIZE_HANDLE_DATASET = isWeb ? { windowChromeInteractive: "true" } : undefined;
-
-const webResizeCursorStyle = isWeb
-  ? ({
-      cursor: "col-resize",
-    } as object)
-  : null;
+const RESIZE_HANDLE_DATASET = { windowChromeInteractive: "true" };
+const webResizeCursorStyle: object = { cursor: "col-resize" };
 
 function edgeOffsetStyle(edge: SidebarResizeEdge, edgeOffset: number) {
   return edge === "left" ? { left: edgeOffset } : { right: edgeOffset };
 }
 
-export function SidebarResizeHandle({ edge, gesture, pressed, testID }: SidebarResizeHandleProps) {
-  const finePointer = useHasFinePointer();
-
-  if (finePointer) {
-    return <PointerResizeHandle edge={edge} gesture={gesture} pressed={pressed} testID={testID} />;
-  }
-  return <TouchResizeHandle edge={edge} gesture={gesture} pressed={pressed} testID={testID} />;
+export function SidebarResizeHandle(props: SidebarResizeHandleProps) {
+  return isWeb ? <WebResizeHandle {...props} /> : <TouchResizeHandle {...props} />;
 }
 
-function PointerResizeHandle({ edge, gesture, testID }: SidebarResizeHandleProps) {
+function WebResizeHandle({ edge, gesture, pressed, testID }: SidebarResizeHandleProps) {
+  const finePointer = useHasFinePointer();
+  // The window-level pointerdown can switch modes before Gesture Handler checks
+  // the hit bounds. Keep those bounds for the event that caused the switch.
+  const fineHitArea = useDeferredValue(finePointer);
   const [highlighted, setHighlighted] = useState(false);
   const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const hitAreaRef = useRef<View | null>(null);
-  const geometry = resolveSidebarResizeHandleGeometry(true);
+  const geometry = resolveSidebarResizeHandleGeometry(fineHitArea, { isWeb: true });
   const hitAreaStyle = [
     styles.hitArea,
     { width: geometry.width },
     edgeOffsetStyle(edge, geometry.edgeOffset),
-    webResizeCursorStyle,
+    geometry.height === null
+      ? [styles.fullHeight, webResizeCursorStyle]
+      : [styles.centeredHitArea, { height: geometry.height, marginTop: -geometry.height / 2 }],
   ];
 
   const cancelHighlightTimer = useCallback(() => {
@@ -69,16 +65,19 @@ function PointerResizeHandle({ edge, gesture, testID }: SidebarResizeHandleProps
     setHighlighted(false);
   }, [cancelHighlightTimer]);
 
-  useEffect(() => cancelHighlightTimer, [cancelHighlightTimer]);
-
   useEffect(() => {
-    if (!isWeb) return;
     const element = hitAreaRef.current as unknown as HTMLElement | null;
     const view = element?.ownerDocument.defaultView;
     if (!element || !view) return;
     const document = element.ownerDocument;
     const pointers = new Map<number, { target: HTMLElement; awaitingFocus: boolean }>();
 
+    function handlePointerEnter(event: PointerEvent) {
+      if (event.pointerType === "mouse") handleHoverIn();
+    }
+    function handlePointerLeave(event: PointerEvent) {
+      if (event.pointerType === "mouse") handleHoverOut();
+    }
     function trackPointer(event: PointerEvent) {
       pointers.set(event.pointerId, {
         target: event.target as HTMLElement,
@@ -114,6 +113,8 @@ function PointerResizeHandle({ edge, gesture, testID }: SidebarResizeHandleProps
       if (document.hidden) resetInteraction();
     }
 
+    element.addEventListener("pointerenter", handlePointerEnter);
+    element.addEventListener("pointerleave", handlePointerLeave);
     element.addEventListener("pointerdown", trackPointer);
     element.addEventListener("pointermove", handlePointerMove);
     element.addEventListener("pointerup", forgetPointer);
@@ -123,6 +124,8 @@ function PointerResizeHandle({ edge, gesture, testID }: SidebarResizeHandleProps
     view.addEventListener("focus", resetInteraction);
     document.addEventListener("visibilitychange", handleVisibilityChange);
     return () => {
+      element.removeEventListener("pointerenter", handlePointerEnter);
+      element.removeEventListener("pointerleave", handlePointerLeave);
       element.removeEventListener("pointerdown", trackPointer);
       element.removeEventListener("pointermove", handlePointerMove);
       element.removeEventListener("pointerup", forgetPointer);
@@ -133,28 +136,30 @@ function PointerResizeHandle({ edge, gesture, testID }: SidebarResizeHandleProps
       document.removeEventListener("visibilitychange", handleVisibilityChange);
       resetInteraction();
     };
-  }, [handleHoverOut]);
+  }, [handleHoverIn, handleHoverOut]);
 
   return (
-    <GestureDetector gesture={gesture}>
-      <Pressable
+    <GestureDetector gesture={gesture} touchAction="pan-y">
+      <View
         ref={hitAreaRef}
         testID={testID}
         dataSet={RESIZE_HANDLE_DATASET}
+        role="separator"
+        aria-orientation="vertical"
+        collapsable={false}
         style={hitAreaStyle}
-        onHoverIn={handleHoverIn}
-        onHoverOut={handleHoverOut}
       >
-        {highlighted ? (
+        {fineHitArea && finePointer && highlighted ? (
           <View pointerEvents="none" testID={`${testID}-highlight`} style={styles.highlight} />
         ) : null}
-      </Pressable>
+        {!fineHitArea ? <ResizeGrip edge={edge} pressed={pressed} testID={testID} /> : null}
+      </View>
     </GestureDetector>
   );
 }
 
 function TouchResizeHandle({ edge, gesture, pressed, testID }: SidebarResizeHandleProps) {
-  const geometry = resolveSidebarResizeHandleGeometry(false, { isWeb });
+  const geometry = resolveSidebarResizeHandleGeometry(false);
   // `box-none` keeps the full-height column out of hit-testing so only the
   // grab target steals taps from the rows behind it.
   const layerStyle = [
@@ -165,11 +170,6 @@ function TouchResizeHandle({ edge, gesture, pressed, testID }: SidebarResizeHand
   const targetStyle = [
     styles.touchTarget,
     { width: geometry.width, height: geometry.height ?? undefined },
-  ];
-  const gripStyle = [
-    styles.grip,
-    edge === "left" ? styles.leftEdgeGrip : styles.rightEdgeGrip,
-    pressed ? styles.visibleGrip : styles.hiddenGrip,
   ];
 
   return (
@@ -182,19 +182,38 @@ function TouchResizeHandle({ edge, gesture, pressed, testID }: SidebarResizeHand
           collapsable={false}
           style={targetStyle}
         >
-          <View pointerEvents="none" testID={`${testID}-grip`} style={gripStyle} />
+          <ResizeGrip edge={edge} pressed={pressed} testID={testID} />
         </View>
       </GestureDetector>
     </View>
   );
 }
 
+function ResizeGrip({
+  edge,
+  pressed,
+  testID,
+}: Pick<SidebarResizeHandleProps, "edge" | "pressed" | "testID">) {
+  const gripStyle = [
+    styles.grip,
+    edge === "left" ? styles.leftEdgeGrip : styles.rightEdgeGrip,
+    pressed ? styles.visibleGrip : styles.hiddenGrip,
+  ];
+  return <View pointerEvents="none" testID={`${testID}-grip`} style={gripStyle} />;
+}
+
 const styles = StyleSheet.create((theme) => ({
   hitArea: {
     position: "absolute",
+    zIndex: 10,
+  },
+  fullHeight: {
     top: 0,
     bottom: 0,
-    zIndex: 10,
+  },
+  centeredHitArea: {
+    top: "50%",
+    justifyContent: "center",
   },
   highlight: {
     position: "absolute",

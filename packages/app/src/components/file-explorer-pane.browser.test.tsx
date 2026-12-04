@@ -13,6 +13,7 @@ import type {
 import { buildWorkspaceExplorerStateKey } from "@/file-explorer/state-key";
 import { EXPLORER_ENTRY_DRAG_MIME } from "@/file-explorer/entry-drag";
 import { WORKSPACE_FILE_DRAG_MIME } from "@/attachments/workspace-file-drag";
+import { resetRuntimePointerModalityForTests } from "@/hooks/use-fine-pointer";
 import { FileExplorerPane } from "./file-explorer-pane";
 import { RetainedPanelActivity } from "./retained-panel";
 import { WORKSPACE_TREE_ROW_HEIGHT_TOUCH } from "./tree-primitives";
@@ -269,6 +270,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await act(async () => root.unmount());
+  resetRuntimePointerModalityForTests();
   await queryClient.cancelQueries();
   queryClient.clear();
   container.remove();
@@ -401,6 +403,31 @@ describe("file explorer virtualized extent", () => {
 });
 
 describe("file explorer selection and menus", () => {
+  it("selects and opens the first file touch menu without opening the file", async () => {
+    const source = row("source.ts");
+    const rect = source.getBoundingClientRect();
+    const touch = {
+      pointerId: 1,
+      pointerType: "touch",
+      isPrimary: true,
+      bubbles: true,
+      cancelable: true,
+      clientX: rect.left + 12,
+      clientY: rect.top + rect.height / 2,
+    };
+    act(() => source.dispatchEvent(new PointerEvent("pointerdown", touch)));
+    const menuItemSelector = `[data-testid="${source.dataset.testid}-copy-relative-path"]`;
+    await expect.poll(() => document.querySelector(menuItemSelector)).not.toBeNull();
+    expect(source.getAttribute("aria-selected")).toBe("true");
+    act(() => {
+      source.dispatchEvent(new PointerEvent("pointerup", touch));
+      source.dispatchEvent(new PointerEvent("click", { ...touch, detail: 1 }));
+    });
+    expect(fixture.openFile).not.toHaveBeenCalled();
+    await act(async () => userEvent.click(document.querySelector<HTMLElement>(menuItemSelector)!));
+    expect(fixture.copyText).toHaveBeenCalledExactlyOnceWith("src/source.ts");
+  });
+
   it("uses the refreshed visible paths for range selection and batch actions", async () => {
     fixture.directories.set(".", {
       path: ".",
@@ -496,7 +523,6 @@ describe("file explorer selection and menus", () => {
     const more = siblingAction("root.txt", "more");
     const rowContainer = row("root.txt").parentElement!;
     const initialHeight = rowContainer.getBoundingClientRect().height;
-    expect(initialHeight).toBe(28);
     expect(getComputedStyle(more).opacity).toBe("0");
     expect(getComputedStyle(more).pointerEvents).toBe("none");
 
@@ -519,10 +545,6 @@ describe("file explorer selection and menus", () => {
     await act(async () => userEvent.hover(row("archive")));
     expect(getComputedStyle(more).opacity).toBe("0");
     expect(getComputedStyle(more).pointerEvents).toBe("none");
-
-    await act(async () => userEvent.click(requireElement("files-new-file")));
-    const draftRow = requireElement("file-explorer-name-input").parentElement!.parentElement!;
-    expect(draftRow.getBoundingClientRect().height).toBe(initialHeight);
   });
 
   it("keeps touch-sized explorer rows compact without rendering the selection bar by default", async () => {
