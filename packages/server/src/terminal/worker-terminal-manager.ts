@@ -1,5 +1,5 @@
 import { fileURLToPath } from "node:url";
-import { fork } from "node:child_process";
+import { fork, type ForkOptions } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { assertAbsolutePath, isSameOrDescendantPath } from "../server/path-utils.js";
 import type { TerminalState } from "@omp-desktop/protocol/messages";
@@ -144,11 +144,13 @@ function cloneTerminalInfo(info: RequiredWorkerTerminalInfo): RequiredWorkerTerm
 }
 
 function forkTerminalWorker(): TerminalWorkerProcess {
-  return fork(fileURLToPath(resolveWorkerUrl()), [], {
+  const forkOptions: ForkOptions & { windowsHide: true } = {
     execArgv: resolveWorkerExecArgv(),
     serialization: "advanced",
     stdio: ["ignore", "ignore", "inherit", "ipc"],
-  }) as TerminalWorkerProcess;
+    windowsHide: true,
+  };
+  return fork(fileURLToPath(resolveWorkerUrl()), [], forkOptions) as TerminalWorkerProcess;
 }
 
 export function createWorkerTerminalManager(

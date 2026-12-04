@@ -1,4 +1,4 @@
-import { fork } from "node:child_process";
+import { fork, type ForkOptions } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
@@ -124,12 +124,14 @@ function resolveWorkerExecArgv(): string[] {
 }
 
 function spawnPluginChild(): PluginChild {
-  return fork(fileURLToPath(resolveWorkerUrl()), [], {
+  const forkOptions: ForkOptions & { windowsHide: true } = {
     execArgv: resolveWorkerExecArgv(),
     serialization: "advanced",
     stdio: ["ignore", "pipe", "pipe", "ipc"],
-    env: {...process.env,...(process.versions.electron?{ELECTRON_RUN_AS_NODE:"1"}:{})},
-  }) as PluginChild;
+    env: { ...process.env, ...(process.versions.electron ? { ELECTRON_RUN_AS_NODE: "1" } : {}) },
+    windowsHide: true,
+  };
+  return fork(fileURLToPath(resolveWorkerUrl()), [], forkOptions) as PluginChild;
 }
 
 function terminatePluginChild(child: PluginChild): void {

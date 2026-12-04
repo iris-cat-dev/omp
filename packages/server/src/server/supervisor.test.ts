@@ -7,9 +7,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runSupervisor } from "../../scripts/supervisor.js";
 import { acquirePidLock, getPidLockInfo, releasePidLock, updatePidLock } from "./pid-lock.js";
 
-const mocks = vi.hoisted(() => ({ fork: vi.fn() }));
+const mocks = vi.hoisted(() => ({ fork: vi.fn(), spawn: vi.fn() }));
 
-vi.mock("child_process", () => ({ fork: mocks.fork, spawn: vi.fn() }));
+vi.mock("child_process", () => ({ fork: mocks.fork, spawn: mocks.spawn }));
 
 function createWorker() {
   return Object.assign(new EventEmitter(), {
@@ -31,6 +31,7 @@ describe("supervisor PID readiness lifecycle", () => {
     initialSigintListeners = process.listeners("SIGINT");
     initialSigtermListeners = process.listeners("SIGTERM");
     mocks.fork.mockReset();
+    mocks.spawn.mockReset();
     vi.useFakeTimers();
     await acquirePidLock(home, null, { ready: false });
   });
@@ -215,5 +216,56 @@ describe("supervisor PID readiness lifecycle", () => {
     expect(onWorkerReady).toHaveBeenCalledTimes(1);
     expect(worker.kill).toHaveBeenCalledWith("SIGTERM");
     expect(mocks.fork).toHaveBeenCalledTimes(1);
+  });
+
+  it("hides Windows worker consoles in both fork and spawnSpec supervisor paths", () => {
+    const originalPlatform = process.platform;
+    Object.defineProperty(process, "platform", { value: "win32", configurable: true });
+    try {
+      const forkWorker = createWorker();
+      mocks.fork.mockReturnValueOnce(forkWorker as unknown as ChildProcess);
+      runSupervisor({
+        name: "WinForkTest",
+        startupMessage: "test startup",
+        resolveWorkerEntry: () => "test-worker.js",
+        workerArgs: [],
+        workerEnv: {},
+        workerExecArgv: [],
+      });
+      expect(mocks.fork).toHaveBeenCalledWith(
+        "test-worker.js",
+        [],
+        expect.objectContaining({
+          windowsHide: true,
+          stdio: ["ignore", "pipe", "pipe", "ipc"],
+        }),
+      );
+
+      const spawnWorker = createWorker();
+      mocks.spawn.mockReturnValueOnce(spawnWorker as unknown as ChildProcess);
+      runSupervisor({
+        name: "WinSpawnTest",
+        startupMessage: "test startup",
+        resolveWorkerEntry: () => "test-worker.js",
+        resolveWorkerSpawnSpec: (entry) => ({
+          command: "C:\\Program Files\\OMP Desktop\\OMP Desktop.exe",
+          args: ["runner.js", entry],
+          env: { ELECTRON_RUN_AS_NODE: "1" },
+        }),
+        workerArgs: [],
+        workerEnv: {},
+        workerExecArgv: [],
+      });
+      expect(mocks.spawn).toHaveBeenCalledWith(
+        "C:\\Program Files\\OMP Desktop\\OMP Desktop.exe",
+        ["runner.js", "test-worker.js"],
+        expect.objectContaining({
+          windowsHide: true,
+          stdio: ["ignore", "pipe", "pipe", "ipc"],
+        }),
+      );
+    } finally {
+      Object.defineProperty(process, "platform", { value: originalPlatform, configurable: true });
+    }
   });
 });

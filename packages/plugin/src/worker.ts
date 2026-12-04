@@ -1,4 +1,4 @@
-import { fork } from "node:child_process";
+import { fork, type ForkOptions } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { randomUUID } from "node:crypto";
 import type { PluginInstallation } from "./runtime-contracts.js";
@@ -31,7 +31,8 @@ export class IsolatedPluginWorker {
  private stopping:Promise<void>|undefined;
  private readonly logRedactor=new PluginLogRedactor();
  private constructor(private readonly options:IsolatedPluginWorkerOptions){
-  this.child=fork(fileURLToPath(getPluginWorkerUrl()),[],{serialization:"advanced",stdio:["ignore","pipe","pipe","ipc"],env:{...process.env,...options.environment,...(process.versions.electron?{ELECTRON_RUN_AS_NODE:"1"}:{})},execArgv:import.meta.url.endsWith(".ts")?["--experimental-strip-types","--import",`data:text/javascript,${encodeURIComponent('import {register} from "node:module"; register('+JSON.stringify(new URL("./worker-loader.ts",import.meta.url).href)+');')}`]:[]});
+  const forkOptions: ForkOptions & { windowsHide: true } = {serialization:"advanced",stdio:["ignore","pipe","pipe","ipc"],windowsHide:true,env:{...process.env,...options.environment,...(process.versions.electron?{ELECTRON_RUN_AS_NODE:"1"}:{})},execArgv:import.meta.url.endsWith(".ts")?["--experimental-strip-types","--import",`data:text/javascript,${encodeURIComponent('import {register} from "node:module"; register('+JSON.stringify(new URL("./worker-loader.ts",import.meta.url).href)+');')}`]:[]};
+  this.child=fork(fileURLToPath(getPluginWorkerUrl()),[],forkOptions);
   new PluginOutputCapture(this.child,(stream,message,truncated)=>options.onLog?.(stream,this.logRedactor.redact(message,truncated)));
   this.child.on("message",raw=>this.receive(raw as PluginProcessMessage));
   this.child.on("error",error=>{this.ready.reject(error);if(!this.stopped){options.onFailure?.(error);void this.stop();}});

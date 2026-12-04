@@ -105,7 +105,7 @@ describe("worktree shell selection", () => {
           "-Command",
           "Write-Output 'teardown'",
         ],
-        expect.objectContaining({ cwd: worktreePath }),
+        expect.objectContaining({ cwd: worktreePath, windowsHide: true }),
         expect.any(Function),
       );
       const execOptions = execFileMock.mock.calls[0]?.[2] as { env?: NodeJS.ProcessEnv };

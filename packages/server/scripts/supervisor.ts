@@ -1,4 +1,4 @@
-import { fork, spawn, type ChildProcess } from "child_process";
+import { fork, spawn, type ChildProcess, type ForkOptions } from "child_process";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { createStream as createRotatingFileStream } from "rotating-file-stream";
@@ -242,17 +242,21 @@ export function runSupervisor(options: SupervisorOptions): SupervisorController 
 
     const spawnSpec = resolveWorkerSpawnSpec?.(workerEntry) ?? null;
     writeLifecycleLog("Spawning worker", { workerEntry });
+    const workerStdin = process.platform === "win32" ? "ignore" : "inherit";
     if (spawnSpec) {
       child = spawn(spawnSpec.command, spawnSpec.args, {
-        stdio: ["inherit", "pipe", "pipe", "ipc"],
+        stdio: [workerStdin, "pipe", "pipe", "ipc"],
         env: spawnSpec.env ?? workerEnv,
+        windowsHide: true,
       });
     } else {
-      child = fork(workerEntry, workerArgs, {
-        stdio: ["inherit", "pipe", "pipe", "ipc"],
+      const forkOptions: ForkOptions & { windowsHide: true } = {
+        stdio: [workerStdin, "pipe", "pipe", "ipc"],
         env: workerEnv,
         execArgv: workerExecArgv,
-      });
+        windowsHide: true,
+      };
+      child = fork(workerEntry, workerArgs, forkOptions);
     }
 
     const currentChild = child;

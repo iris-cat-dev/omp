@@ -141,6 +141,7 @@ export function createExternalAppRuntime(
             env: createExternalProcessEnv(env),
             shell: commandScript,
             stdio: "ignore",
+            windowsHide: commandScript,
           });
         } catch (error) {
           reject(error);
