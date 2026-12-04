@@ -10,6 +10,8 @@ import {
   type TurnFileChangeKind,
 } from "./turn-file-changes";
 import { confirmDialog } from "@/utils/confirm-dialog";
+import { normalizeInlinePathTarget } from "@/assistant-file-links";
+import { getDesktopHost } from "@/desktop/host";
 
 /** Keep a short preview visible; the disclosure reveals the complete list. */
 const MAX_COLLAPSED_CHIPS = 3;
@@ -26,6 +28,8 @@ export const TurnFileChangesBar = memo(function TurnFileChangesBar({
   startIndex,
   rawItems,
   onOpenFile,
+  workspaceRoot,
+  localDaemon,
   onRestoreFile,
 }: {
   items: readonly StreamItem[];
@@ -33,6 +37,8 @@ export const TurnFileChangesBar = memo(function TurnFileChangesBar({
   /** Un-grouped items to scan; falls back to `items` when absent. */
   rawItems?: readonly StreamItem[] | null;
   onOpenFile?: (path: string) => void;
+  workspaceRoot?: string;
+  localDaemon?: boolean;
   onRestoreFile?: (path: string) => void;
 }) {
   const { t } = useTranslation();
@@ -68,6 +74,16 @@ export const TurnFileChangesBar = memo(function TurnFileChangesBar({
     },
     [onOpenFile, onRestoreFile, t],
   );
+  const handleContextMenu = useCallback(async (path: string) => {
+    const desktop = getDesktopHost();
+    if (!localDaemon || !workspaceRoot || !desktop?.menu?.showContextMenu || !desktop.opener?.revealPath) return;
+    const action = await desktop.menu.showContextMenu({
+      kind: "assistant-file-link",
+      revealLabel: t("workspace.fileActions.revealIn", { target: "Explorer" }),
+      copyPath: { path, label: t("workspace.fileActions.copyPath") },
+    });
+    if (action === "reveal-in-file-manager") await desktop.opener.revealPath({ path, workspaceRoot });
+  }, [localDaemon, workspaceRoot, t]);
 
   if (changes.length === 0) {
     return null;
@@ -79,14 +95,21 @@ export const TurnFileChangesBar = memo(function TurnFileChangesBar({
 
   return (
     <View style={stylesheet.bar} testID="turn-file-changes">
-      {visibleChanges.map((change) => (
-        <TurnFileChangeChip
-          key={change.path}
-          change={change}
-          label={t(accessibilityLabelKey(change.kind), { name: change.path })}
-          onPress={handlePress}
-        />
-      ))}
+      {visibleChanges.map((change) => {
+        const path = change.path.replace(/^\/(?=[A-Za-z]:\/)/, "");
+        const file = normalizeInlinePathTarget(path, workspaceRoot)?.file;
+        const externalPath = workspaceRoot && file && /^(?:[A-Za-z]:\/|\/)/.test(file) ? file : undefined;
+        return (
+          <TurnFileChangeChip
+            key={change.path}
+            change={change}
+            label={t(accessibilityLabelKey(change.kind), { name: change.path })}
+            onPress={handlePress}
+            externalPath={externalPath}
+            onContextMenu={localDaemon ? handleContextMenu : undefined}
+          />
+        );
+      })}
       {hasOverflow ? (
         <Pressable
           onPress={() => setExpanded((current) => !current)}
@@ -117,23 +140,27 @@ const TurnFileChangeChip = memo(function TurnFileChangeChip({
   change,
   label,
   onPress,
+  externalPath,
+  onContextMenu,
 }: {
   change: TurnFileChange;
   label: string;
   onPress: (change: TurnFileChange) => void;
+  externalPath?: string;
+  onContextMenu?: (path: string) => Promise<void>;
 }) {
   const handlePress = useCallback(() => {
     void onPress(change);
   }, [onPress, change]);
   const fileName = change.path.split("/").findLast(Boolean) ?? change.path;
-  return (
+  const chip = (
     <Pressable
       onPress={handlePress}
       accessibilityRole="button"
       accessibilityLabel={label}
       testID={"turn-file-change-" + change.kind}
     >
-      <View style={stylesheet.chip}>
+      <View style={[stylesheet.chip, externalPath ? { opacity: 0.65 } : null]}>
         <Text
           numberOfLines={1}
           ellipsizeMode="middle"
@@ -143,6 +170,16 @@ const TurnFileChangeChip = memo(function TurnFileChangeChip({
         </Text>
       </View>
     </Pressable>
+  );
+  if (!externalPath || typeof document === "undefined") return chip;
+  return (
+    <div title={externalPath} onContextMenu={onContextMenu ? (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      void onContextMenu(externalPath).catch(console.warn);
+    } : undefined}>
+      {chip}
+    </div>
   );
 });
 function chipTextStyle(kind: TurnFileChangeKind) {

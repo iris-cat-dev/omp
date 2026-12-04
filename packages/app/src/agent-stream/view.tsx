@@ -18,6 +18,8 @@ import { useMutation } from "@tanstack/react-query";
 import Animated, { FadeIn, FadeOut } from "react-native-reanimated";
 import { Check, ChevronDown, X } from "lucide-react-native";
 import { resolveProjectLayoutKey } from "@/workspace-tabs/project-scope";
+import { createLocalFilePreviews } from "@/components/file-drop/local-file-preview-store";
+import { FOCUSED_PANE_PLACEMENT, useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import { openSidePanelView } from "@/workspace-tabs/side-panel";
 import {
   AssistantMessage,
@@ -54,6 +56,9 @@ import {
   setAgentTimelineVisibleItems,
 } from "@/stores/session-store";
 import { useFileExplorerActions } from "@/hooks/use-file-explorer-actions";
+import { useIsLocalDaemon } from "@/hooks/use-is-local-daemon";
+import { getDesktopHost } from "@/desktop/host";
+import { getCurrentInterfaceLocale } from "@/i18n/i18next";
 import { useLoadOlderAgentHistory } from "@/hooks/use-load-older-agent-history";
 import { useSettings } from "@/hooks/use-settings";
 import type { ToastApi } from "@/components/toast-host";
@@ -433,6 +438,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
 
     // Get serverId (fallback to agent's serverId if not provided)
     const resolvedServerId = serverId ?? context.serverId ?? "";
+    const localDaemon = useIsLocalDaemon(resolvedServerId);
     const client = useSessionStore((state) => state.sessions[resolvedServerId]?.client ?? null);
     const agentTurnUsageMap = useSessionStore(
       (state) => state.sessions[resolvedServerId]?.agentTurnUsage?.get(agentId) ?? null,
@@ -504,11 +510,38 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
           return;
         }
 
-        const normalized = normalizeInlinePathTarget(target.path, context.cwd);
+        // Windows providers may report drive paths with a leading slash.
+        const path = target.path.replace(/^\/(?=[A-Za-z]:[\\/])/, "");
+        const normalized = normalizeInlinePathTarget(path, context.cwd);
         if (!normalized) {
           return;
         }
 
+        if (normalized.file && /^[A-Za-z]:\//.test(normalized.file) && localDaemon && context.workspaceId) {
+          const externalPath = normalized.file;
+          const workspaceId = context.workspaceId;
+          const preview = getDesktopHost()?.opener?.previewWindowsChatPath;
+          if (preview) {
+            const workspaceKey = resolveProjectLayoutKey({ serverId: resolvedServerId, workspaceId });
+            if (!workspaceKey) return;
+            void preview({ path: externalPath, locale: getCurrentInterfaceLocale() }).then((result) => {
+              if (!result) return;
+              const name = externalPath.split("/").at(-1) ?? externalPath;
+              const [target] = createLocalFilePreviews([
+                "error" in result ? { name, error: result.error } : { name, file: new File([result.bytes], name) },
+              ]);
+              const store = useWorkspaceLayoutStore.getState();
+              const tabId = store.openTab({ workspaceKey, target: { ...target, workspaceId }, intent: "new", placement: FOCUSED_PANE_PLACEMENT });
+              if (tabId) store.focusTab(workspaceKey, tabId);
+            }).catch((error: unknown) => {
+              toast?.show(t("common.errors.linkOpenFailed", {
+                token: externalPath,
+                reason: error instanceof Error ? error.message : String(error),
+              }), { variant: "error" });
+            });
+            return;
+          }
+        }
         if (normalized.file) {
           const location = normalizeWorkspaceFileLocation({
             path: normalized.file,
@@ -1371,6 +1404,8 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
             supportsTimelineCursor={supportsAgentForkContextCursor}
             turnTokenStats={bottomTurnTokenStats}
             onOpenFile={handleFilePreviewOpen}
+            workspaceRoot={workspaceRoot}
+            localDaemon={localDaemon}
             onRestoreFile={readOnly ? undefined : handleRestoreDeletedFile}
             onForkAssistantTurn={readOnly ? undefined : handleForkAssistantTurn}
           />
@@ -1378,6 +1413,8 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       [
         handleForkAssistantTurn,
         handleFilePreviewOpen,
+        workspaceRoot,
+        localDaemon,
         handleRestoreDeletedFile,
         readOnly,
         isTurnActive,

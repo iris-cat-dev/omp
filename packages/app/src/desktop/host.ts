@@ -73,6 +73,9 @@ export interface DesktopOpenerBridge {
   openUrl?: (url: string) => Promise<void>;
   openPath?: (input: { path: string; workspaceRoot: string }) => Promise<void>;
   openWindowsChatPath?: (input: { path: string; locale: string }) => Promise<void>;
+  previewWindowsChatPath?: (input: { path: string; locale: string }) => Promise<
+    { bytes: Uint8Array<ArrayBuffer> } | { error: "unsupported" | "tooLarge" } | undefined
+  >;
   revealPath?: (input: { path: string; workspaceRoot: string }) => Promise<void>;
 }
 
