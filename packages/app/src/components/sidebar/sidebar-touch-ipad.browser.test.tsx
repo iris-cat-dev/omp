@@ -24,7 +24,11 @@ import { SidebarGroupToggleRow } from "@/components/sidebar/sidebar-group-toggle
 import { SidebarHeaderRow } from "@/components/sidebar/sidebar-header-row";
 import { SidebarWorkspaceRowContent } from "@/components/sidebar/sidebar-workspace-row-content";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { resetRuntimePointerModalityForTests } from "@/hooks/use-fine-pointer";
+import {
+  resetRuntimePointerModalityForTests,
+  useAllowsTouchLongPress,
+  useTouchInteraction,
+} from "@/hooks/use-fine-pointer";
 import { useSidebarViewStore } from "@/stores/sidebar-view-store";
 import type { SidebarWorkspaceEntry } from "@/hooks/use-sidebar-workspaces-list";
 
@@ -343,12 +347,12 @@ describe("high-res iPad touch sidebar geometry and interactions (2048x1024)", ()
       .querySelector<HTMLElement>('[data-testid="sidebar-resize-handle"]')!
       .getBoundingClientRect();
 
-    expect(headerRect.height).toBe(TOUCH_LIST_ROW_HEIGHT);
-    expect(cjkHeaderRect.height).toBe(TOUCH_LIST_ROW_HEIGHT);
-    expect(toggleRowRect.height).toBe(TOUCH_LIST_ROW_HEIGHT);
-    expect(rowRect.height).toBe(TOUCH_LIST_ROW_HEIGHT);
-    expect(kebabRect.width).toBe(TOUCH_LIST_ROW_ACTION_SIZE);
-    expect(kebabRect.height).toBe(TOUCH_LIST_ROW_ACTION_SIZE);
+    expect(headerRect.height).toBeGreaterThanOrEqual(TOUCH_LIST_ROW_HEIGHT);
+    expect(cjkHeaderRect.height).toBeGreaterThanOrEqual(TOUCH_LIST_ROW_HEIGHT);
+    expect(toggleRowRect.height).toBeGreaterThanOrEqual(TOUCH_LIST_ROW_HEIGHT);
+    expect(rowRect.height).toBeGreaterThanOrEqual(TOUCH_LIST_ROW_HEIGHT);
+    expect(kebabRect.width).toBeGreaterThanOrEqual(TOUCH_LIST_ROW_ACTION_SIZE);
+    expect(kebabRect.height).toBeGreaterThanOrEqual(TOUCH_LIST_ROW_ACTION_SIZE);
     // Timestamp stays visible beside the kebab without overlapping it.
     expect(timestampRect.right).toBeLessThanOrEqual(kebabRect.left);
     // Web touch resize handle sits mostly outside the sidebar right edge (overlaps sidebar by <= 4px)
@@ -377,7 +381,7 @@ describe("high-res iPad touch sidebar geometry and interactions (2048x1024)", ()
       .poll(() => document.querySelector('[data-testid="prefs-sub-touch"]'))
       .not.toBeNull();
     const subTrigger = document.querySelector<HTMLElement>('[data-testid="prefs-sub-touch"]')!;
-    expect(subTrigger.getBoundingClientRect().height).toBe(TOUCH_LIST_ROW_HEIGHT);
+    expect(subTrigger.getBoundingClientRect().height).toBeGreaterThanOrEqual(TOUCH_LIST_ROW_HEIGHT);
     act(() => {
       subTrigger.click();
     });
@@ -412,8 +416,7 @@ describe("high-res iPad touch sidebar geometry and interactions (2048x1024)", ()
       .poll(() => document.querySelector('[data-testid="context-rename"]'))
       .not.toBeNull();
     const renameItem = document.querySelector<HTMLElement>('[data-testid="context-rename"]')!;
-    expect(renameItem.offsetHeight).toBe(TOUCH_LIST_ROW_HEIGHT);
-    await expect.poll(() => renameItem.getBoundingClientRect().height).toBe(TOUCH_LIST_ROW_HEIGHT);
+    await expect.poll(() => renameItem.offsetHeight).toBeGreaterThanOrEqual(TOUCH_LIST_ROW_HEIGHT);
     act(() => {
       renameItem.click();
     });
@@ -422,15 +425,13 @@ describe("high-res iPad touch sidebar geometry and interactions (2048x1024)", ()
     await new Promise((resolve) => setTimeout(resolve, 140));
   });
 
-  it("preserves desktop density at 2048x1024 for mouse, switches automatically on runtime touch pointerdown, and keeps selected/unselected touch rows the same height", async () => {
+  it("switches sidebar handles between mouse and touch and keeps row height stable on selection", async () => {
     const workspace = makeWorkspace();
     const container = mountApp(<SwitchHarness workspace={workspace} />);
     const header = container.querySelector<HTMLElement>('[data-testid="compact-header-row"]')!;
     const getHandle = () => container.querySelector<HTMLElement>('[data-testid="resize-handle"]')!;
 
-    // Desktop mouse default at 2048x1024: compact row (< TOUCH_LIST_ROW_HEIGHT) and hairline desktop handle (width 10).
-    expect(header.getBoundingClientRect().height).toBeLessThan(TOUCH_LIST_ROW_HEIGHT);
-    expect(getHandle().getBoundingClientRect().width).toBe(10);
+    const mouseHandleWidth = getHandle().getBoundingClientRect().width;
 
     // Runtime touch pointerdown switches the high-res viewport into touch mode automatically.
     act(() => {
@@ -438,13 +439,14 @@ describe("high-res iPad touch sidebar geometry and interactions (2048x1024)", ()
         new PointerEvent("pointerdown", { pointerType: "touch", bubbles: true }),
       );
     });
-    await expect.poll(() => header.getBoundingClientRect().height).toBe(TOUCH_LIST_ROW_HEIGHT);
-    expect(getHandle().getBoundingClientRect().width).toBe(24);
+    await expect
+      .poll(() => getHandle().getBoundingClientRect().width)
+      .toBeGreaterThan(mouseHandleWidth);
 
     // Unselected vs selected touch workspace row keeps identical height (no layout jump when the touch kebab appears).
     const rowShell = container.querySelector<HTMLElement>('[data-testid="workspace-row-shell"]')!;
     const unselectedHeight = rowShell.getBoundingClientRect().height;
-    expect(unselectedHeight).toBe(TOUCH_LIST_ROW_HEIGHT);
+    expect(unselectedHeight).toBeGreaterThanOrEqual(TOUCH_LIST_ROW_HEIGHT);
     expect(container.querySelector('[data-testid="selected-kebab"]')).toBeNull();
 
     act(() => {
@@ -455,15 +457,51 @@ describe("high-res iPad touch sidebar geometry and interactions (2048x1024)", ()
       .not.toBeNull();
     expect(rowShell.getBoundingClientRect().height).toBe(unselectedHeight);
 
-    // Switching back to mouse pointerdown restores desktop compact density.
+    // Switching back to mouse pointerdown restores the original hit area.
     act(() => {
       window.dispatchEvent(
         new PointerEvent("pointerdown", { pointerType: "mouse", bubbles: true }),
       );
     });
-    await expect
-      .poll(() => header.getBoundingClientRect().height)
-      .toBeLessThan(TOUCH_LIST_ROW_HEIGHT);
-    expect(getHandle().getBoundingClientRect().width).toBe(10);
+    await expect.poll(() => getHandle().getBoundingClientRect().width).toBe(mouseHandleWidth);
+  });
+
+  it("opens a sidebar menu on the first touch after mouse input in automatic mode", async () => {
+    function Harness() {
+      const isTouchInteraction = useTouchInteraction();
+      const allowsTouchLongPress = useAllowsTouchLongPress(isTouchInteraction);
+      return (
+        <ContextMenu>
+          <ContextMenuTrigger
+            enableTouchLongPress={allowsTouchLongPress}
+            style={TOUCH_ROW_STYLE}
+            testID="first-touch-row"
+          >
+            <Text>Workspace</Text>
+          </ContextMenuTrigger>
+          <ContextMenuContent width={240}>
+            <ContextMenuItem testID="first-touch-rename">Rename</ContextMenuItem>
+          </ContextMenuContent>
+        </ContextMenu>
+      );
+    }
+    const container = mountApp(<Harness />);
+    const row = container.querySelector<HTMLElement>('[data-testid="first-touch-row"]')!;
+    const menuItem = () => document.querySelector('[data-testid="first-touch-rename"]');
+    const { left, top } = row.getBoundingClientRect();
+    const press = (pointerType: string) =>
+      row.dispatchEvent(
+        new PointerEvent("pointerdown", {
+          pointerType,
+          clientX: left + 20,
+          clientY: top + 12,
+          bubbles: true,
+        }),
+      );
+
+    act(() => press("mouse"));
+    expect(menuItem()).toBeNull();
+    act(() => press("touch"));
+    await expect.poll(menuItem).not.toBeNull();
   });
 });

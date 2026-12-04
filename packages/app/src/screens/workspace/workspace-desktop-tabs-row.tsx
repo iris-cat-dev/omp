@@ -14,7 +14,9 @@ import {
   Pressable,
   Text,
   View,
+  type GestureResponderEvent,
   type LayoutChangeEvent,
+  type PressableProps,
   type PressableStateCallbackType,
 } from "react-native";
 import {
@@ -89,6 +91,7 @@ import { usePanelStore } from "@/stores/panel-store";
 import type { WorkspaceTabDescriptor } from "@/screens/workspace/workspace-tabs-types";
 import type { SurfaceBackdrop } from "@/styles/surface-backdrop";
 import type { Theme } from "@/styles/theme";
+import { isTouchLikePointerEvent } from "@/utils/device-input";
 import { RenderProfile } from "@/utils/render-profiler";
 import { useKeyboardActionHandler } from "@/hooks/use-keyboard-action-handler";
 import { buildWorkspaceKeyboardHandlerId } from "@/keyboard/handler-id";
@@ -812,9 +815,33 @@ function TabChip({
     setHovered(false);
   }, []);
 
+  const touchTabPressRef = useRef(false);
+  const dragHandlePointerDown = dragHandleProps?.listeners?.onPointerDown;
+  const handleTabPointerDown = useCallback<NonNullable<PressableProps["onPointerDown"]>>(
+    (event) => {
+      touchTabPressRef.current = isTouchLikePointerEvent(event);
+      if (typeof dragHandlePointerDown === "function") dragHandlePointerDown(event);
+    },
+    [dragHandlePointerDown],
+  );
+
   const handleNavigateTab = useCallback(() => {
     onNavigateTab(tab.tabId);
   }, [onNavigateTab, tab.tabId]);
+
+  const handleNavigateOnPressIn = useCallback(
+    (event: GestureResponderEvent) => {
+      if (isWeb) {
+        // RN Web normalizes the press-in event, dropping pointerType but retaining the DOM type.
+        const { type } = event.nativeEvent as GestureResponderEvent["nativeEvent"] & {
+          type?: string;
+        };
+        if (type?.startsWith("touch") || (touchTabPressRef.current && type !== "keydown")) return;
+      }
+      handleNavigateTab();
+    },
+    [handleNavigateTab],
+  );
 
   const handleCloseButtonPressIn = useCallback((event: { stopPropagation?: () => void }) => {
     event.stopPropagation?.();
@@ -861,8 +888,10 @@ function TabChip({
               testID={`workspace-tab-${testIdentity}`}
               triggerRef={dragHandleProps?.setActivatorNodeRef as unknown as undefined}
               enabledOnMobile={false}
+              enableTouchLongPress
+              {...(isWeb ? { onPointerDown: handleTabPointerDown } : {})}
               style={tabChipStyle}
-              onPressIn={handleNavigateTab}
+              onPressIn={handleNavigateOnPressIn}
               onPress={handleNavigateTab}
               accessibilityRole="button"
               accessibilityLabel={tooltipLabel}
@@ -1555,7 +1584,11 @@ function ResolvedDesktopTabChip({
     },
     [ownerWorkspaceId, revealExplorerFile, serverId, workspaceRoot],
   );
-  const pluginEntries = usePluginTabMenuEntries({ hostId: serverId, workspaceId: ownerWorkspaceId, target: item.tab.target });
+  const pluginEntries = usePluginTabMenuEntries({
+    hostId: serverId,
+    workspaceId: ownerWorkspaceId,
+    target: item.tab.target,
+  });
   const presentation = item.presentation;
   const resolvedTab = useMemo(
     () =>

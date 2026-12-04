@@ -18,7 +18,7 @@ import {
   type ViewStyle,
 } from "react-native";
 import { isNative, isWeb } from "@/constants/platform";
-import { isTouchLikePointerEvent } from "@/utils/device-input";
+import { isTouchLikePointerEvent, readPointerType } from "@/utils/device-input";
 import {
   MenuHint,
   MenuItem,
@@ -93,6 +93,12 @@ function coerceEventPoint(event: unknown): { pageX: number; pageY: number } | nu
   return null;
 }
 
+function comesFromTouch(event: object): boolean {
+  if (isTouchLikePointerEvent(event)) return true;
+  const source = Reflect.get(event, "nativeEvent") ?? event;
+  return Reflect.get(source, "sourceCapabilities")?.firesTouchEvents === true;
+}
+
 function isInsideNestedInteractiveControl(event: unknown): boolean {
   if (!isWeb || typeof event !== "object" || event === null) return false;
   const nativeEvent = Reflect.get(event, "nativeEvent");
@@ -125,6 +131,7 @@ export function ContextMenuTrigger({
   enabledOnWeb = true,
   enableTouchLongPress = false,
   longPressDelayMs,
+  onBeforeTouchContextMenu,
   onContextMenu,
   triggerRef,
   ...props
@@ -138,6 +145,8 @@ export function ContextMenuTrigger({
     /** Enables touch long-press opening on web (and configures default delay on mobile). */
     enableTouchLongPress?: boolean;
     longPressDelayMs?: number;
+    /** Updates menu context immediately before an accepted web touch/pen hold opens it. */
+    onBeforeTouchContextMenu?: () => void;
     onContextMenu?: (event: unknown) => void;
     triggerRef?: Ref<View | null>;
   }
@@ -151,6 +160,7 @@ export function ContextMenuTrigger({
   const longPressTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const longPressOriginRef = useRef<{ x: number; y: number } | null>(null);
   const longPressTriggeredRef = useRef(false);
+  const touchPointerDownRef = useRef(false);
   const suppressNativeContextMenuUntilRef = useRef(0);
 
   const clearLongPressTimer = useCallback(() => {
@@ -164,10 +174,12 @@ export function ContextMenuTrigger({
   useEffect(() => clearLongPressTimer, [clearLongPressTimer]);
 
   const openAtEvent = useCallback(
-    (event: unknown) => {
+    (event: unknown, beforeOpen?: () => void) => {
       if (!shouldEnableOnThisPlatform || disabled) return;
       const point = coerceEventPoint(event);
       if (!point) return;
+
+      beforeOpen?.();
 
       const statusBarHeight = Platform.OS === "android" ? (StatusBar.currentHeight ?? 0) : 0;
       ctx.setAnchorRect({
@@ -200,7 +212,7 @@ export function ContextMenuTrigger({
   const handleLongPress = useCallback(
     (event: GestureResponderEvent) => {
       if (isWeb) {
-        propsOnLongPress?.(event);
+        if (!touchPointerDownRef.current) propsOnLongPress?.(event);
         return;
       }
       openAtEvent(event);
@@ -211,8 +223,11 @@ export function ContextMenuTrigger({
 
   const handlePress = useCallback(
     (event: GestureResponderEvent) => {
-      if (longPressTriggeredRef.current) {
-        longPressTriggeredRef.current = false;
+      if (
+        longPressTriggeredRef.current &&
+        (comesFromTouch(event) ||
+          (readPointerType(event) === null && Reflect.get(event, "detail") !== 0))
+      ) {
         return;
       }
       propsOnPress?.(event);
@@ -224,16 +239,18 @@ export function ContextMenuTrigger({
     (
       event: NonNullable<PressableProps["onPointerDown"]> extends (e: infer E) => void ? E : never,
     ) => {
+      clearLongPressTimer();
+      longPressTriggeredRef.current = false;
+      touchPointerDownRef.current = isTouchLikePointerEvent(event);
+      // A new mouse press must not inherit a preceding touch's context-menu suppression.
+      if (!touchPointerDownRef.current) suppressNativeContextMenuUntilRef.current = 0;
       propsOnPointerDown?.(event);
       if (!isWeb || !enableTouchLongPress || !shouldEnableOnThisPlatform || disabled) return;
-      if (!isTouchLikePointerEvent(event)) return;
-      if (Reflect.get(event as object, "defaultPrevented")) return;
+      if (!touchPointerDownRef.current || event.defaultPrevented) return;
       if (isInsideNestedInteractiveControl(event)) return;
       const point = coerceEventPoint(event);
       if (!point) return;
 
-      clearLongPressTimer();
-      longPressTriggeredRef.current = false;
       longPressOriginRef.current = { x: point.pageX, y: point.pageY };
       const delay = resolvedLongPressDelayMs ?? DEFAULT_TOUCH_LONG_PRESS_DELAY_MS;
       longPressTimerRef.current = setTimeout(() => {
@@ -243,13 +260,14 @@ export function ContextMenuTrigger({
         if (!origin) return;
         longPressTriggeredRef.current = true;
         suppressNativeContextMenuUntilRef.current = Date.now() + 600;
-        openAtEvent({ pageX: origin.x, pageY: origin.y });
+        openAtEvent({ pageX: origin.x, pageY: origin.y }, onBeforeTouchContextMenu);
       }, delay);
     },
     [
       clearLongPressTimer,
       disabled,
       enableTouchLongPress,
+      onBeforeTouchContextMenu,
       openAtEvent,
       propsOnPointerDown,
       resolvedLongPressDelayMs,
@@ -292,7 +310,6 @@ export function ContextMenuTrigger({
         : never,
     ) => {
       clearLongPressTimer();
-      longPressTriggeredRef.current = false;
       propsOnPointerCancel?.(event);
     },
     [clearLongPressTimer, propsOnPointerCancel],
@@ -310,23 +327,25 @@ export function ContextMenuTrigger({
 
   const handleContextMenu = useCallback(
     (event: unknown) => {
-      if (isNative) return;
-      onContextMenu?.(event);
-      if (typeof event === "object" && event !== null && Reflect.get(event, "defaultPrevented")) {
-        return;
+      if (isNative || typeof event !== "object" || event === null) return;
+      // The pointer timer owns touch opening, even when the system contextmenu arrives first.
+      const suppressTouchContextMenu =
+        enableTouchLongPress &&
+        (comesFromTouch(event) ||
+          (readPointerType(event) === null &&
+            (longPressOriginRef.current !== null ||
+              Date.now() < suppressNativeContextMenuUntilRef.current)));
+      if (!suppressTouchContextMenu) {
+        onContextMenu?.(event);
+        if (Reflect.get(event, "defaultPrevented")) return;
       }
-      if (typeof event === "object" && event !== null) {
-        const preventDefault = Reflect.get(event, "preventDefault");
-        const stopPropagation = Reflect.get(event, "stopPropagation");
-        if (isCallable(preventDefault)) preventDefault.call(event);
-        if (isCallable(stopPropagation)) stopPropagation.call(event);
-      }
-      if (Date.now() < suppressNativeContextMenuUntilRef.current) {
-        return;
-      }
-      openAtEvent(event);
+      const preventDefault = Reflect.get(event, "preventDefault");
+      const stopPropagation = Reflect.get(event, "stopPropagation");
+      if (isCallable(preventDefault)) preventDefault.call(event);
+      if (isCallable(stopPropagation)) stopPropagation.call(event);
+      if (!suppressTouchContextMenu) openAtEvent(event);
     },
-    [onContextMenu, openAtEvent],
+    [enableTouchLongPress, onContextMenu, openAtEvent],
   );
 
   const resolveDynamicStyle = useCallback(
@@ -357,7 +376,7 @@ export function ContextMenuTrigger({
       ref={handleRef}
       collapsable={false}
       disabled={disabled}
-      delayLongPress={resolvedLongPressDelayMs}
+      delayLongPress={isWeb ? longPressDelayMs : resolvedLongPressDelayMs}
       onPress={propsOnPress ? handlePress : undefined}
       onLongPress={handleLongPress}
       // @ts-ignore - onContextMenu is web-only and not in RN types.

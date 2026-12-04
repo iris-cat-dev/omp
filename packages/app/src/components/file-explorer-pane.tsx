@@ -760,6 +760,8 @@ function TreeRowItem({
         <ContextMenuTrigger
           triggerRef={entryDragRef}
           onPress={handlePress}
+          enableTouchLongPress
+          onBeforeTouchContextMenu={handleSelect}
           onLongPress={getIsElectronRuntime() ? undefined : handleSelect}
           onContextMenu={handleSelect}
           {...(isWeb ? { onMouseDown: handleSelectionMouseDown } : {})}

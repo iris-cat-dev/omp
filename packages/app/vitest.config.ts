@@ -130,6 +130,7 @@ export default defineConfig({
   optimizeDeps: {
     include: [
       "react/jsx-runtime",
+      "react/compiler-runtime",
       "@react-native/normalize-colors",
       "@tanstack/react-query",
       "@dnd-kit/core",
@@ -147,6 +148,7 @@ export default defineConfig({
       "react-native-reanimated",
       // Resolve web entrypoints before scanning the gesture handler's native imports.
       "react-native-gesture-handler",
+      "@react-native-masked-view/masked-view",
       "expo-image",
       "expo-clipboard",
       "expo-modules-core",
