@@ -55,6 +55,8 @@ Manual workspace names are persistent overrides, including a cleared title, and 
 
 Accepted names update tabs immediately, without waiting for directory events, and remain visible across tab changes even for unloaded conversations or unavailable provider history. Each tab's title and rename target come from its conversation's own workspace, including mixed-workspace tabs within one project. Focus changes may change tools' active workspace, never a conversation's primary-workspace identity or saved name. Tab-width measurements do not own names or selection. Saved metadata is published for unloaded conversations, and session initialization preserves concurrent renames.
 
+For unloaded conversations, a combined title and label update is saved together without waking the provider. If a Team ownership or parent label is rejected, neither change is saved.
+
 Opening a sidebar conversation preserves existing tabs in that project. Its draft keeps its own execution workspace. Opening a conversation from another project switches to that project's layout instead of adding to the current tabs.
 
 A workspace without a conversation opens its own overview rather than showing a sibling conversation. The overview shows name, branch, changes, **New conversation**, and **View changes**. On desktop splits, changes open **Changes** in the side panel once per overview tab. A draft already containing text/attachments is focused instead; untouched drafts become the overview, so repeated clicks do not stack tabs. Titled empty workspaces (including those from `create_workspace`) retain titled sidebar rows; only untitled drafts are **New workspace**.

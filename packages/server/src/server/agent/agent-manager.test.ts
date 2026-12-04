@@ -28,10 +28,12 @@ import { AgentStorage } from "./agent-storage.js";
 import { InMemoryAgentTimelineStore } from "./agent-timeline-store.js";
 import { buildStoredAgentPayload, toAgentPayload } from "./agent-projections.js";
 import { getOpenAgentTabLabel, PARENT_AGENT_ID_LABEL } from "@omp-desktop/protocol/agent-labels";
+import { TEAM_WORKER_LABEL } from "@omp-desktop/protocol/agent-team";
 import { RUNTIME_KEEP_LABEL, type RuntimeResource } from "@omp-desktop/protocol/runtime-resources";
 import { formatSystemNotificationPrompt, startAgentRun } from "./agent-prompt.js";
 import { ensureAgentLoaded, ensureUnarchivedAgentLoaded } from "./agent-loading.js";
 import { closeAgentCommand } from "./lifecycle-command.js";
+import { OMP_WORKFLOW_FEATURE_ID } from "./providers/omp/workflow-config.js";
 import type { StoredAgentRecord } from "./agent-storage.js";
 import type {
   AgentTimelineFetchOptions,
@@ -5987,48 +5989,97 @@ test("setTitle bumps updatedAt and persists title in the same snapshot write", a
   expect(live!.updatedAt.getTime()).toBeGreaterThan(Date.parse(before!.updatedAt));
 });
 
-test("updateAgentMetadata bumps updatedAt for stored agents", async () => {
-  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-stored-metadata-updated-at-"));
+test("stored Agent metadata publishes the title, labels, and timestamp together", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-stored-metadata-"));
   const storagePath = join(workdir, "agents");
   const storage = new AgentStorage(storagePath, logger);
-  const manager = new AgentManager({
-    clients: {
-      codex: new TestAgentClient(),
-    },
-    registry: storage,
-    logger,
-    idFactory: () => "00000000-0000-4000-8000-000000000128",
-  });
+  const manager = new AgentManager({ clients: {}, registry: storage, logger });
+  const now = "2026-01-01T00:00:00.000Z";
+  const before: StoredAgentRecord = {
+    id: randomUUID(),
+    provider: "codex",
+    cwd: workdir,
+    createdAt: now,
+    updatedAt: now,
+    title: "Original title",
+    labels: { surface: "mobile" },
+    lastStatus: "closed",
+  };
+  let firstCommit: StoredAgentRecord | null = null;
+  let renameSpy: MockInstance | undefined;
+  try {
+    await storage.upsert(before);
+    const rename = fs.rename.bind(fs);
+    renameSpy = vi.spyOn(fs, "rename").mockImplementationOnce(async (from, to) => {
+      await rename(from, to);
+      firstCommit = await new AgentStorage(storagePath, logger).get(before.id);
+    });
 
-  const snapshot = await manager.createAgent(
-    {
-      provider: "codex",
-      cwd: workdir,
-    },
-    undefined,
-    { workspaceId: undefined },
-  );
-  await manager.closeAgent(snapshot.id);
+    await manager.updateAgentMetadata(before.id, {
+      title: "Stored title",
+      labels: { role: "worker" },
+    });
 
-  const closed = await storage.get(snapshot.id);
-  expect(closed).not.toBeNull();
-  const before = { ...closed!, labels: { surface: "mobile" } };
-  await storage.upsert(before);
-  expect(manager.getAgent(snapshot.id)).toBeNull();
-
-  const updateSpy = vi.spyOn(storage, "updateRecord");
-
-  await manager.updateAgentMetadata(snapshot.id, {
-    title: "Stored title",
-    labels: { role: "worker" },
-  });
-
-  expect(updateSpy).toHaveBeenCalledTimes(1);
-  const after = await storage.get(snapshot.id);
-  expect(after?.title).toBe("Stored title");
-  expect(after?.labels).toEqual({ surface: "mobile", role: "worker" });
-  expect(Date.parse(after!.updatedAt)).toBeGreaterThan(Date.parse(before!.updatedAt));
+    const persisted = await new AgentStorage(storagePath, logger).get(before.id);
+    expect(firstCommit).toEqual(persisted);
+    expect(persisted).toMatchObject({
+      title: "Stored title",
+      labels: { surface: "mobile", role: "worker" },
+    });
+    expect(Date.parse(persisted!.updatedAt)).toBeGreaterThan(Date.parse(now));
+    expect(manager.getAgent(before.id)).toBeNull();
+  } finally {
+    renameSpy?.mockRestore();
+    rmSync(workdir, { recursive: true, force: true });
+  }
 });
+
+test.each(["worker ownership", "leader parent", "worker parent"] as const)(
+  "stored Agent metadata rejects changes to Team %s without renaming",
+  async (attempt) => {
+    const workdir = mkdtempSync(join(tmpdir(), "agent-manager-protected-metadata-"));
+    const storagePath = join(workdir, "agents");
+    const storage = new AgentStorage(storagePath, logger);
+    const manager = new AgentManager({ clients: {}, registry: storage, logger });
+    const now = "2026-01-01T00:00:00.000Z";
+    const leadId = randomUUID();
+    const before: StoredAgentRecord = {
+      id: randomUUID(),
+      provider: "omp",
+      cwd: workdir,
+      createdAt: now,
+      updatedAt: now,
+      title: "Original title",
+      labels:
+        attempt === "worker parent"
+          ? { [TEAM_WORKER_LABEL]: leadId, [PARENT_AGENT_ID_LABEL]: leadId }
+          : {},
+      lastStatus: "closed",
+      ...(attempt === "leader parent"
+        ? { config: { featureValues: { [OMP_WORKFLOW_FEATURE_ID]: "team" } } }
+        : {}),
+    };
+    const protectedLabel =
+      attempt === "worker ownership" ? TEAM_WORKER_LABEL : PARENT_AGENT_ID_LABEL;
+    try {
+      await storage.upsert(before);
+
+      await expect(
+        manager.updateAgentMetadata(before.id, {
+          title: "Changed title",
+          labels: { [protectedLabel]: randomUUID(), surface: "mobile" },
+        }),
+      ).rejects.toThrow();
+
+      const persisted = await new AgentStorage(storagePath, logger).get(before.id);
+      expect(persisted?.title).toBe(before.title);
+      expect(persisted?.labels).toEqual(before.labels);
+      expect(persisted?.updatedAt).toBe(before.updatedAt);
+    } finally {
+      rmSync(workdir, { recursive: true, force: true });
+    }
+  },
+);
 
 test("persists live mode, model, and thinking changes without an external snapshot subscriber", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-live-persist-"));

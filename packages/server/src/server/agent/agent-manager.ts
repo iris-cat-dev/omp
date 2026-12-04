@@ -696,6 +696,23 @@ function validateAgentId(agentId: string, source: string): string {
   return result.data;
 }
 
+function assertLabelPatchAllowed(
+  agent: {
+    labels: Record<string, string>;
+    config?: { featureValues?: Record<string, unknown> | null } | null;
+  },
+  patch: AgentLabelPatch,
+): void {
+  if (Object.hasOwn(patch, TEAM_WORKER_LABEL)) throw new Error(TEAM_WORKER_MANAGED);
+  if (
+    Object.hasOwn(patch, PARENT_AGENT_ID_LABEL) &&
+    (agent.labels[TEAM_WORKER_LABEL] ||
+      agent.config?.featureValues?.[OMP_WORKFLOW_FEATURE_ID] === "team")
+  ) {
+    throw new Error("Team roles cannot be changed through labels");
+  }
+}
+
 function applyLabelPatch(
   labels: Record<string, string>,
   patch: AgentLabelPatch,
@@ -3052,17 +3069,8 @@ export class AgentManager {
 
   private async writeLabels(agentId: string, patch: AgentLabelPatch): Promise<WriteLabelsResult> {
     const liveAgent = this.agents.get(agentId);
-    if (Object.hasOwn(patch, TEAM_WORKER_LABEL)) throw new Error(TEAM_WORKER_MANAGED);
-    if (Object.hasOwn(patch, PARENT_AGENT_ID_LABEL)) {
-      const agent = liveAgent ?? (await this.registry?.get(agentId));
-      if (
-        agent?.labels?.[TEAM_WORKER_LABEL] ||
-        agent?.config?.featureValues?.[OMP_WORKFLOW_FEATURE_ID] === "team"
-      ) {
-        throw new Error("Team roles cannot be changed through labels");
-      }
-    }
     if (liveAgent) {
+      assertLabelPatchAllowed(liveAgent, patch);
       liveAgent.labels = applyLabelPatch(liveAgent.labels, patch);
       this.touchUpdatedAt(liveAgent);
       await this.persistSnapshot(liveAgent);
@@ -3080,12 +3088,16 @@ export class AgentManager {
     patch: AgentMetadataPatch,
   ): Promise<StoredAgentRecord> {
     const registry = this.requireRegistry();
-    return registry.updateRecord(agentId, (record) => ({
-      ...record,
-      ...(patch.title ? { title: patch.title } : {}),
-      ...(patch.labels ? { labels: applyLabelPatch(record.labels, patch.labels) } : {}),
-      updatedAt: this.nextStoredUpdatedAt(record),
-    }));
+    return registry.updateRecord(agentId, (record) => {
+      const { title, labels } = patch;
+      if (labels) assertLabelPatchAllowed(record, labels);
+      return {
+        ...record,
+        ...(title ? { title } : {}),
+        ...(labels ? { labels: applyLabelPatch(record.labels, labels) } : {}),
+        updatedAt: this.nextStoredUpdatedAt(record),
+      };
+    });
   }
 
   async detachAgent(agentId: string): Promise<{
@@ -3314,8 +3326,7 @@ export class AgentManager {
       return;
     }
 
-    if (updates.labels) await this.writeLabels(agentId, updates.labels);
-    if (updates.title) await this.writeStoredMetadata(agentId, { title: updates.title });
+    if (updates.title || updates.labels) await this.writeStoredMetadata(agentId, updates);
   }
 
   captureRunAdmission(agentId: string | null): ReadonlyMap<string, number> {
