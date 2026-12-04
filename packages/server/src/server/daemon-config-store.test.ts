@@ -351,6 +351,7 @@ describe("DaemonConfigStore", () => {
           proxyPolicy: {
             enabled: false,
             default: { mode: "proxy", url: "http://127.0.0.1:7890" },
+            antigravity: { mode: "proxy", url: "http://127.0.0.1:8888" },
             providers: { anthropic: { mode: "direct" } },
           },
         },
@@ -361,6 +362,7 @@ describe("DaemonConfigStore", () => {
       proxyPolicy: {
         enabled: false,
         default: { mode: "proxy", url: "http://127.0.0.1:7890" },
+        antigravity: { mode: "proxy", url: "http://127.0.0.1:8888" },
         providers: { anthropic: { mode: "direct" } },
       },
     });
@@ -368,6 +370,7 @@ describe("DaemonConfigStore", () => {
       proxyPolicy: {
         enabled: false,
         default: { mode: "proxy", url: "http://127.0.0.1:7890" },
+        antigravity: { mode: "proxy", url: "http://127.0.0.1:8888" },
         providers: { anthropic: { mode: "direct" } },
       },
     });

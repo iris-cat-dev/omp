@@ -1,5 +1,6 @@
 import type { Logger } from "pino";
 import type { ProviderOptions, ToolPolicy } from "@omp-desktop/protocol/agent-types";
+import type { ProxyPolicy } from "@omp-desktop/protocol/provider-config";
 import { z } from "zod";
 
 import type {
@@ -106,6 +107,7 @@ interface ProviderClientFactoryOptions extends Pick<
   | "localModelBridge"
 > {
   providerParams?: unknown;
+  hostProxyPolicy?: ProxyPolicy;
 }
 
 type ProviderClientFactory = (
@@ -152,7 +154,8 @@ const PROVIDER_CLIENT_FACTORIES: Record<string, ProviderClientFactory> = {
       runtime: options?.ompRuntime,
       localModelBridge: options?.localModelBridge,
     }),
-  antigravity: () => new AntigravityAgentClient(),
+  antigravity: (_logger, _runtimeSettings, options) =>
+    new AntigravityAgentClient(options?.hostProxyPolicy),
   // Import-only providers wrap the same OMP client: sessions run on the OMP
   // binary, while listing/import read external transcripts (pi / Codex).
   pi: (logger, runtimeSettings, options) => {
@@ -640,6 +643,7 @@ function buildResolvedBuiltinProviders(
   isDev: boolean,
 ): Map<string, ResolvedProvider> {
   const resolvedProviders = new Map<string, ResolvedProvider>();
+  const hostProxyPolicy = providerOverrides.omp?.proxyPolicy ?? runtimeSettings?.omp?.proxyPolicy;
 
   const definitions = isDev
     ? [...AGENT_PROVIDER_DEFINITIONS, ...DEV_AGENT_PROVIDER_DEFINITIONS]
@@ -670,6 +674,7 @@ function buildResolvedBuiltinProviders(
           desktopConfigDir: options.desktopConfigDir,
           localModelBridge: options.localModelBridge,
           providerParams: override?.params,
+          hostProxyPolicy,
         }),
       contract: PROVIDER_CONTRACTS[definition.id] ?? UNSUPPORTED_PROVIDER_CONTRACT,
     });

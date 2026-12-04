@@ -13,6 +13,7 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import * as path from "node:path";
 import { setImmediate as waitForImmediate, setTimeout as delay } from "node:timers/promises";
+import equal from "fast-deep-equal";
 import type { Logger } from "pino";
 import stripAnsi from "strip-ansi";
 import { z } from "zod";
@@ -264,6 +265,7 @@ import { createProxyFetch } from "../../../../services/quota-fetcher/proxy-fetch
 
 const OMP_PROVIDER = "omp";
 const DIRECT_PROXY_POLICY: ProxyPolicy = { enabled: false };
+const OmpProxyPolicySchema = ProxyPolicySchema.omit({ antigravity: true });
 const DEFAULT_OMP_BINARY = process.env.OMP_COMMAND?.trim() || "omp";
 const QUESTION_RESPONSE_HEADER = "Response";
 const codexResetConsumptions = new Map<
@@ -6235,6 +6237,7 @@ export class OmpAgentClient implements AgentClient {
   private readonly loginFlows = new Map<string, OmpProviderLoginFlow>();
   private importingCodexAccount = false;
   private defaultProxyPolicy: ProxyPolicy;
+  private defaultProxyPolicyApplied = true;
   private readonly proxySessions = new Set<OmpAgentSession>();
   private readonly featureProbes = new Map<
     string,
@@ -6267,7 +6270,7 @@ export class OmpAgentClient implements AgentClient {
     const runtimeSettings = configuredRuntimeSettings;
     this.logger = options.logger;
     this.runtimeSettings = runtimeSettings;
-    this.defaultProxyPolicy = ProxyPolicySchema.parse(
+    this.defaultProxyPolicy = OmpProxyPolicySchema.parse(
       runtimeSettings?.proxyPolicy ?? DIRECT_PROXY_POLICY,
     );
     this.providerParams = runtimeProviderParams;
@@ -6323,7 +6326,10 @@ export class OmpAgentClient implements AgentClient {
   }
 
   async setDefaultProxyPolicy(policy: ProxyPolicy): Promise<void> {
-    this.defaultProxyPolicy = ProxyPolicySchema.parse(policy);
+    const next = OmpProxyPolicySchema.parse(policy);
+    if (this.defaultProxyPolicyApplied && equal(this.defaultProxyPolicy, next)) return;
+    this.defaultProxyPolicy = next;
+    this.defaultProxyPolicyApplied = false;
     await Promise.all([
       ...Array.from(this.proxySessions, (session) =>
         session.applyDefaultProxyPolicy(this.defaultProxyPolicy),
@@ -6332,6 +6338,7 @@ export class OmpAgentClient implements AgentClient {
         flow.runtimeSession.setProxyPolicy(this.defaultProxyPolicy),
       ),
     ]);
+    this.defaultProxyPolicyApplied = true;
   }
 
   private async configureNativePaseoTools(

@@ -135,7 +135,8 @@ function ConnectionChoice({
 }
 
 function ProviderRouteRow({
-  id,
+  label,
+  hint,
   route,
   previous,
   onChange,
@@ -143,10 +144,11 @@ function ProviderRouteRow({
   disabled,
   testID,
 }: {
-  id: string;
+  label: string;
+  hint?: string;
   route: ProxyRoute | undefined;
   previous: ProxyRoute | undefined;
-  onChange: (id: string, route: ProxyRoute | undefined) => void;
+  onChange: (label: string, route: ProxyRoute | undefined) => void;
   invalid: boolean;
   disabled: boolean;
   testID: string;
@@ -165,23 +167,23 @@ function ProviderRouteRow({
   const changeMode = useCallback(
     (value: ProviderMode) => {
       if (value === mode) return;
-      if (value === "inherit") onChange(id, undefined);
-      else if (value === "direct") onChange(id, { mode: value });
-      else onChange(id, previous?.mode === "proxy" ? previous : { mode: value, url: "" });
+      if (value === "inherit") onChange(label, undefined);
+      else if (value === "direct") onChange(label, { mode: value });
+      else onChange(label, previous?.mode === "proxy" ? previous : { mode: value, url: "" });
     },
-    [id, mode, onChange, previous],
+    [label, mode, onChange, previous],
   );
   const changeAddress = useCallback(
-    (url: string) => onChange(id, { mode: "proxy", url }),
-    [id, onChange],
+    (url: string) => onChange(label, { mode: "proxy", url }),
+    [label, onChange],
   );
   return (
     <View style={styles.providerRow}>
       <View style={styles.providerHeading}>
-        <Text style={[styles.label, styles.providerLabel]}>{id}</Text>
+        <Text style={[styles.label, styles.providerLabel]}>{label}</Text>
         <View style={styles.providerControl}>
           <SelectField<ProviderMode>
-            label={id}
+            label={label}
             value={mode}
             selectedDisplay={options.find((option) => option.value === mode) ?? null}
             options={options}
@@ -195,6 +197,7 @@ function ProviderRouteRow({
           />
         </View>
       </View>
+      {hint ? <Text style={styles.hint}>{hint}</Text> : null}
       {route?.mode === "proxy" ? (
         <ProxyAddressField
           url={route.url}
@@ -215,8 +218,10 @@ function ProxyAdvancedSettings({
   open,
   toggle,
   onProviderChange,
+  onAntigravityChange,
   onBypassChange,
   invalidProviders,
+  invalidAntigravity,
   disabled,
   testID,
 }: {
@@ -226,8 +231,10 @@ function ProxyAdvancedSettings({
   open: boolean;
   toggle: () => void;
   onProviderChange: (id: string, route: ProxyRoute | undefined) => void;
+  onAntigravityChange: (label: string, route: ProxyRoute | undefined) => void;
   onBypassChange: (value: string) => void;
   invalidProviders: ReadonlySet<PropertyKey>;
+  invalidAntigravity: boolean;
   disabled: boolean;
   testID: string;
 }) {
@@ -245,6 +252,7 @@ function ProxyAdvancedSettings({
     enabled: Boolean(client && open),
   });
   const overrideIds = Object.keys(draft.providers ?? {});
+  const overrideCount = overrideIds.length + Number(draft.antigravity !== undefined);
   const bypassCount = draft.noProxy?.length ?? 0;
   const providerIds = open ? [...new Set([...overrideIds, ...(management.data ?? [])])].sort() : [];
   let status = null;
@@ -264,9 +272,9 @@ function ProxyAdvancedSettings({
         <View style={settingsStyles.rowContent}>
           <Text style={styles.title}>{t(`${COPY}.advanced`)}</Text>
           <Text style={settingsStyles.rowHint}>{t(`${COPY}.advancedHint`)}</Text>
-          {!open && (overrideIds.length > 0 || bypassCount > 0) ? (
+          {!open && (overrideCount > 0 || bypassCount > 0) ? (
             <Text style={settingsStyles.rowHint}>
-              {t(`${COPY}.advancedSummary`, { providers: overrideIds.length, hosts: bypassCount })}
+              {t(`${COPY}.advancedSummary`, { providers: overrideCount, hosts: bypassCount })}
             </Text>
           ) : null}
         </View>
@@ -274,6 +282,16 @@ function ProxyAdvancedSettings({
       </Pressable>
       {open ? (
         <View style={[styles.body, settingsStyles.rowBorder]}>
+          <ProviderRouteRow
+            label="Antigravity CLI"
+            hint={t(`${COPY}.antigravityHint`)}
+            route={draft.antigravity}
+            previous={policy.antigravity}
+            onChange={onAntigravityChange}
+            invalid={invalidAntigravity}
+            disabled={disabled}
+            testID={`${testID}-antigravity`}
+          />
           {providerIds.length > 0 || status ? (
             <View style={styles.fieldGroup}>
               <Text style={styles.label}>{t(`${COPY}.providerRoutes`)}</Text>
@@ -281,7 +299,7 @@ function ProxyAdvancedSettings({
               {providerIds.map((id) => (
                 <ProviderRouteRow
                   key={id}
-                  id={id}
+                  label={id}
                   route={draft.providers?.[id]}
                   previous={policy.providers?.[id]}
                   onChange={onProviderChange}
@@ -364,24 +382,29 @@ function ProxyPolicyEditorForm({
   const [draft, setDraft] = useState(policy);
   const [saving, setSaving] = useState(false);
   const [saveFailed, setSaveFailed] = useState(false);
-  const { parsed, invalidDefault, invalidProviders } = useMemo(() => {
-    const result = ProxyPolicySchema.safeParse(draft);
-    const issues = result.error?.issues ?? [];
-    return {
-      parsed: result,
-      invalidDefault: issues.some(({ path }) => path[0] === "default"),
-      invalidProviders: new Set(
+  const { parsed, invalidDefault, invalidAntigravity, invalidProviders, invalidAdvanced } =
+    useMemo(() => {
+      const result = ProxyPolicySchema.safeParse(draft);
+      const issues = result.error?.issues ?? [];
+      const invalidAgyRoute = issues.some(({ path }) => path[0] === "antigravity");
+      const invalidProviderRoutes = new Set(
         issues.flatMap(({ path }) =>
           path[0] === "providers" && typeof path[1] === "string" ? [path[1]] : [],
         ),
-      ),
-    };
-  }, [draft]);
+      );
+      return {
+        parsed: result,
+        invalidDefault: issues.some(({ path }) => path[0] === "default"),
+        invalidAntigravity: invalidAgyRoute,
+        invalidProviders: invalidProviderRoutes,
+        invalidAdvanced: invalidAgyRoute || invalidProviderRoutes.size > 0,
+      };
+    }, [draft]);
   const changed = JSON.stringify(draft) !== JSON.stringify(policy);
   const defaultMode = draft.default?.mode ?? "direct";
   let feedback = saved && !changed ? "saved" : "saveHint";
   if (!parsed.success)
-    feedback = invalidProviders.size && !advancedOpen ? "invalidAdvanced" : "needsAddress";
+    feedback = invalidAdvanced && !advancedOpen ? "invalidAdvanced" : "needsAddress";
 
   const setEnabled = useCallback(
     (enabled: boolean) => setDraft((current) => ({ ...current, enabled })),
@@ -411,6 +434,14 @@ function ProxyPolicyEditorForm({
       const next = { ...current };
       if (Object.keys(providers).length) next.providers = providers;
       else delete next.providers;
+      return next;
+    });
+  }, []);
+  const setAntigravityRoute = useCallback((_label: string, route: ProxyRoute | undefined) => {
+    setDraft((current) => {
+      const next = { ...current };
+      if (route) next.antigravity = route;
+      else delete next.antigravity;
       return next;
     });
   }, []);
@@ -500,8 +531,10 @@ function ProxyPolicyEditorForm({
         open={advancedOpen}
         toggle={toggleAdvanced}
         onProviderChange={setProviderRoute}
+        onAntigravityChange={setAntigravityRoute}
         onBypassChange={setBypass}
         invalidProviders={invalidProviders}
+        invalidAntigravity={invalidAntigravity}
         disabled={saving}
         testID={testID}
       />

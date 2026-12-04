@@ -2743,6 +2743,7 @@ export const es: TranslationResources = {
             "Cambia la conexión para proveedores específicos o indica qué dominios se conectan directamente.",
           advancedSummary:
             "Ajustes por proveedor: {{providers}} · Reglas de conexión directa: {{hosts}}",
+          antigravityHint: "Se aplica la próxima vez que se inicie Antigravity CLI.",
           providerRoutes: "Conexión por proveedor",
           providersUnavailable:
             "No se pudo cargar la lista de proveedores. Puedes editar los ajustes individuales guardados.",

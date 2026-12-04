@@ -2865,6 +2865,7 @@ export const zhCN: TranslationResources = {
           advanced: "高级设置",
           advancedHint: "单独配置模型服务，或指定直连域名。",
           advancedSummary: "{{providers}} 个服务已单独设置 · {{hosts}} 条直连规则",
+          antigravityHint: "下次启动 Antigravity CLI 时生效。",
           providerRoutes: "按模型服务设置",
           providersUnavailable: "无法加载模型服务列表，仍可编辑已保存的单独设置。",
           inherit: "跟随默认",
