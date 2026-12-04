@@ -4310,6 +4310,8 @@ export const ServerInfoStatusPayloadSchema = z
         ompTeamWorkflow: z.boolean().optional(),
         ompTeamHistory: z.boolean().optional(),
         ompTeamTaskAssignments: z.boolean().optional(),
+        ompTeamCollaboration: z.boolean().optional(),
+        ompTeamExternalWorkers: z.boolean().optional(),
         // COMPAT(ompMemoryManagement): added 2026-09-12, remove gate after 2027-03-12.
         ompMemoryManagement: z.boolean().optional(),
         // COMPAT(ompBuiltinToolSettings): added 2026-09-24, remove gate after older daemons expire.

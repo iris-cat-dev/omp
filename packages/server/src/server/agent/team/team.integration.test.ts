@@ -1244,4 +1244,276 @@ describe("OMP Team over the Desktop daemon", () => {
       await fixture.close();
     }
   });
+
+  test("dispatches mixed OMP and Antigravity Workers with exact Antigravity approval forwarding", async () => {
+    const fixture = await createTeamFixture(models, { antigravityAvailable: true });
+    const { client, runtime, antigravity } = fixture;
+    const ompProfileId = "00000000-0000-4000-8000-000000000031";
+    const agyProfileId = "00000000-0000-4000-8000-000000000032";
+    try {
+      const mixedSetup: TeamSetup = {
+        workers: [
+          { id: ompProfileId, name: "GPT Worker", provider: "omp", modelId: modelId(models[1]!) },
+          {
+            id: agyProfileId,
+            name: "Antigravity Worker",
+            provider: "antigravity",
+            modelId: null,
+            thinkingOptionId: "high",
+          },
+        ],
+        maxParallel: 3,
+        modelRouting: "manual",
+      };
+      const leadId = await fixture.createLead(mixedSetup);
+      const lead = await runtime.turn(leadId);
+
+      // Add a shared note before dispatching so Antigravity receives it in its brief.
+      const noteActivity = await client.requestAgentTeam({
+        op: "setNote",
+        leadId,
+        key: "style-guide",
+        value: "Prefer minimal diffs.",
+      });
+      expect(noteActivity.kind).toBe("activity");
+
+      const [ompWorker, agyWorker] = await dispatch(
+        lead,
+        { ...assignment("gpt-part"), profileId: ompProfileId, files: ["src/a.ts"] },
+        { ...assignment("agy-part"), profileId: agyProfileId, files: ["src/b.ts"] },
+      );
+      await lead.finish("Dispatched both OMP and Antigravity workers.");
+
+      const ompTurn = await runtime.turn(ompWorker!.workerId);
+      const agyTurn = await antigravity.turn(agyWorker!.workerId);
+      expect(agyTurn.config.provider).toBe("antigravity");
+      expect(agyTurn.config.thinkingOptionId).toBe("high");
+      expect(agyTurn.prompt).toContain("Prefer minimal diffs.");
+      expect(agyTurn.prompt).toContain("src/b.ts");
+
+      const permId = "agy-perm-1";
+      const permEvent = socketEvent(
+        client,
+        "agent_permission_request",
+        ({ payload }) => payload.agentId === agyWorker!.workerId && payload.request.id === permId,
+      );
+      await waitForTeam(
+        client,
+        leadId,
+        (view) => worker(view, agyWorker!.workerId).phase === "running",
+      );
+      const permDecision = agyTurn.requestToolPermission(permId, "echo hello");
+      await permEvent;
+      await waitForTeam(
+        client,
+        leadId,
+        (view) => worker(view, agyWorker!.workerId).approvalStage === "human",
+      );
+
+      await client.respondToPermissionAndWait(agyWorker!.workerId, permId, {
+        behavior: "allow",
+        selectedActionId: "allow-once",
+      });
+      expect(await permDecision).toEqual({ behavior: "allow", selectedActionId: "allow-once" });
+
+      await ompTurn.finish("GPT worker finished src/a.ts.");
+      await agyTurn.finish("Antigravity worker finished src/b.ts.");
+
+      const review = await runtime.turn(leadId, 2);
+      expect(review.prompt).toContain("GPT worker finished src/a.ts.");
+      expect(review.prompt).toContain("Antigravity worker finished src/b.ts.");
+      const view = await getTeam(client, { op: "get", leadId, includeAssignments: true });
+      expect(worker(view, agyWorker!.workerId)).toMatchObject({
+        provider: "antigravity",
+        files: ["src/b.ts"],
+        readOnly: false,
+      });
+      await hostResult(review, "team_finish", { summary: "Merged mixed OMP + agy work." });
+      await review.finish("Merged mixed OMP + agy work.");
+      await waitForTeam(client, leadId, ({ cycle }) => cycle?.phase === "completed");
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  test("supports human channel messages, shared notes, and mid-cycle instructions to an idle leader", async () => {
+    const fixture = await createTeamFixture(models);
+    const { client, runtime } = fixture;
+    try {
+      const leadId = await fixture.createLead(manualSetup);
+      const lead = await runtime.turn(leadId);
+      const [activeWorker] = await dispatch(lead, assignment("worker-1"));
+      const workerTurn = await runtime.turn(activeWorker!.workerId);
+      await lead.finish("Worker is running.");
+
+      // User edits shared notes while the cycle is active.
+      const setRes = await client.requestAgentTeam({
+        op: "setNote",
+        leadId,
+        key: "constraint",
+        value: "Keep API backward compatible.",
+      });
+      expect(setRes).toMatchObject({
+        kind: "activity",
+        activity: { notes: [{ key: "constraint", value: "Keep API backward compatible." }] },
+      });
+
+      // User sends an urgent channel message to the leader -> wakes idle leader without interrupting Worker.
+      const msgRes = await client.requestAgentTeam({
+        op: "sendMessage",
+        leadId,
+        to: "lead",
+        text: "Please also check edge cases.",
+        urgent: true,
+      });
+      expect(msgRes.kind).toBe("activity");
+      const urgentTurn = await runtime.turn(leadId, 2);
+      expect(urgentTurn.prompt).toContain("Please also check edge cases.");
+      expect(workerTurn.session.abortAndRestoreQueueRequested).toBe(false);
+      await urgentTurn.finish("Noted the user's message.");
+
+      // User directly messages the idle leader mid-cycle without creating a new cycle or canceling Worker.
+      await client.sendMessage(leadId, "Prioritize error handling in the summary.");
+      const collabTurn = await runtime.turn(leadId, 3);
+      expect(collabTurn.prompt).toContain("mid-cycle collaboration message");
+      expect(collabTurn.prompt).toContain("Keep API backward compatible.");
+      expect(workerTurn.session.abortAndRestoreQueueRequested).toBe(false);
+      await collabTurn.finish("Will prioritize error handling.");
+
+      // User deletes note.
+      const delRes = await client.requestAgentTeam({
+        op: "deleteNote",
+        leadId,
+        key: "constraint",
+      });
+      expect(delRes).toMatchObject({ kind: "activity", activity: { notes: [] } });
+
+      // Worker finishes and cycle completes on cycle #1 (still the original cycle).
+      await workerTurn.finish("Done with worker-1.");
+      const finalReview = await runtime.turn(leadId, 4);
+      await hostResult(finalReview, "team_finish", { summary: "Completed with user collaboration." });
+      await finalReview.finish("Completed with user collaboration.");
+      const completed = await waitForTeam(
+        client,
+        leadId,
+        ({ cycle }) => cycle?.phase === "completed",
+      );
+      expect(completed.cycle?.number).toBe(1);
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  test("dispatches independent Reviewers on dedicated reviewerModelId even when all Workers use Antigravity", async () => {
+    const fixture = await createTeamFixture(models);
+    const { client } = fixture;
+    try {
+      const agyProfileId = "00000000-0000-4000-8000-0000000000d1";
+      const agyProfile2Id = "00000000-0000-4000-8000-0000000000d2";
+      const dedicatedReviewer = modelId(complex);
+      const leadId = await fixture.createLead({
+        reviewerModelId: dedicatedReviewer,
+        reviewGate: true,
+        workers: [
+          { id: agyProfileId, name: "Agy 1", provider: "antigravity", modelId: null },
+          { id: agyProfile2Id, name: "Agy 2", provider: "antigravity", modelId: null },
+        ],
+        maxParallel: 3,
+        modelRouting: "manual",
+      });
+
+      // Rejects unavailable dedicated reviewer model on setup validation.
+      const initialView = await getTeam(client, { op: "get", leadId });
+      await expect(
+        client.requestAgentTeam({
+          op: "setup",
+          leadId,
+          expectedRevision: initialView.revision,
+          setup: {
+            reviewerModelId: "fixture/missing-reviewer",
+            reviewGate: true,
+            workers: [{ id: agyProfileId, name: "Agy 1", provider: "antigravity", modelId: null }],
+            maxParallel: 2,
+            modelRouting: "manual",
+          },
+        }),
+      ).rejects.toThrow(/Reviewer model is not available/);
+    } finally {
+      await fixture.close();
+    }
+
+    const fixture2 = await createTeamFixture(models);
+    try {
+      const agyProfileId = "00000000-0000-4000-8000-0000000000d1";
+      const agyProfile2Id = "00000000-0000-4000-8000-0000000000d2";
+      const dedicatedReviewer = modelId(complex);
+      const leadId = await fixture2.createLead({
+        reviewerModelId: dedicatedReviewer,
+        reviewGate: true,
+        workers: [
+          { id: agyProfileId, name: "Agy 1", provider: "antigravity", modelId: null },
+          { id: agyProfile2Id, name: "Agy 2", provider: "antigravity", modelId: null },
+        ],
+        maxParallel: 3,
+        modelRouting: "manual",
+      });
+      const lead = await fixture2.runtime.turn(leadId);
+      expect(lead.prompt).toContain("reviewerModelId");
+      expect(lead.prompt).toContain(dedicatedReviewer);
+
+      // Dispatch 1 Antigravity Worker + 2 Reviewers (one omits profileId, one passes agy profileId -> both use dedicatedReviewer!).
+      const [impl, rev1, rev2] = await dispatch(
+        lead,
+        assignment("impl-agy", { profileId: agyProfileId, files: ["src/feature.ts"] }),
+        assignment("rev-correctness", {
+          profileId: undefined,
+          role: "reviewer",
+          reviewFocus: "correctness",
+          files: [],
+          readOnly: true,
+        }),
+        assignment("rev-security", {
+          profileId: agyProfile2Id,
+          role: "reviewer",
+          reviewFocus: "security",
+          files: [],
+          readOnly: true,
+        }),
+      );
+      expect(impl?.provider).toBe("antigravity");
+      expect(rev1).toMatchObject({ provider: "omp", modelId: dedicatedReviewer });
+      expect(rev2).toMatchObject({ provider: "omp", modelId: dedicatedReviewer });
+      await lead.finish("Dispatched agy impl and two dedicated OMP reviewers.");
+
+      const agyTurn = await fixture2.antigravity.turn(impl!.workerId);
+      await agyTurn.finish("Implemented feature via agy CLI.");
+
+      const [rev1Turn, rev2Turn] = await Promise.all([
+        fixture2.runtime.turn(rev1!.workerId),
+        fixture2.runtime.turn(rev2!.workerId),
+      ]);
+      await hostResult(rev1Turn, "team_submit_review", {
+        verdict: "pass",
+        evidence: "Verified correctness across all branches.",
+      });
+      await rev1Turn.finish("Correctness passed.");
+      await hostResult(rev2Turn, "team_submit_review", {
+        verdict: "pass",
+        evidence: "Verified no injection or auth issues.",
+      });
+      await rev2Turn.finish("Security passed.");
+
+      const finalTurn = await fixture2.runtime.turn(leadId, 2);
+      await hostResult(finalTurn, "team_finish", { summary: "Agy implementation passed both dedicated reviews." });
+      await finalTurn.finish("Done.");
+      const done = await waitForTeam(
+        fixture2.client,
+        leadId,
+        ({ cycle }) => cycle?.phase === "completed",
+      );
+      expect(done.cycle?.reviewGate).toEqual({ required: 2, passed: 2, state: "passed" });
+    } finally {
+      await fixture2.close();
+    }
+  });
 });

@@ -1,5 +1,10 @@
 import type { TeamRequest, TeamResult } from "@omp-desktop/protocol/agent-team";
-import { getTeamActivity } from "../../agent/team/communication.js";
+import {
+  deleteUserTeamNote,
+  getTeamActivity,
+  sendUserTeamMessage,
+  setUserTeamNote,
+} from "../../agent/team/communication.js";
 import { TEAM_SDK_REQUIRED, type TeamService } from "../../agent/team/service.js";
 import type { SessionInboundMessage, SessionOutboundMessage } from "../../messages.js";
 
@@ -132,6 +137,21 @@ export class TeamSession {
             input.expectedRevision,
             input.includeAssignments,
           ),
+        };
+      case "sendMessage":
+        return {
+          kind: "activity",
+          activity: await sendUserTeamMessage(service, lead.id, input),
+        };
+      case "setNote":
+        return {
+          kind: "activity",
+          activity: await setUserTeamNote(service, lead.id, input),
+        };
+      case "deleteNote":
+        return {
+          kind: "activity",
+          activity: await deleteUserTeamNote(service, lead.id, input.key),
         };
       case "cancelWorker":
         await service.cancelWorker(lead.id, input.workerId);

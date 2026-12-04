@@ -1809,9 +1809,17 @@ export class PaseoWebSocketServer {
         forgeSearch: true,
         agentRuntimePreparation: true,
         sendAgentMessageWorkflowLocale: true,
-        ...(this.agentManager.supportsOmpTeamWorkflow() ? { ompTeamWorkflow: true } : {}),
+        ...(this.agentManager.supportsOmpTeamWorkflow() ||
+        this.agentManager.supportsAntigravityTeamWorkflow()
+          ? { ompTeamWorkflow: true }
+          : {}),
         ...(this.agentManager.getTeamService()
-          ? { ompTeamHistory: true, ompTeamTaskAssignments: true }
+          ? {
+              ompTeamHistory: true,
+              ompTeamTaskAssignments: true,
+              ompTeamCollaboration: true,
+              ompTeamExternalWorkers: true,
+            }
           : {}),
         // COMPAT(workspaceTextSearch): added 2026-09-08, remove gate after 2027-03-08.
         workspaceTextSearch: true,

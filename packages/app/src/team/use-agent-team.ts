@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ConnectionState, DaemonClient } from "@omp-desktop/client/internal/daemon-client";
 import type {
   TeamActivity,
+  TeamMessage,
   TeamRequest,
   TeamResult,
   TeamView,
@@ -19,7 +20,10 @@ type TeamWatchSnapshot = {
 };
 type Listener = (snapshot: TeamWatchSnapshot) => void;
 type TeamViewRequest = Extract<TeamRequest, { op: "get" | "watch" | TeamControl | "cancelWorker" }>;
-type TeamActivityRequest = Extract<TeamRequest, { op: "activity" }>;
+type TeamActivityRequest = Extract<
+  TeamRequest,
+  { op: "activity" | "sendMessage" | "setNote" | "deleteNote" }
+>;
 type WatchEpoch = {
   socket: ConnectionState;
   registered: boolean;
@@ -197,7 +201,10 @@ class TeamWatch {
     const epoch = this.epoch;
     if (!epoch || this.snapshot.connection !== "ready")
       throw new Error(i18n.t("teamTrack.unavailable"));
-    const result = await (input.op === "activity"
+    const result = await (input.op === "activity" ||
+    input.op === "sendMessage" ||
+    input.op === "setNote" ||
+    input.op === "deleteNote"
       ? this.client.requestAgentTeam(input)
       : this.requestView(input));
     if (this.epoch !== epoch) throw new Error(i18n.t("teamTrack.unavailable"));
@@ -226,6 +233,39 @@ class TeamWatch {
     if (result.kind !== "activity" || result.activity.cycle !== cycle) {
       throw new Error(i18n.t("teamTrack.unavailable"));
     }
+    return result.activity;
+  }
+
+  async sendMessage(input: {
+    to: TeamMessage["to"];
+    text: string;
+    urgent?: boolean;
+  }): Promise<TeamActivity> {
+    const result = await this.request({
+      op: "sendMessage",
+      leadId: this.leadId,
+      to: input.to,
+      text: input.text,
+      ...(input.urgent !== undefined ? { urgent: input.urgent } : {}),
+    });
+    if (result.kind !== "activity") throw new Error(i18n.t("teamTrack.unavailable"));
+    return result.activity;
+  }
+
+  async setNote(input: { key: string; value: string }): Promise<TeamActivity> {
+    const result = await this.request({
+      op: "setNote",
+      leadId: this.leadId,
+      key: input.key,
+      value: input.value,
+    });
+    if (result.kind !== "activity") throw new Error(i18n.t("teamTrack.unavailable"));
+    return result.activity;
+  }
+
+  async deleteNote(key: string): Promise<TeamActivity> {
+    const result = await this.request({ op: "deleteNote", leadId: this.leadId, key });
+    if (result.kind !== "activity") throw new Error(i18n.t("teamTrack.unavailable"));
     return result.activity;
   }
 
@@ -313,6 +353,19 @@ export function useAgentTeam({
     async (cycle: number, after?: number) => activeWatch().readActivity(cycle, after),
     [activeWatch],
   );
+  const onSendMessage = useCallback(
+    async (input: { to: TeamMessage["to"]; text: string; urgent?: boolean }) =>
+      activeWatch().sendMessage(input),
+    [activeWatch],
+  );
+  const onSetNote = useCallback(
+    async (input: { key: string; value: string }) => activeWatch().setNote(input),
+    [activeWatch],
+  );
+  const onDeleteNote = useCallback(
+    async (key: string) => activeWatch().deleteNote(key),
+    [activeWatch],
+  );
   const onRetry = useCallback(() => {
     if (lease.current?.target === target) lease.current.watch.refresh();
   }, [target]);
@@ -328,5 +381,15 @@ export function useAgentTeam({
       : previousView
         ? { ...fallback, view: previousView }
         : fallback;
-  return { ...snapshot, onControl, onCancelWorker, onReadCycle, onReadActivity, onRetry };
+  return {
+    ...snapshot,
+    onControl,
+    onCancelWorker,
+    onReadCycle,
+    onReadActivity,
+    onSendMessage,
+    onSetNote,
+    onDeleteNote,
+    onRetry,
+  };
 }

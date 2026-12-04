@@ -2,9 +2,15 @@ import { z } from "zod";
 
 export const TEAM_WORKER_LABEL = "omp.team.worker";
 export const TEAM_SETUP_FEATURE_ID = "team_setup";
+export const TEAM_USER_SENDER_ID = "user";
+export const TEAM_REVIEWER_PROFILE_ID = "00000000-0000-4000-8000-0000000000ff";
 export const TeamAgentIdSchema = z.guid();
+export const TeamSenderIdSchema = z.union([z.literal(TEAM_USER_SENDER_ID), TeamAgentIdSchema]);
 export const TeamNameSchema = z.string().trim().min(1).max(80);
+export const TeamWorkerProviderSchema = z.enum(["omp", "antigravity"]);
+export type TeamWorkerProvider = z.output<typeof TeamWorkerProviderSchema>;
 const ModelIdSchema = z.string().min(1);
+const ThinkingOptionIdSchema = z.string().trim().min(1).max(80);
 const CycleNumberSchema = z.int().positive();
 const RevisionSchema = z.int().nonnegative();
 const CursorSchema = z.int().nonnegative();
@@ -12,7 +18,9 @@ export const TeamProfileSchema = z
   .object({
     id: z.uuid(),
     name: TeamNameSchema,
+    provider: TeamWorkerProviderSchema.optional(),
     modelId: ModelIdSchema.nullable(),
+    thinkingOptionId: ThinkingOptionIdSchema.nullable().optional(),
   })
   .strict();
 
@@ -20,6 +28,11 @@ export const TeamRoutingPolicySchema = z.enum(["cheap", "balanced", "best"]);
 
 export const TeamSetupSchema = z
   .object({
+    leadName: TeamNameSchema.optional(),
+    reviewerName: TeamNameSchema.optional(),
+    reviewerProvider: TeamWorkerProviderSchema.optional(),
+    reviewerModelId: ModelIdSchema.nullable().optional(),
+    reviewerThinkingOptionId: ThinkingOptionIdSchema.nullable().optional(),
     workers: z.array(TeamProfileSchema).min(1).max(8),
     maxParallel: z.int().min(1).max(8).default(3),
     modelRouting: z.enum(["manual", "score"]).default("manual"),
@@ -148,13 +161,17 @@ export const TeamWorkerViewSchema = z
     id: TeamAgentIdSchema,
     name: z.string(),
     assignment: z.string().optional(),
-    modelId: ModelIdSchema,
+    provider: TeamWorkerProviderSchema.optional(),
+    modelId: ModelIdSchema.nullable(),
+    thinkingOptionId: ThinkingOptionIdSchema.nullable().optional(),
     modelSelection: TeamModelSelectionSchema,
     phase: TeamWorkerPhaseSchema,
     waitingReason: z.string().nullable(),
     summary: z.string().nullable(),
     error: z.string().nullable(),
     approvalStage: TeamApprovalStageSchema.nullable(),
+    files: z.array(z.string()).optional(),
+    readOnly: z.boolean().optional(),
     parentWorkerId: z.uuid().nullable().optional(),
     role: z.enum(["worker", "reviewer"]).optional(),
     reviewFocus: TeamReviewFocusSchema.nullable().optional(),
@@ -189,7 +206,7 @@ export type TeamView = z.output<typeof TeamViewSchema>;
 export const TeamMessageSchema = z
   .object({
     seq: z.int().positive(),
-    senderId: TeamAgentIdSchema,
+    senderId: TeamSenderIdSchema,
     to: z.union([z.literal("lead"), z.literal("all"), TeamAgentIdSchema]),
     recipients: z.array(TeamAgentIdSchema),
     text: z.string(),
@@ -288,6 +305,30 @@ export const TeamRequestSchema = z.discriminatedUnion("op", [
     .strict(),
   z
     .object({ op: z.literal("deletePreset"), id: z.uuid(), expectedRevision: RevisionSchema })
+    .strict(),
+  z
+    .object({
+      op: z.literal("sendMessage"),
+      leadId: TeamAgentIdSchema,
+      to: z.union([z.literal("lead"), z.literal("all"), TeamAgentIdSchema]),
+      text: z.string().trim().min(1).max(2048),
+      urgent: z.boolean().optional(),
+    })
+    .strict(),
+  z
+    .object({
+      op: z.literal("setNote"),
+      leadId: TeamAgentIdSchema,
+      key: z.string().trim().min(1).max(80),
+      value: z.string().min(1).max(4096),
+    })
+    .strict(),
+  z
+    .object({
+      op: z.literal("deleteNote"),
+      leadId: TeamAgentIdSchema,
+      key: z.string().trim().min(1).max(80),
+    })
     .strict(),
 ]);
 export const TeamResultSchema = z.discriminatedUnion("kind", [

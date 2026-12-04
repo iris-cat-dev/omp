@@ -1,4 +1,6 @@
+import { randomUUID } from "node:crypto";
 import {
+  TEAM_USER_SENDER_ID,
   TeamAgentIdSchema,
   type TeamActivity,
   type TeamMessage,
@@ -248,6 +250,94 @@ export async function readWriteTeamNotes(
   return input.action === "delete" ? { deleted } : { note: { key: input.key, value: input.value } };
 }
 
+
+function requireCollaborativeCycle(state: TeamState | null): TeamCycle {
+  const cycle = state?.cycle;
+  if (!cycle || cycle.phase === "completed" || cycle.phase === "stopped") {
+    throw new Error("Team collaboration requires an active or paused Team cycle");
+  }
+  return cycle;
+}
+
+export async function sendUserTeamMessage(
+  service: TeamService,
+  leadId: string,
+  input: { to: TeamMessage["to"]; text: string; urgent?: boolean },
+): Promise<TeamActivity> {
+  const text = input.text.trim();
+  if (!text) throw new Error("Team message cannot be empty");
+  if (Buffer.byteLength(text) > 2048) {
+    throw new Error("A Team message may contain at most 2048 UTF-8 bytes");
+  }
+  const urgent = input.urgent ?? input.to === "lead";
+  let wakeLead = false;
+  let cycleNumber = 0;
+  await service.update(leadId, (draft) => {
+    const cycle = requireCollaborativeCycle(draft);
+    if (cycle.messages.length >= MAX_MESSAGES) throw new Error("Team message limit reached");
+    const recipients = resolveRecipients(cycle, leadId, TEAM_USER_SENDER_ID, input.to);
+    if (urgent && !recipients.includes(leadId)) {
+      throw new Error("Urgent user messages must include the Team leader");
+    }
+    const seq = (cycle.messages.at(-1)?.seq ?? 0) + 1;
+    cycle.messages.push({
+      key: `user:${randomUUID()}`,
+      seq,
+      senderId: TEAM_USER_SENDER_ID,
+      to: input.to,
+      recipients,
+      text,
+      ...(urgent ? { urgent: true } : {}),
+    });
+    cycleNumber = cycle.number;
+    wakeLead = urgent && cycle.phase === "running";
+    return true;
+  });
+  if (wakeLead) service.kick(leadId);
+  return getTeamActivity(service, leadId, cycleNumber, {});
+}
+
+export async function setUserTeamNote(
+  service: TeamService,
+  leadId: string,
+  input: { key: string; value: string },
+): Promise<TeamActivity> {
+  const key = KeySchema.parse(input.key.trim());
+  const value = NoteValueSchema.parse(input.value);
+  let cycleNumber = 0;
+  await service.update(leadId, (draft) => {
+    const cycle = requireCollaborativeCycle(draft);
+    cycleNumber = cycle.number;
+    const index = cycle.notes.findIndex((note) => note.key === key);
+    if (index >= 0) {
+      if (cycle.notes[index]!.value === value) return false;
+      cycle.notes[index]!.value = value;
+      return true;
+    }
+    if (cycle.notes.length >= MAX_NOTES) throw new Error("Team note limit reached");
+    cycle.notes.push({ key, value });
+    return true;
+  });
+  return getTeamActivity(service, leadId, cycleNumber, {});
+}
+
+export async function deleteUserTeamNote(
+  service: TeamService,
+  leadId: string,
+  keyInput: string,
+): Promise<TeamActivity> {
+  const key = KeySchema.parse(keyInput.trim());
+  let cycleNumber = 0;
+  await service.update(leadId, (draft) => {
+    const cycle = requireCollaborativeCycle(draft);
+    cycleNumber = cycle.number;
+    const index = cycle.notes.findIndex((note) => note.key === key);
+    if (index < 0) return false;
+    cycle.notes.splice(index, 1);
+    return true;
+  });
+  return getTeamActivity(service, leadId, cycleNumber, {});
+}
 /** Desktop activity can read all recipients, but only for its requested current or historical cycle. */
 export async function getTeamActivity(
   service: TeamService,

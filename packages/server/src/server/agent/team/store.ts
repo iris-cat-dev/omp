@@ -15,6 +15,7 @@ import {
   TeamReviewFocusSchema,
   TeamReviewReportSchema,
   TeamWorkerPhaseSchema,
+  TeamWorkerProviderSchema,
   type TeamPresetLibrary,
   type TeamSetup,
 } from "@omp-desktop/protocol/agent-team";
@@ -26,7 +27,9 @@ const workerSchema = z
   .object({
     id: TeamAgentIdSchema,
     profileId: z.uuid(),
-    modelId: z.string().min(1),
+    provider: TeamWorkerProviderSchema.optional(),
+    modelId: z.string().min(1).nullable(),
+    thinkingOptionId: z.string().min(1).max(80).nullable().optional(),
     modelSelection: TeamModelSelectionSchema,
     name: z.string(),
     assignment: z.string(),

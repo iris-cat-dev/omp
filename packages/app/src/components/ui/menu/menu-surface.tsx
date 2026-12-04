@@ -107,6 +107,8 @@ export interface MenuSurfaceProps {
   /** Title shown on the sheet's root page. Sheets always have a header; popovers never do. */
   sheetTitle?: string;
   side?: Placement;
+  /** Which horizontal edge sub-page flyouts open from on wide screens. Defaults to `"right"`. */
+  subSide?: "left" | "right";
   align?: Alignment;
   offset?: number;
   width?: number;
@@ -192,6 +194,7 @@ function MenuPopoverSurface({
   children,
   pages = [],
   side = "bottom",
+  subSide = "right",
   align = "start",
   offset = 4,
   width,
@@ -289,7 +292,9 @@ function MenuPopoverSurface({
                   page={page}
                   depth={depth}
                   anchorRef={getAnchor(page.id)}
+                  side={subSide}
                   minWidth={minWidth}
+                  maxWidth={maxWidth}
                   maxHeight={maxHeight}
                   scrollable={scrollable}
                   testID={testID ? `${testID}-${page.id}` : undefined}
@@ -311,7 +316,9 @@ function MenuFlyout({
   page,
   depth,
   anchorRef,
+  side = "right",
   minWidth,
+  maxWidth,
   maxHeight,
   scrollable,
   testID,
@@ -319,7 +326,9 @@ function MenuFlyout({
   page: MenuPageDefinition;
   depth: number;
   anchorRef: React.RefObject<View | null> | null;
+  side?: "left" | "right";
   minWidth?: number;
+  maxWidth?: number;
   maxHeight?: number;
   scrollable?: boolean;
   testID?: string;
@@ -343,10 +352,11 @@ function MenuFlyout({
       onClose={handleClose}
       anchorRect={null}
       anchorRef={anchorRef}
-      side="right"
+      side={side}
       align="start"
       offset={-SUBMENU_OVERLAP}
       minWidth={minWidth}
+      maxWidth={maxWidth}
       maxHeight={maxHeight}
       scrollable={scrollable}
       backdrop={false}

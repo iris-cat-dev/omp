@@ -39,6 +39,7 @@ import type {
   AgentCapabilityFlags,
   AgentClient,
   AgentFeature,
+  AgentLaunchContext,
   AgentMode,
   AgentPermissionRequest,
   AgentPermissionResponse,
@@ -64,7 +65,14 @@ import {
   promptBlocks,
   selectFeature,
 } from "./events.js";
-
+import { OMP_WORKFLOW_FEATURE_ID } from "../omp/workflow-config.js";
+import {
+  ANTIGRAVITY_TEAM_LEAD_SYSTEM_PROMPT,
+  ANTIGRAVITY_TEAM_REVIEWER_SYSTEM_PROMPT,
+  createAntigravityWorkflowFeature,
+  openAntigravityTeamMcpBridge,
+  type AntigravityTeamMcpBridge,
+} from "./team-mcp-bridge.js";
 const PROVIDER = "antigravity";
 const CONTROL_TIMEOUT_MS = 25_000;
 const CANCEL_TIMEOUT_MS = 3_000;
@@ -148,8 +156,26 @@ export class AntigravityAgentClient implements AgentClient {
     return { models: [], modes: [], defaultModeId: null };
   }
 
-  async createSession(config: AgentSessionConfig): Promise<AgentSession> {
-    const session = new AntigravitySession(config, null, () => this.proxyPolicy);
+  async listFeatures(config: AgentSessionConfig): Promise<AgentFeature[]> {
+    return [
+      createAntigravityWorkflowFeature(
+        config.featureValues?.[OMP_WORKFLOW_FEATURE_ID],
+        false,
+      ),
+    ];
+  }
+
+  async createSession(
+    config: AgentSessionConfig,
+    launchContext?: AgentLaunchContext,
+  ): Promise<AgentSession> {
+    const session = new AntigravitySession(
+      config,
+      null,
+      () => this.proxyPolicy,
+      false,
+      launchContext?.desktopTeam,
+    );
     await session.open();
     return session;
   }
@@ -157,7 +183,7 @@ export class AntigravityAgentClient implements AgentClient {
   async resumeSession(
     handle: AgentPersistenceHandle,
     overrides?: Partial<AgentSessionConfig>,
-    _launchContext?: unknown,
+    launchContext?: AgentLaunchContext,
     options?: AgentResumeSessionOptions,
   ): Promise<AgentSession> {
     const cwd = overrides?.cwd ?? handle.metadata?.cwd;
@@ -169,6 +195,7 @@ export class AntigravityAgentClient implements AgentClient {
       handle.sessionId,
       () => this.proxyPolicy,
       options?.purpose === "history",
+      launchContext?.desktopTeam,
     );
     await session.open();
     return session;
@@ -183,6 +210,9 @@ class AntigravitySession implements AgentSession {
   readonly #lifetime = new AbortController();
   readonly #config: AgentSessionConfig;
   readonly #historyOnly: boolean;
+  readonly #desktopTeam: AgentLaunchContext["desktopTeam"];
+  #workflowMode: "standard" | "team";
+  #teamMcpBridge: AntigravityTeamMcpBridge | undefined;
   #id: string | null;
   #process: AcpProcess | undefined;
   #opening: Promise<AcpProcess> | undefined;
@@ -197,6 +227,7 @@ class AntigravitySession implements AgentSession {
     id: string | null,
     private readonly getProxyPolicy: () => ProxyPolicy | undefined,
     historyOnly = false,
+    desktopTeam?: AgentLaunchContext["desktopTeam"],
   ) {
     // Do not silently weaken a Desktop-enforced sandbox or inject its internal tools.
     if (config.sandbox)
@@ -209,17 +240,48 @@ class AntigravitySession implements AgentSession {
     this.#config = config;
     this.#id = id;
     this.#historyOnly = historyOnly;
+    this.#desktopTeam = desktopTeam;
+    this.#workflowMode =
+      !historyOnly &&
+      desktopTeam?.available === true &&
+      !desktopTeam.worker &&
+      config.featureValues?.[OMP_WORKFLOW_FEATURE_ID] === "team"
+        ? "team"
+        : "standard";
   }
 
   get id(): string | null {
     return this.#id;
   }
 
+  get #teamAvailableForLead(): boolean {
+    return (
+      !this.#historyOnly &&
+      this.#desktopTeam?.available === true &&
+      !this.#desktopTeam.worker &&
+      this.#desktopTeam.tools.tools.size > 0
+    );
+  }
+
+  get #isTeamReviewerWorker(): boolean {
+    return (
+      !this.#historyOnly &&
+      this.#desktopTeam?.available === true &&
+      this.#desktopTeam.worker !== undefined &&
+      this.#desktopTeam.tools.tools.size > 0
+    );
+  }
+
   get features(): AgentFeature[] {
-    return (["model", "thinking"] as const).flatMap((id) => {
+    const list: AgentFeature[] = [];
+    if (this.#teamAvailableForLead) {
+      list.push(createAntigravityWorkflowFeature(this.#workflowMode, true));
+    }
+    for (const id of ["model", "thinking"] as const) {
       const option = configSelect(this.#options, id);
-      return option ? [selectFeature(id, option)] : [];
-    });
+      if (option) list.push(selectFeature(id, option));
+    }
+    return list;
   }
 
   async open(): Promise<void> {
@@ -294,6 +356,35 @@ class AntigravitySession implements AgentSession {
     }
   }
 
+  async #resolveSessionMcpServers(): Promise<NewSessionRequest["mcpServers"]> {
+    const attachTeamMcp =
+      this.#isTeamReviewerWorker ||
+      (this.#workflowMode === "team" && this.#teamAvailableForLead);
+    if (!attachTeamMcp || !this.#desktopTeam) {
+      return [];
+    }
+    this.#teamMcpBridge ??= await openAntigravityTeamMcpBridge(this.#desktopTeam.tools);
+    return [this.#teamMcpBridge.acpServer];
+  }
+
+  #resolveSessionMeta(process: AcpProcess): Record<string, unknown> | undefined {
+    const appendPrompt = this.#isTeamReviewerWorker
+      ? ANTIGRAVITY_TEAM_REVIEWER_SYSTEM_PROMPT
+      : this.#workflowMode === "team" && this.#teamAvailableForLead
+        ? ANTIGRAVITY_TEAM_LEAD_SYSTEM_PROMPT
+        : null;
+    if (!appendPrompt) return undefined;
+    const meta = process.initialization.agentCapabilities?._meta as
+      | { antigravity?: { systemPrompt?: { append?: boolean } } }
+      | undefined;
+    if (meta?.antigravity?.systemPrompt?.append !== true) return undefined;
+    return {
+      antigravity: {
+        systemPrompt: { append: appendPrompt },
+      },
+    };
+  }
+
   async #reopen(
     process: AcpProcess,
     sessionId: string,
@@ -302,7 +393,14 @@ class AntigravitySession implements AgentSession {
   ): Promise<void> {
     const caps = process.initialization.agentCapabilities;
     const canResume = caps?.sessionCapabilities?.resume != null;
-    const request = { cwd: this.#config.cwd, mcpServers: [], sessionId };
+    const mcpServers = await this.#resolveSessionMcpServers();
+    const _meta = this.#resolveSessionMeta(process);
+    const request = {
+      cwd: this.#config.cwd,
+      mcpServers,
+      sessionId,
+      ...(_meta ? { _meta } : {}),
+    };
     // Load replays history. Keep it off the live timeline, which has its own journal.
     if (caps?.loadSession && (initial || !canResume)) {
       const result = await process.connection.agent.request<
@@ -323,9 +421,11 @@ class AntigravitySession implements AgentSession {
   }
 
   async #create(process: AcpProcess): Promise<boolean> {
+    const mcpServers = await this.#resolveSessionMcpServers();
+    const _meta = this.#resolveSessionMeta(process);
     const result = await process.connection.agent.request<NewSessionResponse, NewSessionRequest>(
       "session/new",
-      { cwd: this.#config.cwd, mcpServers: [] },
+      { cwd: this.#config.cwd, mcpServers, ...(_meta ? { _meta } : {}) },
       controlDeadline(),
     );
     if (!result.sessionId) throw new Error("Antigravity returned no session ID.");
@@ -496,7 +596,14 @@ class AntigravitySession implements AgentSession {
     if (this.#historyOnly || this.#lifetime.signal.aborted)
       throw new Error("Antigravity session is not active.");
     if (this.#turn) throw new Error("An Antigravity turn is already active.");
-    const blocks = promptBlocks(prompt);
+    const rawBlocks = promptBlocks(prompt);
+    const brief =
+      this.#isTeamReviewerWorker || this.#workflowMode === "team"
+        ? options?.desktopTeamBrief?.trim()
+        : undefined;
+    const blocks: ContentBlock[] = brief
+      ? [{ type: "text", text: `<desktop_team_brief>\n${brief}\n</desktop_team_brief>\n\n` }, ...rawBlocks]
+      : rawBlocks;
     const turn: Turn = {
       id: randomUUID(),
       text: [],
@@ -684,6 +791,30 @@ class AntigravitySession implements AgentSession {
   }
 
   async setFeature(id: string, value: unknown): Promise<void> {
+    if (id === OMP_WORKFLOW_FEATURE_ID) {
+      if (!this.#teamAvailableForLead) {
+        throw new Error("Team workflow is unavailable for this Antigravity session.");
+      }
+      if (value !== "standard" && value !== "team") {
+        throw new Error(`Invalid Antigravity workflow '${String(value)}'`);
+      }
+      if (this.#turn) {
+        throw new Error("Wait for the current Antigravity turn to finish before changing options.");
+      }
+      if (this.#workflowMode === value) return;
+      this.#workflowMode = value;
+      // Reconnect on the next turn so ACP session/load or session/resume mounts or unmounts omp_team MCP.
+      const process = this.#process;
+      this.#process = undefined;
+      await process?.close();
+      if (value === "standard") {
+        const bridge = this.#teamMcpBridge;
+        this.#teamMcpBridge = undefined;
+        await bridge?.close();
+      }
+      this.#emit({ type: "features_changed", provider: PROVIDER });
+      return;
+    }
     if ((id !== "model" && id !== "thinking") || typeof value !== "string") {
       throw new Error(
         "Antigravity supports only the model and thinking options advertised by agy.",
@@ -727,6 +858,8 @@ class AntigravitySession implements AgentSession {
     this.#lifetime.abort(new Error("Antigravity session closed"));
     await this.#opening?.catch(() => {});
     await this.#process?.close();
+    await this.#teamMcpBridge?.close();
+    this.#teamMcpBridge = undefined;
     await turn?.done.promise;
     this.#events.clear();
   }

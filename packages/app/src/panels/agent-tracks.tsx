@@ -56,7 +56,7 @@ export const AgentTracks = memo(function AgentTracks({
   subagentRows: SubagentRow[];
   archiveFinishedStatus: ArchiveFinishedStatus;
   onArchiveFinished: () => void;
-  teamTrack?: Omit<TeamTrackProps, "onOpenWorker"> | null;
+  teamTrack?: TeamTrackProps | null;
   teamOnly?: boolean;
 }): ReactElement | null {
   const toast = useToast();
@@ -196,13 +196,7 @@ export const AgentTracks = memo(function AgentTracks({
 
   return (
     <ComposerTrackBar horizontalScroll={teamTrack !== null}>
-      {teamTrack ? (
-        <TeamTrack
-          key={`${serverId}:${agentId}`}
-          {...teamTrack}
-          onOpenWorker={handleOpenSubagent}
-        />
-      ) : null}
+      {teamTrack ? <TeamTrack key={`${serverId}:${agentId}`} {...teamTrack} /> : null}
       {!teamOnly ? (
         <>
           <SubagentsTrack

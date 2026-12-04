@@ -62,6 +62,7 @@ export function chooseScoredWorkerModel(
   }
   const selected = new Map<number, RatedProfile>();
   for (const profile of setup.workers) {
+    if ((profile.provider ?? "omp") !== "omp") continue;
     const modelId = profile.modelId;
     if (modelId === null) continue;
     const model = available.get(modelId);

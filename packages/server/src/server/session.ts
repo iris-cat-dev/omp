@@ -69,6 +69,7 @@ import {
   parseOmpWorkflowLocale,
   type OmpWorkflowLocale,
 } from "./agent/providers/omp/workflow-config.js";
+import { createAntigravityWorkflowFeature } from "./agent/providers/antigravity/team-mcp-bridge.js";
 import {
   sendPromptToAgent,
   waitForAgentRunStartWithTimeout,
@@ -1006,7 +1007,9 @@ export class Session {
     });
     this.teamSession = new TeamSession({
       getService: () => this.agentManager.getTeamService(),
-      supportsWorkflow: () => this.agentManager.supportsOmpTeamWorkflow(),
+      supportsWorkflow: () =>
+        this.agentManager.supportsOmpTeamWorkflow() ||
+        this.agentManager.supportsAntigravityTeamWorkflow(),
       resolveLead: (identifier) => this.resolveTeamLeader(identifier),
       emit: (msg, source) => {
         if (isSessionRpcAllowed(this.scopes, msg.type)) this.emitForSource(msg, source);
@@ -1962,6 +1965,34 @@ export class Session {
     registeredProviderIds = new Set(this.providerSnapshotManager.listRegisteredProviderIds()),
   ): AgentSnapshotPayload {
     const payload = buildStoredAgentPayload(record, registeredProviderIds);
+    if (record.provider === "antigravity") {
+      let features = record.features;
+      if (
+        record.workspaceId &&
+        !record.archivedAt &&
+        !record.internal &&
+        !record.config?.sandbox &&
+        !getParentAgentIdFromLabels(record.labels) &&
+        !record.labels?.[TEAM_WORKER_LABEL] &&
+        this.agentManager.supportsAntigravityTeamWorkflow()
+      ) {
+        const storedWorkflow = features?.find(({ id }) => id === OMP_WORKFLOW_FEATURE_ID);
+        const workflow = storedWorkflow?.type === "select" ? storedWorkflow : undefined;
+        if (!workflow?.options.some(({ id }) => id === "team")) {
+          features = [
+            createAntigravityWorkflowFeature(
+              record.config?.featureValues?.[OMP_WORKFLOW_FEATURE_ID] ?? workflow?.value,
+              true,
+            ),
+            ...(features ?? []).filter(({ id }) => id !== OMP_WORKFLOW_FEATURE_ID),
+          ];
+        }
+      }
+      return {
+        ...payload,
+        ...(features ? { features } : {}),
+      };
+    }
     if (record.provider !== "omp") {
       return payload;
     }
@@ -5328,10 +5359,11 @@ export class Session {
     const live = this.agentManager.getAgent(id);
     const labels = live?.labels ?? record?.labels ?? {};
     const config = live?.config ?? record?.config;
+    const provider = live?.provider ?? record?.provider;
     if (
       live?.internal ||
       record?.internal ||
-      (live?.provider ?? record?.provider) !== "omp" ||
+      (provider !== "omp" && provider !== "antigravity") ||
       getParentAgentIdFromLabels(labels) ||
       Object.hasOwn(labels, TEAM_WORKER_LABEL) ||
       config?.sandbox

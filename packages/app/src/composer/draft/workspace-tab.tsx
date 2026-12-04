@@ -1,5 +1,12 @@
-import { useCallback, useEffect, useMemo, useRef } from "react";
-import { Keyboard, ScrollView, StyleSheet as RNStyleSheet, Text, View } from "react-native";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  Keyboard,
+  type LayoutChangeEvent,
+  ScrollView,
+  StyleSheet as RNStyleSheet,
+  Text,
+  View,
+} from "react-native";
 import { useTranslation } from "react-i18next";
 import { getCurrentInterfaceLocale, i18n } from "@/i18n/i18next";
 import ReanimatedAnimated from "react-native-reanimated";
@@ -44,12 +51,20 @@ import {
   TeamSetupSchema,
   type TeamSetup,
 } from "@omp-desktop/protocol/agent-team";
+import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
+import { buildSelectableProviderSelectorProviders } from "@/provider-selection/provider-selection";
+import {
+  TEAM_WORKBENCH_MIN_PANE_WIDTH,
+  TeamWorkbench,
+} from "@/team/team-workbench";
+import type { TeamModelSelectionValue } from "@/team/team-model-dropdown";
 import type { WorkspaceComposerAttachment } from "@/attachments/types";
 import {
   useDraftWorkspaceAttachmentScopeKey,
   useWorkspaceAttachmentScopeKey,
   useWorkspaceAttachmentsStore,
 } from "@/attachments/workspace-attachments-store";
+const NOOP_TEAM_TAB_CHANGE = () => undefined;
 import type { UserMessageImageAttachment } from "@/types/stream";
 import {
   COMPACT_FORM_FACTOR_WIDTH,
@@ -155,6 +170,7 @@ async function submitDraftCreateRequest(input: {
   workspaceId: string | null;
   callerAgentId?: string;
   autoSubmitConfig: AutoSubmitConfig | null;
+  antigravityLeadOverride?: { modelId: string | null; thinkingOptionId: string | null } | null;
   composerState: {
     selectedProvider: string | null;
     selectedMode: string;
@@ -200,16 +216,27 @@ async function submitDraftCreateRequest(input: {
     modeOptionIds: composerState.modeOptions.map((mode) => mode.id),
     selectedMode: composerState.selectedMode,
   });
+  const featureValues = autoSubmitConfig?.featureValues ?? composerState.featureValues;
+  const parsedTeamSetup = TeamSetupSchema.safeParse(featureValues?.[TEAM_SETUP_FEATURE_ID]).data;
+  const resolvedModel =
+    autoSubmitConfig?.model ??
+    (provider === "antigravity"
+      ? (input.antigravityLeadOverride?.modelId || undefined)
+      : composerState.effectiveModelId || undefined);
+  const resolvedThinking =
+    autoSubmitConfig?.thinkingOptionId ??
+    (provider === "antigravity"
+      ? (input.antigravityLeadOverride?.thinkingOptionId || undefined)
+      : composerState.effectiveThinkingOptionId || undefined);
   const config = buildWorkspaceDraftAgentConfig({
     provider,
     cwd,
     ...modeIdOverride,
-    model: autoSubmitConfig?.model ?? (composerState.effectiveModelId || undefined),
-    thinkingOptionId:
-      autoSubmitConfig?.thinkingOptionId ?? (composerState.effectiveThinkingOptionId || undefined),
-    featureValues: autoSubmitConfig?.featureValues ?? composerState.featureValues,
+    model: resolvedModel,
+    thinkingOptionId: resolvedThinking,
+    title: parsedTeamSetup?.leadName,
+    featureValues,
   });
-
   const imagesData = await encodeImages(images);
   const attachmentsArray = Array.isArray(attachments) ? attachments : undefined;
   assertLocalModelBridgeReady(client, provider);
@@ -496,6 +523,12 @@ export function WorkspaceDraftAgentTab({
     },
     [isCompactFormFactor, serverId, workspaceId],
   );
+  const [draftAgyLeadOverride, setDraftAgyLeadOverride] = useState<{
+    modelId: string | null;
+    thinkingOptionId: string | null;
+  }>({ modelId: null, thinkingOptionId: null });
+  const draftAgyLeadOverrideRef = useRef(draftAgyLeadOverride);
+  draftAgyLeadOverrideRef.current = draftAgyLeadOverride;
 
   const {
     formErrorMessage,
@@ -556,6 +589,7 @@ export function WorkspaceDraftAgentTab({
         workspaceId: workspaceFields?.id ?? null,
         callerAgentId,
         autoSubmitConfig,
+        antigravityLeadOverride: draftAgyLeadOverrideRef.current,
         composerState,
         hostDisconnectedMessage: t("workspace.terminal.hostDisconnected"),
         selectModelMessage: t("workspaceSetup.errors.selectModel"),
@@ -682,26 +716,117 @@ export function WorkspaceDraftAgentTab({
     (setup: TeamSetup) => draftOnSetFeature?.(TEAM_SETUP_FEATURE_ID, setup),
     [draftOnSetFeature],
   );
+  const draftTeamEnabled =
+    composerState.featureValues?.workflow_mode === "team" &&
+    Boolean(workspaceDirectory && draftOnSetFeature);
+  const [draftPaneWidth, setDraftPaneWidth] = useState(0);
+  const [draftWorkbenchPreference, setDraftWorkbenchPreference] = useState<boolean | null>(null);
+  const handleDraftRootLayout = useCallback((event: LayoutChangeEvent) => {
+    const measuredWidth = event.nativeEvent.layout.width;
+    if (measuredWidth > 0) setDraftPaneWidth(measuredWidth);
+  }, []);
+  const canShowDockedDraftWorkbench =
+    !isCompactFormFactor && draftPaneWidth >= TEAM_WORKBENCH_MIN_PANE_WIDTH;
+  const draftWorkbenchOpen =
+    draftTeamEnabled && (draftWorkbenchPreference ?? canShowDockedDraftWorkbench);
+  const handleOpenDraftTeamSetup = useCallback(() => {
+    setDraftWorkbenchPreference(true);
+  }, []);
+  const handleCloseDraftTeamSetup = useCallback(() => {
+    setDraftWorkbenchPreference(false);
+  }, []);
+  const { entries: draftProviderEntries, refetchIfStale: refetchDraftProviders } =
+    useProvidersSnapshot(serverId, { enabled: draftTeamEnabled });
+  const draftTeamProviders = useMemo(
+    () =>
+      buildSelectableProviderSelectorProviders(draftProviderEntries, {
+        forNewConversation: true,
+      }),
+    [draftProviderEntries],
+  );
+  const draftAntigravityAvailable = useMemo(
+    () =>
+      draftProviderEntries?.some(
+        (entry) =>
+          entry.provider === "antigravity" && entry.enabled && entry.status === "ready",
+      ) === true,
+    [draftProviderEntries],
+  );
+  const draftExternalWorkersSupported = useSessionStore(
+    (state) => state.sessions[serverId]?.serverInfo?.features?.ompTeamExternalWorkers === true,
+  );
+  const draftLeadProvider: "omp" | "antigravity" =
+    draftProvider === "antigravity" ? "antigravity" : "omp";
+  const draftLeadModelId =
+    draftLeadProvider === "antigravity"
+      ? draftAgyLeadOverride.modelId
+      : composerState.effectiveModelId || null;
+  const draftLeadThinkingOptionId =
+    draftLeadProvider === "antigravity"
+      ? draftAgyLeadOverride.thinkingOptionId
+      : composerState.effectiveThinkingOptionId || null;
+  const draftSetProviderAndModel = composerState.setProviderAndModelFromUser;
+  const handleSelectDraftLeadModel = useCallback(
+    (selection: TeamModelSelectionValue) => {
+      if (selection.provider === "antigravity") {
+        setDraftAgyLeadOverride({
+          modelId: selection.modelId,
+          thinkingOptionId: selection.thinkingOptionId ?? null,
+        });
+        draftSetProviderAndModel("antigravity", "");
+        return;
+      }
+      setDraftAgyLeadOverride({ modelId: null, thinkingOptionId: null });
+      draftSetProviderAndModel("omp", selection.modelId ?? "");
+    },
+    [draftSetProviderAndModel],
+  );
+  const draftTeamSetupSource = useMemo(
+    () =>
+      workspaceDirectory && draftOnSetFeature
+        ? {
+            client,
+            ready: isConnected,
+            setup: draftTeamSetup,
+            onApply: applyDraftTeamSetup,
+            onOpenWorkbenchSetup: handleOpenDraftTeamSetup,
+            leadProvider: draftLeadProvider,
+            leadModelId: draftLeadModelId,
+            leadThinkingOptionId: draftLeadThinkingOptionId,
+            leadName: draftTeamSetup?.leadName ?? null,
+            onSelectLeadModel: handleSelectDraftLeadModel,
+            antigravityAvailable: draftAntigravityAvailable,
+            externalWorkersSupported: draftExternalWorkersSupported,
+          }
+        : undefined,
+    [
+      applyDraftTeamSetup,
+      client,
+      draftAntigravityAvailable,
+      draftExternalWorkersSupported,
+      draftLeadModelId,
+      draftLeadProvider,
+      draftLeadThinkingOptionId,
+      draftOnSetFeature,
+      draftTeamSetup,
+      handleOpenDraftTeamSetup,
+      handleSelectDraftLeadModel,
+      isConnected,
+      workspaceDirectory,
+    ],
+  );
   const composerAgentControls = useMemo(
     () => ({
       ...composerState.agentControls,
       onDropdownClose: handleDropdownCloseFocus,
       disabled: isSubmitting,
-      teamSetup:
-        workspaceDirectory && draftOnSetFeature
-          ? { client, ready: isConnected, setup: draftTeamSetup, onApply: applyDraftTeamSetup }
-          : undefined,
+      teamSetup: draftTeamSetupSource,
     }),
     [
-      applyDraftTeamSetup,
-      client,
       composerState.agentControls,
-      draftOnSetFeature,
-      draftTeamSetup,
+      draftTeamSetupSource,
       handleDropdownCloseFocus,
-      isConnected,
       isSubmitting,
-      workspaceDirectory,
     ],
   );
   let draftGoalEnabled = false;
@@ -730,8 +855,9 @@ export function WorkspaceDraftAgentTab({
     [draftOnSetFeature],
   );
   return (
-    <View style={styles.container}>
-      <View style={styles.contentContainer}>
+    <View style={styles.root} onLayout={handleDraftRootLayout}>
+      <View style={styles.container}>
+        <View style={styles.contentContainer}>
         {isSubmitting && draftAgent ? (
           <View style={styles.streamContainer}>
             <AgentStreamView
@@ -800,7 +926,22 @@ export function WorkspaceDraftAgentTab({
           agentControls={composerAgentControls}
           isCompactLayout={isCompactComposerLayout}
         />
-      </ReanimatedAnimated.View>
+        </ReanimatedAnimated.View>
+      </View>
+      {draftTeamEnabled ? (
+        <TeamWorkbench
+          mode="draft"
+          open={draftWorkbenchOpen}
+          presentation={canShowDockedDraftWorkbench ? "column" : "sheet"}
+          containerWidth={draftPaneWidth || TEAM_WORKBENCH_MIN_PANE_WIDTH}
+          activeTab="setup"
+          onTabChange={NOOP_TEAM_TAB_CHANGE}
+          onClose={handleCloseDraftTeamSetup}
+          setupSource={draftTeamSetupSource}
+          providers={draftTeamProviders}
+          onOpenModels={refetchDraftProviders}
+        />
+      ) : null}
     </View>
   );
 }
@@ -812,9 +953,15 @@ const animatedStaticStyles = RNStyleSheet.create({
 });
 
 const styles = StyleSheet.create((theme) => ({
+  root: {
+    flex: 1,
+    flexDirection: "row",
+    minWidth: 0,
+    backgroundColor: theme.colors.surface0,
+  },
   container: {
     flex: 1,
-    width: "100%",
+    minWidth: 0,
     backgroundColor: theme.colors.surface0,
   },
   contentContainer: {

@@ -89,6 +89,17 @@ export class TeamApprovals {
       throw new Error("This approval is not awaiting a decision from the user");
     }
     if (entry.request.kind === "question") return this.decide(entry, response);
+    if (entry.request.provider === "antigravity") {
+      if (response.behavior === "allow" && (response.updatedInput || response.updatedPermissions)) {
+        throw new Error("Team approval does not accept input or permission changes");
+      }
+      return this.decide(entry, {
+        behavior: response.behavior,
+        ...(response.selectedActionId !== undefined
+          ? { selectedActionId: response.selectedActionId }
+          : {}),
+      });
+    }
     if (
       response.behavior === "allow" &&
       (response.updatedInput ||

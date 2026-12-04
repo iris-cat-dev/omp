@@ -14,7 +14,21 @@ import {
 import { DaemonClient } from "../../test-utils/daemon-client.js";
 import { createTestAgentClients } from "../../test-utils/fake-agent-client.js";
 import { OmpAgentClient } from "../providers/omp/agent.js";
-import type { AgentPermissionResponse } from "../agent-sdk-types.js";
+import type {
+  AgentCapabilityFlags,
+  AgentClient,
+  AgentPermissionRequest,
+  AgentPermissionResponse,
+  AgentPersistenceHandle,
+  AgentPromptInput,
+  AgentRunOptions,
+  AgentRunResult,
+  AgentRuntimeInfo,
+  AgentSession,
+  AgentSessionConfig,
+  AgentStreamEvent,
+  ProviderCatalog,
+} from "../agent-sdk-types.js";
 import type { OmpAgentMessage, OmpModel } from "../providers/omp/rpc-types.js";
 import type { OmpStartSessionInput } from "../providers/omp/runtime.js";
 import { FakeOmp, type FakeOmpSession } from "../providers/omp/test-utils/fake-omp.js";
@@ -35,7 +49,7 @@ export function modelId(model: OmpModel): string {
 }
 
 /** Script only the native RPC peer; the daemon owns all Team behavior and storage. */
-class ScriptedOmp extends FakeOmp {
+export class ScriptedOmp extends FakeOmp {
   override supportsDesktopTeamWorkflow = true;
   readonly turns: NativeTurn[] = [];
   readonly conversations: Array<{ agentId: string }> = [];
@@ -145,9 +159,239 @@ class ScriptedOmp extends FakeOmp {
   }
 }
 
+export type ScriptedAntigravityTurn = {
+  agentId: string;
+  prompt: string;
+  config: AgentSessionConfig;
+  permissionResponses: Array<{ requestId: string; response: AgentPermissionResponse }>;
+  requestToolPermission(id: string, command: string): Promise<AgentPermissionResponse>;
+  finish(text: string): Promise<void>;
+};
+
+class ScriptedAntigravitySession implements AgentSession {
+  readonly provider = "antigravity";
+  readonly capabilities: AgentCapabilityFlags = {
+    supportsStreaming: true,
+    supportsSessionPersistence: true,
+    supportsDynamicModes: false,
+    supportsMcpServers: false,
+    supportsReasoningStream: true,
+    supportsToolInvocations: true,
+  };
+  readonly id = randomUUID();
+  private readonly listeners = new Set<(event: AgentStreamEvent) => void>();
+  private readonly pending = new Map<
+    string,
+    {
+      request: AgentPermissionRequest;
+      turnId: string;
+      resolve: (response: AgentPermissionResponse) => void;
+    }
+  >();
+  private turn:
+    | {
+        id: string;
+        done: PromiseWithResolvers<AgentRunResult>;
+        responses: Array<{ requestId: string; response: AgentPermissionResponse }>;
+      }
+    | undefined;
+
+  constructor(
+    readonly config: AgentSessionConfig,
+    private readonly agentId: string,
+    private readonly onTurn: (turn: ScriptedAntigravityTurn) => void,
+  ) {}
+
+  private emit(event: AgentStreamEvent): void {
+    for (const listener of this.listeners) listener(event);
+  }
+
+  subscribe(callback: (event: AgentStreamEvent) => void): () => void {
+    this.listeners.add(callback);
+    return () => this.listeners.delete(callback);
+  }
+
+  async *streamHistory(): AsyncGenerator<AgentStreamEvent> {}
+
+  getPendingPermissions(): AgentPermissionRequest[] {
+    return [...this.pending.values()].map((entry) => entry.request);
+  }
+
+  async respondToPermission(requestId: string, response: AgentPermissionResponse): Promise<void> {
+    const entry = this.pending.get(requestId);
+    if (!entry) throw new Error("This Antigravity approval is no longer pending.");
+    const action = entry.request.actions?.find((candidate) => candidate.id === response.selectedActionId);
+    if (response.behavior === "allow" && !action) {
+      throw new Error("Choose an Antigravity approval option.");
+    }
+    this.pending.delete(requestId);
+    this.turn?.responses.push({ requestId, response });
+    this.emit({
+      type: "permission_resolved",
+      provider: this.provider,
+      requestId,
+      resolution: response,
+      turnId: entry.turnId,
+    });
+    entry.resolve(response);
+  }
+
+  async run(prompt: AgentPromptInput, options?: AgentRunOptions): Promise<AgentRunResult> {
+    await this.startTurn(prompt, options);
+    return await this.turn!.done.promise;
+  }
+
+  async startTurn(prompt: AgentPromptInput, _options?: AgentRunOptions): Promise<{ turnId: string }> {
+    const turnId = randomUUID();
+    const text = typeof prompt === "string" ? prompt : prompt.map((p) => (p.type === "text" ? p.text : "")).join("");
+    const done = Promise.withResolvers<AgentRunResult>();
+    const responses: Array<{ requestId: string; response: AgentPermissionResponse }> = [];
+    this.turn = { id: turnId, done, responses };
+    this.emit({ type: "turn_started", provider: this.provider, turnId });
+    this.emit({
+      type: "timeline",
+      provider: this.provider,
+      turnId,
+      item: { type: "user_message", text },
+    });
+    this.onTurn({
+      agentId: this.agentId,
+      prompt: text,
+      config: this.config,
+      permissionResponses: responses,
+      requestToolPermission: (id, command) => {
+        const deferred = Promise.withResolvers<AgentPermissionResponse>();
+        const request: AgentPermissionRequest = {
+          id,
+          provider: this.provider,
+          kind: "tool",
+          name: "bash",
+          title: "Run shell command",
+          detail: { type: "shell", command },
+          actions: [
+            { id: "allow-once", label: "Allow once", behavior: "allow" },
+            { id: "deny-once", label: "Deny", behavior: "deny" },
+          ],
+        };
+        this.pending.set(id, { request, turnId, resolve: deferred.resolve });
+        this.emit({ type: "permission_requested", provider: this.provider, turnId, request });
+        return deferred.promise;
+      },
+      finish: async (reply) => {
+        this.emit({
+          type: "timeline",
+          provider: this.provider,
+          turnId,
+          item: { type: "assistant_message", text: reply },
+        });
+        this.emit({ type: "turn_completed", provider: this.provider, turnId });
+        this.turn = undefined;
+        done.resolve({ sessionId: this.id, finalText: reply, timeline: [] });
+      },
+    });
+    return { turnId };
+  }
+
+  async interrupt(): Promise<void> {
+    if (!this.turn) return;
+    const active = this.turn;
+    this.turn = undefined;
+    this.emit({ type: "turn_canceled", provider: this.provider, turnId: active.id, reason: "Canceled" });
+    active.done.resolve({ sessionId: this.id, finalText: "", timeline: [] });
+  }
+
+  async getRuntimeInfo(): Promise<AgentRuntimeInfo> {
+    return {
+      provider: this.provider,
+      sessionId: this.id,
+      model: this.config.model ?? "antigravity/gemini-pro",
+      modeId: null,
+      thinkingOptionId: this.config.thinkingOptionId ?? null,
+    };
+  }
+
+  describePersistence(): AgentPersistenceHandle {
+    return { provider: this.provider, sessionId: this.id, metadata: { cwd: this.config.cwd } };
+  }
+
+
+  async getAvailableModes() {
+    return [];
+  }
+
+  async getCurrentMode() {
+    return null;
+  }
+
+  async setMode() {}
+  async close(): Promise<void> {}
+}
+
+class ScriptedAntigravityClient implements AgentClient {
+  readonly provider = "antigravity";
+  readonly capabilities: AgentCapabilityFlags = {
+    supportsStreaming: true,
+    supportsSessionPersistence: true,
+    supportsDynamicModes: false,
+    supportsMcpServers: false,
+    supportsReasoningStream: true,
+    supportsToolInvocations: true,
+  };
+  readonly turns: ScriptedAntigravityTurn[] = [];
+  private readonly events = new EventEmitter();
+
+  constructor(public available = true) {}
+
+  async isAvailable(): Promise<boolean> {
+    return this.available;
+  }
+
+  async fetchCatalog(): Promise<ProviderCatalog> {
+    return { models: [], modes: [], defaultModeId: null };
+  }
+
+  async createSession(
+    config: AgentSessionConfig,
+    launchContext?: { agentId?: string },
+  ): Promise<AgentSession> {
+    return new ScriptedAntigravitySession(config, launchContext?.agentId ?? "unknown", (turn) => {
+      this.turns.push(turn);
+      this.events.emit("turn");
+    });
+  }
+
+  async resumeSession(
+    handle: AgentPersistenceHandle,
+    overrides?: Partial<AgentSessionConfig>,
+    launchContext?: { agentId?: string },
+  ): Promise<AgentSession> {
+    return this.createSession(
+      { provider: this.provider, cwd: overrides?.cwd ?? String(handle.metadata?.cwd ?? ""), ...overrides },
+      launchContext,
+    );
+  }
+
+  async turn(agentId: string, number = 1): Promise<ScriptedAntigravityTurn> {
+    const turns = on(this.events, "turn", { signal: eventDeadline() });
+    try {
+      for (;;) {
+        const turn = this.turns.filter((entry) => entry.agentId === agentId)[number - 1];
+        if (turn) return turn;
+        await turns.next();
+      }
+    } finally {
+      await turns.return?.();
+    }
+  }
+}
+
 export async function createTeamFixture(
   models: OmpModel[],
-  options?: { teamAvailableAtStartup?: boolean; deferWorkerPromptEcho?: boolean },
+  options?: {
+    teamAvailableAtStartup?: boolean;
+    deferWorkerPromptEcho?: boolean;
+    antigravityAvailable?: boolean;
+  },
 ) {
   const root = await mkdtemp(join(tmpdir(), "desktop-team-e2e-"));
   const cwd = join(root, "checkout");
@@ -157,9 +401,14 @@ export async function createTeamFixture(
   const start = async (
     catalog: OmpModel[],
     teamAvailable = true,
-  ): Promise<{ context: DaemonTestContext; runtime: ScriptedOmp }> => {
+  ): Promise<{
+    context: DaemonTestContext;
+    runtime: ScriptedOmp;
+    antigravity: ScriptedAntigravityClient;
+  }> => {
     const runtime = new ScriptedOmp(nativeDir, catalog, options?.deferWorkerPromptEcho);
     runtime.supportsDesktopTeamWorkflow = teamAvailable;
+    const antigravity = new ScriptedAntigravityClient(options?.antigravityAvailable ?? true);
     const context = await createDaemonTestContext({
       paseoHomeRoot: root,
       staticDir,
@@ -167,6 +416,7 @@ export async function createTeamFixture(
       cleanup: false,
       agentClients: {
         ...createTestAgentClients(),
+        antigravity,
         omp: new OmpAgentClient({
           logger: pino({ level: "silent" }),
           runtime,
@@ -181,9 +431,13 @@ export async function createTeamFixture(
         }),
       },
     });
-    return { context, runtime };
+    return { context, runtime, antigravity };
   };
-  let current: { context: DaemonTestContext; runtime: ScriptedOmp };
+  let current: {
+    context: DaemonTestContext;
+    runtime: ScriptedOmp;
+    antigravity: ScriptedAntigravityClient;
+  };
   try {
     current = await start(models, options?.teamAvailableAtStartup);
   } catch (error) {
@@ -200,6 +454,9 @@ export async function createTeamFixture(
     },
     get runtime() {
       return current.runtime;
+    },
+    get antigravity() {
+      return current.antigravity;
     },
     async createLead(setup: TeamSetup, initialPrompt = "Coordinate the sample notes.") {
       const lead = await current.context.client.createAgent({

@@ -291,6 +291,8 @@ export function setupWindowResizeEvents(win: BrowserWindow): void {
   win.on("resize", notifyResized);
   win.on("enter-full-screen", notifyResized);
   win.on("leave-full-screen", notifyResized);
+  win.on("maximize", notifyResized);
+  win.on("unmaximize", notifyResized);
 }
 
 /**

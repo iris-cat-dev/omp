@@ -82,6 +82,10 @@ export function createTeamToolCatalog(
             state!.setup.modelRouting === "score"
               ? (state!.setup.routingPolicy ?? "balanced")
               : null,
+          reviewerName: state!.setup.reviewerName ?? null,
+          reviewerProvider: state!.setup.reviewerProvider ?? null,
+          reviewerModelId: state!.setup.reviewerModelId ?? null,
+          reviewerThinkingOptionId: state!.setup.reviewerThinkingOptionId ?? null,
           profiles: state!.setup.workers,
         }),
         workers: worker

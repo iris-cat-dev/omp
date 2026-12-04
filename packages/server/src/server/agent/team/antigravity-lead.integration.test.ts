@@ -1,0 +1,562 @@
+import {
+  agent as createAcpPeer,
+  PROTOCOL_VERSION,
+  type LoadSessionRequest,
+  type NewSessionRequest,
+  type PromptRequest,
+} from "@agentclientprotocol/sdk";
+import { Client as McpClient } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { z } from "zod";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import type { TeamSetup } from "@omp-desktop/protocol/agent-team";
+import { createTestLogger } from "../../../test-utils/test-logger.js";
+import { AgentManager } from "../agent-manager.js";
+import { AgentStorage } from "../agent-storage.js";
+import { openAcpProcess, resolveAgyExecutable } from "../providers/antigravity/acp-process.js";
+import { AntigravityAgentClient } from "../providers/antigravity/agent.js";
+import { createTeamToolCatalog } from "./tools.js";
+import { TeamService } from "./service.js";
+import { TeamStore } from "./store.js";
+import { ScriptedOmp } from "./team.integration.fixture.js";
+import { OmpAgentClient } from "../providers/omp/agent.js";
+import type { OmpModel } from "../providers/omp/rpc-types.js";
+import { ompHistoryRuntimeSettings } from "../providers/omp/test-utils/history-sdk.js";
+
+vi.mock("../providers/antigravity/acp-process.js", () => ({
+  openAcpProcess: vi.fn(),
+  resolveAgyExecutable: vi.fn(),
+}));
+
+const WORKSPACE_ID = "ws-agy-lead";
+const LEAD_ID = "00000000-0000-4000-8000-000000000401";
+const INHERIT_PROFILE_ID = "00000000-0000-4000-8000-000000000411";
+const OMP_PROFILE_ID = "00000000-0000-4000-8000-000000000412";
+const logger = createTestLogger();
+
+const OMP_MODEL: OmpModel = {
+  provider: "openai-codex",
+  id: "gpt-5.4",
+  name: "GPT-5.4",
+  reasoning: true,
+  input: ["text"],
+  contextWindow: 200_000,
+  maxTokens: 16_384,
+};
+
+interface RecordedAcpSession {
+  sessionId: string;
+  newRequest: NewSessionRequest;
+  prompts: Array<{
+    request: PromptRequest;
+    finish: (text: string) => void;
+    replyText?: string;
+  }>;
+}
+
+describe("Antigravity CLI (agy) as Team Leader via real stdio MCP bridge", () => {
+  let root: string;
+  let agentStorage: AgentStorage;
+  let agentManager: AgentManager;
+  let teamService: TeamService;
+  let ompRuntime: ScriptedOmp;
+  let acpSessions: RecordedAcpSession[];
+  let sessionSeq = 0;
+
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    acpSessions = [];
+    sessionSeq = 0;
+    root = await mkdtemp(join(tmpdir(), "agy-team-lead-"));
+    vi.mocked(resolveAgyExecutable).mockResolvedValue(join(root, "fake-agy"));
+
+    vi.mocked(openAcpProcess).mockImplementation(async ({ app }) => {
+      const peer = createAcpPeer()
+        .onRequest("initialize", () => ({
+          protocolVersion: PROTOCOL_VERSION,
+          agentCapabilities: {
+            loadSession: true,
+            _meta: { antigravity: { systemPrompt: { append: true } } },
+          },
+        }))
+        .onRequest("session/new", ({ params }) => {
+          const sessionId = `agy-session-${++sessionSeq}`;
+          acpSessions.push({ sessionId, newRequest: params, prompts: [] });
+          return {
+            sessionId,
+            configOptions: [
+              {
+                id: "thought_level",
+                category: "thought_level" as const,
+                name: "Thinking",
+                type: "select" as const,
+                currentValue: "medium",
+                options: [
+                  { value: "low", name: "Low" },
+                  { value: "medium", name: "Medium" },
+                  { value: "high", name: "High" },
+                ],
+              },
+            ],
+          };
+        })
+        .onRequest("session/set_config_option", ({ params }) => ({
+          configOptions: [
+            {
+              id: "thought_level",
+              category: "thought_level" as const,
+              name: "Thinking",
+              type: "select" as const,
+              currentValue: String(params.value),
+              options: [
+                { value: "low", name: "Low" },
+                { value: "medium", name: "Medium" },
+                { value: "high", name: "High" },
+              ],
+            },
+          ],
+        }))
+        .onRequest("session/load", ({ params }: { params: LoadSessionRequest }) => ({
+          sessionId: params.sessionId,
+        }))
+        .onRequest("session/prompt", async ({ params, client }) => {
+          const rec = acpSessions.find((item) => item.sessionId === params.sessionId);
+          if (!rec) throw new Error(`Unknown ACP session: ${params.sessionId}`);
+          const done = Promise.withResolvers<string>();
+          rec.prompts.push({ request: params, finish: done.resolve });
+          const reply = await done.promise;
+          await client.notify("session/update", {
+            sessionId: params.sessionId,
+            update: {
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: reply },
+            },
+          });
+          return { stopReason: "end_turn" as const };
+        });
+
+      const connection = app.connect(peer);
+      const initialization = await connection.agent.request("initialize", {
+        protocolVersion: PROTOCOL_VERSION,
+      });
+      return { connection, initialization, close: async () => connection.close() };
+    });
+
+    const nativeDir = join(root, "native");
+    await mkdir(nativeDir, { recursive: true });
+    agentStorage = new AgentStorage(join(root, "agents"), logger);
+    ompRuntime = new ScriptedOmp(nativeDir, [OMP_MODEL]);
+    ompRuntime.supportsDesktopTeamWorkflow = true;
+    const ompClient = new OmpAgentClient({
+      logger,
+      runtime: ompRuntime,
+      runtimeSettings: {
+        ...ompHistoryRuntimeSettings,
+        ompBackend: "cli",
+        command: { mode: "replace", argv: [process.execPath] },
+        env: { PI_CODING_AGENT_DIR: nativeDir },
+      },
+      oauthAccounts: [],
+    });
+    const agyClient = new AntigravityAgentClient();
+
+    const teamStore = new TeamStore(join(root, "teams"), logger);
+    teamService = new TeamService(
+      teamStore,
+      async () => (await ompClient.fetchCatalog({ scope: "global" })).models,
+      logger,
+    );
+
+    agentManager = new AgentManager({
+      clients: { omp: ompClient, antigravity: agyClient },
+      registry: agentStorage,
+      logger,
+      paseoToolsEnabled: true,
+      paseoToolCatalogFactory: async () => createTeamToolCatalog(teamService, LEAD_ID, LEAD_ID),
+    });
+    agentManager.bindTeamService(teamService);
+  });
+
+  afterEach(async () => {
+    teamService?.shutdown();
+    if (agentManager) {
+      for (const agent of agentManager.listAgents({ includeInternal: true })) {
+        await agentManager.closeAgent(agent.id).catch(() => {});
+      }
+      await agentManager.flush();
+    }
+    await agentStorage?.flush();
+    await rm(root, { recursive: true, force: true });
+  });
+
+  test("mounts omp_team stdio MCP bridge, exposes all 8 team tools, dispatches mixed Workers, and completes cycle", async () => {
+    const draftFeatures = await agentManager.listDraftFeatures(
+      { provider: "antigravity", cwd: root },
+      { allowTeam: true },
+    );
+    expect(draftFeatures).toContainEqual(
+      expect.objectContaining({
+        id: "workflow_mode",
+        options: expect.arrayContaining([expect.objectContaining({ id: "team" })]),
+      }),
+    );
+
+    const setup: TeamSetup = {
+      leadName: "Architect",
+      workers: [
+        { id: INHERIT_PROFILE_ID, name: "Agy Inherit Worker", modelId: null },
+        {
+          id: OMP_PROFILE_ID,
+          name: "GPT Worker",
+          provider: "omp",
+          modelId: "openai-codex/gpt-5.4",
+        },
+      ],
+      maxParallel: 3,
+      modelRouting: "manual",
+    };
+
+    const lead = await agentManager.createAgent(
+      {
+        provider: "antigravity",
+        cwd: root,
+        title: "Architect",
+        featureValues: { workflow_mode: "team", team_setup: setup },
+      },
+      LEAD_ID,
+      {
+        workspaceId: WORKSPACE_ID,
+        persistSession: true,
+        sourceKind: "user",
+      },
+    );
+    expect(lead.provider).toBe("antigravity");
+    expect(lead.features).toContainEqual(
+      expect.objectContaining({ id: "workflow_mode", value: "team" }),
+    );
+    expect((await agentStorage.get(LEAD_ID))?.title).toBe("Architect");
+
+    // Verify ACP session/new received our real stdio MCP bridge AND systemPrompt.append.
+    expect(acpSessions).toHaveLength(1);
+    const leadSession = acpSessions[0]!;
+    expect(leadSession.newRequest._meta).toEqual({
+      antigravity: {
+        systemPrompt: {
+          append: expect.stringContaining("omp_team"),
+        },
+      },
+    });
+    expect(leadSession.newRequest.mcpServers).toHaveLength(1);
+    const acpMcp = leadSession.newRequest.mcpServers[0]!;
+    expect("command" in acpMcp).toBe(true);
+    if (!("command" in acpMcp)) throw new Error("Expected stdio MCP server");
+    expect(acpMcp.name).toBe("omp_team");
+
+    // Start Team cycle #1 on the Antigravity Lead.
+    const turn1Promise = agentManager.runAgent(LEAD_ID, "Coordinate both workers.", {
+      sourceKind: "user",
+    });
+    await vi.waitFor(() => expect(leadSession.prompts).toHaveLength(1));
+    const prompt1Text = leadSession.prompts[0]!.request.prompt
+      .map((block) => (block.type === "text" ? block.text : ""))
+      .join("");
+    expect(prompt1Text).toContain("<desktop_team_brief>");
+    expect(prompt1Text).toContain('"leadName":"Architect"');
+    expect(prompt1Text).toContain("Coordinate both workers.");
+
+    // Connect a REAL MCP stdio client using the EXACT command/args/env passed to agy acp!
+    const mcpEnv: Record<string, string> = {};
+    for (const [key, val] of Object.entries(process.env)) {
+      if (val !== undefined) mcpEnv[key] = val;
+    }
+    for (const entry of acpMcp.env) {
+      mcpEnv[entry.name] = entry.value;
+    }
+    const mcpClient = new McpClient({ name: "fake-agy-mcp-host", version: "1.0.0" });
+    const mcpTransport = new StdioClientTransport({
+      command: acpMcp.command,
+      args: acpMcp.args,
+      env: mcpEnv,
+    });
+    await mcpClient.connect(mcpTransport);
+    try {
+      const listed = await mcpClient.listTools();
+      expect(listed.tools.map((tool) => tool.name).sort()).toEqual([
+        "team_cancel_worker",
+        "team_dispatch",
+        "team_finish",
+        "team_followup",
+        "team_list",
+        "team_notes",
+        "team_read_mailbox",
+        "team_send_message",
+      ]);
+
+      // Dispatch 1 inherited Worker (inherits antigravity from Lead!) + 1 OMP GPT Worker over real MCP!
+      const dispatchRes = await mcpClient.callTool({
+        name: "team_dispatch",
+        arguments: {
+          assignments: [
+            {
+              key: "agy-inherit",
+              profileId: INHERIT_PROFILE_ID,
+              name: "Agy Inherit Worker",
+              assignment: "Draft design via inherited agy CLI.",
+              dependsOn: [],
+              files: ["docs/design.md"],
+              readOnly: false,
+            },
+            {
+              key: "gpt-impl",
+              profileId: OMP_PROFILE_ID,
+              name: "GPT Worker",
+              assignment: "Implement core API via OMP GPT-5.4.",
+              dependsOn: [],
+              files: ["src/api.ts"],
+              readOnly: false,
+            },
+          ],
+        },
+      });
+      expect(dispatchRes.isError, JSON.stringify(dispatchRes.content)).not.toBe(true);
+      const dispatched = z
+        .object({
+          assignments: z.array(
+            z.object({
+              workerId: z.string(),
+              provider: z.string(),
+              modelId: z.string().nullable(),
+            }),
+          ),
+        })
+        .parse(dispatchRes.structuredContent).assignments;
+      expect(dispatched).toEqual([
+        expect.objectContaining({ provider: "antigravity", modelId: null }),
+        expect.objectContaining({ provider: "omp", modelId: "openai-codex/gpt-5.4" }),
+      ]);
+
+      // Finish lead turn 1 while Workers run.
+      leadSession.prompts[0]!.finish("Dispatched both Workers.");
+      await turn1Promise;
+
+      // Both Workers launch: 2nd ACP session is the inherited Antigravity Worker (with NO MCP servers!).
+      await vi.waitFor(() => expect(acpSessions).toHaveLength(2));
+      const agyWorkerSession = acpSessions[1]!;
+      expect(agyWorkerSession.newRequest.mcpServers).toEqual([]);
+      await vi.waitFor(() => expect(agyWorkerSession.prompts).toHaveLength(1));
+
+      const ompWorkerId = dispatched[1]!.workerId;
+      const ompWorkerTurn = await ompRuntime.turn(ompWorkerId);
+
+      // Complete both Workers -> TeamService wakes the Antigravity Lead for review turn 2!
+      agyWorkerSession.prompts[0]!.finish("Design doc written.");
+      await ompWorkerTurn.finish("API implemented.");
+
+      await vi.waitFor(() => expect(leadSession.prompts).toHaveLength(2));
+      const reviewPromptText = leadSession.prompts[1]!.request.prompt
+        .map((block) => (block.type === "text" ? block.text : ""))
+        .join("");
+      expect(reviewPromptText).toContain("Design doc written.");
+      expect(reviewPromptText).toContain("API implemented.");
+
+      // Antigravity Lead calls team_finish over MCP and ends its review turn.
+      const finishRes = await mcpClient.callTool({
+        name: "team_finish",
+        arguments: { summary: "Both Agy and GPT workers succeeded under Antigravity Lead." },
+      });
+      expect(finishRes.isError).not.toBe(true);
+      leadSession.prompts[1]!.finish("All done!");
+
+      await vi.waitFor(async () => {
+        const view = await teamService.get(LEAD_ID);
+        expect(view?.cycle?.phase).toBe("completed");
+      });
+      const finalView = await teamService.get(LEAD_ID);
+      expect(finalView?.setup.leadName).toBe("Architect");
+      expect(finalView?.cycle?.summary).toBe(
+        "Both Agy and GPT workers succeeded under Antigravity Lead.",
+      );
+    } finally {
+      await mcpClient.close();
+    }
+
+    // Switching Antigravity Lead back to Standard succeeds cleanly once cycle completed.
+    await expect(
+      agentManager.trySetOmpWorkflow(LEAD_ID, { workflow_mode: "standard" }, { allowTeam: true }),
+    ).resolves.toBe(true);
+    expect(agentManager.getAgent(LEAD_ID)?.features).toContainEqual(
+      expect.objectContaining({ id: "workflow_mode", value: "standard" }),
+    );
+  });
+
+  test("dispatches Antigravity CLI independent Reviewers with custom reviewerName and submits verdicts over real stdio MCP bridge", async () => {
+    const setup: TeamSetup = {
+      leadName: "Architect",
+      reviewerName: "Security Guard",
+      reviewerProvider: "antigravity",
+      reviewerModelId: null,
+      reviewerThinkingOptionId: "high",
+      reviewGate: true,
+      workers: [{ id: INHERIT_PROFILE_ID, name: "Agy Worker", provider: "antigravity", modelId: null }],
+      maxParallel: 3,
+      modelRouting: "manual",
+    };
+
+    await agentManager.createAgent(
+      {
+        provider: "antigravity",
+        cwd: root,
+        title: "Architect",
+        featureValues: { workflow_mode: "team", team_setup: setup },
+      },
+      LEAD_ID,
+      {
+        workspaceId: WORKSPACE_ID,
+        persistSession: true,
+        sourceKind: "user",
+      },
+    );
+
+    const leadSession = acpSessions[0]!;
+    const leadMcpSpec = leadSession.newRequest.mcpServers[0]!;
+    if (!("command" in leadMcpSpec)) throw new Error("Expected lead stdio MCP server");
+
+    const turn1 = agentManager.runAgent(LEAD_ID, "Audit the release with two Antigravity reviewers.", {
+      sourceKind: "user",
+    });
+    await vi.waitFor(() => expect(leadSession.prompts).toHaveLength(1));
+
+    const makeEnv = (entries: Array<{ name: string; value: string }>) => {
+      const env: Record<string, string> = {};
+      for (const [key, val] of Object.entries(process.env)) {
+        if (val !== undefined) env[key] = val;
+      }
+      for (const entry of entries) env[entry.name] = entry.value;
+      return env;
+    };
+
+    const leadMcp = new McpClient({ name: "lead-mcp-client", version: "1.0.0" });
+    await leadMcp.connect(
+      new StdioClientTransport({
+        command: leadMcpSpec.command,
+        args: leadMcpSpec.args,
+        env: makeEnv(leadMcpSpec.env),
+      }),
+    );
+
+    const revClients: McpClient[] = [];
+    try {
+      const dispatchRes = await leadMcp.callTool({
+        name: "team_dispatch",
+        arguments: {
+          assignments: [
+            {
+              key: "rev-sec",
+              name: "Auth Audit",
+              assignment: "Review authentication boundaries.",
+              dependsOn: [],
+              files: [],
+              readOnly: true,
+              role: "reviewer",
+              reviewFocus: "security",
+            },
+            {
+              key: "rev-perf",
+              name: "Perf Audit",
+              assignment: "Review hot path allocations.",
+              dependsOn: [],
+              files: [],
+              readOnly: true,
+              role: "reviewer",
+              reviewFocus: "performance",
+            },
+          ],
+        },
+      });
+      expect(dispatchRes.isError, JSON.stringify(dispatchRes.content)).not.toBe(true);
+      const dispatched = z
+        .object({
+          assignments: z.array(
+            z.object({ workerId: z.string(), provider: z.string(), modelId: z.string().nullable() }),
+          ),
+        })
+        .parse(dispatchRes.structuredContent).assignments;
+      expect(dispatched).toEqual([
+        expect.objectContaining({ provider: "antigravity", modelId: null }),
+        expect.objectContaining({ provider: "antigravity", modelId: null }),
+      ]);
+
+      leadSession.prompts[0]!.finish("Dispatched both Antigravity reviewers.");
+      await turn1;
+
+      // Wait for both Antigravity Reviewer ACP sessions to open with omp_team MCP servers.
+      await vi.waitFor(() => expect(acpSessions).toHaveLength(3));
+      const reviewerSessions = [acpSessions[1]!, acpSessions[2]!];
+      for (const revSession of reviewerSessions) {
+        await vi.waitFor(() => expect(revSession.prompts).toHaveLength(1));
+        expect(revSession.newRequest.mcpServers).toHaveLength(1);
+        expect(revSession.newRequest._meta).toEqual({
+          antigravity: {
+            systemPrompt: { append: expect.stringContaining("team_submit_review") },
+          },
+        });
+        const revMcpSpec = revSession.newRequest.mcpServers[0]!;
+        if (!("command" in revMcpSpec)) throw new Error("Expected reviewer stdio MCP server");
+        const revClient = new McpClient({ name: "reviewer-mcp-client", version: "1.0.0" });
+        revClients.push(revClient);
+        await revClient.connect(
+          new StdioClientTransport({
+            command: revMcpSpec.command,
+            args: revMcpSpec.args,
+            env: makeEnv(revMcpSpec.env),
+          }),
+        );
+        // Reviewer MCP exposes ONLY the 6 reviewer tools (no team_dispatch, no team_finish!).
+        const tools = await revClient.listTools();
+        expect(tools.tools.map((tool) => tool.name).sort()).toEqual([
+          "team_checkpoint",
+          "team_list",
+          "team_notes",
+          "team_read_mailbox",
+          "team_send_message",
+          "team_submit_review",
+        ]);
+        const submitRes = await revClient.callTool({
+          name: "team_submit_review",
+          arguments: {
+            verdict: "pass",
+            evidence: "Checked all paths cleanly via Antigravity CLI.",
+          },
+        });
+        expect(submitRes.isError, JSON.stringify(submitRes.content)).not.toBe(true);
+        revSession.prompts[0]!.finish("Passed independent review.");
+      }
+
+      // Review gate passes (2/2), Lead wakes up and finishes cycle!
+      await vi.waitFor(() => expect(leadSession.prompts).toHaveLength(2));
+      const finishRes = await leadMcp.callTool({
+        name: "team_finish",
+        arguments: { summary: "Antigravity reviewers verified security and performance." },
+      });
+      expect(finishRes.isError, JSON.stringify(finishRes.content)).not.toBe(true);
+      leadSession.prompts[1]!.finish("Cycle complete.");
+
+      await vi.waitFor(async () => {
+        const view = await teamService.get(LEAD_ID);
+        expect(view?.cycle?.phase).toBe("completed");
+      });
+      const finalView = await teamService.get(LEAD_ID);
+      expect(finalView?.cycle?.reviewGate).toEqual({ required: 2, passed: 2, state: "passed" });
+      expect(finalView?.cycle?.workers.map((w) => w.name).sort()).toEqual([
+        "Security Guard · Auth Audit",
+        "Security Guard · Perf Audit",
+      ]);
+    } finally {
+      for (const client of revClients) await client.close();
+      await leadMcp.close();
+    }
+  });
+});

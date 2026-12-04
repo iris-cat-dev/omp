@@ -6,6 +6,7 @@ export function buildWorkspaceDraftAgentConfig(input: {
   modeId?: string;
   model?: string;
   thinkingOptionId?: string;
+  title?: string;
   featureValues?: Record<string, unknown>;
 }): AgentSessionConfig {
   return {
@@ -14,6 +15,7 @@ export function buildWorkspaceDraftAgentConfig(input: {
     ...(input.modeId ? { modeId: input.modeId } : {}),
     ...(input.model ? { model: input.model } : {}),
     ...(input.thinkingOptionId ? { thinkingOptionId: input.thinkingOptionId } : {}),
+    ...(input.title ? { title: input.title } : {}),
     ...(input.featureValues ? { featureValues: input.featureValues } : {}),
   };
 }

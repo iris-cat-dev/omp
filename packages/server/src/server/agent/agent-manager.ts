@@ -118,6 +118,7 @@ import {
   parseOmpWorkflowLocale,
   parseOmpWorkflowSelection,
 } from "./providers/omp/workflow-config.js";
+import { createAntigravityWorkflowFeature } from "./providers/antigravity/team-mcp-bridge.js";
 import { ProviderSubagentCoalescer } from "./provider-subagents/coalescer.js";
 import {
   ProviderSubagentStore,
@@ -945,59 +946,93 @@ export class AgentManager {
           null
         );
       },
+      leaderSpec: async (id) => {
+        const live = this.getAgent(id);
+        const stored = live ? null : await this.registry?.get(id);
+        const provider = live?.provider ?? stored?.provider;
+        if (provider !== "omp" && provider !== "antigravity") return null;
+        return {
+          provider,
+          modelId: live?.runtimeInfo?.model ?? live?.config.model ?? stored?.config?.model ?? null,
+          thinkingOptionId:
+            live?.runtimeInfo?.thinkingOptionId ??
+            live?.config.thinkingOptionId ??
+            stored?.config?.thinkingOptionId ??
+            null,
+        };
+      },
+      isProviderAvailable: async (provider) => {
+        if (provider === "omp") return this.supportsOmpTeamWorkflow();
+        if (this.providerEnabled.get(provider) === false) return false;
+        const client = this.clients.get(provider);
+        return client ? client.isAvailable() : false;
+      },
       openWorker: async (ticket, worker) => {
         const registry = this.requireRegistry();
         const lead = this.getAgent(ticket.leadId) ?? (await registry.get(ticket.leadId));
         if (
           !lead?.workspaceId ||
-          lead.provider !== "omp" ||
+          (lead.provider !== "omp" && lead.provider !== "antigravity") ||
           lead.config?.featureValues?.[OMP_WORKFLOW_FEATURE_ID] !== "team"
         )
           throw new Error("Team leader is no longer eligible");
         if (!service.hasWorkerTicket(worker.id, ticket))
           throw new Error("Team Worker launch expired");
+        const workerProvider = worker.provider ?? "omp";
         const existing = this.getAgent(worker.id) ?? (await registry.get(worker.id));
         const parentId = worker.parentWorkerId ?? ticket.leadId;
+        const existingModelMatches =
+          workerProvider === "omp"
+            ? existing?.config?.model === worker.modelId
+            : (existing?.config?.model ?? null) === worker.modelId &&
+              (existing?.config?.thinkingOptionId ?? null) === (worker.thinkingOptionId ?? null);
         if (
           existing &&
           (existing.labels?.[TEAM_WORKER_LABEL] !== ticket.leadId ||
             existing.labels?.[PARENT_AGENT_ID_LABEL] !== parentId ||
             existing.workspaceId !== lead.workspaceId ||
             existing.cwd !== lead.cwd ||
-            existing.config?.model !== worker.modelId ||
-            existing.provider !== "omp")
+            !existingModelMatches ||
+            existing.provider !== workerProvider)
         ) {
           throw new Error("Worker persistence does not match the Team assignment");
         }
         if (!service.hasWorkerTicket(worker.id, ticket))
           throw new Error("Team Worker launch expired");
+        const createConfig: AgentSessionConfig =
+          workerProvider === "antigravity"
+            ? {
+                provider: "antigravity",
+                cwd: lead.cwd,
+                ...(worker.modelId ? { model: worker.modelId } : {}),
+                ...(worker.thinkingOptionId ? { thinkingOptionId: worker.thinkingOptionId } : {}),
+                proxyPolicy: lead.config?.proxyPolicy,
+              }
+            : {
+                provider: "omp",
+                cwd: lead.cwd,
+                modeId: "full",
+                model: worker.modelId!,
+                ...(worker.thinkingOptionId ? { thinkingOptionId: worker.thinkingOptionId } : {}),
+                proxyPolicy: lead.config?.proxyPolicy,
+              };
         const agent = existing
           ? await ensureAgentLoaded(worker.id, {
               agentManager: this,
               agentStorage: registry,
               logger: this.logger,
             })
-          : await this.createAgent(
-              {
-                provider: "omp",
-                cwd: lead.cwd,
-                modeId: "full",
-                model: worker.modelId,
-                proxyPolicy: lead.config?.proxyPolicy,
+          : await this.createAgent(createConfig, worker.id, {
+              labels: {
+                [PARENT_AGENT_ID_LABEL]: parentId,
+                [TEAM_WORKER_LABEL]: ticket.leadId,
               },
-              worker.id,
-              {
-                labels: {
-                  [PARENT_AGENT_ID_LABEL]: parentId,
-                  [TEAM_WORKER_LABEL]: ticket.leadId,
-                },
-                workspaceId: lead.workspaceId,
-                persistSession: true,
-                initialTitle: worker.name,
-                desktopTeamTicket: ticket,
-              },
-            );
-        if (agent.runtimeInfo?.model !== worker.modelId)
+              workspaceId: lead.workspaceId,
+              persistSession: true,
+              initialTitle: worker.name,
+              desktopTeamTicket: ticket,
+            });
+        if (workerProvider === "omp" && agent.runtimeInfo?.model !== worker.modelId)
           throw new Error(`Worker did not start with its assigned model: ${worker.modelId}`);
       },
       streamWorker: (ticket, assignment, brief) =>
@@ -1039,6 +1074,19 @@ export class AgentManager {
     );
   }
 
+  supportsAntigravityTeamWorkflow(): boolean {
+    return (
+      !!this.teamService &&
+      this.providerEnabled.get("antigravity") !== false &&
+      this.clients.has("antigravity")
+    );
+  }
+
+  supportsTeamWorkflowForProvider(provider: string): boolean {
+    if (provider === "omp") return this.supportsOmpTeamWorkflow();
+    if (provider === "antigravity") return this.supportsAntigravityTeamWorkflow();
+    return false;
+  }
   private async assertNotTeamWorker(agentId: string): Promise<void> {
     const agent = this.agents.get(agentId) ?? (await this.registry?.get(agentId));
     if (agent?.labels?.[TEAM_WORKER_LABEL]) throw new Error(TEAM_WORKER_MANAGED);
@@ -1337,6 +1385,23 @@ export class AgentManager {
   ): Promise<AgentFeature[]> {
     const normalizedConfig = await this.normalizeConfig(config, { resolveDefaultModel: false });
     const client = this.requireClient(normalizedConfig.provider);
+    if (normalizedConfig.provider === "antigravity") {
+      const stored = await this.findStoredInspection(normalizedConfig, "features");
+      const baseFeatures = stored?.features ?? [];
+      const teamAvailable = Boolean(
+        options?.allowTeam &&
+          this.supportsAntigravityTeamWorkflow() &&
+          !normalizedConfig.sandbox &&
+          !normalizedConfig.internal,
+      );
+      return [
+        createAntigravityWorkflowFeature(
+          normalizedConfig.featureValues?.[OMP_WORKFLOW_FEATURE_ID],
+          teamAvailable,
+        ),
+        ...baseFeatures.filter((feature) => feature.id !== OMP_WORKFLOW_FEATURE_ID),
+      ];
+    }
     if (normalizedConfig.provider !== "omp") {
       const stored = await this.findStoredInspection(normalizedConfig, "features");
       if (stored?.features) return stored.features;
@@ -1727,16 +1792,19 @@ export class AgentManager {
     const existing =
       this.agents.get(resolvedAgentId) ?? (await this.registry?.get(resolvedAgentId));
     if (workerLead !== undefined) {
+      const validWorkerProvider =
+        config.provider === "omp" || config.provider === "antigravity";
+      const validWorkerMode = config.provider === "omp" ? config.modeId === "full" : true;
       if (
         !this.teamService?.hasWorkerTicket(resolvedAgentId, options.desktopTeamTicket) ||
         options.desktopTeamTicket.leadId !== workerLead ||
         options.labels?.[PARENT_AGENT_ID_LABEL] !==
           (options.desktopTeamTicket.parentWorkerId ?? workerLead) ||
         existing ||
-        config.provider !== "omp" ||
+        !validWorkerProvider ||
         config.sandbox ||
         config.internal ||
-        config.modeId !== "full" ||
+        !validWorkerMode ||
         !options.workspaceId ||
         options.persistSession !== true
       ) {
@@ -1759,13 +1827,16 @@ export class AgentManager {
         getParentAgentIdFromLabels(options.labels) ||
         config.internal ||
         config.sandbox ||
-        config.provider !== "omp" ||
+        (config.provider !== "omp" && config.provider !== "antigravity") ||
         options.persistSession === false ||
         existing
       ) {
-        throw new Error("Team workflow requires a new top-level Desktop OMP conversation");
+        throw new Error(
+          "Team workflow requires a new top-level Desktop OMP or Antigravity conversation",
+        );
       }
-      if (!this.teamService || !this.supportsOmpTeamWorkflow()) throw new Error(TEAM_SDK_REQUIRED);
+      if (!this.teamService || !this.supportsTeamWorkflowForProvider(config.provider))
+        throw new Error(TEAM_SDK_REQUIRED);
       const setup = features?.[TEAM_SETUP_FEATURE_ID];
       await this.teamService.configure(
         resolvedAgentId,
@@ -2887,13 +2958,75 @@ export class AgentManager {
         if (labels?.[TEAM_WORKER_LABEL]) throw new Error(TEAM_WORKER_MANAGED);
         if (Object.hasOwn(values, TEAM_SETUP_FEATURE_ID))
           throw new Error("Use the Team configuration controls");
-        if (
-          values[OMP_WORKFLOW_FEATURE_ID] === "team" &&
-          (agent?.provider ?? record?.provider) !== "omp"
-        ) {
-          throw new Error("Team workflow requires OMP");
+        const provider = agent?.provider ?? record?.provider;
+        if (provider === "antigravity") {
+          if (!Object.hasOwn(values, OMP_WORKFLOW_FEATURE_ID)) return false;
+          if (record?.archivedAt) throw new Error(`Agent is archived: ${agentId}`);
+          const rawMode = values[OMP_WORKFLOW_FEATURE_ID];
+          if (rawMode !== "standard" && rawMode !== "team") {
+            throw new Error(`Invalid Antigravity workflow '${String(rawMode)}'`);
+          }
+          const previousMode = runtimeConfig?.featureValues?.[OMP_WORKFLOW_FEATURE_ID];
+          if (rawMode !== previousMode) {
+            if (!options?.allowTeam)
+              throw new Error("Change the Team workflow from the Desktop Workflow menu");
+            if (this.hasInFlightRun(agentId) || agent?.activeTurnId)
+              throw new Error("Stop the active turn before changing the Team workflow");
+            await this.teamService?.assertSwitchable(agentId);
+            if (rawMode === "team") {
+              if (!this.teamService || !this.supportsAntigravityTeamWorkflow())
+                throw new Error(TEAM_SDK_REQUIRED);
+              if (
+                !(agent?.workspaceId ?? record?.workspaceId) ||
+                (agent?.internal ?? record?.internal) ||
+                runtimeConfig?.sandbox ||
+                getParentAgentIdFromLabels(labels)
+              ) {
+                throw new Error(
+                  "Team workflow requires a top-level Desktop OMP or Antigravity conversation",
+                );
+              }
+              await this.teamService.configure(agentId);
+            }
+          }
+          if (agent?.session) {
+            if (!agent.session.setFeature) return false;
+            await agent.session.setFeature(OMP_WORKFLOW_FEATURE_ID, rawMode);
+            await this.drainSessionEvents(agentId);
+            agent.config.featureValues = {
+              ...agent.config.featureValues,
+              [OMP_WORKFLOW_FEATURE_ID]: rawMode,
+            };
+            this.touchUpdatedAt(agent);
+            this.syncFeaturesFromSession(agent);
+            await this.persistSnapshot(agent);
+            this.emitState(agent, { persist: false });
+            return true;
+          }
+          if (!record || record.internal) throw new Error(`Agent not found: ${agentId}`);
+          const updated = await registry.updateRecord(agentId, (current) => {
+            if (current.archivedAt) throw new Error(`Agent is archived: ${agentId}`);
+            const featureValues = {
+              ...current.config?.featureValues,
+              [OMP_WORKFLOW_FEATURE_ID]: rawMode,
+            };
+            const nextWorkflow = createAntigravityWorkflowFeature(
+              rawMode,
+              this.supportsAntigravityTeamWorkflow(),
+            );
+            const features = [
+              nextWorkflow,
+              ...(current.features ?? []).filter((feature) => feature.id !== OMP_WORKFLOW_FEATURE_ID),
+            ];
+            return { ...current, config: { ...current.config, featureValues }, features };
+          });
+          this.dispatch({ type: "stored_agent_state", record: updated });
+          return true;
         }
-        if ((agent?.provider ?? record?.provider) !== "omp") return false;
+        if (values[OMP_WORKFLOW_FEATURE_ID] === "team" && provider !== "omp") {
+          throw new Error("Team workflow requires OMP or Antigravity");
+        }
+        if (provider !== "omp") return false;
         if (record?.archivedAt) throw new Error(`Agent is archived: ${agentId}`);
 
         const mode = Object.hasOwn(values, OMP_WORKFLOW_FEATURE_ID)
@@ -3570,7 +3703,8 @@ export class AgentManager {
           )
             throw new Error(TEAM_WORKER_MANAGED);
         } else if (isLead) {
-          if (!team || !this.supportsOmpTeamWorkflow()) throw new Error(TEAM_SDK_REQUIRED);
+          if (!team || !this.supportsTeamWorkflowForProvider(agent.provider))
+            throw new Error(TEAM_SDK_REQUIRED);
           const desktopTeamBrief = await team.admitLead(
             agentId,
             pendingRun.token,
@@ -6542,8 +6676,9 @@ export class AgentManager {
       this.agents.get(agent.id) === agent && agent.activeForegroundTurnId === turnId;
     const { request } = event;
     const supported =
-      request.provider === "omp" &&
-      (request.kind === "question" || isOmpRpcUiToolApproval(request));
+      (request.provider === "omp" &&
+        (request.kind === "question" || isOmpRpcUiToolApproval(request))) ||
+      (request.provider === "antigravity" && request.kind === "tool");
     try {
       if (!service || !ticket || !turnId || !supported || !isActive()) {
         throw new Error("Expected a native permission from the active Team Worker turn");
@@ -7396,7 +7531,10 @@ export class AgentManager {
     const workerLead =
       labels?.[TEAM_WORKER_LABEL] ?? this.agents.get(agentId)?.labels?.[TEAM_WORKER_LABEL];
     const teamSelected = config.featureValues?.[OMP_WORKFLOW_FEATURE_ID] === "team";
-    if ((teamSelected || workerLead) && !this.supportsOmpTeamWorkflow())
+    if (
+      (teamSelected && !this.supportsTeamWorkflowForProvider(client.provider)) ||
+      (workerLead && !this.supportsOmpTeamWorkflow() && !this.supportsAntigravityTeamWorkflow())
+    )
       throw new Error(TEAM_SDK_REQUIRED);
     const eligible =
       workspaceId !== undefined &&
@@ -7405,7 +7543,32 @@ export class AgentManager {
       (workerLead !== undefined || !getParentAgentIdFromLabels(labels));
     if ((teamSelected || workerLead) && !eligible)
       throw new Error("Team workflow requires a workspace-backed conversation");
-    if (
+    if (client.provider === "antigravity" && this.teamService && eligible) {
+      if (workerLead) {
+        const worker = await this.teamService.workerRole(workerLead, agentId);
+        if (
+          !worker ||
+          worker.provider !== "antigravity" ||
+          labels?.[PARENT_AGENT_ID_LABEL] !== (worker.parentWorkerId ?? workerLead)
+        ) {
+          throw new Error(TEAM_WORKER_MANAGED);
+        }
+        if (worker.role === "reviewer") {
+          context.desktopTeam = {
+            available: true,
+            worker: { readOnly: true },
+            tools: createTeamToolCatalog(this.teamService, workerLead, agentId, worker),
+          };
+        }
+      } else if (this.supportsAntigravityTeamWorkflow()) {
+        if (teamSelected && !(await this.teamService.store.read(agentId)))
+          throw new Error("Team configuration not found");
+        context.desktopTeam = {
+          available: true,
+          tools: createTeamToolCatalog(this.teamService, agentId, agentId),
+        };
+      }
+    } else if (
       client.provider === "omp" &&
       context.paseoTools &&
       this.teamService &&
@@ -7416,6 +7579,7 @@ export class AgentManager {
       if (
         workerLead &&
         (!worker ||
+          (worker.provider ?? "omp") !== "omp" ||
           labels?.[PARENT_AGENT_ID_LABEL] !== (worker.parentWorkerId ?? workerLead) ||
           config.modeId !== "full" ||
           config.model !== worker.modelId)

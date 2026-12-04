@@ -25,6 +25,7 @@ import { Keyframe, runOnJS } from "react-native-reanimated";
 import { StyleSheet } from "react-native-unistyles";
 import { FloatingScrollView, FloatingSurface } from "@/components/ui/floating";
 import { isWeb } from "@/constants/platform";
+import { getDesktopWindow } from "@/desktop/electron/window";
 import type { KeyboardFocusScope } from "@/keyboard/actions";
 import {
   getOverlayRoot,
@@ -101,6 +102,27 @@ function useReleaseFixedMenuHeight({
     };
   }, [contentSize, enabled, surfaceNativeID, revision]);
 }
+function readViewportSize(): Size {
+  if (isWeb && typeof window !== "undefined") {
+    return { width: window.innerWidth, height: window.innerHeight };
+  }
+  const { width, height } = Dimensions.get("window");
+  return { width, height };
+}
+
+function rectsEqual(a: Rect | null, b: Rect | null): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height;
+}
+
+function readWebElementRect(element: View): Rect | null {
+  if (!isWeb || !("getBoundingClientRect" in element)) return null;
+  const node = element as View & HTMLElement;
+  if ("isConnected" in node && !node.isConnected) return null;
+  const rect = node.getBoundingClientRect();
+  return { x: rect.left, y: rect.top, width: rect.width, height: rect.height };
+}
 
 /**
  * Resolves where an anchored surface sits: measures the anchor, measures the content, and runs
@@ -126,6 +148,7 @@ export function useAnchoredPosition({
   scrollable: boolean;
   maxHeight?: number;
 }) {
+  const [viewport, setViewport] = useState<Size>(readViewportSize);
   const [triggerRect, setTriggerRect] = useState<Rect | null>(null);
   const [contentSize, setContentSize] = useState<Size | null>(null);
   const [position, setPosition] = useState<{ x: number; y: number } | null>(null);
@@ -135,8 +158,7 @@ export function useAnchoredPosition({
     if (!contentSize) return null;
     if (!scrollable) return contentSize;
 
-    const { height: screenHeight } = Dimensions.get("window");
-    const viewportMaxHeight = Math.max(screenHeight - 16, 0);
+    const viewportMaxHeight = Math.max(viewport.height - 16, 0);
     const resolvedMaxHeight =
       typeof maxHeight === "number" ? Math.min(maxHeight, viewportMaxHeight) : viewportMaxHeight;
 
@@ -144,7 +166,7 @@ export function useAnchoredPosition({
       width: contentSize.width,
       height: Math.min(contentSize.height, resolvedMaxHeight),
     };
-  }, [contentSize, scrollable, maxHeight]);
+  }, [contentSize, scrollable, maxHeight, viewport.height]);
 
   useEffect(() => {
     if (!open) {
@@ -154,43 +176,140 @@ export function useAnchoredPosition({
       return undefined;
     }
 
-    if (anchorRect) {
-      setTriggerRect(anchorRect);
-      return undefined;
-    }
-
-    if (!anchorRef.current) {
-      setTriggerRect(null);
-      return undefined;
-    }
-
-    // Capture status bar height synchronously before async measurement, so it cannot change
-    // or read back null between the measure call and its resolution.
+    const pointAnchor = anchorRect !== null && anchorRect.width === 0 && anchorRect.height === 0;
     const statusBarHeight = Platform.OS === "android" ? (StatusBar.currentHeight ?? 0) : 0;
-    let cancelled = false;
+    let active = true;
+    let rafId: number | null = null;
+    let trailingRafId: number | null = null;
+    let disposeDesktopResized: (() => void) | undefined;
 
-    void measureElement(anchorRef.current).then((rect) => {
-      if (cancelled) return undefined;
-      // On Android with statusBarTranslucent, measureInWindow returns coordinates relative to
-      // below the status bar while Modal content starts at the screen top.
-      setTriggerRect({ ...rect, y: rect.y + statusBarHeight });
-      return undefined;
-    });
+    const syncViewport = () => {
+      if (!active) return;
+      const next = readViewportSize();
+      setViewport((current) =>
+        current.width === next.width && current.height === next.height ? current : next,
+      );
+    };
+
+    const syncTrigger = () => {
+      if (!active) return;
+      if (pointAnchor) {
+        if (anchorRect) {
+          setTriggerRect((current) => (rectsEqual(current, anchorRect) ? current : anchorRect));
+        }
+        return;
+      }
+      const element = anchorRef.current;
+      if (!element) {
+        setTriggerRect((current) => {
+          if (!anchorRect) return null;
+          return rectsEqual(current, anchorRect) ? current : anchorRect;
+        });
+        return;
+      }
+      const syncWebRect = readWebElementRect(element);
+      if (syncWebRect) {
+        setTriggerRect((current) => (rectsEqual(current, syncWebRect) ? current : syncWebRect));
+        return;
+      }
+      void measureElement(element).then((rect) => {
+        if (!active) return undefined;
+        const measured = { ...rect, y: rect.y + statusBarHeight };
+        setTriggerRect((current) => (rectsEqual(current, measured) ? current : measured));
+        return undefined;
+      });
+    };
+
+    const syncAll = () => {
+      syncViewport();
+      syncTrigger();
+    };
+
+    const scheduleSync = () => {
+      syncAll();
+      if (!isWeb || typeof requestAnimationFrame !== "function") return;
+      if (rafId !== null) cancelAnimationFrame(rafId);
+      if (trailingRafId !== null) cancelAnimationFrame(trailingRafId);
+      // Windows maximize/restore can report window resize a frame before DOM flex layout settles.
+      rafId = requestAnimationFrame(() => {
+        rafId = null;
+        syncAll();
+        trailingRafId = requestAnimationFrame(() => {
+          trailingRafId = null;
+          syncAll();
+        });
+      });
+    };
+
+    // Seed synchronously from any press snapshot so the first paint has zero layout flash,
+    // then keep tracking live anchor & viewport geometry while open.
+    if (anchorRect) {
+      setTriggerRect((current) => (rectsEqual(current, anchorRect) ? current : anchorRect));
+    }
+    syncAll();
+
+    const dimensionsSub = Dimensions.addEventListener("change", scheduleSync);
+    const cleanups: Array<() => void> = [() => dimensionsSub.remove()];
+
+    if (isWeb && typeof window !== "undefined") {
+      window.addEventListener("resize", scheduleSync);
+      window.addEventListener("scroll", scheduleSync, true);
+      cleanups.push(() => {
+        window.removeEventListener("resize", scheduleSync);
+        window.removeEventListener("scroll", scheduleSync, true);
+      });
+
+      const visualViewport = window.visualViewport;
+      if (visualViewport) {
+        visualViewport.addEventListener("resize", scheduleSync);
+        visualViewport.addEventListener("scroll", scheduleSync);
+        cleanups.push(() => {
+          visualViewport.removeEventListener("resize", scheduleSync);
+          visualViewport.removeEventListener("scroll", scheduleSync);
+        });
+      }
+
+      if (!pointAnchor && typeof ResizeObserver !== "undefined") {
+        const observer = new ResizeObserver(scheduleSync);
+        const triggerNode = anchorRef.current as (View & HTMLElement) | null;
+        if (triggerNode && typeof Element !== "undefined" && triggerNode instanceof Element) {
+          observer.observe(triggerNode);
+        }
+        if (typeof document !== "undefined" && document.documentElement) {
+          observer.observe(document.documentElement);
+        }
+        cleanups.push(() => observer.disconnect());
+      }
+
+      const desktopWindow = getDesktopWindow();
+      if (desktopWindow && typeof desktopWindow.onResized === "function") {
+        void Promise.resolve(desktopWindow.onResized(scheduleSync))
+          .then((dispose) => {
+            if (!active) dispose();
+            else disposeDesktopResized = dispose;
+            return undefined;
+          })
+          .catch(() => undefined);
+      }
+    }
 
     return () => {
-      cancelled = true;
+      active = false;
+      if (rafId !== null) cancelAnimationFrame(rafId);
+      if (trailingRafId !== null) cancelAnimationFrame(trailingRafId);
+      disposeDesktopResized?.();
+      for (const cleanup of cleanups) cleanup();
     };
   }, [anchorRect, anchorRef, open]);
 
   useEffect(() => {
     if (!triggerRect || !visibleContentSize) return;
 
-    const { width: screenWidth, height: screenHeight } = Dimensions.get("window");
     // measureInWindow and Modal both use full-screen coordinates, so the display area starts at 0.
     const result = computePosition({
       triggerRect,
       contentSize: visibleContentSize,
-      displayArea: { x: 0, y: 0, width: screenWidth, height: screenHeight },
+      displayArea: { x: 0, y: 0, width: viewport.width, height: viewport.height },
       placement: side,
       alignment: align,
       offset,
@@ -198,7 +317,7 @@ export function useAnchoredPosition({
 
     setPosition({ x: result.x, y: result.y });
     setActualPlacement(result.actualPlacement);
-  }, [triggerRect, visibleContentSize, side, align, offset]);
+  }, [triggerRect, visibleContentSize, side, align, offset, viewport.width, viewport.height]);
 
   const onContentLayout = useCallback(
     (event: { nativeEvent: { layout: { width: number; height: number } } }) => {
@@ -211,7 +330,7 @@ export function useAnchoredPosition({
     [],
   );
 
-  return { position, actualPlacement, contentSize, visibleContentSize, onContentLayout };
+  return { position, actualPlacement, contentSize, visibleContentSize, viewport, onContentLayout };
 }
 
 export interface AnchoredSurfaceProps {
@@ -277,7 +396,7 @@ export function AnchoredSurface({
 }: AnchoredSurfaceProps): ReactElement | null {
   const { t } = useTranslation();
   const surfaceNativeID = useId();
-  const { position, actualPlacement, contentSize, visibleContentSize, onContentLayout } =
+  const { position, actualPlacement, contentSize, visibleContentSize, viewport, onContentLayout } =
     useAnchoredPosition({
       open,
       anchorRect,
@@ -335,9 +454,8 @@ export function AnchoredSurface({
   }, [contentSize, open, surfaceNativeID]);
 
   const frameStyle = useMemo<StyleProp<ViewStyle>>(() => {
-    const { width: screenWidth } = Dimensions.get("window");
     const resolvedWidthStyle: ViewStyle = fullWidth
-      ? { width: screenWidth - horizontalPadding * 2 }
+      ? { width: viewport.width - horizontalPadding * 2 }
       : {
           ...(typeof width === "number" ? { width } : null),
           ...(typeof minWidth === "number" ? { minWidth } : null),
@@ -355,6 +473,7 @@ export function AnchoredSurface({
   }, [
     fullWidth,
     horizontalPadding,
+    viewport.width,
     width,
     minWidth,
     maxWidth,

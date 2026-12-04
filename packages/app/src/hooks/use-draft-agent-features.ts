@@ -85,9 +85,19 @@ export function useDraftAgentFeatures(input: {
     persistedFeatureValues.oauth_account_credential ??
     "automatic";
 
+  const isTeamCapableProvider =
+    normalizedProvider === "omp" || normalizedProvider === "antigravity";
   const draftConfig = useMemo<DraftFeatureConfig | null>(() => {
-    if (!normalizedProvider || normalizedProvider === "antigravity" || !normalizedCwd) {
+    if (!normalizedProvider || !normalizedCwd) {
       return null;
+    }
+    if (normalizedProvider === "antigravity") {
+      return {
+        provider: normalizedProvider,
+        cwd: normalizedCwd,
+        ...(modelId ? { model: modelId } : {}),
+        ...(thinkingOptionId ? { thinkingOptionId } : {}),
+      };
     }
 
     return {
@@ -155,7 +165,7 @@ export function useDraftAgentFeatures(input: {
       return payload.features ?? [];
     },
   });
-  const hostCanTeam = input.allowTeam !== false && provider === "omp" && hostSupportsTeam;
+  const hostCanTeam = input.allowTeam !== false && isTeamCapableProvider && hostSupportsTeam;
   const featureResponse = featuresQuery.data;
   const availableFeaturesRaw = useMemo(() => {
     if (featureResponse !== undefined) {
@@ -217,7 +227,10 @@ export function useDraftAgentFeatures(input: {
     }
     if (previousProvider !== normalizedProvider) {
       setLocalFeatureValues((current) =>
-        retainDraftWorkflowValues(current, normalizedProvider === "omp"),
+        retainDraftWorkflowValues(
+          current,
+          normalizedProvider === "omp" || normalizedProvider === "antigravity",
+        ),
       );
     }
   }, [normalizedProvider]);
@@ -252,10 +265,19 @@ export function useDraftAgentFeatures(input: {
         : featureValues,
     [featureValues, i18n.language, i18n.resolvedLanguage, normalizedProvider],
   );
-  const effectiveFeatureValues =
-    normalizedProvider !== "antigravity" && Object.keys(localizedFeatureValues).length > 0
-      ? localizedFeatureValues
-      : undefined;
+  const effectiveFeatureValues = (() => {
+    if (Object.keys(localizedFeatureValues).length === 0) return undefined;
+    if (normalizedProvider === "antigravity") {
+      if (localizedFeatureValues[WORKFLOW_MODE_FEATURE_ID] !== "team") return undefined;
+      return {
+        [WORKFLOW_MODE_FEATURE_ID]: "team",
+        ...(Object.hasOwn(localizedFeatureValues, TEAM_SETUP_FEATURE_ID)
+          ? { [TEAM_SETUP_FEATURE_ID]: localizedFeatureValues[TEAM_SETUP_FEATURE_ID] }
+          : {}),
+      };
+    }
+    return localizedFeatureValues;
+  })();
   const setFeatureValue = useCallback(
     (featureId: string, value: unknown) => {
       if (
