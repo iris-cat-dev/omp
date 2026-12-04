@@ -1456,9 +1456,12 @@ export const fr: TranslationResources = {
           "Masquer «{{workspaceName}}» dans la barre latérale?\n\nLes fichiers sur le disque ne seront pas modifiés.",
         hideConfirm: "Cacher",
         cancel: "Annuler",
-        deleteTitle: "Supprimer {{name}} ?",
+        deleteTitle: "Supprimer la conversation ?",
         deleteMessage:
-          "Cette action supprime définitivement l’historique de la conversation. S’il s’agit d’un worktree géré, ses fichiers et modifications non validées sont également supprimés.",
+          "Cette action supprime définitivement l’historique de la conversation et est irréversible. Les fichiers sur le disque ne seront pas modifiés.",
+        deleteWorktreeTitle: "Supprimer la conversation et le worktree ?",
+        deleteWorktreeMessage:
+          "Cette action supprime définitivement l’historique de la conversation ainsi que ce répertoire worktree, y compris tous ses fichiers et modifications non validées. Cette action est irréversible.",
       },
       rename: {
         title: "Renommer l'espace de travail",

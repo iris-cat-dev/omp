@@ -155,7 +155,10 @@ import { redirectIfArchivingActiveWorkspace } from "@/utils/sidebar-workspace-ar
 import { openExternalUrl } from "@/utils/open-external-url";
 import { requireWorkspaceDirectory } from "@/utils/workspace-directory";
 import { useWorkspaceArchive } from "@/workspace/use-workspace-archive";
-import { deleteWorkspaceWithCleanup } from "@/workspace/workspace-delete";
+import {
+  buildWorkspaceDeleteConfirmation,
+  deleteWorkspaceWithCleanup,
+} from "@/workspace/workspace-delete";
 import {
   getCurrentProjectRemoveReadiness,
   removeProjectFromHosts,
@@ -2004,31 +2007,14 @@ function WorkspaceRowWithMenu({
     }
     deleteConfirmationOpenRef.current = true;
     try {
-      const confirmed = await confirmDialog({
-        title: t("sidebar.workspace.confirmations.deleteTitle", {
-          name: workspace.title ?? workspace.name,
-        }),
-        message: t("sidebar.workspace.confirmations.deleteMessage"),
-        confirmLabel: t("sidebar.workspace.actions.delete"),
-        cancelLabel: t("workspace.tabs.confirmations.cancel"),
-        destructive: true,
-      });
+      const confirmed = await confirmDialog(buildWorkspaceDeleteConfirmation(workspace, t));
       if (confirmed) {
         deleteMutation.mutate();
       }
     } finally {
       deleteConfirmationOpenRef.current = false;
     }
-  }, [
-    deleteMutation,
-    isCreating,
-    isArchiving,
-    isDeleting,
-    isForking,
-    t,
-    workspace.name,
-    workspace.title,
-  ]);
+  }, [deleteMutation, isCreating, isArchiving, isDeleting, isForking, t, workspace]);
 
   const handleFork = useCallback(() => {
     if (isCreating || isArchiving || isDeleting || isForking || !canFork) {

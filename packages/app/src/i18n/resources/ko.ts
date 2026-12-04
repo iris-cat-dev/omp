@@ -1426,9 +1426,12 @@ export const ko: TranslationResources = {
           '"{{workspaceName}}"을(를) 사이드바에서 숨길까요?\n\n디스크의 파일은 변경되지 않습니다.',
         hideConfirm: "숨기기",
         cancel: "취소",
-        deleteTitle: "{{name}}을(를) 삭제할까요?",
+        deleteTitle: "대화를 삭제할까요?",
         deleteMessage:
-          "대화 기록이 영구적으로 삭제됩니다. 관리되는 worktree인 경우 파일과 커밋되지 않은 변경 사항도 삭제됩니다.",
+          "대화 기록이 영구적으로 삭제되며 복구할 수 없습니다. 디스크의 파일은 변경되지 않습니다.",
+        deleteWorktreeTitle: "대화와 worktree를 삭제할까요?",
+        deleteWorktreeMessage:
+          "대화 기록과 이 worktree 디렉터리(모든 파일과 커밋되지 않은 변경 사항 포함)가 영구적으로 삭제되며 복구할 수 없습니다.",
       },
       rename: {
         title: "워크스페이스 이름 변경",

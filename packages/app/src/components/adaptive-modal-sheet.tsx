@@ -14,7 +14,7 @@ import {
 import type { StyleProp, ViewStyle } from "react-native";
 import { StyleSheet, useUnistyles } from "react-native-unistyles";
 import { useIsCompactFormFactor } from "@/constants/layout";
-import { setCssColorAlpha } from "@/appearance/color"
+import { setCssColorAlpha } from "@/appearance/color";
 import {
   getOverlayRoot,
   OverlayLayerProvider,
@@ -68,6 +68,8 @@ export interface SheetHeaderBack {
 
 export interface SheetHeader {
   title: string;
+  /** Max lines for the header title. Defaults to 1. */
+  titleNumberOfLines?: number;
   subtitle?: ReactNode;
   back?: SheetHeaderBack;
   leading?: ReactNode;
@@ -96,22 +98,31 @@ const styles = StyleSheet.create((theme) => ({
     borderRadius: theme.borderRadius.xl,
     borderWidth: 1,
     borderColor: theme.colors.surface2,
+    ...theme.shadow.lg,
   },
   compactCard: {
-    borderRadius: theme.borderRadius.lg,
+    borderRadius: theme.borderRadius.xl,
     borderColor: theme.colors.borderAccent,
+    overflow: "hidden",
   },
   compactHeaderContainer: {
     borderBottomWidth: 0,
   },
   compactHeaderRow: {
     paddingHorizontal: theme.spacing[4],
-    paddingTop: theme.spacing[3],
-    paddingBottom: theme.spacing[2],
+    paddingTop: theme.spacing[4],
+    paddingBottom: theme.spacing[3],
+    gap: theme.spacing[3],
+  },
+  compactHeaderRowMultiline: {
+    alignItems: "flex-start",
+  },
+  compactTitleGroupMultiline: {
+    paddingTop: 4,
   },
   compactCloseButton: {
-    padding: theme.spacing[1],
-    borderRadius: theme.borderRadius.sm,
+    padding: theme.spacing[1.5],
+    borderRadius: theme.borderRadius.md,
   },
   compactContent: {
     paddingHorizontal: theme.spacing[4],
@@ -151,6 +162,11 @@ const styles = StyleSheet.create((theme) => ({
     fontSize: theme.fontSize.base,
     fontWeight: theme.fontWeight.medium,
   },
+  compactTitle: {
+    fontSize: Math.round(theme.fontSize.base * 1.15),
+    lineHeight: Math.round(theme.fontSize.base * 1.55),
+    fontWeight: theme.fontWeight.semibold,
+  },
   headerActions: {
     flexDirection: "row",
     alignItems: "center",
@@ -159,6 +175,9 @@ const styles = StyleSheet.create((theme) => ({
   closeButton: {
     padding: theme.spacing[2],
     borderRadius: theme.borderRadius.lg,
+  },
+  closeButtonHovered: {
+    backgroundColor: theme.colors.surface2,
   },
   searchRow: {
     flexDirection: "row",
@@ -315,6 +334,74 @@ function BottomSheetVisibleContent({ children }: { children: ReactNode }) {
   );
 }
 
+function SheetHeaderCloseButton({
+  density,
+  onClose,
+  accessibilityLabel,
+}: {
+  density: "default" | "compact";
+  onClose: () => void;
+  accessibilityLabel: string;
+}) {
+  const { theme } = useUnistyles();
+  const isCompact = density === "compact";
+  const buttonStyle = useCallback(
+    ({ pressed, hovered }: { pressed: boolean; hovered?: boolean }) => [
+      styles.closeButton,
+      isCompact && styles.compactCloseButton,
+      (pressed || hovered) && styles.closeButtonHovered,
+    ],
+    [isCompact],
+  );
+  const iconSize = isCompact ? 15 : 16;
+
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={accessibilityLabel}
+      style={buttonStyle}
+      onPress={onClose}
+    >
+      {({ pressed, hovered }: { pressed: boolean; hovered?: boolean }) => (
+        <X
+          size={iconSize}
+          color={pressed || hovered ? theme.colors.foreground : theme.colors.foregroundMuted}
+        />
+      )}
+    </Pressable>
+  );
+}
+
+function SheetHeaderSearchRow({ search }: { search: SheetHeaderSearch }) {
+  const { theme } = useUnistyles();
+  const { t } = useTranslation();
+  const handleSearchChange = useCallback(
+    (value: string) => {
+      search.onChange(value);
+    },
+    [search],
+  );
+
+  return (
+    <View style={styles.searchRow}>
+      <Search size={theme.iconSize.md} color={theme.colors.foregroundMuted} />
+      <AdaptiveTextInput
+        // @ts-expect-error - outlineStyle is web-only
+        style={[styles.searchInput, isWeb && { outlineStyle: "none" }]}
+        placeholder={search.placeholder ?? t("common.actions.search")}
+        resetKey={search.resetKey}
+        onChangeText={handleSearchChange}
+        onFocus={search.onFocus}
+        onBlur={search.onBlur}
+        autoCapitalize="none"
+        autoCorrect={false}
+        autoFocus={search.autoFocus}
+        testID={search.testID}
+      />
+    </View>
+  );
+}
+
 export function SheetHeaderView({
   header,
   onClose,
@@ -330,26 +417,28 @@ export function SheetHeaderView({
 }) {
   const { theme } = useUnistyles();
   const { t } = useTranslation();
+  const isCompact = density === "compact";
+  const titleNumberOfLines = header.titleNumberOfLines ?? 1;
+  const isMultilineCompactTitle = isCompact && titleNumberOfLines > 1;
   const titleStyle = useMemo(
-    () => [styles.title, { color: theme.colors.foreground }],
-    [theme.colors.foreground],
+    () => [styles.title, isCompact && styles.compactTitle, { color: theme.colors.foreground }],
+    [isCompact, theme.colors.foreground],
   );
   const back = header.back;
   const handleBackPress = back?.onPress;
-  const search = header.search;
-  const handleSearchChange = useCallback(
-    (value: string) => {
-      search?.onChange(value);
-    },
-    [search],
-  );
 
   return (
     <View
-      style={[styles.headerContainer, density === "compact" && styles.compactHeaderContainer]}
+      style={[styles.headerContainer, isCompact && styles.compactHeaderContainer]}
       testID={testID}
     >
-      <View style={[styles.headerRow, density === "compact" && styles.compactHeaderRow]}>
+      <View
+        style={[
+          styles.headerRow,
+          isCompact && styles.compactHeaderRow,
+          isMultilineCompactTitle && styles.compactHeaderRowMultiline,
+        ]}
+      >
         {handleBackPress ? (
           <Pressable
             onPress={handleBackPress}
@@ -368,47 +457,27 @@ export function SheetHeaderView({
           </Pressable>
         ) : null}
         {header.leading ? <View style={styles.headerLeadingSlot}>{header.leading}</View> : null}
-        <View style={styles.headerTitleGroup}>
-          <Text style={titleStyle} numberOfLines={1}>
+        <View
+          style={[
+            styles.headerTitleGroup,
+            isMultilineCompactTitle && styles.compactTitleGroupMultiline,
+          ]}
+        >
+          <Text style={titleStyle} numberOfLines={titleNumberOfLines}>
             {header.title}
           </Text>
           {header.subtitle}
         </View>
         {header.actions ? <View style={styles.headerActions}>{header.actions}</View> : null}
         {showCloseButton ? (
-          <Pressable
-            accessibilityRole="button"
+          <SheetHeaderCloseButton
+            density={density}
+            onClose={onClose}
             accessibilityLabel={t("common.actions.close")}
-            style={[styles.closeButton, density === "compact" && styles.compactCloseButton]}
-            onPress={onClose}
-          >
-            {({ pressed }) => (
-              <X
-                size={16}
-                color={pressed ? theme.colors.foreground : theme.colors.foregroundMuted}
-              />
-            )}
-          </Pressable>
+          />
         ) : null}
       </View>
-      {search ? (
-        <View style={styles.searchRow}>
-          <Search size={theme.iconSize.md} color={theme.colors.foregroundMuted} />
-          <AdaptiveTextInput
-            // @ts-expect-error - outlineStyle is web-only
-            style={[styles.searchInput, isWeb && { outlineStyle: "none" }]}
-            placeholder={search.placeholder ?? t("common.actions.search")}
-            resetKey={search.resetKey}
-            onChangeText={handleSearchChange}
-            onFocus={search.onFocus}
-            onBlur={search.onBlur}
-            autoCapitalize="none"
-            autoCorrect={false}
-            autoFocus={search.autoFocus}
-            testID={search.testID}
-          />
-        </View>
-      ) : null}
+      {header.search ? <SheetHeaderSearchRow search={header.search} /> : null}
     </View>
   );
 }

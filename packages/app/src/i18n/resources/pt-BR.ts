@@ -1452,9 +1452,12 @@ export const ptBR: TranslationResources = {
           'Ocultar "{{workspaceName}}" da barra lateral?\n\nOs arquivos no disco não serão alterados.',
         hideConfirm: "Ocultar",
         cancel: "Cancelar",
-        deleteTitle: "Excluir {{name}}?",
+        deleteTitle: "Excluir conversa?",
         deleteMessage:
-          "Isso exclui permanentemente o histórico da conversa. Se este for um worktree gerenciado, os arquivos e alterações sem commit também serão removidos.",
+          "Isso exclui permanentemente o histórico da conversa e não pode ser desfeito. Os arquivos no disco não serão alterados.",
+        deleteWorktreeTitle: "Excluir conversa e worktree?",
+        deleteWorktreeMessage:
+          "Isso exclui permanentemente o histórico da conversa e remove este diretório worktree, incluindo todos os arquivos e alterações sem commit. Isso não pode ser desfeito.",
       },
       rename: {
         title: "Renomear workspace",

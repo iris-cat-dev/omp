@@ -1,4 +1,4 @@
-import { memo, useCallback, useMemo, useState, type ReactNode, type Ref } from "react";
+import { memo, useCallback, useMemo, useRef, useState, type ReactNode, type Ref } from "react";
 import { useTranslation } from "react-i18next";
 import {
   View,
@@ -49,7 +49,10 @@ import { requireWorkspaceDirectory } from "@/utils/workspace-directory";
 import { redirectIfArchivingActiveWorkspace } from "@/utils/sidebar-workspace-archive-redirect";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import { useWorkspaceArchive } from "@/workspace/use-workspace-archive";
-import { deleteWorkspaceWithCleanup } from "@/workspace/workspace-delete";
+import {
+  buildWorkspaceDeleteConfirmation,
+  deleteWorkspaceWithCleanup,
+} from "@/workspace/workspace-delete";
 import { toWorktreeArchiveRisk } from "@/git/worktree-archive-warning";
 import * as Clipboard from "expo-clipboard";
 import type { ShortcutKey } from "@/utils/format-shortcut";
@@ -611,6 +614,7 @@ function StatusWorkspaceRowWithMenu({
   const activeRouteWorkspaceSelection = useActiveWorkspaceSelection();
   const [isHidingWorkspace, setIsHidingWorkspace] = useState(false);
   const [isRenaming, setIsRenaming] = useState(false);
+  const deleteConfirmationOpenRef = useRef(false);
   const isArchiving = workspace.archivingAt !== null || isHidingWorkspace;
   const { canFork, isForking, fork } = useSidebarWorkspaceFork(workspace);
   const {
@@ -665,18 +669,15 @@ function StatusWorkspaceRowWithMenu({
   }, [archiveController, isBusy]);
 
   const handleDelete = useCallback(async () => {
-    if (isBusy) return;
-    const confirmed = await confirmDialog({
-      title: t("sidebar.workspace.confirmations.deleteTitle", {
-        name: workspace.title ?? workspace.name,
-      }),
-      message: t("sidebar.workspace.confirmations.deleteMessage"),
-      confirmLabel: t("sidebar.workspace.actions.delete"),
-      cancelLabel: t("workspace.tabs.confirmations.cancel"),
-      destructive: true,
-    });
-    if (confirmed) deleteMutation.mutate();
-  }, [deleteMutation, isBusy, t, workspace.name, workspace.title]);
+    if (isBusy || deleteConfirmationOpenRef.current) return;
+    deleteConfirmationOpenRef.current = true;
+    try {
+      const confirmed = await confirmDialog(buildWorkspaceDeleteConfirmation(workspace, t));
+      if (confirmed) deleteMutation.mutate();
+    } finally {
+      deleteConfirmationOpenRef.current = false;
+    }
+  }, [deleteMutation, isBusy, t, workspace]);
 
   const handleFork = useCallback(() => {
     if (!isBusy && canFork) void fork();

@@ -1,8 +1,12 @@
 import type { DaemonClient } from "@omp-desktop/client/internal/daemon-client";
+import type { TFunction } from "i18next";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useSessionStore, type Agent } from "@/stores/session-store";
 import { collectAllTabs, useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
-import { deleteWorkspaceWithCleanup } from "@/workspace/workspace-delete";
+import {
+  buildWorkspaceDeleteConfirmation,
+  deleteWorkspaceWithCleanup,
+} from "@/workspace/workspace-delete";
 
 vi.mock("@react-native-async-storage/async-storage", () => ({
   default: {
@@ -126,5 +130,99 @@ describe("deleteWorkspaceWithCleanup", () => {
     expect(useWorkspaceLayoutStore.getState().layoutByWorkspace["server-a:workspace-1"]).toBe(
       layout,
     );
+  });
+});
+
+describe("buildWorkspaceDeleteConfirmation", () => {
+  const t = ((key: string, options?: Record<string, unknown>) =>
+    options ? `${key}:${JSON.stringify(options)}` : key) as unknown as TFunction;
+
+  it("uses local conversation copy without worktree warnings for local checkouts and external worktrees", () => {
+    const localDialog = buildWorkspaceDeleteConfirmation(
+      {
+        name: "main",
+        title: "  🐋 FLASH: 为 deepseek-v4 配置 Tavern 生成器  ",
+        workspaceKind: "local_checkout",
+        archiveHasUncommittedChanges: true,
+        archiveUnpushedCommitCount: 2,
+      },
+      t,
+    );
+
+    expect(localDialog).toEqual({
+      title: "sidebar.workspace.confirmations.deleteTitle",
+      subject: "🐋 FLASH: 为 deepseek-v4 配置 Tavern 生成器",
+      message: "sidebar.workspace.confirmations.deleteMessage",
+      confirmLabel: "sidebar.workspace.actions.delete",
+      cancelLabel: "sidebar.workspace.confirmations.cancel",
+      destructive: true,
+    });
+
+    const externalWorktreeDialog = buildWorkspaceDeleteConfirmation(
+      {
+        name: "manual-wt",
+        title: "   ",
+        workspaceKind: "worktree",
+        isManagedWorktree: false,
+        archiveHasUncommittedChanges: true,
+      },
+      t,
+    );
+
+    expect(externalWorktreeDialog).toEqual({
+      title: "sidebar.workspace.confirmations.deleteTitle",
+      subject: "manual-wt",
+      message: "sidebar.workspace.confirmations.deleteMessage",
+      confirmLabel: "sidebar.workspace.actions.delete",
+      cancelLabel: "sidebar.workspace.confirmations.cancel",
+      destructive: true,
+    });
+  });
+
+  it("uses worktree copy, metadata, and git risk details for managed worktrees", () => {
+    const dialog = buildWorkspaceDeleteConfirmation(
+      {
+        name: "feat/tavern",
+        title: "🐋 FLASH: 为 deepseek-v4 配置 Tavern 生成器",
+        workspaceKind: "worktree",
+        worktreeSlug: "tavern-wt",
+        currentBranch: "feat/tavern",
+        archiveHasUncommittedChanges: true,
+        archiveUnpushedCommitCount: 2,
+        diffStat: { additions: 12, deletions: 3 },
+      },
+      t,
+    );
+
+    expect(dialog).toEqual({
+      title: "sidebar.workspace.confirmations.deleteWorktreeTitle",
+      subject: "🐋 FLASH: 为 deepseek-v4 配置 Tavern 生成器",
+      subjectMeta: "feat/tavern",
+      message: "sidebar.workspace.confirmations.deleteWorktreeMessage",
+      details: [
+        'workspace.git.actions.archiveWarning.uncommittedChangesWithDiff:{"diffStat":"workspace.git.actions.archiveWarning.addedLines:{\\"count\\":12}, workspace.git.actions.archiveWarning.deletedLines:{\\"count\\":3}"}',
+        'workspace.git.actions.archiveWarning.unpushedCommits:{"count":2}',
+      ],
+      confirmLabel: "sidebar.workspace.actions.delete",
+      cancelLabel: "sidebar.workspace.confirmations.cancel",
+      destructive: true,
+    });
+  });
+
+  it("omits duplicate subjectMeta when branch matches the display name", () => {
+    const dialog = buildWorkspaceDeleteConfirmation(
+      {
+        name: "feat/tavern",
+        title: null,
+        workspaceKind: "worktree",
+        worktreeSlug: "tavern-wt",
+        currentBranch: "feat/tavern",
+      },
+      t,
+    );
+
+    expect(dialog.subject).toBe("feat/tavern");
+    expect(dialog.subjectMeta).toBeUndefined();
+    expect(dialog.details).toBeUndefined();
   });
 });

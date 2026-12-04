@@ -1521,9 +1521,11 @@ export const zhCN: TranslationResources = {
         hideMessage: "从侧边栏隐藏“{{workspaceName}}”？\n\n磁盘上的文件不会被更改。",
         hideConfirm: "隐藏",
         cancel: "取消",
-        deleteTitle: "删除「{{name}}」？",
-        deleteMessage:
-          "这会永久删除对话记录。如果这是应用管理的工作树，其文件和未提交的更改也会一并删除。",
+        deleteTitle: "删除对话？",
+        deleteMessage: "将永久删除此对话记录，无法恢复。磁盘上的文件不会被更改。",
+        deleteWorktreeTitle: "删除对话和 worktree？",
+        deleteWorktreeMessage:
+          "将永久删除此对话记录，并移除该 worktree 目录及其所有文件和未提交的更改，无法恢复。",
       },
       rename: {
         title: "重命名",

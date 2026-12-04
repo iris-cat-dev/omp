@@ -52,6 +52,7 @@ export interface SidebarWorkspaceEntry extends SidebarStatusWorkspacePlacement {
   workspaceDirectory: string;
   workspaceDirectoryLabel: string;
   worktreeSlug?: string;
+  isManagedWorktree?: boolean;
   // Raw user-set title (null when the name is derived from branch/directory).
   // Prefills the rename input and signals whether a reset is available.
   title: string | null;
@@ -171,6 +172,35 @@ export function normalizeCurrentBranch(currentBranch: string | null | undefined)
   return trimmed.length === 0 || trimmed === "HEAD" ? null : trimmed;
 }
 
+function deriveWorkspaceConversationFlags(
+  workspace: WorkspaceDescriptor,
+  effectiveStatus: EffectiveWorkspaceStatus,
+  hasAssociatedAgents: boolean | undefined,
+): {
+  isManagedWorktree: boolean;
+  isUnstarted: boolean;
+  isUnstartedWorktree: boolean;
+} {
+  const hasNoConversation =
+    !workspace.hasOnlyArchivedAgents &&
+    hasAssociatedAgents === false &&
+    effectiveStatus.status === "done";
+  const isWorktree = workspace.workspaceKind === "worktree";
+  const isManagedWorktree =
+    isWorktree && (workspace.gitRuntime?.isPaseoOwnedWorktree ?? Boolean(workspace.worktreeSlug));
+  const isUnstarted =
+    (workspace.workspaceKind === "local_checkout" || workspace.workspaceKind === "directory") &&
+    !workspace.title?.trim() &&
+    !workspace.worktreeSlug &&
+    hasNoConversation &&
+    workspace.scripts.length === 0;
+  return {
+    isManagedWorktree,
+    isUnstarted,
+    isUnstartedWorktree: isWorktree && hasNoConversation,
+  };
+}
+
 export function createSidebarWorkspaceEntry(input: {
   serverId: string;
   workspace: WorkspaceDescriptor;
@@ -183,10 +213,11 @@ export function createSidebarWorkspaceEntry(input: {
 }): SidebarWorkspaceEntry {
   const projectViewKey = input.projectViewKey ?? input.workspace.projectId;
   const effectiveStatus = deriveEffectiveWorkspaceStatus(input);
-  const hasNoConversation =
-    !input.workspace.hasOnlyArchivedAgents &&
-    input.hasAssociatedAgents === false &&
-    effectiveStatus.status === "done";
+  const { isManagedWorktree, isUnstarted, isUnstartedWorktree } = deriveWorkspaceConversationFlags(
+    input.workspace,
+    effectiveStatus,
+    input.hasAssociatedAgents,
+  );
   return {
     workspaceKey: `${input.serverId}:${input.workspace.id}`,
     serverId: input.serverId,
@@ -198,6 +229,7 @@ export function createSidebarWorkspaceEntry(input: {
     workspaceDirectoryLabel:
       input.workspace.worktreeSlug ?? shortenPath(input.workspace.workspaceDirectory),
     worktreeSlug: input.workspace.worktreeSlug,
+    isManagedWorktree,
     projectKind: input.workspace.projectKind,
     workspaceKind: input.workspace.workspaceKind,
     name: input.workspace.name,
@@ -211,14 +243,8 @@ export function createSidebarWorkspaceEntry(input: {
     hasOnlyArchivedAgents: input.workspace.hasOnlyArchivedAgents ?? false,
     hasOnlySubagents: input.hasOnlySubagents ?? false,
     hasAssociatedAgents: input.hasAssociatedAgents,
-    isUnstarted:
-      (input.workspace.workspaceKind === "local_checkout" ||
-        input.workspace.workspaceKind === "directory") &&
-      !input.workspace.title?.trim() &&
-      !input.workspace.worktreeSlug &&
-      hasNoConversation &&
-      input.workspace.scripts.length === 0,
-    isUnstartedWorktree: input.workspace.workspaceKind === "worktree" && hasNoConversation,
+    isUnstarted,
+    isUnstartedWorktree,
     diffStat: input.workspace.diffStat,
     prHint: selectPrHintFromStatus(
       input.workspace.githubRuntime?.pullRequest,

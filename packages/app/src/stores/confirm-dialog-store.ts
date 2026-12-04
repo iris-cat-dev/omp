@@ -3,6 +3,12 @@ import { create } from "zustand";
 export interface ConfirmDialogInput {
   title: string;
   message: string;
+  /** Optional item name highlighted in the dialog body so titles stay short and never clip. */
+  subject?: string;
+  /** Optional secondary metadata shown below `subject` (e.g. branch or worktree label). */
+  subjectMeta?: string;
+  /** Optional highlighted warning items shown below `message`. */
+  details?: readonly string[];
   confirmLabel?: string;
   cancelLabel?: string;
   destructive?: boolean;

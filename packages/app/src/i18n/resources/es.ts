@@ -1457,9 +1457,12 @@ export const es: TranslationResources = {
           '¿Ocultar "{{workspaceName}}" de la barra lateral?\n\nLos archivos en el disco no se cambiarán.',
         hideConfirm: "Esconder",
         cancel: "Cancelar",
-        deleteTitle: "¿Eliminar {{name}}?",
+        deleteTitle: "¿Eliminar conversación?",
         deleteMessage:
-          "Esto elimina permanentemente el historial de la conversación. Si es un worktree administrado, también se eliminan sus archivos y los cambios no confirmados.",
+          "Esto elimina permanentemente el historial de la conversación y no se puede deshacer. Los archivos en disco no se modificarán.",
+        deleteWorktreeTitle: "¿Eliminar conversación y worktree?",
+        deleteWorktreeMessage:
+          "Esto elimina permanentemente el historial de la conversación y borra este directorio worktree, incluidos todos los archivos y cambios sin confirmar. Esta acción no se puede deshacer.",
       },
       rename: {
         title: "Cambiar nombre del espacio de trabajo",

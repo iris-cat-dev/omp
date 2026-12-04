@@ -1550,9 +1550,12 @@ export const en = {
           'Hide "{{workspaceName}}" from the sidebar?\n\nFiles on disk will not be changed.',
         hideConfirm: "Hide",
         cancel: "Cancel",
-        deleteTitle: "Delete {{name}}?",
+        deleteTitle: "Delete conversation?",
         deleteMessage:
-          "This permanently deletes the conversation history. If this is a managed worktree, its files and any uncommitted changes are also removed.",
+          "This permanently deletes the conversation history and cannot be undone. Files on disk will not be changed.",
+        deleteWorktreeTitle: "Delete conversation and worktree?",
+        deleteWorktreeMessage:
+          "This permanently deletes the conversation history and removes this worktree directory, including all files and uncommitted changes. This cannot be undone.",
       },
       rename: {
         title: "Rename workspace",

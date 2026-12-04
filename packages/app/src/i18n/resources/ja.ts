@@ -1433,9 +1433,12 @@ export const ja: TranslationResources = {
           '"{{workspaceName}}"をサイドバーから非表示にしますか？\n\nディスク上のファイルは変更されません。',
         hideConfirm: "非表示",
         cancel: "キャンセル",
-        deleteTitle: "{{name}}を削除しますか？",
+        deleteTitle: "会話を削除しますか？",
         deleteMessage:
-          "会話履歴を完全に削除します。管理対象のworktreeの場合、ファイルと未コミットの変更も削除されます。",
+          "この会話履歴は完全に削除され、元に戻せません。ディスク上のファイルは変更されません。",
+        deleteWorktreeTitle: "会話と worktree を削除しますか？",
+        deleteWorktreeMessage:
+          "この会話履歴と worktree ディレクトリ（すべてのファイルと未コミットの変更を含む）が完全に削除され、元に戻せません。",
       },
       rename: {
         title: "ワークスペースの名前を変更",

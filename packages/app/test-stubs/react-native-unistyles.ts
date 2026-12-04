@@ -5,6 +5,7 @@ const testTheme = {
   colors: {
     foreground: "#111111",
     foregroundMuted: "#666666",
+    foregroundExtraMuted: "#999999",
     statusSuccess: "#15803d",
     statusDanger: "#b91c1c",
     statusWarning: "#d97706",
@@ -18,6 +19,7 @@ const testTheme = {
     accentForeground: "#ffffff",
     destructive: "#dc2626",
     destructiveForeground: "#ffffff",
+    surface0: "#ffffff",
     surface1: "#fafafa",
     surface2: "#f4f4f5",
     surface3: "#e4e4e7",
@@ -58,7 +60,19 @@ const testTheme = {
     },
   },
   borderWidth: { 1: 1 },
-  spacing: [0, 4, 8, 12, 16, 20, 24, 28, 32],
+  spacing: {
+    0: 0,
+    0.5: 2,
+    1: 4,
+    1.5: 6,
+    2: 8,
+    3: 12,
+    4: 16,
+    5: 20,
+    6: 24,
+    7: 28,
+    8: 32,
+  },
   fontSize: {
     xs: 12,
     sm: 14,
@@ -71,6 +85,8 @@ const testTheme = {
   fontWeight: {
     normal: "400",
     medium: "500",
+    semibold: "600",
+    bold: "700",
   },
   borderRadius: {
     base: 4,
