@@ -1813,6 +1813,9 @@ export class PaseoWebSocketServer {
         this.agentManager.supportsAntigravityTeamWorkflow()
           ? { ompTeamWorkflow: true }
           : {}),
+        ...(this.agentManager.supportsOmpTeamAccountSelection()
+          ? { ompTeamAccountSelection: true }
+          : {}),
         ...(this.agentManager.getTeamService()
           ? {
               ompTeamHistory: true,

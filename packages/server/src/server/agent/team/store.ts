@@ -3,6 +3,8 @@ import { promises as fs } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
 import {
+  isTeamCodexModel,
+  TeamAccountIdSchema,
   TeamAgentIdSchema,
   TeamCheckpointSchema,
   TeamMessageSchema,
@@ -29,6 +31,7 @@ const workerSchema = z
     profileId: z.uuid(),
     provider: TeamWorkerProviderSchema.optional(),
     modelId: z.string().min(1).nullable(),
+    accountId: TeamAccountIdSchema.optional(),
     thinkingOptionId: z.string().min(1).max(80).nullable().optional(),
     modelSelection: TeamModelSelectionSchema,
     name: z.string(),
@@ -52,7 +55,11 @@ const workerSchema = z
     consumedChildRevision: revision.optional(),
     checkpoint: TeamCheckpointSchema.optional(),
   })
-  .strict();
+  .strict()
+  .refine(({ provider, modelId, accountId }) => !accountId || isTeamCodexModel(provider, modelId), {
+    path: ["accountId"],
+    message: "A pinned account requires an explicit Codex model",
+  });
 
 const approvalAuditSchema = z
   .object({
@@ -180,7 +187,12 @@ export class TeamStore {
     }
   }
 
-  async read(leadId: string): Promise<TeamState | null> {
+  read(leadId: string): Promise<TeamState | null> {
+    // Windows cannot replace state.json while a concurrent Team snapshot holds it open.
+    return this.serial(leadId, () => this.readState(leadId));
+  }
+
+  private async readState(leadId: string): Promise<TeamState | null> {
     const state = await readDocument(path.join(this.directory(leadId), "state.json"), stateSchema);
     if (state && state.leadId !== leadId)
       throw new Error("Team document belongs to another leader");
@@ -189,7 +201,7 @@ export class TeamStore {
 
   async create(leadId: string, setup: TeamSetup): Promise<TeamState> {
     return this.serial(leadId, async () => {
-      const prior = await this.read(leadId);
+      const prior = await this.readState(leadId);
       if (prior) return prior;
       const state: TeamState = {
         version: 1,
@@ -209,7 +221,7 @@ export class TeamStore {
     update: (state: TeamState) => boolean,
   ): Promise<{ state: TeamState; changed: boolean }> {
     return this.serial(leadId, async () => {
-      const state = await this.read(leadId);
+      const state = await this.readState(leadId);
       if (!state) throw new Error("Team is not configured");
       const previous = state.cycle;
       const previousNumber = previous?.number ?? 0;
@@ -320,7 +332,11 @@ export class TeamStore {
     return path.join(this.root, "presets.json");
   }
 
-  async presets(): Promise<TeamPresetLibrary> {
+  presets(): Promise<TeamPresetLibrary> {
+    return this.serial("presets", () => this.readPresets());
+  }
+
+  private async readPresets(): Promise<TeamPresetLibrary> {
     const document = await readDocument(this.presetsPath, presetsSchema);
     return { kind: "presets", revision: document?.revision ?? 0, presets: document?.presets ?? [] };
   }
@@ -330,7 +346,7 @@ export class TeamStore {
     validate: (setup: TeamSetup, prior?: TeamSetup) => Promise<void>,
   ): Promise<TeamPresetLibrary> {
     return this.serial("presets", async () => {
-      const library = await this.presets();
+      const library = await this.readPresets();
       checkRevision(input.expectedRevision, library.revision);
       const name = TeamNameSchema.parse(input.name);
       const setup = TeamSetupSchema.parse(input.setup);
@@ -354,7 +370,7 @@ export class TeamStore {
 
   deletePreset(id: string, expectedRevision: number): Promise<TeamPresetLibrary> {
     return this.serial("presets", async () => {
-      const library = await this.presets();
+      const library = await this.readPresets();
       checkRevision(expectedRevision, library.revision);
       const index = library.presets.findIndex((preset) => preset.id === id);
       if (index < 0) return library;

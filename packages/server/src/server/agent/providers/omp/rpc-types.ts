@@ -903,6 +903,11 @@ export const OmpRpcCommandSchema = z.discriminatedUnion("type", [
     tools: z.array(z.string()).nullable(),
     desktopTeamRole: z.enum(["lead", "worker"]).optional(),
   }),
+  z.object({
+    ...OmpCommandBase,
+    type: z.literal("set_desktop_team_account"),
+    credentialId: z.int().positive().nullable(),
+  }),
   z.object({ ...OmpCommandBase, type: z.literal("branch"), entryId: z.string() }),
   z.object({
     ...OmpCommandBase,

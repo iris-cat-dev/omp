@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import {
   defaultTeamSetup,
+  isTeamCodexModel,
   TEAM_REVIEWER_PROFILE_ID,
   type TeamCheckpoint,
   type TeamReviewReport,
@@ -15,6 +16,7 @@ import type {
   AgentRunOptions,
   AgentStreamEvent,
 } from "../agent-sdk-types.js";
+import { OMP_SDK_TEAM_ACCOUNT_REQUIRED } from "../providers/omp/sdk-host-protocol.js";
 import {
   newTeamCycle,
   type TeamStore,
@@ -71,6 +73,7 @@ export interface TeamRuntime {
   leaderModel(leadId: string): Promise<string | null>;
   leaderSpec?(leadId: string): Promise<TeamLeaderSpec | null>;
   isProviderAvailable?(provider: TeamWorkerProvider): Promise<boolean>;
+  supportsAccountSelection?(): boolean;
   openWorker(ticket: TeamWorkerTicket, worker: TeamWorker): Promise<void>;
   streamWorker(
     ticket: TeamWorkerTicket,
@@ -197,6 +200,14 @@ export class TeamService {
   }
 
   async validateSetup(setup: TeamSetup, prior?: TeamSetup): Promise<void> {
+    if (
+      (setup.leadAccountId !== undefined ||
+        setup.reviewerAccountId !== undefined ||
+        setup.workers.some((profile) => profile.accountId !== undefined)) &&
+      !this.runtime?.supportsAccountSelection?.()
+    ) {
+      throw new Error(OMP_SDK_TEAM_ACCOUNT_REQUIRED);
+    }
     const ompModels = (candidate?: TeamSetup) =>
       new Set(
         (candidate?.workers ?? []).flatMap((profile) =>
@@ -271,7 +282,7 @@ export class TeamService {
     token: string,
     objective: string,
     options?: AgentRunOptions,
-  ): Promise<string> {
+  ): Promise<{ brief: string; accountId?: string }> {
     const review = this.reviews.get(leadId);
     const isReview = review !== undefined && options?.desktopTeamTicket === review;
     let isCollaboration = false;
@@ -338,7 +349,7 @@ export class TeamService {
       routingPolicy,
       workers: profiles,
     } = state.setup;
-    return `${brief}\nDispatch configuration (JSON data): ${JSON.stringify({
+    const dispatchConfiguration = JSON.stringify({
       ...(leadName ? { leadName } : {}),
       ...(reviewerName ? { reviewerName } : {}),
       ...(reviewerProvider ? { reviewerProvider } : {}),
@@ -348,7 +359,11 @@ export class TeamService {
       routingPolicy: modelRouting === "score" ? (routingPolicy ?? "balanced") : null,
       reviewGate: Boolean(state.cycle!.reviewGate),
       profiles,
-    })}`;
+    });
+    return {
+      brief: `${brief}\nDispatch configuration (JSON data): ${dispatchConfiguration}`,
+      accountId: state.setup.leadAccountId,
+    };
   }
 
   private collaborationBrief(cycle: TeamCycle): string {
@@ -570,9 +585,18 @@ export class TeamService {
     if (prior.revision !== expectedRevision)
       throw new Error("Team configuration changed; reload before saving");
     await this.validateSetup(setup, prior.setup);
+    const changesLeadAccount = setup.leadAccountId !== prior.setup.leadAccountId;
+    if (changesLeadAccount && setup.leadAccountId !== undefined) {
+      const lead = await this.runtime?.leaderSpec?.(leadId);
+      if (!lead || !isTeamCodexModel(lead.provider, lead.modelId)) {
+        throw new Error("A Team lead Codex account requires an explicit OMP Codex model");
+      }
+    }
     const current = await this.update(leadId, (state) => {
       if (state.revision !== expectedRevision)
         throw new Error("Team configuration changed; reload before saving");
+      if (changesLeadAccount && this.runtime?.busy(leadId))
+        throw new Error("Stop the active Team turn before changing the lead Codex account");
       if (this.stopOperations.has(leadId) || (state.cycle && !canConfigureTeam(state.cycle.phase)))
         throw new Error("Stop the unfinished Team cycle before changing configuration");
       state.setup = setup;
@@ -601,6 +625,7 @@ export class TeamService {
       reviewerProvider,
       reviewerModelId,
       reviewerThinkingOptionId,
+      reviewerAccountId,
       workers: profiles,
     } = original.setup;
     const dedicatedReviewerProvider: TeamWorkerProvider | null =
@@ -763,7 +788,7 @@ export class TeamService {
         }
         let selection: Pick<
           TeamWorker,
-          "provider" | "modelId" | "thinkingOptionId" | "modelSelection" | "profileId"
+          "provider" | "modelId" | "thinkingOptionId" | "accountId" | "modelSelection" | "profileId"
         >;
         if (role === "reviewer" && dedicatedReviewerProvider === "antigravity") {
           selection = {
@@ -785,6 +810,7 @@ export class TeamService {
           selection = {
             provider: "omp",
             modelId: dedicatedReviewerModelId,
+            ...(reviewerAccountId !== undefined ? { accountId: reviewerAccountId } : {}),
             modelSelection: "explicit",
             profileId: TEAM_REVIEWER_PROFILE_ID,
           };
@@ -795,6 +821,9 @@ export class TeamService {
             modelId: scored.modelId,
             ...(scored.profile.thinkingOptionId
               ? { thinkingOptionId: scored.profile.thinkingOptionId }
+              : {}),
+            ...(scored.profile.accountId !== undefined
+              ? { accountId: scored.profile.accountId }
               : {}),
             modelSelection: scored.modelSelection,
             profileId: scored.profile.id,
@@ -834,6 +863,7 @@ export class TeamService {
               provider: "omp",
               modelId,
               ...(profile.thinkingOptionId ? { thinkingOptionId: profile.thinkingOptionId } : {}),
+              ...(profile.accountId !== undefined ? { accountId: profile.accountId } : {}),
               modelSelection: profile.modelId ? "explicit" : "inherit",
               profileId,
             };
@@ -1508,6 +1538,7 @@ export class TeamService {
           ...(includeAssignments ? { assignment: worker.assignment } : {}),
           provider: worker.provider ?? "omp",
           modelId: worker.modelId,
+          ...(worker.accountId !== undefined ? { accountId: worker.accountId } : {}),
           thinkingOptionId: worker.thinkingOptionId ?? null,
           modelSelection: worker.modelSelection,
           phase: worker.phase,

@@ -8,6 +8,9 @@ export const OMP_SDK_LAUNCH_ENV = "OMP_DESKTOP_SDK_LAUNCH";
 export const OMP_SDK_TEAM_WORKER_VERSION = 1;
 export const OMP_SDK_TEAM_WORKER_REQUIRED =
   "Team workflow requires an OMP Desktop SDK with Team Worker support";
+export const OMP_SDK_TEAM_ACCOUNT_VERSION = 1;
+export const OMP_SDK_TEAM_ACCOUNT_REQUIRED =
+  "Team Codex account selection requires an updated Desktop OMP SDK";
 
 export const OmpSdkHostLaunchSchema = z
   .object({
@@ -30,6 +33,7 @@ export const OmpSdkHostLaunchSchema = z
     desktopPluginPrompts: z.boolean().optional(),
     desktopPlanMode: z.boolean().optional(),
     desktopTeamWorker: z.object({ readOnly: z.boolean() }).strict().optional(),
+    desktopTeamAccountId: z.int().positive().optional(),
   })
   .strict();
 

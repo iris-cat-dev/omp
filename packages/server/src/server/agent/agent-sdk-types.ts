@@ -252,6 +252,7 @@ export interface AgentRunOptions {
   workflowLocale?: string;
   /** Trusted daemon Team orchestration; never part of public run input. */
   desktopTeamBrief?: string;
+  desktopTeamAccountId?: number;
   desktopTeamTicket?: object;
 }
 
@@ -706,6 +707,7 @@ export interface AgentLaunchContext {
   desktopTeam?: {
     available: boolean;
     worker?: { readOnly: boolean };
+    accountId?: number;
     tools: PaseoToolCatalog;
   };
 }

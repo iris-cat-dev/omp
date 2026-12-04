@@ -21,6 +21,7 @@ import {
 import type { DaemonClient } from "@omp-desktop/client/internal/daemon-client";
 import {
   defaultTeamSetup,
+  isTeamCodexModel,
   TeamNameSchema,
   TeamRoutingPolicySchema,
   TeamSetupSchema,
@@ -35,6 +36,12 @@ import {
 import { AgentControlTrigger } from "@/composer/agent-controls/control";
 import { useComposerKeyboardScope } from "@/composer/keyboard-scope";
 import { AdaptiveModalSheet } from "@/components/adaptive-modal-sheet";
+import { formatOmpAccountSelectionLabel } from "@/components/omp-provider-accounts";
+import {
+  formatOmpAccountPlanLabel,
+  resolveOmpRemainingQuotaPct,
+  shouldShowOmpFiveHourQuota,
+} from "@/components/omp-provider-quota";
 import { Button } from "@/components/ui/button";
 import { Combobox } from "@/components/ui/combobox";
 import { ComboboxTrigger } from "@/components/ui/combobox-trigger";
@@ -43,18 +50,25 @@ import { SegmentedControl } from "@/components/ui/segmented-control";
 import { Switch } from "@/components/ui/switch";
 import type { EditingTextInputHandle } from "@/components/ui/text-input";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
+import { useOmpProviderAccountQuota } from "@/hooks/use-omp-account-quota";
 import {
   getProviderModelRows,
   type ProviderSelectorProvider,
   type ProviderSelectionModelRow,
 } from "@/provider-selection/provider-selection";
+import { formatPct } from "@/provider-usage/format";
 import type { Theme } from "@/styles/theme";
 import { confirmDialog } from "@/utils/confirm-dialog";
 import { toErrorMessage } from "@/utils/error-messages";
-import { TeamModelDropdown, type TeamModelSelectionValue } from "./team-model-dropdown";
+import {
+  TeamModelDropdown,
+  type TeamAccountOption,
+  type TeamModelSelectionValue,
+} from "./team-model-dropdown";
 
 export interface LiveTeamSetup {
   client: DaemonClient | null;
+  serverId: string;
   view: TeamView | null;
   ready: boolean;
   onRefresh: () => void;
@@ -73,6 +87,7 @@ export interface LiveTeamSetup {
 
 export interface DraftTeamSetup {
   client: DaemonClient | null;
+  serverId: string;
   ready: boolean;
   setup: TeamSetup | undefined;
   onApply: (setup: TeamSetup) => void;
@@ -244,10 +259,10 @@ function TeamWorkerRow({
   index,
   ompRows,
   modelRows,
+  accountOptions,
   modelCatalogReady,
   externalWorkersSupported,
   antigravityAvailable,
-  subSide,
   disabled,
   nameResetKey,
   canRemove,
@@ -259,10 +274,10 @@ function TeamWorkerRow({
   index: number;
   ompRows: readonly ProviderSelectionModelRow[];
   modelRows: ReadonlyMap<string, ProviderSelectionModelRow>;
+  accountOptions?: readonly TeamAccountOption[];
   modelCatalogReady: boolean;
   externalWorkersSupported: boolean;
   antigravityAvailable: boolean;
-  subSide: "left" | "right";
   disabled: boolean;
   nameResetKey: string;
   canRemove: boolean;
@@ -285,8 +300,9 @@ function TeamWorkerRow({
       provider,
       modelId: worker.modelId,
       thinkingOptionId: worker.thinkingOptionId ?? null,
+      accountId: worker.accountId,
     }),
-    [provider, worker.modelId, worker.thinkingOptionId],
+    [provider, worker.accountId, worker.modelId, worker.thinkingOptionId],
   );
 
   const handleNameChange = useCallback(
@@ -301,6 +317,7 @@ function TeamWorkerRow({
         ...(next.provider === "antigravity" ? { provider: "antigravity" as const } : {}),
         modelId: next.modelId,
         ...(next.thinkingOptionId ? { thinkingOptionId: next.thinkingOptionId } : {}),
+        ...(next.accountId ? { accountId: next.accountId } : {}),
       });
     },
     [onChange, worker.id, worker.name],
@@ -332,11 +349,11 @@ function TeamWorkerRow({
             value={modelValue}
             ompRows={ompRows}
             modelRows={modelRows}
+            accountOptions={accountOptions}
             allowInherit
             allowAntigravity={externalWorkersSupported || provider === "antigravity"}
             antigravityAvailable={antigravityAvailable}
             disabled={disabled}
-            subSide={subSide}
             accessibilityLabel={`${worker.name} ${t("teamSetup.selectModelPlaceholder")}`}
             testID={`team-setup-worker-model-${index}`}
             onOpen={onOpenModels}
@@ -445,6 +462,57 @@ export function TeamSetupEditor({
     source.externalWorkersSupported ??
     (client?.getLastServerInfoMessage?.()?.features?.ompTeamExternalWorkers === true ||
       antigravityAvailable);
+  const leadProvider: TeamWorkerProvider = source.leadProvider ?? "omp";
+  const leadIsCodex = isTeamCodexModel(leadProvider, source.leadModelId);
+  const supportsAccounts =
+    client?.getLastServerInfoMessage?.()?.features?.ompTeamAccountSelection === true;
+  const { accounts, error: accountQuotaError } = useOmpProviderAccountQuota(
+    source.serverId,
+    "openai-codex",
+    visible &&
+      ready &&
+      supportsAccounts &&
+      (leadIsCodex ||
+        isTeamCodexModel(setup.reviewerProvider, setup.reviewerModelId) ||
+        setup.workers.some(({ provider, modelId }) => isTeamCodexModel(provider, modelId))),
+  );
+  const accountOptions: TeamAccountOption[] | undefined = supportsAccounts
+    ? accounts.map((account, index) => {
+        const quota =
+          !accountQuotaError && account.quota?.status === "available" ? account.quota : undefined;
+        const fiveHour =
+          quota?.fiveHourLimitReached === true
+            ? 0
+            : resolveOmpRemainingQuotaPct(quota?.fiveHourUsedPct);
+        const weekly = resolveOmpRemainingQuotaPct(quota?.weeklyUsedPct);
+        let quotaSummary = t("providerUsage.usageUnknown");
+        if (fiveHour !== null || weekly !== null) {
+          const weeklyLabel =
+            weekly === null ? "—" : t("providerUsage.amountLeft", { amount: formatPct(weekly) });
+          quotaSummary = `${t("agentControls.quota.weekly")} ${weeklyLabel}`;
+          if (shouldShowOmpFiveHourQuota(quota)) {
+            const fiveHourLabel =
+              fiveHour === null
+                ? "—"
+                : t("providerUsage.amountLeft", { amount: formatPct(fiveHour) });
+            quotaSummary = `${t("agentControls.quota.fiveHour")} ${fiveHourLabel} · ${quotaSummary}`;
+          }
+        }
+
+        return {
+          id: String(account.credentialId),
+          label: formatOmpAccountSelectionLabel({
+            note: account.note,
+            identityKey: account.identityKey,
+            fallback: t("agentControls.quota.account", {
+              number: account.accountNumber ?? index + 1,
+            }),
+          }),
+          plan: formatOmpAccountPlanLabel("openai-codex", account.quota?.planLabel),
+          quotaSummary,
+        };
+      })
+    : undefined;
 
   const catalog = providers.find(({ id }) => id === "omp");
   const { ompRows, modelRows } = useMemo(() => {
@@ -514,9 +582,16 @@ export function TeamSetupEditor({
       setSelection(preset?.id ?? NO_PRESET);
       setPresetEditor(null);
       setWorkerInputVersion((version) => version + 1);
-      changeSetup(preset?.setup ?? DEFAULT_SETUP);
+      const next = preset?.setup ?? DEFAULT_SETUP;
+      if (next.leadAccountId && !leadIsCodex) {
+        const withoutPin = { ...next };
+        delete withoutPin.leadAccountId;
+        changeSetup(withoutPin);
+      } else {
+        changeSetup(next);
+      }
     },
-    [canEdit, changeSetup, library?.presets],
+    [canEdit, changeSetup, leadIsCodex, library?.presets],
   );
   const changeWorker = useCallback(
     (next: TeamProfile) => {
@@ -558,22 +633,38 @@ export function TeamSetupEditor({
     [changeSetup, setup],
   );
 
-  const leadProvider: TeamWorkerProvider = source.leadProvider ?? "omp";
   const leadModelValue = useMemo<TeamModelSelectionValue>(
     () => ({
       provider: leadProvider,
       modelId: source.leadModelId ?? null,
       thinkingOptionId: source.leadThinkingOptionId ?? null,
+      accountId: leadIsCodex ? setup.leadAccountId : undefined,
     }),
-    [leadProvider, source.leadModelId, source.leadThinkingOptionId],
+    [
+      leadIsCodex,
+      leadProvider,
+      setup.leadAccountId,
+      source.leadModelId,
+      source.leadThinkingOptionId,
+    ],
   );
   const handleSelectLeadModel = useCallback(
     (next: TeamModelSelectionValue) => {
-      if (source.onSelectLeadModel) {
-        void source.onSelectLeadModel(next);
+      if (
+        next.provider !== leadModelValue.provider ||
+        next.modelId !== leadModelValue.modelId ||
+        (next.thinkingOptionId ?? null) !== leadModelValue.thinkingOptionId
+      ) {
+        void source.onSelectLeadModel?.(next);
+      }
+      if (next.accountId !== setup.leadAccountId) {
+        const updated = { ...setup };
+        if (next.accountId) updated.leadAccountId = next.accountId;
+        else delete updated.leadAccountId;
+        changeSetup(updated);
       }
     },
-    [source],
+    [changeSetup, leadModelValue, setup, source],
   );
   const handleLeadNameChange = useCallback(
     (rawName: string) => {
@@ -596,8 +687,14 @@ export function TeamSetupEditor({
       provider: reviewerProvider,
       modelId: setup.reviewerModelId ?? null,
       thinkingOptionId: setup.reviewerThinkingOptionId ?? null,
+      accountId: setup.reviewerAccountId,
     }),
-    [reviewerProvider, setup.reviewerModelId, setup.reviewerThinkingOptionId],
+    [
+      reviewerProvider,
+      setup.reviewerAccountId,
+      setup.reviewerModelId,
+      setup.reviewerThinkingOptionId,
+    ],
   );
   const handleReviewerNameChange = useCallback(
     (rawName: string) => {
@@ -616,44 +713,25 @@ export function TeamSetupEditor({
   );
   const handleSelectReviewerModel = useCallback(
     (next: TeamModelSelectionValue) => {
-      if (next.provider === "antigravity") {
-        const updated: TeamSetup = {
-          ...setup,
-          reviewerProvider: "antigravity",
-          reviewerModelId: next.modelId,
-        };
-        if (next.thinkingOptionId) {
-          updated.reviewerThinkingOptionId = next.thinkingOptionId;
-        } else {
-          delete updated.reviewerThinkingOptionId;
-        }
-        changeSetup(updated);
+      if (
+        next.provider === reviewerModelValue.provider &&
+        next.modelId === reviewerModelValue.modelId &&
+        (next.thinkingOptionId ?? null) === reviewerModelValue.thinkingOptionId &&
+        next.accountId === reviewerModelValue.accountId
+      )
         return;
-      }
-      if (!next.modelId) {
-        if (
-          setup.reviewerProvider === undefined &&
-          setup.reviewerModelId === undefined &&
-          setup.reviewerThinkingOptionId === undefined
-        ) {
-          return;
-        }
-        const updated = { ...setup };
-        delete updated.reviewerProvider;
-        delete updated.reviewerModelId;
-        delete updated.reviewerThinkingOptionId;
-        changeSetup(updated);
-        return;
-      }
-      const updated: TeamSetup = {
-        ...setup,
-        reviewerModelId: next.modelId,
-      };
-      delete updated.reviewerProvider;
-      delete updated.reviewerThinkingOptionId;
+      const updated = { ...setup };
+      if (next.provider === "antigravity") updated.reviewerProvider = next.provider;
+      else delete updated.reviewerProvider;
+      if (next.provider === "antigravity" || next.modelId) updated.reviewerModelId = next.modelId;
+      else delete updated.reviewerModelId;
+      if (next.thinkingOptionId) updated.reviewerThinkingOptionId = next.thinkingOptionId;
+      else delete updated.reviewerThinkingOptionId;
+      if (next.accountId) updated.reviewerAccountId = next.accountId;
+      else delete updated.reviewerAccountId;
       changeSetup(updated);
     },
-    [changeSetup, setup],
+    [changeSetup, reviewerModelValue, setup],
   );
   const reviewerModelUnavailable =
     reviewerProvider === "omp" &&
@@ -667,6 +745,7 @@ export function TeamSetupEditor({
       setError({ area, message: t("teamSetup.invalidSetup") });
       return null;
     }
+    if (!leadIsCodex) delete parsed.data.leadAccountId;
     if (
       noScoredCandidates &&
       (!previous || previous.modelRouting !== "score" || !sameModels(previous, parsed.data))
@@ -842,7 +921,6 @@ export function TeamSetupEditor({
     error?.area === "presets" ||
     error?.area === "presetEditor" ||
     presetEditor !== null;
-  const subSide = embedded ? "left" : "right";
   const rulesSummary = [
     t(`teamSetup.selectionMode.${modelSelection}`),
     setup.reviewGate ? t("teamSetup.reviewGate") : null,
@@ -877,6 +955,8 @@ export function TeamSetupEditor({
             value={leadModelValue}
             ompRows={ompRows}
             modelRows={modelRows}
+            accountOptions={accountOptions}
+            accountDisabled={!canEdit || busy}
             allowInherit={false}
             allowOmp={Boolean(draft) || leadProvider === "omp"}
             allowAntigravity={
@@ -888,7 +968,6 @@ export function TeamSetupEditor({
             agyModelOptions={live?.liveAntigravityModelOptions}
             agyThinkingOptions={live?.liveAntigravityThinkingOptions}
             disabled={!source.onSelectLeadModel || Boolean(disabled) || Boolean(running)}
-            subSide={subSide}
             accessibilityLabel={`${setup.leadName || t("teamTrack.lead")} ${t("teamSetup.selectModelPlaceholder")}`}
             testID="team-setup-lead-model"
             onOpen={onOpenModels}
@@ -925,6 +1004,7 @@ export function TeamSetupEditor({
               value={reviewerModelValue}
               ompRows={ompRows}
               modelRows={modelRows}
+              accountOptions={accountOptions}
               allowInherit
               inheritLabel={t("teamSetup.reviewerAutoModel")}
               allowOmp
@@ -932,7 +1012,6 @@ export function TeamSetupEditor({
               antigravityAvailable={antigravityAvailable}
               antigravityHint={t("teamSetup.antigravityReviewerHint")}
               disabled={!canEdit || busy}
-              subSide={subSide}
               accessibilityLabel={`${setup.reviewerName || t("teamSetup.reviewerLabel")} ${t("teamSetup.selectModelPlaceholder")}`}
               testID="team-setup-reviewer-model"
               onOpen={onOpenModels}
@@ -982,10 +1061,10 @@ export function TeamSetupEditor({
             nameResetKey={`${workerInputVersion}:${inputBaseline.workers.find(({ id }) => id === worker.id)?.name ?? ""}`}
             ompRows={ompRows}
             modelRows={modelRows}
+            accountOptions={accountOptions}
             modelCatalogReady={modelCatalogReady}
             externalWorkersSupported={externalWorkersSupported}
             antigravityAvailable={antigravityAvailable}
-            subSide={subSide}
             disabled={!canEdit || busy}
             canRemove={setup.workers.length > 1}
             onChange={changeWorker}

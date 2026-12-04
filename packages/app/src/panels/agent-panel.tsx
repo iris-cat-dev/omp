@@ -1512,6 +1512,7 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
       teamSupported && canBeTeamLead
         ? {
             client,
+            serverId,
             view: team.view,
             ready: teamReady,
             onRefresh: team.onRetry,
@@ -1541,6 +1542,7 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
       leadThinkingOptionId,
       liveAntigravityModelOptions,
       liveAntigravityThinkingOptions,
+      serverId,
       team.onRetry,
       team.view,
       teamExternalWorkersSupported,

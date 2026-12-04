@@ -93,6 +93,19 @@ describe("OMP SDK runtime selection", () => {
       JSON.stringify({ version: 1, buildTarget: "desktop", desktopTeamWorkerVersion: 1 }),
     );
     expect(supportsOmpDesktopTeamSdk()).toBe(true);
+    expect(supportsOmpDesktopTeamSdk(undefined, process.env, true)).toBe(false);
+    for (const version of [2, 1]) {
+      await writeFile(
+        modules,
+        JSON.stringify({
+          version: 1,
+          buildTarget: "desktop",
+          desktopTeamWorkerVersion: 1,
+          desktopTeamAccountVersion: version,
+        }),
+      );
+      expect(supportsOmpDesktopTeamSdk(undefined, process.env, true)).toBe(version === 1);
+    }
     expect(supportsOmpDesktopTeamSdk({ ompSdkPath: root })).toBe(false);
     expect(supportsOmpDesktopTeamSdk({ ompBackend: "cli" })).toBe(false);
     expect(supportsOmpDesktopTeamSdk(undefined, { OMP_DESKTOP_SDK_ROOT: "/external" })).toBe(false);

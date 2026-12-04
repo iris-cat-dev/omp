@@ -1,5 +1,6 @@
 import React, { act, useState } from "react";
 import { createRoot } from "react-dom/client";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { page } from "vitest/browser";
 import { expect, it, vi } from "vitest";
 import {
@@ -8,6 +9,7 @@ import {
   type TeamActivity,
   type TeamMessage,
   type TeamRequest,
+  type TeamPreset,
   type TeamResult,
   type TeamSetup,
   type TeamView,
@@ -58,15 +60,20 @@ vi.mock("react-native-gesture-handler", () => ({
 }));
 
 vi.mock("expo-clipboard", () => ({ setStringAsync: vi.fn() }));
+const sessionState = vi.hoisted(() => ({ sessions: {} as Record<string, unknown> }));
 vi.mock("@/stores/session-store", () => ({
-  useSessionStore: (selector: (state: { sessions: Record<string, unknown> }) => unknown) =>
-    selector({ sessions: {} }),
+  useSessionStore: (selector: (state: typeof sessionState) => unknown) => selector(sessionState),
+}));
+vi.mock("@/hooks/use-omp-provider-account-notes", () => ({
+  useOmpProviderAccountNotes: () => ({ notes: { "11": "Primary subscription" } }),
 }));
 
 const queuedAssignment =
   "Inspect timeout handling in the Team client. Trace request ordering while the socket reconnects and describe how a delayed response is handled without replaying the operation.\n\n  Include the literal <retry> marker & the final outcome.";
 
 const LEAD_ID = "00000000-0000-4000-8000-000000000010";
+const SERVER_ID = "team-host";
+const PRESET_ID = "00000000-0000-4000-8000-000000000042";
 
 function makeWorker(
   suffix: number,
@@ -99,6 +106,7 @@ it("toggles the parallel Team Workbench, inspects OMP and agy worker details, co
   container.style.cssText = "width: 1000px; height: 760px; display: flex;";
   document.body.appendChild(container);
   const root = createRoot(container);
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
 
   const ompWorker = makeWorker(1, "GPT Worker", "queued", {
     assignment: queuedAssignment,
@@ -188,12 +196,61 @@ it("toggles the parallel Team Workbench, inspects OMP and agy worker details, co
   const onOpenWorkerSplit = vi.fn();
 
   let draftApplied: TeamSetup | null = null;
+  let presets: TeamPreset[] = [];
   const fakeClient = {
     getLastServerInfoMessage: () => ({
-      features: { ompTeamExternalWorkers: true, ompTeamCollaboration: true },
+      features: {
+        ompTeamExternalWorkers: true,
+        ompTeamCollaboration: true,
+        ompTeamAccountSelection: true,
+        ompProviderManagement: true,
+      },
+    }),
+    getOmpProviderManagement: async () => ({
+      loginProviders: [
+        {
+          id: "openai-codex",
+          authenticated: true,
+          accounts: [
+            {
+              credentialId: 11,
+              identityKey: "email:primary@example.test",
+              quota: {
+                status: "available",
+                planLabel: "pro",
+                fiveHourUsedPct: 100,
+                weeklyUsedPct: 21,
+              },
+            },
+            {
+              credentialId: 22,
+              identityKey: "email:backup@example.test",
+              quota: { status: "available", weeklyUsedPct: 0 },
+            },
+            {
+              credentialId: 44,
+              identityKey: "email:worker@example.test",
+              quota: {
+                status: "error",
+                weeklyUsedPct: 12,
+                lastSuccessfulAt: "2026-12-01T00:00:00Z",
+              },
+            },
+          ],
+        },
+        {
+          id: "anthropic",
+          authenticated: true,
+          accounts: [{ credentialId: 33, identityKey: "email:claude@example.test" }],
+        },
+      ],
     }),
     requestAgentTeam: vi.fn(async (request: TeamRequest): Promise<TeamResult> => {
-      if (request.op === "presets") return { kind: "presets", revision: 0, presets: [] };
+      if (request.op === "presets") return { kind: "presets", revision: presets.length, presets };
+      if (request.op === "savePreset") {
+        presets = [{ id: PRESET_ID, name: request.name, setup: request.setup }];
+        return { kind: "presets", revision: presets.length, presets };
+      }
       if (request.op === "setup") {
         draftApplied = request.setup;
         return { kind: "team", team: { ...currentView, revision: 3, setup: request.setup } };
@@ -201,11 +258,16 @@ it("toggles the parallel Team Workbench, inspects OMP and agy worker details, co
       return { kind: "team", team: currentView };
     }),
   } as unknown as DaemonClient;
+  sessionState.sessions[SERVER_ID] = {
+    client: fakeClient,
+    serverInfo: fakeClient.getLastServerInfoMessage(),
+  };
 
   const onSelectLeadModel = vi.fn();
   function Harness() {
     const [open, setOpen] = useState(false);
     const [tab, setTab] = useState<TeamWorkbenchTab>("tasks");
+    const [draftSetup, setDraftSetup] = useState(defaultTeamSetup);
     const [leadSelection, setLeadSelection] = useState<{
       provider: "omp" | "antigravity";
       modelId: string | null;
@@ -236,10 +298,12 @@ it("toggles the parallel Team Workbench, inspects OMP and agy worker details, co
           onClose={() => setOpen(false)}
           setupSource={{
             client: fakeClient,
+            serverId: SERVER_ID,
             ready: true,
-            setup: defaultTeamSetup(),
+            setup: draftSetup,
             onApply: (next) => {
               draftApplied = next;
+              setDraftSetup(next);
             },
             leadProvider: leadSelection.provider,
             leadModelId: leadSelection.modelId,
@@ -310,7 +374,13 @@ it("toggles the parallel Team Workbench, inspects OMP and agy worker details, co
   }
 
   try {
-    await act(async () => root.render(<Harness />));
+    await act(async () =>
+      root.render(
+        <QueryClientProvider client={queryClient}>
+          <Harness />
+        </QueryClientProvider>,
+      ),
+    );
 
     // Toggle docked workbench open from bottom Team pill.
     await page.getByTestId("team-track").click();
@@ -360,12 +430,16 @@ it("toggles the parallel Team Workbench, inspects OMP and agy worker details, co
       "Focus on test coverage.",
     );
 
-    // Switch to Setup tab: test renaming Lead, choosing agy CLI as Lead, steppers, and 2-level worker dropdowns.
+    // Provider and model remain separate choices; non-Codex rows have no account selector.
     await page.getByTestId("team-workbench-tab-setup").click();
-    await expect.element(page.getByTestId("team-setup-lead-model")).toHaveTextContent("Claude Opus 4.6");
+    await expect
+      .element(page.getByTestId("team-setup-lead-model"))
+      .toHaveTextContent("Claude Opus 4.6");
+    await expect.element(page.getByTestId("team-setup-lead-model-account")).not.toBeInTheDocument();
     await page.getByTestId("team-setup-lead-name").fill("Architect");
+    await page.getByTestId("team-setup-lead-model-provider").click();
+    await page.getByRole("menuitem", { name: "Antigravity CLI (agy)" }).click();
     await page.getByTestId("team-setup-lead-model").click();
-    await page.getByTestId("team-setup-lead-model-sub-antigravity").click();
     await page.getByTestId("team-model-agy-choice-high").click();
     expect(onSelectLeadModel).toHaveBeenCalledWith({
       provider: "antigravity",
@@ -373,14 +447,69 @@ it("toggles the parallel Team Workbench, inspects OMP and agy worker details, co
       thinkingOptionId: "high",
     });
     await expect.element(page.getByTestId("team-setup-lead-model")).toHaveTextContent("agy CLI");
+    await expect.element(page.getByTestId("team-setup-lead-model-account")).not.toBeInTheDocument();
+    await page.getByTestId("team-setup-lead-model-provider").click();
+    await page.getByRole("menuitem", { name: "OpenAI" }).click();
+    await page.getByTestId("team-setup-lead-model").click();
+    await page.getByTestId("team-model-option-openai-codex/gpt-5.4").click();
+    await expect
+      .element(page.getByTestId("team-setup-lead-model-account"))
+      .toHaveTextContent(/^Automatic selection$/);
+    await page.getByTestId("team-setup-lead-model-account").click();
+    await expect.element(page.getByText("claude@example.test")).not.toBeInTheDocument();
+    await expect.element(page.getByText("primary@example.test")).not.toBeInTheDocument();
+    await expect
+      .element(page.getByTestId("team-setup-lead-model-account-automatic"))
+      .toHaveTextContent(/^Automatic selection$/);
+    await expect
+      .element(page.getByTestId("team-setup-lead-model-account-11"))
+      .toHaveTextContent("5-hour quota 0% left · Weekly quota 79% left");
+    await expect
+      .element(
+        page
+          .getByTestId("team-setup-lead-model-account-22")
+          .getByText("Weekly quota 100% left", { exact: true }),
+      )
+      .toBeVisible();
+    await expect
+      .element(
+        page
+          .getByTestId("team-setup-lead-model-account-44")
+          .getByText("Usage temporarily unavailable", { exact: true }),
+      )
+      .toBeVisible();
+    await page.getByTestId("team-setup-lead-model-account-11").click();
+    await expect
+      .element(page.getByTestId("team-setup-lead-model-account"))
+      .toHaveTextContent("5-hour quota 0% left · Weekly quota 79% left");
 
     // Rename Reviewer and pick Antigravity CLI (agy) -> CLI · High from the Reviewer 2-level dropdown.
-    await expect.element(page.getByTestId("team-setup-reviewer-model")).toHaveTextContent("Follow team config");
+    await expect
+      .element(page.getByTestId("team-setup-reviewer-model"))
+      .toHaveTextContent("Follow team config");
+    await expect
+      .element(page.getByTestId("team-setup-reviewer-model-account"))
+      .not.toBeInTheDocument();
     await page.getByTestId("team-setup-reviewer-name").fill("Security Auditor");
+    await page.getByTestId("team-setup-reviewer-model-provider").click();
+    await page.getByRole("menuitem", { name: "Antigravity CLI (agy)" }).click();
     await page.getByTestId("team-setup-reviewer-model").click();
-    await page.getByTestId("team-setup-reviewer-model-sub-antigravity").click();
     await page.getByTestId("team-model-agy-choice-high").click();
-    await expect.element(page.getByTestId("team-setup-reviewer-model")).toHaveTextContent("agy CLI");
+    await expect
+      .element(page.getByTestId("team-setup-reviewer-model"))
+      .toHaveTextContent("agy CLI");
+    await expect
+      .element(page.getByTestId("team-setup-reviewer-model-account"))
+      .not.toBeInTheDocument();
+    await page.getByTestId("team-setup-reviewer-model-provider").click();
+    await page.getByRole("menuitem", { name: "OpenAI" }).click();
+    await page.getByTestId("team-setup-reviewer-model").click();
+    await page.getByTestId("team-model-option-openai-codex/gpt-5.4").click();
+    await page.getByTestId("team-setup-reviewer-model-account").click();
+    await page.getByTestId("team-setup-reviewer-model-account-22").click();
+    await expect
+      .element(page.getByTestId("team-setup-reviewer-model-account"))
+      .toHaveTextContent("Weekly quota 100% left");
     await page.getByTestId("team-setup-review-gate").click();
     await page.getByTestId("team-setup-rules-toggle").click();
     await expect.element(page.getByTestId("team-setup-routing-policy-desc")).toHaveTextContent(
@@ -392,26 +521,43 @@ it("toggles the parallel Team Workbench, inspects OMP and agy worker details, co
     await expect.element(page.getByTestId("team-setup-max-parallel-value")).toHaveTextContent("4");
 
     // Pick OpenAI -> GPT-5.4 from Worker 1's 2-level dropdown.
+    await page.getByTestId("team-setup-worker-model-0-provider").click();
+    await page.getByRole("menuitem", { name: "OpenAI" }).click();
     await page.getByTestId("team-setup-worker-model-0").click();
-    await page.getByTestId("team-setup-worker-model-0-sub-OpenAI").click();
     await page.getByTestId("team-model-option-openai-codex/gpt-5.4").click();
+    await page.getByTestId("team-setup-worker-model-0-account").click();
+    await page.getByTestId("team-setup-worker-model-0-account-44").click();
+    await expect
+      .element(page.getByTestId("team-setup-worker-model-0-account"))
+      .toHaveTextContent("Usage temporarily unavailable");
 
     // Pick Antigravity CLI (agy) -> CLI · High from Worker 2's 2-level dropdown.
+    await page.getByTestId("team-setup-worker-model-1-provider").click();
+    await page.getByRole("menuitem", { name: "Antigravity CLI (agy)" }).click();
     await page.getByTestId("team-setup-worker-model-1").click();
-    await page.getByTestId("team-setup-worker-model-1-sub-antigravity").click();
     await page.getByTestId("team-model-agy-choice-high").click();
+    await expect
+      .element(page.getByTestId("team-setup-worker-model-1-account"))
+      .not.toBeInTheDocument();
+
+    await page.getByTestId("team-setup-save-as").click();
+    await page.getByTestId("team-setup-preset-name").fill("Pinned accounts");
+    await page.getByTestId("team-setup-save-preset").click();
+    await expect
+      .element(page.getByTestId("team-setup-presets"))
+      .toHaveTextContent("Pinned accounts");
 
     await page.getByTestId("team-setup-apply").click();
     expect(draftApplied).toMatchObject({
       leadName: "Architect",
       reviewerName: "Security Auditor",
-      reviewerProvider: "antigravity",
-      reviewerModelId: null,
-      reviewerThinkingOptionId: "high",
+      leadAccountId: "11",
+      reviewerModelId: "openai-codex/gpt-5.4",
+      reviewerAccountId: "22",
       reviewGate: true,
       maxParallel: 4,
       workers: [
-        expect.objectContaining({ modelId: "openai-codex/gpt-5.4" }),
+        expect.objectContaining({ modelId: "openai-codex/gpt-5.4", accountId: "44" }),
         expect.objectContaining({
           provider: "antigravity",
           modelId: null,
@@ -419,9 +565,82 @@ it("toggles the parallel Team Workbench, inspects OMP and agy worker details, co
         }),
       ],
     });
+
+    await page.getByTestId("team-track").click();
+    await page.getByTestId("team-track").click();
+    await expect
+      .element(page.getByTestId("team-setup-lead-model-account"))
+      .toHaveTextContent("Primary subscription");
+    await expect
+      .element(page.getByTestId("team-setup-reviewer-model-account"))
+      .toHaveTextContent("backup@example.test");
+    await expect
+      .element(page.getByTestId("team-setup-worker-model-0-account"))
+      .toHaveTextContent("worker@example.test");
+
+    // Draft account reverts when crossing provider namespaces. Merely previewing
+    // another provider without selecting a model does not change the applied pin.
+    await page.getByTestId("team-setup-worker-model-0-provider").click();
+    await page.getByRole("menuitem", { name: "Anthropic" }).click();
+    await expect
+      .element(page.getByTestId("team-setup-worker-model-0-account"))
+      .not.toBeInTheDocument();
+    await page.getByTestId("team-setup-worker-model-0-provider").click();
+    await page.getByRole("menuitem", { name: "OpenAI" }).click();
+    await expect
+      .element(page.getByTestId("team-setup-worker-model-0-account"))
+      .toHaveTextContent("worker@example.test");
+    await page.getByTestId("team-setup-worker-model-0-provider").click();
+    await page.getByRole("menuitem", { name: "Anthropic" }).click();
+    await page.getByTestId("team-setup-worker-model-0").click();
+    await page.getByTestId("team-model-option-anthropic/claude-opus-4-6").click();
+    await page.getByTestId("team-setup-worker-model-0-provider").click();
+    await page.getByRole("menuitem", { name: "OpenAI" }).click();
+    await page.getByTestId("team-setup-worker-model-0").click();
+    await page.getByTestId("team-model-option-openai-codex/gpt-5.4").click();
+    await expect
+      .element(page.getByTestId("team-setup-worker-model-0-account"))
+      .toHaveTextContent("Automatic selection");
+    await page.getByTestId("team-setup-reviewer-model-account").click();
+    await page.getByTestId("team-setup-reviewer-model-account-automatic").click();
+    await expect
+      .element(page.getByTestId("team-setup-reviewer-model-account"))
+      .toHaveTextContent("Automatic selection");
+    await page.getByTestId("team-setup-apply").click();
+    expect(draftApplied).not.toHaveProperty("reviewerAccountId");
+    expect((draftApplied as TeamSetup | null)?.workers[0]).not.toHaveProperty("accountId");
+
+    await page.getByTestId("team-setup-rules-toggle").click();
+    await page.getByTestId("team-setup-presets").click();
+    await page.getByText("Pinned accounts", { exact: true }).click();
+    await expect
+      .element(page.getByTestId("team-setup-reviewer-model-account"))
+      .toHaveTextContent("backup@example.test");
+    await expect
+      .element(page.getByTestId("team-setup-worker-model-0-account"))
+      .toHaveTextContent("worker@example.test");
+    await expect
+      .element(page.getByTestId("team-setup-lead-model-account"))
+      .toHaveTextContent("Primary subscription");
+    await page.getByTestId("team-setup-lead-model-provider").click();
+    await page.getByRole("menuitem", { name: "Anthropic" }).click();
+    await page.getByTestId("team-setup-lead-model").click();
+    await page.getByTestId("team-model-option-anthropic/claude-opus-4-6").click();
+    await expect.element(page.getByTestId("team-setup-lead-model-account")).not.toBeInTheDocument();
+    await page.getByTestId("team-setup-apply").click();
+    expect(draftApplied).not.toHaveProperty("leadAccountId");
+    await page.getByTestId("team-setup-lead-model-provider").click();
+    await page.getByRole("menuitem", { name: "OpenAI" }).click();
+    await page.getByTestId("team-setup-lead-model").click();
+    await page.getByTestId("team-model-option-openai-codex/gpt-5.4").click();
+    await expect
+      .element(page.getByTestId("team-setup-lead-model-account"))
+      .toHaveTextContent("Automatic selection");
   } finally {
     await act(async () => root.unmount());
     container.remove();
+    queryClient.clear();
+    delete sessionState.sessions[SERVER_ID];
     vi.unstubAllGlobals();
   }
 });

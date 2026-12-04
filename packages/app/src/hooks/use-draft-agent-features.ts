@@ -6,7 +6,11 @@ import type {
   AgentProvider,
   AgentSessionConfig,
 } from "@omp-desktop/protocol/agent-types";
-import { TEAM_SETUP_FEATURE_ID } from "@omp-desktop/protocol/agent-team";
+import {
+  isTeamCodexModel,
+  TEAM_SETUP_FEATURE_ID,
+  TeamSetupSchema,
+} from "@omp-desktop/protocol/agent-team";
 import { useHostFeature } from "@/runtime/host-features";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { mergeProviderPreferences, useFormPreferences } from "./use-form-preferences";
@@ -219,21 +223,28 @@ export function useDraftAgentFeatures(input: {
     featuresQuery.isSuccess,
   ]);
 
+  const selectedNonCodexLead =
+    normalizedProvider !== null &&
+    (normalizedProvider !== "omp" || (Boolean(modelId) && !isTeamCodexModel("omp", modelId)));
   useEffect(() => {
     const previousProvider = previousProviderRef.current;
     previousProviderRef.current = normalizedProvider;
-    if (previousProvider === null) {
-      return;
-    }
-    if (previousProvider !== normalizedProvider) {
-      setLocalFeatureValues((current) =>
-        retainDraftWorkflowValues(
-          current,
-          normalizedProvider === "omp" || normalizedProvider === "antigravity",
-        ),
-      );
-    }
-  }, [normalizedProvider]);
+    const changedProvider = previousProvider !== null && previousProvider !== normalizedProvider;
+    if (!changedProvider && !selectedNonCodexLead) return;
+    setLocalFeatureValues((current) => {
+      const next = changedProvider
+        ? retainDraftWorkflowValues(
+            current,
+            normalizedProvider === "omp" || normalizedProvider === "antigravity",
+          )
+        : current;
+      if (!selectedNonCodexLead || !Object.hasOwn(next, TEAM_SETUP_FEATURE_ID)) return next;
+      const setup = TeamSetupSchema.safeParse(next[TEAM_SETUP_FEATURE_ID]).data;
+      if (!setup?.leadAccountId) return next;
+      delete setup.leadAccountId;
+      return { ...next, [TEAM_SETUP_FEATURE_ID]: setup };
+    });
+  }, [normalizedProvider, selectedNonCodexLead]);
 
   useEffect(() => {
     if (
@@ -243,10 +254,7 @@ export function useDraftAgentFeatures(input: {
     ) {
       return;
     }
-    const next = pruneFeatureValues(localFeatureValues, availableFeatures);
-    if (next !== localFeatureValues) {
-      setLocalFeatureValues(next);
-    }
+    setLocalFeatureValues((current) => pruneFeatureValues(current, availableFeatures));
   }, [
     availableFeatures,
     availableFeaturesRaw,

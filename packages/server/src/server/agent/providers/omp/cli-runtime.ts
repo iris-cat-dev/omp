@@ -6,7 +6,10 @@ import {
   resolveOmpCodexCatalogPreloadPath,
   resolveOmpRuntimeHelperPath,
 } from "./sdk-host-command.js";
-import { OMP_SDK_TEAM_WORKER_REQUIRED } from "./sdk-host-protocol.js";
+import {
+  OMP_SDK_TEAM_ACCOUNT_REQUIRED,
+  OMP_SDK_TEAM_WORKER_REQUIRED,
+} from "./sdk-host-protocol.js";
 import { z } from "zod";
 import {
   BackgroundProcessSchema,
@@ -250,6 +253,9 @@ export class OmpCliRuntime implements OmpRuntime {
   async startSession(input: OmpStartSessionInput): Promise<OmpRuntimeSession> {
     if (input.desktopTeamWorker) {
       throw new Error(OMP_SDK_TEAM_WORKER_REQUIRED);
+    }
+    if (input.desktopTeamAccountId !== undefined) {
+      throw new Error(OMP_SDK_TEAM_ACCOUNT_REQUIRED);
     }
     input.signal?.throwIfAborted();
     const preparationStartedAt = performance.now();
@@ -1237,6 +1243,16 @@ class OmpCliRuntimeSession implements OmpRuntimeSession {
     return this.desktopTeam === "lead-capable" && this.imageToken
       ? this.runImageUpdate(apply)
       : apply();
+  }
+
+  async setDesktopTeamAccount(credentialId: number | null): Promise<void> {
+    if (this.desktopTeam !== "lead-capable") throw new Error(OMP_SDK_TEAM_ACCOUNT_REQUIRED);
+    const data = z
+      .object({ credentialId: z.int().positive().nullable() })
+      .parse(await this.request({ type: "set_desktop_team_account", credentialId }));
+    if (data.credentialId !== credentialId) {
+      throw new Error("OMP did not apply the requested Team Codex account");
+    }
   }
 
   sendHostToolResult(result: OmpRpcHostToolResult): void {

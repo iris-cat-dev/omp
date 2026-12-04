@@ -201,7 +201,10 @@ import type {
   OmpSessionState,
   OmpThinkingLevel,
 } from "./rpc-types.js";
-import { OMP_SDK_TEAM_WORKER_REQUIRED as OMP_TEAM_BACKEND_REQUIRED } from "./sdk-host-protocol.js";
+import {
+  OMP_SDK_TEAM_ACCOUNT_REQUIRED,
+  OMP_SDK_TEAM_WORKER_REQUIRED as OMP_TEAM_BACKEND_REQUIRED,
+} from "./sdk-host-protocol.js";
 import {
   parseToolArgs,
   normalizeOmpToolIntent,
@@ -2035,6 +2038,8 @@ export class OmpAgentSession implements AgentSession {
   private toolPresentation: OmpToolPresentation | null = "default";
   private activeHostTools?: PaseoToolCatalog;
   private teamWorkflowChanging = false;
+  /** Undefined means a control failed and native state must be confirmed before prompting. */
+  private desktopTeamAccountId: number | null | undefined;
   private chatTurnActive: boolean;
   private chatContextResetPending = false;
   private readonly backgroundDaemons?: OmpBackgroundDaemons;
@@ -2056,6 +2061,7 @@ export class OmpAgentSession implements AgentSession {
     this.live = options.live ?? true;
     this.purpose = options.purpose;
     this.desktopTeam = options.desktopTeam;
+    this.desktopTeamAccountId = options.desktopTeam?.accountId ?? null;
     this.disabledBuiltInTools = options.disabledBuiltInTools ?? [];
     this.activeHostTools = options.initialHostTools;
     this.getDefaultProxyPolicy = options.getDefaultProxyPolicy ?? (() => DIRECT_PROXY_POLICY);
@@ -2385,6 +2391,30 @@ export class OmpAgentSession implements AgentSession {
   ): Promise<StartTurnResult> {
     this.suppressAutonomousEventsAfterInterrupt = false;
     this.activeInterrupt = null;
+    if (this.isDesktopTeamSession() && !this.desktopTeam?.worker && options?.desktopTeamBrief) {
+      await this.runModelControl(async () => {
+        if (signal.aborted) return;
+        const requested = options.desktopTeamAccountId;
+        const activeModel = this.state.model;
+        const configuredModel = parseModelReference(this.config.model ?? null);
+        const matchesConfiguredModel =
+          activeModel?.provider === configuredModel?.provider &&
+          activeModel?.id === configuredModel?.id;
+        // The Team setup is saved separately. Until Apply, a non-Codex model suspends the pin.
+        const nonCodex =
+          matchesConfiguredModel && !!activeModel && activeModel.provider !== "openai-codex";
+        if (
+          requested !== undefined &&
+          !nonCodex &&
+          (activeModel?.provider !== "openai-codex" ||
+            (configuredModel?.provider && !matchesConfiguredModel))
+        ) {
+          throw new Error("OMP did not start the Team lead with its assigned Codex model");
+        }
+        await this.applyDesktopTeamAccount(nonCodex ? null : (requested ?? null));
+      });
+      if (signal.aborted) return { turnId };
+    }
     const pendingPlan = this.pendingPlanApproval();
     if (pendingPlan) {
       await this.resolvePlanApproval(pendingPlan.id, {
@@ -2918,6 +2948,9 @@ export class OmpAgentSession implements AgentSession {
     }
     this.teamWorkflowChanging = teamTransition;
     try {
+      if (selection !== "team" && teamTransition && this.desktopTeamAccountId !== null) {
+        await this.runModelControl(() => this.applyDesktopTeamAccount(null));
+      }
       await this.applyWorkflowSelection(selection);
       if (teamTransition) this.commandCache = null;
     } catch (error) {
@@ -3021,6 +3054,16 @@ export class OmpAgentSession implements AgentSession {
     this.chatTurnActive = false;
     this.chatContextResetPending = false;
     return this.withToolIntentLocale(buildOmpTeamTurnPrompt(promptText, brief));
+  }
+
+  private async applyDesktopTeamAccount(credentialId: number | null): Promise<void> {
+    if (this.desktopTeamAccountId === credentialId) return;
+    if (!this.runtimeSession.setDesktopTeamAccount) {
+      throw new Error(OMP_SDK_TEAM_ACCOUNT_REQUIRED);
+    }
+    this.desktopTeamAccountId = undefined;
+    await this.runtimeSession.setDesktopTeamAccount(credentialId);
+    this.desktopTeamAccountId = credentialId;
   }
 
   private async prepareChatTurnPrompt(
@@ -3303,6 +3346,7 @@ export class OmpAgentSession implements AgentSession {
   }
 
   private async pinInitialOAuthAccount(): Promise<void> {
+    if (this.desktopTeamAccountId !== null) return;
     const configuredCredentialId = configuredOmpOAuthCredentialId(
       this.config.featureValues?.[OMP_OAUTH_ACCOUNT_FEATURE_ID],
     );
@@ -4088,6 +4132,9 @@ export class OmpAgentSession implements AgentSession {
 
   async setModel(modelId: string | null): Promise<void> {
     if (this.desktopTeam?.worker) throw new Error("Cannot change an OMP Team Worker's model");
+    if (this.isDesktopTeamSession() && (this.activeTurnId || this.pendingTurnAdmission)) {
+      throw new Error("Wait for the current Team turn before changing the lead model");
+    }
     await this.runModelControl(() => this.setModelSelection(modelId));
   }
 
@@ -4117,6 +4164,9 @@ export class OmpAgentSession implements AgentSession {
     const model = await this.runtimeSession.setModel(parsedReference.provider, parsedReference.id);
     const selectedModelId = `${model.provider}/${model.id}`;
     this.config.model = selectedModelId;
+    if (this.isDesktopTeamSession() && model.provider !== "openai-codex") {
+      await this.applyDesktopTeamAccount(null);
+    }
     // OMP keeps independent fast-mode state per model family.
     await this.refreshState();
     await this.applyConfiguredFastMode();
@@ -6305,6 +6355,8 @@ export class OmpAgentClient implements AgentClient {
       );
     this.capabilities.supportsDesktopTeamWorkflow =
       this.runtime.supportsDesktopTeamWorkflow === true;
+    this.capabilities.supportsDesktopTeamAccountSelection =
+      this.runtime.supportsDesktopTeamAccountSelection === true;
     if (!(this.runtime instanceof OmpSdkRuntime)) {
       ensureManagedOmpOnPath();
     }
@@ -6564,6 +6616,8 @@ export class OmpAgentClient implements AgentClient {
             localModelBridge: this.localModelBridge,
           })
         : this.runtime;
+    if (input.desktopTeamAccountId !== undefined && !runtime.supportsDesktopTeamAccountSelection)
+      throw new Error(OMP_SDK_TEAM_ACCOUNT_REQUIRED);
     const env = this.desktopConfigDir
       ? await prepareOmpProviderEnv({
           configDir: this.desktopConfigDir,
@@ -6574,7 +6628,13 @@ export class OmpAgentClient implements AgentClient {
     try {
       return await runtime.startSession({ ...input, env, proxyPolicy });
     } catch (error) {
-      if (!allowBootstrap || !isOmpRpcMissingModelError(error)) throw error;
+      if (
+        !allowBootstrap ||
+        input.desktopTeamAccountId !== undefined ||
+        !isOmpRpcMissingModelError(error)
+      ) {
+        throw error;
+      }
       const injected = await this.ensureRpcBootstrapModel();
       if (!injected) throw error;
       this.logger.debug({}, "Retrying OMP RPC after adding a keyless bootstrap model");
@@ -6677,6 +6737,9 @@ export class OmpAgentClient implements AgentClient {
       autoTitle: config.internal !== true && options?.persistSession !== false,
       modeId: launchMode.modeId,
       ...(desktopTeam?.worker ? { desktopTeamWorker: desktopTeam.worker } : {}),
+      ...(desktopTeam?.accountId !== undefined
+        ? { desktopTeamAccountId: desktopTeam.accountId }
+        : {}),
       extraArgs: launchMode.extraArgs,
       systemPrompt: config.sandbox
         ? config.systemPrompt
@@ -6825,6 +6888,9 @@ export class OmpAgentClient implements AgentClient {
         purpose: options?.purpose,
       }),
       ...(desktopTeam?.worker && !history ? { desktopTeamWorker: desktopTeam.worker } : {}),
+      ...(desktopTeam?.accountId !== undefined && !history
+        ? { desktopTeamAccountId: desktopTeam.accountId }
+        : {}),
       onActivity: (phase, durationMs) =>
         this.logger.debug(
           { agentId: launchContext?.agentId, phase, durationMs },
