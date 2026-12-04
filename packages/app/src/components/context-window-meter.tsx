@@ -28,6 +28,7 @@ import { ContextUsageDetails } from "./context-usage-details";
 
 interface ContextWindowMeterProps {
   usage: AgentUsage;
+  retained?: boolean;
   showPercentage?: boolean;
   serverId?: string;
   /** The active model's provider namespace, including configured OMP providers. */
@@ -75,12 +76,13 @@ function getMeterGeometry(showPercentage: boolean, glyphSize?: number) {
 export function ContextWindowMeter(props: ContextWindowMeterProps) {
   if (props.provider === "anthropic") return <OmpClaudeQuotaEntry {...props} />;
   const reading = getContextWindowReading(props.usage);
-  if (!reading && !props.pending && !hasSessionCache(props.usage)) return null;
+  if (!reading && !props.retained && !props.pending && !hasSessionCache(props.usage)) return null;
   return <TokenContextWindowMeter {...props} reading={reading} />;
 }
 
 function TokenContextWindowMeter({
   usage,
+  retained = false,
   reading,
   showPercentage = false,
   serverId,
@@ -138,10 +140,9 @@ function TokenContextWindowMeter({
 
   const geometry = getMeterGeometry(showPercentage, glyphSize);
 
-  // No usage yet: reserve the footprint with a track-only ring while a session is
-  // active so the real ring fades in without shifting siblings. Render nothing when
-  // no usage is expected.
-  if (!reading && !hasSessionCache(usage)) {
+  // Keep the loading ring for live sessions without stats. Unloaded conversations
+  // have an actionable empty state instead of a loading placeholder.
+  if (!retained && !reading && !hasSessionCache(usage)) {
     return (
       <View style={geometry.containerStyle}>
         <Svg
@@ -169,6 +170,10 @@ function TokenContextWindowMeter({
   const roundedPercentage = reading ? Math.round(reading.percentage) : null;
   const { svgSize, center, radius, strokeWidth, circumference, containerStyle } = geometry;
   const dashOffset = reading ? circumference * (1 - Math.min(reading.percentage, 100) / 100) : 0;
+  const usageLabel =
+    roundedPercentage === null
+      ? t(retained ? "contextWindow.noData" : "contextWindow.sessionUsage")
+      : t("contextWindow.accessibility", { percentage: roundedPercentage });
 
   return (
     <Tooltip
@@ -176,7 +181,7 @@ function TokenContextWindowMeter({
       onOpenChange={handleTooltipOpenChange}
       delayDuration={0}
       interactive
-      openOnPress={showPersistentActions}
+      openOnPress={retained && !showPersistentActions ? "open" : showPersistentActions}
       enabledOnDesktop
       enabledOnMobile
     >
@@ -186,9 +191,7 @@ function TokenContextWindowMeter({
           testID="context-window-meter"
           accessibilityRole="button"
           accessibilityLabel={
-            roundedPercentage === null
-              ? t("contextWindow.sessionUsage")
-              : t("contextWindow.accessibility", { percentage: roundedPercentage })
+            retained && reading ? `${t("contextWindow.lastUsage")}: ${usageLabel}` : usageLabel
           }
           accessibilityHint={t("contextWindow.title")}
           hitSlop={showPersistentActions ? 6 : undefined}
@@ -243,7 +246,7 @@ function TokenContextWindowMeter({
           keyboardShouldPersistTaps="handled"
           contentContainerStyle={styles.tooltipContent}
         >
-          <ContextUsageDetails usage={usage} reading={reading} />
+          <ContextUsageDetails usage={usage} reading={reading} retained={retained} />
           <ProviderUsageTooltipSection view={providerUsageView} activeProviderId={provider} />
           {onOpenPromptAnalysis ? (
             <View style={styles.tooltipAction}>

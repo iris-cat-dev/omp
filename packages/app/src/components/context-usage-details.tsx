@@ -71,9 +71,11 @@ function SessionUsage({ usage }: { usage: AgentUsage }) {
 export function ContextUsageDetails({
   usage,
   reading,
+  retained = false,
 }: {
   usage: AgentUsage;
   reading: ContextWindowReading | null;
+  retained?: boolean;
 }) {
   const { t, i18n } = useTranslation();
   const { theme } = useUnistyles();
@@ -94,7 +96,7 @@ export function ContextUsageDetails({
           <UsageSectionHeading
             icon={Gauge}
             iconColor={color}
-            title={t("contextWindow.title")}
+            title={t(retained ? "contextWindow.lastUsage" : "contextWindow.title")}
             value={t("contextWindow.used", { percentage: Math.round(reading.percentage) })}
           />
           <View style={styles.contextBody}>
@@ -114,6 +116,12 @@ export function ContextUsageDetails({
             </Text>
           </View>
         </View>
+      ) : retained ? (
+        <UsageSectionHeading
+          icon={Gauge}
+          title={t("contextWindow.title")}
+          value={t("contextWindow.noData")}
+        />
       ) : null}
       <SessionUsage usage={usage} />
     </>

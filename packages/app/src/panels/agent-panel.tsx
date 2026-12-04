@@ -31,6 +31,7 @@ import { FileDropZone } from "@/components/file-drop/file-drop-zone";
 import { QuotedSelectionContextMenu } from "@/components/quoted-selection-context-menu";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { Composer } from "@/composer";
+import type { ComposerSendStatus } from "@/composer/types";
 import { GoalBar, findLatestGoalSnapshot } from "@/composer/goal-bar";
 import { useWorkspaceHasBranch } from "@/composer/workspace-branch";
 import { useWorkspaceHasDiffStat } from "@/composer/workspace-diff-stat";
@@ -1293,6 +1294,7 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
   onOpenWorkspaceFile?: (request: WorkspaceFileOpenRequest) => void;
 }) {
   const { t } = useTranslation();
+  const [sendStatus, setSendStatus] = useState<ComposerSendStatus | null>(null);
   const { onLayout: onTaskPaneLayout, isBelow: isPaneTooNarrowForTaskPanel } =
     useContainerWidthBelow(AGENT_TASK_PANEL_MIN_PANE_WIDTH);
   const compactFormFactor = useIsCompactFormFactor();
@@ -1634,6 +1636,7 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
         onAttentionPromptSend={onAttentionPromptSend}
         onComposerHeightChange={handleComposerHeightChange}
         onMessageSent={handleMessageSent}
+        onSendStatusChange={setSendStatus}
         teamSetup={teamSetup}
         teamSendBlocked={teamSendBlocked}
       />
@@ -1651,6 +1654,7 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
           routeBottomAnchorRequest={routeBottomAnchorRequest}
           hasAppliedAuthoritativeHistory={hasAppliedAuthoritativeHistory}
           hasActiveComposer={hasActiveComposer}
+          sendStatus={hasActiveComposer ? sendStatus : null}
           readOnly={Boolean(historyUnavailable) || isTeamWorker}
           suppressOwnPermissions={isTeamWorker}
           invitedPermissionSources={invitedPermissionSources}
@@ -1863,6 +1867,7 @@ const AgentStreamSection = memo(function AgentStreamSection({
   routeBottomAnchorRequest,
   hasAppliedAuthoritativeHistory,
   hasActiveComposer,
+  sendStatus,
   hasVisibleAgentTracks,
   hasTeamTrack,
   hasVisibleBackgroundProcesses,
@@ -1881,6 +1886,7 @@ const AgentStreamSection = memo(function AgentStreamSection({
   routeBottomAnchorRequest: RouteBottomAnchorRequest;
   hasAppliedAuthoritativeHistory: boolean;
   hasActiveComposer: boolean;
+  sendStatus: ComposerSendStatus | null;
   hasVisibleAgentTracks: boolean;
   hasTeamTrack: boolean;
   hasVisibleBackgroundProcesses: boolean;
@@ -1977,6 +1983,7 @@ const AgentStreamSection = memo(function AgentStreamSection({
       bottomOverlayControlClearance={bottomOverlayControlClearance}
       toast={toast}
       pendingMessageSubmissions={pendingMessageSubmissions}
+      sendStatus={sendStatus}
       turnPresentation={turnPresentation}
       onOpenWorkspaceFile={onOpenWorkspaceFile}
     />
@@ -1996,6 +2003,7 @@ const AgentComposerSection = memo(function AgentComposerSection({
   onAttentionPromptSend,
   onComposerHeightChange,
   onMessageSent,
+  onSendStatusChange,
   teamSetup,
   teamSendBlocked,
 }: {
@@ -2011,6 +2019,7 @@ const AgentComposerSection = memo(function AgentComposerSection({
   onAttentionPromptSend: () => void;
   onComposerHeightChange: (height: number) => void;
   onMessageSent: () => void;
+  onSendStatusChange: (status: ComposerSendStatus | null) => void;
   teamSetup?: LiveTeamSetup;
   teamSendBlocked: boolean;
 }) {
@@ -2036,6 +2045,7 @@ const AgentComposerSection = memo(function AgentComposerSection({
       onAttentionPromptSend={onAttentionPromptSend}
       onComposerHeightChange={onComposerHeightChange}
       onMessageSent={onMessageSent}
+      onSendStatusChange={onSendStatusChange}
       teamSetup={teamSetup}
       teamSendBlocked={teamSendBlocked}
     />
@@ -2053,6 +2063,7 @@ function ActiveAgentComposer({
   onAttentionPromptSend,
   onComposerHeightChange,
   onMessageSent,
+  onSendStatusChange,
   teamSetup,
   teamSendBlocked,
 }: {
@@ -2066,6 +2077,7 @@ function ActiveAgentComposer({
   onAttentionPromptSend: () => void;
   onComposerHeightChange: (height: number) => void;
   onMessageSent: () => void;
+  onSendStatusChange: (status: ComposerSendStatus | null) => void;
   teamSetup?: LiveTeamSetup;
   teamSendBlocked: boolean;
 }) {
@@ -2186,6 +2198,7 @@ function ActiveAgentComposer({
         onComposerHeightChange={onComposerHeightChange}
         onOpenPromptAnalysis={handleOpenPromptAnalysis}
         onMessageSent={onMessageSent}
+        onSendStatusChange={onSendStatusChange}
         onClientSlashCommand={handleClientSlashCommand}
         teamSetup={teamSetup}
         teamSendBlocked={teamSendBlocked}

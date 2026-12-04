@@ -1,4 +1,4 @@
-import React, { act } from "react";
+import React, { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type * as Reanimated from "react-native-reanimated";
 import { page, userEvent } from "vitest/browser";
@@ -10,8 +10,9 @@ import {
 } from "./acceptance-clear.fixture";
 import { browserAfterPaintScheduler } from "./after-paint-publication";
 import type { AgentInputDraft } from "./draft/input-draft";
-import type { MessagePayload } from "./types";
+import type { ComposerSendStatus, MessagePayload } from "./types";
 import type { UserComposerAttachment } from "@/attachments/types";
+import { MessageSendStatusDivider } from "@/components/message-divider";
 import { __setAttachmentStoreForTests } from "@/attachments/store";
 import { useDraftStore } from "@/stores/draft-store";
 import { useSessionStore, type Agent } from "@/stores/session-store";
@@ -146,15 +147,20 @@ function submitMessage(payload: MessagePayload): Promise<void> {
 }
 
 function Harness({ agentId, directSend }: { agentId: string; directSend?: boolean }) {
+  const [sendStatus, setSendStatus] = useState<ComposerSendStatus | null>(null);
   return (
-    <ComposerAcceptanceFixture
-      agentId={agentId}
-      serverId={serverId}
-      draftKey={draftKey(agentId)}
-      cwd="/isolated"
-      onDraft={recordDraft}
-      onSubmitMessage={directSend ? undefined : submitMessage}
-    />
+    <>
+      {sendStatus ? <MessageSendStatusDivider status={sendStatus} /> : null}
+      <ComposerAcceptanceFixture
+        agentId={agentId}
+        serverId={serverId}
+        draftKey={draftKey(agentId)}
+        cwd="/isolated"
+        onDraft={recordDraft}
+        onSubmitMessage={directSend ? undefined : submitMessage}
+        onSendStatusChange={setSendStatus}
+      />
+    </>
   );
 }
 function textarea(): HTMLTextAreaElement {
@@ -263,6 +269,7 @@ beforeEach(async () => {
   root = createRoot(container);
 });
 afterEach(() => {
+  vi.useRealTimers();
   act(() => root.unmount());
   container.remove();
   __setAttachmentStoreForTests(null);
@@ -294,6 +301,7 @@ it("switches from Stop to normal Enter while the last message is still unconfirm
   act(() => edit("Add rollback steps"));
   const steer = page.getByRole("button", { name: i18n.t("composer.input.sendAndSteer") });
   await expect.element(steer).toBeVisible();
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   act(() => {
     edit("");
     store.applyAgentTurnLiveness(serverId, agentId, [
@@ -301,6 +309,8 @@ it("switches from Stop to normal Enter while the last message is still unconfirm
       { type: "snapshot", activeTurn: null },
     ]);
   });
+  act(() => vi.advanceTimersByTime(500));
+  vi.useRealTimers();
   await expect.element(stop).not.toBeInTheDocument();
   const waiting = page.getByText(i18n.t("composer.input.waitingForMessageConfirmation"));
   await expect.element(waiting).toBeVisible();
@@ -386,7 +396,8 @@ it("prepares an unloaded conversation only when edited and shows restoration whi
   seed(agentId, [], "Saved draft");
   await act(async () => root.render(<Harness agentId={agentId} directSend />));
 
-  const restoring = page.getByText(i18n.t("composer.input.restoringConversation"));
+  const divider = page.getByTestId("agent-send-status-divider");
+  const restoring = divider.getByText(i18n.t("composer.input.restoringConversation"));
   expect(textarea().value).toBe("Saved draft");
   expect(prepareAgentRuntime).not.toHaveBeenCalled();
   await act(async () => userEvent.click(textarea()));
@@ -396,7 +407,12 @@ it("prepares an unloaded conversation only when edited and shows restoration whi
   expect(prepareAgentRuntime.mock.calls).toHaveLength(1);
   await expect.element(restoring).not.toBeInTheDocument();
 
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   act(() => enter());
+  act(() => vi.advanceTimersByTime(499));
+  expect(container.querySelector('[data-testid="agent-send-status-divider"]')).toBeNull();
+  act(() => vi.advanceTimersByTime(1));
+  vi.useRealTimers();
   await expect.element(restoring).toBeVisible();
   expect(sendAgentMessage).not.toHaveBeenCalled();
   await act(async () => {
@@ -407,7 +423,7 @@ it("prepares an unloaded conversation only when edited and shows restoration whi
     preparation.resolve();
   });
   await expect.element(restoring).not.toBeInTheDocument();
-  const waiting = page.getByText(i18n.t("composer.input.waitingForMessageConfirmation"));
+  const waiting = divider.getByText(i18n.t("composer.input.waitingForMessageConfirmation"));
   await expect.element(waiting).toBeVisible();
   await act(async () => {
     const submission = useSessionStore.getState().sessions[serverId]!.messageSubmissions
@@ -417,7 +433,27 @@ it("prepares an unloaded conversation only when edited and shows restoration whi
     });
     send.resolve();
   });
-  await expect.element(waiting).not.toBeInTheDocument();
+  await expect.element(divider).not.toBeInTheDocument();
+
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  await act(async () => {
+    edit("Quick follow-up");
+    enter();
+  });
+  act(() => vi.advanceTimersByTime(499));
+  expect(container.querySelector('[data-testid="agent-send-status-divider"]')).toBeNull();
+  act(() => {
+    const submission = useSessionStore
+      .getState()
+      .sessions[serverId]!.messageSubmissions.get(agentId)!
+      .at(-1)!;
+    store.setAgentStreamState(serverId, agentId, {
+      acknowledgedClientMessageIds: [submission.clientMessageId],
+    });
+  });
+  act(() => vi.advanceTimersByTime(1));
+  vi.useRealTimers();
+  await expect.element(divider).not.toBeInTheDocument();
 });
 
 describe("Composer parent acceptance and deferred draft publication", () => {

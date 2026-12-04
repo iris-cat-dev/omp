@@ -26,7 +26,7 @@ import {
 } from "./agent-manager.js";
 import { AgentStorage } from "./agent-storage.js";
 import { InMemoryAgentTimelineStore } from "./agent-timeline-store.js";
-import { toAgentPayload } from "./agent-projections.js";
+import { buildStoredAgentPayload, toAgentPayload } from "./agent-projections.js";
 import { getOpenAgentTabLabel, PARENT_AGENT_ID_LABEL } from "@omp-desktop/protocol/agent-labels";
 import { RUNTIME_KEEP_LABEL, type RuntimeResource } from "@omp-desktop/protocol/runtime-resources";
 import { formatSystemNotificationPrompt, startAgentRun } from "./agent-prompt.js";
@@ -11287,6 +11287,13 @@ test("retires idle OMP runtimes while preserving records, history and prompt res
       { type: "assistant_message", text: "Context preserved" },
     ];
     for (const item of history) await manager.appendTimelineItem(agent.id, item);
+    const usage = {
+      scope: "session",
+      contextWindowUsedTokens: 42_000,
+      contextWindowMaxTokens: 200_000,
+      cachedInputTokens: 30_000,
+    } as const;
+    client.sessions[0]!.pushEvent({ type: "usage_updated", provider: "omp", usage });
     await manager.flush();
     const before = await storage.get(agent.id);
 
@@ -11306,8 +11313,39 @@ test("retires idle OMP runtimes while preserving records, history and prompt res
     expect((await durableTimeline.getCommittedRows(agent.id)).map((row) => row.item)).toEqual(
       history,
     );
+    const reread = await new AgentStorage(join(workdir, "agents"), logger).get(agent.id);
+    expect(buildStoredAgentPayload(reread!, ["omp"])).toMatchObject({
+      lastUsage: usage,
+      lastUsageRetained: true,
+      runtimeRetention: { state: "unloaded" },
+    });
+    expect(manager.getAgent(agent.id)).toBeNull();
 
-    await ensureAgentLoaded(agent.id, { agentManager: manager, agentStorage: storage, logger });
+    const resumed = await ensureAgentLoaded(agent.id, {
+      agentManager: manager,
+      agentStorage: storage,
+      logger,
+    });
+    expect(toAgentPayload(resumed)).toMatchObject({ lastUsage: usage, lastUsageRetained: true });
+
+    client.sessions[1]!.pushEvent({
+      type: "usage_updated",
+      provider: "omp",
+      usage: { scope: "session", contextWindowMaxTokens: 128_000 },
+    });
+    await manager.flush();
+    expect(toAgentPayload(manager.getAgent(agent.id)!)).toMatchObject({
+      lastUsage: usage,
+      lastUsageRetained: true,
+    });
+
+    const liveUsage = { ...usage, contextWindowUsedTokens: 0, contextWindowMaxTokens: 128_000 };
+    client.sessions[1]!.pushEvent({ type: "usage_updated", provider: "omp", usage: liveUsage });
+    await manager.flush();
+    const live = toAgentPayload(manager.getAgent(agent.id)!);
+    expect(live.lastUsage).toEqual(liveUsage);
+    expect(live.lastUsageRetained).toBeUndefined();
+
     const run = manager.runAgent(agent.id, "Continue with the saved context");
     await vi.advanceTimersByTimeAsync(0);
     await run;

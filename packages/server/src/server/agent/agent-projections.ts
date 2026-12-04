@@ -88,6 +88,7 @@ export function toStoredAgentRecord(
     capabilities: agent.capabilities,
     availableModes: agent.availableModes,
     persistence,
+    lastUsage: sanitizeUsage(agent.retainedUsage ?? agent.lastUsage),
     lastError: agent.lastError ?? undefined,
     requiresAttention: agent.attention.requiresAttention,
     attentionReason: agent.attention.requiresAttention ? agent.attention.attentionReason : null,
@@ -145,9 +146,12 @@ export function toAgentPayload(
     labels: agent.labels,
   };
 
-  const usage = sanitizeUsage(agent.lastUsage);
+  const usage = sanitizeUsage(agent.retainedUsage ?? agent.lastUsage);
   if (usage !== undefined) {
     payload.lastUsage = usage;
+    if (agent.retainedUsage || agent.runtimeRetention?.state === "unloaded") {
+      payload.lastUsageRetained = true;
+    }
   }
 
   if (agent.lastError !== undefined) {
@@ -260,6 +264,7 @@ export function buildStoredAgentPayload(
       recoverable: Boolean(persistence),
       idleSince: null,
     },
+    ...(record.lastUsage ? { lastUsage: record.lastUsage, lastUsageRetained: true } : {}),
     createdAt: createdAt.toISOString(),
     updatedAt: updatedAt.toISOString(),
     lastUserMessageAt: lastUserMessageAt ? lastUserMessageAt.toISOString() : null,

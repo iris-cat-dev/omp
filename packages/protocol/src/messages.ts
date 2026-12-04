@@ -1123,6 +1123,7 @@ export const AgentSnapshotPayloadSchema = z.object({
   runtimeInfo: AgentRuntimeInfoSchema.optional(),
   runtimeRetention: AgentRuntimeRetentionSchema.optional(),
   lastUsage: AgentUsageSchema.optional(),
+  lastUsageRetained: z.literal(true).optional(),
   lastError: z.string().optional(),
   title: z.string().nullable(),
   labels: z.record(z.string(), z.string()).default({}),

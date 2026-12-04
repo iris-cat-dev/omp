@@ -2156,6 +2156,8 @@ export const es: TranslationResources = {
   },
   contextWindow: {
     title: "ventana contextual",
+    lastUsage: "Último uso de contexto",
+    noData: "Sin datos",
     used: "{{percentage}}% utilizado",
     tokens: "Fichas{{used}}/{{max}}",
     compactionCount: "Rondas de compactación: {{count}}",

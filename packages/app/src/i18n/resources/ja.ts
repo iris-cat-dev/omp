@@ -2118,6 +2118,8 @@ export const ja: TranslationResources = {
   },
   contextWindow: {
     title: "コンテキストウィンドウ",
+    lastUsage: "前回のコンテキスト使用量",
+    noData: "データなし",
     used: "{{percentage}}%使用",
     tokens: "{{used}} / {{max}}トークン",
     compactionCount: "圧縮回数: {{count}} 回",

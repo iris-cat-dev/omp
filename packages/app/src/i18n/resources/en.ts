@@ -2325,6 +2325,8 @@ export const en = {
   },
   contextWindow: {
     title: "Context window",
+    lastUsage: "Last context usage",
+    noData: "No data",
     used: "{{percentage}}% used",
     tokens: "{{used}} / {{max}} tokens",
     compactionCount: "Compaction rounds: {{count}}",

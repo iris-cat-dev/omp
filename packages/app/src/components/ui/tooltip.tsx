@@ -52,7 +52,7 @@ interface TooltipContextValue {
   cancelClose: () => void;
   scheduleClose: () => void;
   enabled: boolean;
-  openOnPress: boolean;
+  openOnPress: boolean | "open";
   delayDuration: number;
 }
 
@@ -236,7 +236,8 @@ export function Tooltip({
   open?: boolean;
   defaultOpen?: boolean;
   onOpenChange?: (open: boolean) => void;
-  openOnPress?: boolean;
+  /** `open` keeps a hover-open tooltip visible when its trigger is clicked. */
+  openOnPress?: boolean | "open";
   delayDuration?: number;
   interactive?: boolean;
   enabledOnDesktop?: boolean;
@@ -435,7 +436,7 @@ export function TooltipTrigger({
       }
       if (ctx.openOnPress) {
         clearOpenTimer();
-        ctx.setOpen(!ctx.open);
+        ctx.setOpen(ctx.openOnPress === "open" || !ctx.open);
         return;
       }
       close();

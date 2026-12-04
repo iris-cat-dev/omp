@@ -2141,6 +2141,8 @@ export const ru: TranslationResources = {
   },
   contextWindow: {
     title: "Контекстное окно",
+    lastUsage: "Последнее использование контекста",
+    noData: "Нет данных",
     used: "Использовано: {{percentage}}%",
     tokens: "Токены: {{used}} / {{max}}",
     compactionCount: "Раунды сжатия: {{count}}",

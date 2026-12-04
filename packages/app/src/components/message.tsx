@@ -1,6 +1,7 @@
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { formatThinkingOptionLabel } from "@/agent-controls/labels";
 import { TaskListTree } from "@/components/task-list-tree";
+import { MessageDivider } from "@/components/message-divider";
 import {
   View,
   Text,
@@ -2300,28 +2301,6 @@ interface CompactionMarkerProps {
 }
 
 const compactionStylesheet = StyleSheet.create((theme) => ({
-  container: {
-    flexDirection: "row",
-    alignItems: "center",
-    paddingVertical: theme.spacing[3],
-    paddingHorizontal: theme.spacing[4],
-    gap: theme.spacing[2],
-  },
-  line: {
-    flex: 1,
-    height: 1,
-    backgroundColor: theme.colors.border,
-  },
-  label: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: theme.spacing[2],
-  },
-  text: {
-    fontFamily: theme.fontFamily.ui,
-    fontSize: 13,
-    color: theme.colors.foregroundMuted,
-  },
   hint: {
     fontFamily: theme.fontFamily.ui,
     fontSize: 12,
@@ -2352,18 +2331,16 @@ export const CompactionMarker = memo(function CompactionMarker({
 
   return (
     <View testID="compaction-marker">
-      <View style={compactionStylesheet.container}>
-        <View style={compactionStylesheet.line} />
-        <View style={compactionStylesheet.label}>
-          {status === "loading" ? (
+      <MessageDivider
+        label={label}
+        icon={
+          status === "loading" ? (
             <LoadingSpinner size="small" color="#a1a1aa" />
           ) : (
             <Scissors size={12} color="#a1a1aa" />
-          )}
-          <Text style={compactionStylesheet.text}>{label}</Text>
-        </View>
-        <View style={compactionStylesheet.line} />
-      </View>
+          )
+        }
+      />
       {status === "loading" && (
         <Text style={compactionStylesheet.hint} accessibilityLiveRegion="polite">
           {t("message.compaction.waitingHint")}
@@ -2400,16 +2377,12 @@ export const SystemNotice = memo(function SystemNotice({
   }
 
   return (
-    <View style={compactionStylesheet.container} testID="system-notice">
-      <View style={compactionStylesheet.line} />
-      <View style={compactionStylesheet.label}>
-        <Info size={12} color="#a1a1aa" />
-        <Text style={compactionStylesheet.text} selectable>
-          {message}
-        </Text>
-      </View>
-      <View style={compactionStylesheet.line} />
-    </View>
+    <MessageDivider
+      testID="system-notice"
+      label={message}
+      icon={<Info size={12} color="#a1a1aa" />}
+      selectable
+    />
   );
 });
 

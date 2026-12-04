@@ -238,4 +238,31 @@ describe("agent directory reconciliation", () => {
 
     expect(result.entries[0]?.agent.lastUsage).toEqual({ inputTokens: 10, outputTokens: 5 });
   });
+
+  it("does not replace live context usage with an older retained snapshot", () => {
+    const live = {
+      ...snapshot("agent", "idle"),
+      updatedAt: "2026-07-12T12:00:00.000Z",
+      lastUsage: { contextWindowUsedTokens: 30_000, contextWindowMaxTokens: 100_000 },
+    };
+    const project = entry("agent", "idle").project;
+    const result = reconcileAgentDirectory({
+      previous: new Map(),
+      snapshot: [{ agent: live, project }],
+      deltas: [
+        {
+          kind: "upsert",
+          agent: {
+            ...live,
+            updatedAt: "2026-07-12T11:00:00.000Z",
+            lastUsage: { ...live.lastUsage, contextWindowUsedTokens: 15_000 },
+            lastUsageRetained: true,
+          },
+          project,
+        },
+      ],
+    });
+    expect(result.entries[0]?.agent.lastUsage).toEqual(live.lastUsage);
+    expect(result.entries[0]?.agent.lastUsageRetained).toBeUndefined();
+  });
 });

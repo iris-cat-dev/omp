@@ -2149,6 +2149,8 @@ export const fr: TranslationResources = {
   },
   contextWindow: {
     title: "Fenêtre contextuelle",
+    lastUsage: "Dernière utilisation du contexte",
+    noData: "Aucune donnée",
     used: "{{percentage}}% utilisé",
     tokens: "Jetons{{used}}/{{max}}",
     compactionCount: "Cycles de compactage : {{count}}",

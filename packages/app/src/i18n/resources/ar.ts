@@ -2093,6 +2093,8 @@ export const ar: TranslationResources = {
   },
   contextWindow: {
     title: "نافذة السياق",
+    lastUsage: "آخر استخدام للسياق",
+    noData: "لا توجد بيانات",
     used: "تم استخدام{{percentage}}%",
     tokens: "رموز{{used}}/{{max}}",
     compactionCount: "جولات الضغط: {{count}}",

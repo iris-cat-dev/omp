@@ -2109,6 +2109,8 @@ export const ko: TranslationResources = {
   },
   contextWindow: {
     title: "컨텍스트 윈도우",
+    lastUsage: "마지막 컨텍스트 사용량",
+    noData: "데이터 없음",
     used: "{{percentage}}% 사용됨",
     tokens: "{{used}} / {{max}} 토큰",
     compactionCount: "압축 횟수: {{count}}회",

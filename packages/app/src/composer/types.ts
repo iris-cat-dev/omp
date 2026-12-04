@@ -8,3 +8,5 @@ export interface MessagePayload {
   cwd: string;
   forceSend?: boolean;
 }
+
+export type ComposerSendStatus = "restoring" | "confirming";

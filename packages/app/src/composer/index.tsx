@@ -4,6 +4,7 @@ import type { TFunction } from "i18next";
 import {
   useState,
   useEffect,
+  useLayoutEffect,
   useRef,
   useCallback,
   useMemo,
@@ -56,7 +57,7 @@ import {
   type ComposerKeyPressEvent,
   type MessageInputRef,
 } from "./input/input";
-import type { ImageAttachment, MessagePayload } from "./types";
+import type { ComposerSendStatus, ImageAttachment, MessagePayload } from "./types";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import type { DraftCommandConfig } from "@/hooks/use-agent-commands-query";
 import { encodeImages } from "@/utils/encode-images";
@@ -192,6 +193,7 @@ type AttachmentListUpdater =
 
 const EMPTY_ATTACHMENT_SCOPE_KEYS: readonly string[] = [];
 const EMPTY_AGENT_USAGE: AgentUsage = {};
+const SEND_STATUS_DELAY_MS = 500;
 
 function noop() {}
 const noopCallback = () => {};
@@ -266,6 +268,8 @@ function buildAgentStateSelector(serverId: string, agentId: string) {
     return {
       status: agent?.status ?? null,
       usage,
+      usageRetained:
+        agent?.lastUsageRetained === true || agent?.runtimeRetention?.state === "unloaded",
       model: agent?.model ?? null,
       provider: agent?.provider ?? null,
       teamSelected:
@@ -923,6 +927,7 @@ interface ComposerProps {
   commandDraftConfig?: DraftCommandConfig;
   /** Called when a message is about to be sent (keyboard or queued). */
   onMessageSent?: () => void;
+  onSendStatusChange?: (status: ComposerSendStatus | null) => void;
   onComposerHeightChange?: (height: number) => void;
   onAttentionInputFocus?: () => void;
   onAttentionPromptSend?: () => void;
@@ -1059,6 +1064,7 @@ function ComposerContentImpl({
   onFocusInput,
   commandDraftConfig,
   onMessageSent,
+  onSendStatusChange,
   onComposerHeightChange,
   onAttentionInputFocus,
   onAttentionPromptSend,
@@ -1517,6 +1523,33 @@ function ComposerContentImpl({
     !onSubmitMessage &&
     (agentState.canPrepareRuntime ||
       (preparingRuntime?.target === composerTarget && preparingRuntime.client === client));
+  let sendStatus: ComposerSendStatus | null = null;
+  if (!isAgentRunning && !isCancellingAgent) {
+    if (isRestoringForSend) sendStatus = "restoring";
+    else if (hasUnconfirmedMessage) sendStatus = "confirming";
+  }
+  const hasSendStatus = sendStatus !== null;
+  const latestSendStatus = useRef(sendStatus);
+  const sendStatusVisible = useRef(false);
+  useLayoutEffect(() => {
+    latestSendStatus.current = sendStatus;
+    if (sendStatusVisible.current) onSendStatusChange?.(sendStatus);
+  }, [onSendStatusChange, sendStatus]);
+  useLayoutEffect(() => {
+    if (!onSendStatusChange || !hasSendStatus) return;
+    // One timer for this wait, even if restoration changes to confirmation.
+    const timer = setTimeout(() => {
+      sendStatusVisible.current = true;
+      onSendStatusChange(latestSendStatus.current);
+    }, SEND_STATUS_DELAY_MS);
+    return () => {
+      clearTimeout(timer);
+      if (sendStatusVisible.current) {
+        sendStatusVisible.current = false;
+        onSendStatusChange(null);
+      }
+    };
+  }, [composerTarget, hasSendStatus, onSendStatusChange]);
   // Queueing behind a permission prompt would strand the message: the turn is
   // parked until the request is answered.
   const hasPendingPermission = useSessionStore((state) => {
@@ -2190,6 +2223,7 @@ function ComposerContentImpl({
       >
         <ContextWindowMeter
           usage={agentState.usage}
+          retained={agentState.usageRetained}
           showPercentage
           serverId={serverId}
           provider={provider}
@@ -2210,6 +2244,7 @@ function ComposerContentImpl({
   }, [
     hasAgent,
     agentState.usage,
+    agentState.usageRetained,
     agentState.provider,
     agentState.model,
     agentState.accountFeature,
@@ -2633,17 +2668,6 @@ function ComposerContentImpl({
             {!isCancellingAgent && recoveredTarget === composerTarget ? (
               <Text role="status" accessibilityLiveRegion="polite" style={styles.sendStatusText}>
                 {t("composer.cancel.runtimeRecovered")}
-              </Text>
-            ) : null}
-            {!isAgentRunning &&
-            !isCancellingAgent &&
-            (isRestoringForSend || hasUnconfirmedMessage) ? (
-              <Text role="status" accessibilityLiveRegion="polite" style={styles.sendStatusText}>
-                {t(
-                  isRestoringForSend
-                    ? "composer.input.restoringConversation"
-                    : "composer.input.waitingForMessageConfirmation",
-                )}
               </Text>
             ) : null}
 

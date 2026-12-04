@@ -79,6 +79,7 @@ const STORED_AGENT_SCHEMA = z.object({
   capabilities: AgentSnapshotPayloadSchema.shape.capabilities.optional(),
   availableModes: AgentSnapshotPayloadSchema.shape.availableModes.optional(),
   persistence: PERSISTENCE_HANDLE_SCHEMA,
+  lastUsage: AgentSnapshotPayloadSchema.shape.lastUsage,
   lastError: z.string().nullable().optional(),
   requiresAttention: z.boolean().optional(),
   attentionReason: z.enum(["finished", "error", "permission"]).nullable().optional(),

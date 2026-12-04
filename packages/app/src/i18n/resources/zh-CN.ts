@@ -2283,6 +2283,8 @@ export const zhCN: TranslationResources = {
   },
   contextWindow: {
     title: "上下文窗口",
+    lastUsage: "上次用量",
+    noData: "暂无数据",
     used: "已使用 {{percentage}}%",
     tokens: "{{used}} / {{max}} 词元",
     compactionCount: "已压缩 {{count}} 轮",

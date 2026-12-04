@@ -199,7 +199,11 @@ Background ownership is stable as `desktop:<agentId>` across rewind: changing th
 
 After five idle minutes Desktop considers unloading the runtime and rechecks retained conversations every 30 seconds. It keeps history and the conversation record. Running or admitted work, queued or unconfirmed input, pending permissions, background dependencies, and retained variables/resources prevent unload; idle does not mean disposable. The Agent tab menu's **Runtime resources** entry uses a CPU icon and opens the resource inventory and retention reasons. The conversation footer no longer shows runtime-retention status or an expandable retention panel; automatic unload behavior is unchanged.
 
-Browsing an OMP conversation or focusing its input does not start the runtime. When you start typing or paste text into a resumable, unarchived conversation, Desktop prepares the runtime in the background. It sends nothing until you submit. If preparation is still in progress when you send, the composer shows **Restoring conversation…** and waits for the same runtime. Hosts without background preparation still restore on send.
+The composer keeps the last recorded context percentage and token counts after unload. Opening its details shows **Last context usage** without starting the runtime. Older conversations with no recorded usage show **No data**, not 0%. After restore, the meter keeps the saved reading until the provider reports live context usage.
+
+Browsing an OMP conversation or focusing its input does not start the runtime. When you start typing or paste text into a resumable, unarchived conversation, Desktop prepares the runtime in the background. It sends nothing until you submit. If the runtime is still preparing when you send, the submit waits for that same runtime. Hosts without background preparation still restore on send.
+
+If restoring or waiting for confirmation takes at least 500 ms, a temporary divider at the end of the conversation shows **Restoring conversation…** or **Waiting for message confirmation…**. It clears when the wait ends and never appears for a quick send.
 
 OMP history replay reads the active branch in bounded batches from the native journal's index, including when restoring subagent transcripts. It verifies each record against the captured branch so a concurrent append does not change the replay in progress. This does not alter the model's context or the send confirmation.
 

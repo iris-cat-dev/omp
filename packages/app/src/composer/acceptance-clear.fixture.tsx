@@ -4,7 +4,7 @@ import { KeyboardShiftContext } from "@/hooks/keyboard-shift-context";
 import type { AgentInputDraft } from "./draft/input-draft";
 import { useAgentInputDraft } from "./draft/input-draft";
 import { Composer } from "./index";
-import type { MessagePayload } from "./types";
+import type { ComposerSendStatus, MessagePayload } from "./types";
 import type { UserComposerAttachment } from "@/attachments/types";
 
 export const composerAcceptanceImage: Extract<UserComposerAttachment, { kind: "image" }> = {
@@ -43,6 +43,7 @@ interface ComposerAcceptanceFixtureProps {
   draftKey: string;
   cwd: string;
   onSubmitMessage?: (payload: MessagePayload) => Promise<void>;
+  onSendStatusChange?: (status: ComposerSendStatus | null) => void;
   onDraft: (draft: AgentInputDraft) => void;
 }
 
@@ -53,6 +54,7 @@ export function ComposerAcceptanceFixture({
   draftKey,
   cwd,
   onSubmitMessage,
+  onSendStatusChange,
   onDraft,
 }: ComposerAcceptanceFixtureProps) {
   const draft = useAgentInputDraft({ draftKey });
@@ -75,6 +77,7 @@ export function ComposerAcceptanceFixture({
         cwd={cwd}
         submitButtonTestID="acceptance-send"
         onSubmitMessage={onSubmitMessage}
+        onSendStatusChange={onSendStatusChange}
       />
     </KeyboardShiftContext.Provider>
   );

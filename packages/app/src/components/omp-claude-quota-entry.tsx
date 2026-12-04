@@ -22,6 +22,7 @@ interface OmpClaudeQuotaEntryProps {
   accountCredentialId?: string | null;
   accountCredentialIds?: readonly string[];
   usage: AgentUsage;
+  retained?: boolean;
   onOpenPromptAnalysis?: () => void;
 }
 
@@ -112,7 +113,11 @@ export function OmpClaudeQuotaEntry(props: OmpClaudeQuotaEntryProps) {
           ) : (
             <ProviderUsageTooltipSection view={view} activeProviderId="anthropic" />
           )}
-          <ContextUsageDetails usage={props.usage} reading={getContextWindowReading(props.usage)} />
+          <ContextUsageDetails
+            usage={props.usage}
+            reading={getContextWindowReading(props.usage)}
+            retained={props.retained}
+          />
           {props.onOpenPromptAnalysis ? (
             <Button
               size="sm"

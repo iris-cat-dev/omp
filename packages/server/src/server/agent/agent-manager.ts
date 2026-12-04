@@ -488,6 +488,7 @@ interface ManagedAgentBase {
   activeTurnStartedAt: Date | null;
   workingIntent?: string;
   lastUsage?: AgentUsage;
+  retainedUsage?: AgentUsage;
   lastError?: string;
   attention: AttentionState;
   foregroundTurnWaiters: Set<ForegroundTurnWaiter>;
@@ -1925,6 +1926,7 @@ export class AgentManager {
     return this.registerSession(session, storedConfig, resolvedAgentId, {
       ...options,
       persistence: handle,
+      retainedUsage: isSavedResume ? saved?.lastUsage : undefined,
       admission,
     });
   }
@@ -2108,6 +2110,7 @@ export class AgentManager {
         lastUserMessageAt: existing.lastUserMessageAt,
         historyPrimed: rehydrateFromDisk ? false : preservedHistoryPrimed,
         lastUsage: preservedLastUsage,
+        retainedUsage: existing.retainedUsage,
         lastError: preservedLastError,
         attention: closedExisting.attention,
       });
@@ -2727,7 +2730,7 @@ export class AgentManager {
         persistence: record.persistence ?? null,
         historyPrimed: true,
         lastUserMessageAt: record.lastUserMessageAt ? new Date(record.lastUserMessageAt) : null,
-        lastUsage: undefined,
+        retainedUsage: record.lastUsage,
         lastError: record.lastError ?? undefined,
         attention: { requiresAttention: false },
         internal: record.internal,
@@ -5094,6 +5097,7 @@ export class AgentManager {
       persistence?: AgentPersistenceHandle;
       historyPrimed?: boolean;
       lastUsage?: AgentUsage;
+      retainedUsage?: AgentUsage;
       lastError?: string;
       attention?: AttentionState;
       initialTitle?: string | null;
@@ -5287,6 +5291,7 @@ export class AgentManager {
           labels?: Record<string, string>;
           historyPrimed?: boolean;
           lastUsage?: AgentUsage;
+          retainedUsage?: AgentUsage;
           lastError?: string;
           attention?: AttentionState;
           persistence?: AgentPersistenceHandle;
@@ -5328,6 +5333,7 @@ export class AgentManager {
       historyPrimed: options?.historyPrimed ?? durableTimelineHasRows,
       lastUserMessageAt: options?.lastUserMessageAt ?? null,
       lastUsage: options?.lastUsage,
+      retainedUsage: options?.retainedUsage,
       lastError: options?.lastError,
       attention: resolveInitialAttention(options?.attention),
       internal: config.internal ?? false,
@@ -6287,12 +6293,34 @@ export class AgentManager {
     void this.refreshRuntimeInfo(agent);
   }
 
+  private updateSessionUsage(agent: ManagedAgent, usage: AgentUsage, merge = false): void {
+    const live = merge ? { ...agent.lastUsage, ...usage } : usage;
+    agent.lastUsage = live;
+    const retained = agent.retainedUsage;
+    if (!retained) return;
+    // A partial stats probe must not erase the last complete context reading
+    // or pair the restored token count with a different live model limit.
+    const { contextWindowUsedTokens: used, contextWindowMaxTokens: max } = live;
+    if (
+      retained.contextWindowUsedTokens === undefined ||
+      retained.contextWindowMaxTokens === undefined ||
+      (used !== undefined &&
+        Number.isFinite(used) &&
+        used >= 0 &&
+        max !== undefined &&
+        Number.isFinite(max) &&
+        max > 0)
+    ) {
+      agent.retainedUsage = undefined;
+    }
+  }
+
   private onStreamUsageUpdated(
     agent: ActiveManagedAgent,
     event: Extract<AgentStreamEvent, { type: "usage_updated" }>,
   ): void {
     if (event.usage.scope === "turn") return;
-    agent.lastUsage = event.usage;
+    this.updateSessionUsage(agent, event.usage);
     this.emitState(agent);
   }
 
@@ -6361,7 +6389,7 @@ export class AgentManager {
     );
     if (terminalDisposition === "stale") return;
     if (event.usage && event.usage.scope !== "turn") {
-      agent.lastUsage = { ...agent.lastUsage, ...event.usage };
+      this.updateSessionUsage(agent, event.usage, true);
     }
     // If no usage on turn_completed, keep lastUsage as-is so context window
     // data accumulated during streaming isn't lost when the provider omits

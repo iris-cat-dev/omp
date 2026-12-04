@@ -31,12 +31,14 @@ import {
   MessageOuterSpacingProvider,
   type InlinePathTarget,
 } from "@/components/message";
+import { MessageSendStatusDivider } from "@/components/message-divider";
 import { PlanCard } from "@/components/plan-card";
 import { classifyAuthenticationError } from "@/components/authentication-error";
 import { AuthenticationErrorMessage } from "@/components/authentication-error-message";
 import { Button } from "@/components/ui/button";
 import type { StreamItem } from "@/types/stream";
 import type { PendingMessageSubmission } from "@/composer/submission/model";
+import type { ComposerSendStatus } from "@/composer/types";
 import type { TurnPresentation } from "@/timeline/turn-liveness";
 import type { PendingPermission } from "@/types/shared";
 import type {
@@ -129,9 +131,15 @@ import { TeamApprovalDetails } from "./team-approval-details";
 function renderLiveAuxiliaryNode(input: {
   pendingPermissions: ReactNode;
   turnFooter: ReactNode;
+  sendStatus: ComposerSendStatus | null;
   bottomOverlayInset: number;
 }): ReactNode {
-  if (!input.pendingPermissions && !input.turnFooter && input.bottomOverlayInset === 0) {
+  if (
+    !input.pendingPermissions &&
+    !input.turnFooter &&
+    !input.sendStatus &&
+    input.bottomOverlayInset === 0
+  ) {
     return null;
   }
   return (
@@ -140,6 +148,11 @@ function renderLiveAuxiliaryNode(input: {
       {input.pendingPermissions ? (
         <View style={stylesheet.contentWrapper}>
           <View style={stylesheet.listHeaderContent}>{input.pendingPermissions}</View>
+        </View>
+      ) : null}
+      {input.sendStatus ? (
+        <View style={stylesheet.contentWrapper}>
+          <MessageSendStatusDivider status={input.sendStatus} />
         </View>
       ) : null}
       {input.bottomOverlayInset > 0 ? (
@@ -289,6 +302,7 @@ export interface AgentStreamViewProps {
   pendingPermissions: Map<string, PendingPermission>;
   invitedPermissionSources?: ReadonlyMap<string, string>;
   pendingMessageSubmissions?: readonly PendingMessageSubmission[];
+  sendStatus?: ComposerSendStatus | null;
   turnPresentation: TurnPresentation;
   routeBottomAnchorRequest?: BottomAnchorRouteRequest | null;
   isAuthoritativeHistoryReady?: boolean;
@@ -374,6 +388,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       pendingPermissions,
       invitedPermissionSources,
       pendingMessageSubmissions = EMPTY_PENDING_MESSAGE_SUBMISSIONS,
+      sendStatus = null,
       turnPresentation,
       routeBottomAnchorRequest = null,
       isAuthoritativeHistoryReady = true,
@@ -1458,9 +1473,15 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       return renderLiveAuxiliaryNode({
         pendingPermissions: auxiliary.pendingPermissions,
         turnFooter: auxiliary.turnFooter,
+        sendStatus,
         bottomOverlayInset,
       });
-    }, [auxiliary.pendingPermissions, auxiliary.turnFooter, bottomOverlayTailClearance]);
+    }, [
+      auxiliary.pendingPermissions,
+      auxiliary.turnFooter,
+      sendStatus,
+      bottomOverlayTailClearance,
+    ]);
 
     const renderers = useMemo<StreamSegmentRenderers>(
       () => ({
@@ -1669,6 +1690,7 @@ function agentStreamViewPropsEqual(
   if (left.pendingMessageSubmissions !== right.pendingMessageSubmissions) {
     reasons.push("pendingMessageSubmissions");
   }
+  if (left.sendStatus !== right.sendStatus) reasons.push("sendStatus");
   if (left.turnPresentation !== right.turnPresentation) reasons.push("turnPresentation");
   if (
     !bottomAnchorRouteRequestsEqual(left.routeBottomAnchorRequest, right.routeBottomAnchorRequest)

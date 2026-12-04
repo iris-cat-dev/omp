@@ -107,6 +107,7 @@ export interface Agent {
   persistence: AgentPersistenceHandle | null;
   runtimeInfo?: AgentRuntimeInfo;
   lastUsage?: AgentUsage;
+  lastUsageRetained?: true;
   lastError?: string | null;
   runtimeRetention?: AgentRuntimeRetention;
   title: string | null;

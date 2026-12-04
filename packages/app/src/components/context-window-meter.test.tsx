@@ -139,6 +139,32 @@ test.each([
   },
 );
 
+test("opens the retained reading or an explicit empty state and switches to live usage", async () => {
+  const i18n = createInstance();
+  await i18n.init({ lng: "en", resources: { en: { translation: en } } });
+  const client = new QueryClient();
+  clients.push(client);
+  const meter = (usage: AgentUsage, retained: boolean) => (
+    <QueryClientProvider client={client}>
+      <I18nextProvider i18n={i18n}>
+        <ContextWindowMeter usage={usage} retained={retained} showPercentage />
+      </I18nextProvider>
+    </QueryClientProvider>
+  );
+  const view = render(meter({}, true));
+  const noData = screen.getByRole("button", { name: "No data" });
+  expect(noData.textContent).not.toContain("0%");
+  fireEvent.click(noData);
+  expect(await screen.findByText("No data")).toBeTruthy();
+
+  view.rerender(meter({ contextWindowUsedTokens: 21_000, contextWindowMaxTokens: 100_000 }, true));
+  expect(await screen.findByText("Last context usage")).toBeTruthy();
+  expect(screen.getByText("21K / 100K tokens")).toBeTruthy();
+  view.rerender(meter({ contextWindowUsedTokens: 0, contextWindowMaxTokens: 100_000 }, false));
+  expect(screen.getByRole("button", { name: "Context window 0% used" })).toBeTruthy();
+  expect(screen.queryByText("Last context usage")).toBeNull();
+});
+
 test("replaces session cache figures without treating missing writes or turn counters as session totals", async () => {
   const i18n = createInstance();
   await i18n.init({ lng: "en", resources: { en: { translation: en } } });

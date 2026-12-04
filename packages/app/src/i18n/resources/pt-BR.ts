@@ -2145,6 +2145,8 @@ export const ptBR: TranslationResources = {
   },
   contextWindow: {
     title: "Janela de contexto",
+    lastUsage: "Último uso do contexto",
+    noData: "Sem dados",
     used: "{{percentage}}% usado",
     tokens: "{{used}} / {{max}} tokens",
     compactionCount: "Rodadas de compactação: {{count}}",
