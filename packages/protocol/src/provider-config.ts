@@ -77,6 +77,7 @@ export const ProxyRouteSchema = z.discriminatedUnion("mode", [
 export const ProxyPolicySchema = z.object({
   enabled: z.boolean(),
   default: ProxyRouteSchema.optional(),
+  antigravity: ProxyRouteSchema.optional(),
   providers: z.record(z.string(), ProxyRouteSchema).optional(),
   noProxy: z.array(z.string().trim().min(1)).optional(),
 });

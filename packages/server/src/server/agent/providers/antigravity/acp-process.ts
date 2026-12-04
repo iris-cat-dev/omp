@@ -1,8 +1,5 @@
-import type {
-  ClientApp,
-  ClientConnection,
-  InitializeResponse,
-} from "@agentclientprotocol/sdk";
+import type { ClientApp, ClientConnection, InitializeResponse } from "@agentclientprotocol/sdk";
+import type { ProxyPolicy } from "@omp-desktop/protocol/provider-config";
 import { constants } from "node:fs";
 
 type AcpSdkModule = typeof import("@agentclientprotocol/sdk");
@@ -24,6 +21,40 @@ const INITIALIZE_TIMEOUT_MS = 15_000;
 const GRACEFUL_SHUTDOWN_TIMEOUT_MS = 2_000;
 const FORCE_SHUTDOWN_TIMEOUT_MS = 1_000;
 const IS_WINDOWS = process.platform === "win32";
+
+// Match the host policy's automatic bypasses in the CLI's NO_PROXY syntax.
+const LOCAL_BYPASS = [
+  "localhost",
+  "metadata.google.internal",
+  "0.0.0.0/8",
+  "10.0.0.0/8",
+  "127.0.0.0/8",
+  "169.254.0.0/16",
+  "172.16.0.0/12",
+  "192.168.0.0/16",
+  "::",
+  "::1",
+  "fe80::/10",
+  "fc00::/7",
+].join(",");
+
+function proxyEnvOverlay(policy: ProxyPolicy | undefined): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = {};
+  // Direct means direct even if the daemon inherited a proxy. Remove lowercase/mixed-case
+  // aliases too; they may otherwise win on Windows or in subprocesses launched by agy.
+  for (const key of Object.keys(process.env)) {
+    if (/^(?:https?|all|no|grpc)_proxy$/i.test(key)) env[key] = undefined;
+  }
+  const route = policy?.enabled ? (policy.antigravity ?? policy.default) : undefined;
+  if (route?.mode !== "proxy") return env;
+
+  env.HTTP_PROXY = route.url;
+  env.HTTPS_PROXY = route.url;
+  // OMP matches both the bare domain and its subdomains, even with a leading dot.
+  const rules = policy?.noProxy?.map((rule) => rule.replace(/^\./, "")).join(",");
+  env.NO_PROXY = rules ? `${LOCAL_BYPASS},${rules}` : LOCAL_BYPASS;
+  return env;
+}
 
 export interface AcpProcess {
   connection: ClientConnection;
@@ -81,6 +112,7 @@ export async function openAcpProcess(options: {
   app: ClientApp;
   signal?: AbortSignal;
   executable: string;
+  proxyPolicy?: ProxyPolicy;
 }): Promise<AcpProcess> {
   const { cwd, app, signal, executable } = options;
   if (signal?.aborted) throw canceledError();
@@ -92,6 +124,7 @@ export async function openAcpProcess(options: {
     cwd,
     shell: false,
     stdio: ["pipe", "pipe", "ignore"],
+    envOverlay: proxyEnvOverlay(options.proxyPolicy),
   });
   const childClosed = Promise.withResolvers<void>();
   child.once("close", () => childClosed.resolve());

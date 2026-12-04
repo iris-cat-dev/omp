@@ -2731,6 +2731,7 @@ export const ptBR: TranslationResources = {
             "Altere a conexão de provedores específicos ou indique os domínios que sempre se conectam diretamente.",
           advancedSummary:
             "Provedores configurados: {{providers}} · Regras de conexão direta: {{hosts}}",
+          antigravityHint: "Aplica-se na próxima vez que a Antigravity CLI for iniciada.",
           providerRoutes: "Conexão por provedor",
           providersUnavailable:
             "Não foi possível carregar a lista de provedores. As configurações individuais salvas continuam editáveis.",

@@ -865,13 +865,19 @@ export class ProviderSnapshotManager {
         publish: () => {
           const clients = new Set([...this.ownedClients, ...Object.values(this.providerClients)]);
           const policies = this.providerOverrides;
+          const hostPolicy = policies?.omp?.proxyPolicy ?? this.runtimeSettings?.omp?.proxyPolicy;
           this.proxyPolicyUpdates = this.proxyPolicyUpdates.catch(() => undefined).then(async () => {
-            await Promise.all(Array.from(clients, async (client) => {
-              if (!client.setDefaultProxyPolicy) return;
-              await client.setDefaultProxyPolicy(
-                policies?.[client.provider]?.proxyPolicy ?? policies?.omp?.proxyPolicy ?? { enabled: false },
-              );
-            }));
+            await Promise.all(
+              Array.from(clients, async (client) => {
+                if (!client.setDefaultProxyPolicy) return;
+                const policy =
+                  client.provider === "antigravity"
+                    ? hostPolicy
+                    : (policies?.[client.provider]?.proxyPolicy ?? policies?.omp?.proxyPolicy);
+                await client.setDefaultProxyPolicy(policy ?? { enabled: false });
+              }),
+            );
+            return undefined;
           });
           // Errors stay observable by the mutation response and do not become unhandled rejections.
           void this.proxyPolicyUpdates.catch((error) => this.logger.error({ error }, "Failed to apply proxy policy"));

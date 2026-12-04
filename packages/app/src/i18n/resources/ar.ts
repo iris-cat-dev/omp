@@ -2667,6 +2667,7 @@ export const ar: TranslationResources = {
           advanced: "إعدادات متقدمة",
           advancedHint: "حدد طريقة اتصال مختلفة لموفرين معيّنين أو اتصالًا مباشرًا لنطاقات معيّنة.",
           advancedSummary: "إعدادات الموفّرين: {{providers}} · قواعد الاتصال المباشر: {{hosts}}",
+          antigravityHint: "ينطبق هذا الإعداد عند تشغيل Antigravity CLI في المرة التالية.",
           providerRoutes: "الاتصال حسب الموفّر",
           providersUnavailable:
             "تعذّر تحميل قائمة الموفّرين. لا تزال الإعدادات الفردية المحفوظة قابلة للتعديل.",

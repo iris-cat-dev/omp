@@ -2740,6 +2740,7 @@ export const fr: TranslationResources = {
             "Modifiez la connexion de fournisseurs précis ou indiquez les domaines à joindre directement.",
           advancedSummary:
             "Fournisseurs configurés : {{providers}} · Règles de connexion directe : {{hosts}}",
+          antigravityHint: "S’applique au prochain démarrage d’Antigravity CLI.",
           providerRoutes: "Connexion par fournisseur",
           providersUnavailable:
             "Impossible de charger la liste des fournisseurs. Les réglages individuels enregistrés restent modifiables.",

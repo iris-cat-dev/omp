@@ -2700,6 +2700,7 @@ export const ja: TranslationResources = {
           advancedHint:
             "プロバイダーごとに接続方法を変えたり、常に直接接続するドメインを指定したりできます。",
           advancedSummary: "個別設定: {{providers}} 件 · 直接接続ルール: {{hosts}} 件",
+          antigravityHint: "次回 Antigravity CLI を起動したときに適用されます。",
           providerRoutes: "プロバイダー別の接続方法",
           providersUnavailable:
             "プロバイダー一覧を読み込めません。保存済みの個別設定は編集できます。",

@@ -14,6 +14,7 @@ import type {
   SessionNotification,
   ToolCallUpdate,
 } from "@agentclientprotocol/sdk";
+import type { ProxyPolicy } from "@omp-desktop/protocol/provider-config";
 
 type AcpSdkModule = typeof import("@agentclientprotocol/sdk");
 let loadedAcpSdk: AcpSdkModule | null = null;
@@ -118,6 +119,16 @@ function safeAcpError(error: unknown, action: string): Error {
 export class AntigravityAgentClient implements AgentClient {
   readonly provider = PROVIDER;
   readonly capabilities = CAPABILITIES;
+  private proxyPolicy: ProxyPolicy | undefined;
+
+  constructor(proxyPolicy?: ProxyPolicy) {
+    this.proxyPolicy = proxyPolicy;
+  }
+
+  async setDefaultProxyPolicy(policy: ProxyPolicy): Promise<void> {
+    // The environment of an already running ACP process stays unchanged.
+    this.proxyPolicy = policy;
+  }
 
   async isAvailable(): Promise<boolean> {
     return (await resolveAgyExecutable()) !== null;
@@ -138,7 +149,7 @@ export class AntigravityAgentClient implements AgentClient {
   }
 
   async createSession(config: AgentSessionConfig): Promise<AgentSession> {
-    const session = new AntigravitySession(config, null);
+    const session = new AntigravitySession(config, null, () => this.proxyPolicy);
     await session.open();
     return session;
   }
@@ -156,6 +167,7 @@ export class AntigravityAgentClient implements AgentClient {
     const session = new AntigravitySession(
       { ...overrides, provider: PROVIDER, cwd },
       handle.sessionId,
+      () => this.proxyPolicy,
       options?.purpose === "history",
     );
     await session.open();
@@ -180,7 +192,12 @@ class AntigravitySession implements AgentSession {
   #history: TimelineEvent[] = [];
   #closing: Promise<void> | undefined;
 
-  constructor(config: AgentSessionConfig, id: string | null, historyOnly = false) {
+  constructor(
+    config: AgentSessionConfig,
+    id: string | null,
+    private readonly getProxyPolicy: () => ProxyPolicy | undefined,
+    historyOnly = false,
+  ) {
     // Do not silently weaken a Desktop-enforced sandbox or inject its internal tools.
     if (config.sandbox)
       throw new Error("Desktop-managed sandboxes are not supported by Antigravity.");
@@ -237,6 +254,7 @@ class AntigravitySession implements AgentSession {
       cwd: this.#config.cwd,
       app,
       executable,
+      proxyPolicy: this.getProxyPolicy(),
       signal: this.#lifetime.signal,
     });
     try {

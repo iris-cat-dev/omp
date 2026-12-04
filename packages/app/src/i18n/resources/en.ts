@@ -2972,6 +2972,7 @@ export const en = {
           advanced: "Advanced settings",
           advancedHint: "Set a different connection for specific providers or domains.",
           advancedSummary: "{{providers}} provider overrides · {{hosts}} bypass rules",
+          antigravityHint: "Applies the next time Antigravity CLI starts.",
           providerRoutes: "Connections by provider",
           providersUnavailable:
             "Couldn't load the provider list. Saved overrides are still editable.",

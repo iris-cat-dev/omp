@@ -2686,6 +2686,7 @@ export const ko: TranslationResources = {
           advancedHint:
             "특정 모델 제공업체의 연결 방식을 바꾸거나 항상 직접 연결할 도메인을 지정합니다.",
           advancedSummary: "제공업체별 설정 {{providers}}개 · 직접 연결 규칙 {{hosts}}개",
+          antigravityHint: "다음에 Antigravity CLI를 시작할 때 적용됩니다.",
           providerRoutes: "제공업체별 연결",
           providersUnavailable:
             "제공업체 목록을 불러올 수 없습니다. 저장한 개별 설정은 편집할 수 있습니다.",
