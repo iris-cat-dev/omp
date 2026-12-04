@@ -30,7 +30,8 @@ const MCP_REJECTION = new Error(
   "Configure MCP servers in the Antigravity CLI on this host for Antigravity sessions.",
 );
 const logger = createTestLogger();
-const requests: Array<["session/new", NewSessionRequest] | ["session/load", LoadSessionRequest]> = [];
+const requests: Array<["session/new", NewSessionRequest] | ["session/load", LoadSessionRequest]> =
+  [];
 
 let root: string;
 let agentManager: AgentManager;
@@ -157,56 +158,59 @@ test("opening a cold Antigravity timeline restores and shows the original conver
   }
 });
 
-test.each([true, false])("keeps the selected effort (options in reply: %s)", async (returnsOptions) => {
-  const options = (currentValue: string): SessionConfigOption[] => [
-    {
-      id: "thought_level",
-      category: "thought_level",
-      name: "Thinking",
-      type: "select",
-      currentValue,
-      options: [
-        { value: "high", name: "High" },
-        { value: "low", name: "Low" },
-      ],
-    },
-  ];
-  vi.mocked(openAcpProcess).mockImplementationOnce(async ({ app }) => {
-    const peer = agent()
-      .onRequest("initialize", () => ({ protocolVersion: PROTOCOL_VERSION }))
-      .onRequest("session/new", async ({ client }) => {
-        await client.notify("session/update", {
-          sessionId: NATIVE_SESSION_ID,
-          update: { sessionUpdate: "config_option_update", configOptions: options("high") },
-        });
-        return {
-          sessionId: NATIVE_SESSION_ID,
-          ...(returnsOptions ? { configOptions: options("high") } : {}),
-        };
-      })
-      .onRequest("session/set_config_option", ({ params }) => ({
-        configOptions: options(String(params.value)),
-      }));
-    const connection = app.connect(peer);
-    const initialization = await connection.agent.request("initialize", {
-      protocolVersion: PROTOCOL_VERSION,
+test.each([true, false])(
+  "keeps the selected effort (options in reply: %s)",
+  async (returnsOptions) => {
+    const options = (currentValue: string): SessionConfigOption[] => [
+      {
+        id: "thought_level",
+        category: "thought_level",
+        name: "Thinking",
+        type: "select",
+        currentValue,
+        options: [
+          { value: "high", name: "High" },
+          { value: "low", name: "Low" },
+        ],
+      },
+    ];
+    vi.mocked(openAcpProcess).mockImplementationOnce(async ({ app }) => {
+      const peer = agent()
+        .onRequest("initialize", () => ({ protocolVersion: PROTOCOL_VERSION }))
+        .onRequest("session/new", async ({ client }) => {
+          await client.notify("session/update", {
+            sessionId: NATIVE_SESSION_ID,
+            update: { sessionUpdate: "config_option_update", configOptions: options("high") },
+          });
+          return {
+            sessionId: NATIVE_SESSION_ID,
+            ...(returnsOptions ? { configOptions: options("high") } : {}),
+          };
+        })
+        .onRequest("session/set_config_option", ({ params }) => ({
+          configOptions: options(String(params.value)),
+        }));
+      const connection = app.connect(peer);
+      const initialization = await connection.agent.request("initialize", {
+        protocolVersion: PROTOCOL_VERSION,
+      });
+      return { connection, initialization, close: async () => connection.close() };
     });
-    return { connection, initialization, close: async () => connection.close() };
-  });
 
-  const session = await new AntigravityAgentClient().createSession({
-    provider: "antigravity",
-    cwd: root,
-    thinkingOptionId: "low",
-  });
-  try {
-    expect(session.features).toContainEqual(
-      expect.objectContaining({ id: "thinking", value: "low" }),
-    );
-  } finally {
-    await session.close();
-  }
-});
+    const session = await new AntigravityAgentClient().createSession({
+      provider: "antigravity",
+      cwd: root,
+      thinkingOptionId: "low",
+    });
+    try {
+      expect(session.features).toContainEqual(
+        expect.objectContaining({ id: "thinking", value: "low" }),
+      );
+    } finally {
+      await session.close();
+    }
+  },
+);
 
 test.each([
   { name: "external", url: "https://external.example/mcp" },
@@ -229,8 +233,285 @@ test.each([
 
   openManager();
   vi.mocked(openAcpProcess).mockClear();
-  await expect(
-    ensureAgentLoaded(AGENT_ID, { agentManager, agentStorage, logger }),
-  ).rejects.toThrow(MCP_REJECTION);
+  await expect(ensureAgentLoaded(AGENT_ID, { agentManager, agentStorage, logger })).rejects.toThrow(
+    MCP_REJECTION,
+  );
   expect(openAcpProcess).not.toHaveBeenCalled();
+});
+
+test("recovers from fast agy unknown-model-key executor failure by restarting ACP and refreshing config options", async () => {
+  const healthyOptions: SessionConfigOption[] = [
+    {
+      id: "model",
+      category: "model",
+      name: "Model",
+      type: "select",
+      currentValue: "gemini-4-neon",
+      options: [{ value: "gemini-4-neon", name: "Gemini 4 Neon" }],
+    },
+    {
+      id: "thought_level",
+      category: "thought_level",
+      name: "Thinking",
+      type: "select",
+      currentValue: "high",
+      options: [{ value: "high", name: "High" }],
+    },
+  ];
+  let spawns = 0;
+  let closedFirst = false;
+  vi.mocked(openAcpProcess).mockImplementation(async ({ app }) => {
+    const spawnIndex = ++spawns;
+    const peer = agent()
+      .onRequest("initialize", () => ({
+        protocolVersion: PROTOCOL_VERSION,
+        agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {} } },
+      }))
+      .onRequest("session/new", () => ({
+        sessionId: NATIVE_SESSION_ID,
+        configOptions: [],
+      }))
+      .onRequest("session/resume", () => ({
+        configOptions: healthyOptions,
+      }))
+      .onRequest("session/prompt", async ({ params, client }) => {
+        if (spawnIndex === 1) {
+          await client.notify("session/update", {
+            sessionId: params.sessionId,
+            update: {
+              sessionUpdate: "agent_message_chunk",
+              content: {
+                type: "text",
+                text: "\n⚠ failed to construct executor: unknown model key MODEL_PLACEHOLDER_M532: model not found\n",
+              },
+            },
+          });
+          return { stopReason: "end_turn" as const };
+        }
+        await client.notify("session/update", {
+          sessionId: params.sessionId,
+          update: {
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: "Recovered answer" },
+          },
+        });
+        return { stopReason: "end_turn" as const };
+      });
+    const connection = app.connect(peer);
+    const initialization = await connection.agent.request("initialize", {
+      protocolVersion: PROTOCOL_VERSION,
+    });
+    return {
+      connection,
+      initialization,
+      close: async () => {
+        if (spawnIndex === 1) closedFirst = true;
+        connection.close();
+      },
+    };
+  });
+
+  const session = await new AntigravityAgentClient().createSession({
+    provider: "antigravity",
+    cwd: root,
+  });
+  try {
+    expect(session.features).toEqual([]);
+    const result = await session.run("继续");
+    expect(spawns).toBe(2);
+    expect(closedFirst).toBe(true);
+    expect(result.finalText).toBe("Recovered answer");
+    expect(result.timeline).not.toContainEqual(
+      expect.objectContaining({
+        type: "assistant_message",
+        text: expect.stringContaining("MODEL_PLACEHOLDER_M532"),
+      }),
+    );
+    expect(session.features).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: "model", value: "gemini-4-neon" }),
+        expect.objectContaining({ id: "thinking", value: "high" }),
+      ]),
+    );
+  } finally {
+    await session.close();
+  }
+});
+
+test("fails cleanly and drops poisoned process when unknown-model-key persists across retry", async () => {
+  let spawns = 0;
+  let closes = 0;
+  vi.mocked(openAcpProcess).mockImplementation(async ({ app }) => {
+    ++spawns;
+    const peer = agent()
+      .onRequest("initialize", () => ({
+        protocolVersion: PROTOCOL_VERSION,
+        agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {} } },
+      }))
+      .onRequest("session/new", () => ({ sessionId: NATIVE_SESSION_ID, configOptions: [] }))
+      .onRequest("session/resume", () => ({ configOptions: [] }))
+      .onRequest("session/prompt", async ({ params, client }) => {
+        await client.notify("session/update", {
+          sessionId: params.sessionId,
+          update: {
+            sessionUpdate: "agent_message_chunk",
+            content: {
+              type: "text",
+              text: "\n⚠ failed to construct executor: unknown model key MODEL_PLACEHOLDER_M532: model not found\n",
+            },
+          },
+        });
+        return { stopReason: "end_turn" as const };
+      });
+    const connection = app.connect(peer);
+    const initialization = await connection.agent.request("initialize", {
+      protocolVersion: PROTOCOL_VERSION,
+    });
+    return {
+      connection,
+      initialization,
+      close: async () => {
+        closes += 1;
+        connection.close();
+      },
+    };
+  });
+
+  const session = await new AntigravityAgentClient().createSession({
+    provider: "antigravity",
+    cwd: root,
+  });
+  try {
+    await expect(session.run("继续")).rejects.toThrow(
+      /failed to construct executor: unknown model key MODEL_PLACEHOLDER_M532: model not found/,
+    );
+    expect(spawns).toBe(2);
+    expect(closes).toBe(2);
+  } finally {
+    await session.close();
+  }
+});
+
+test("does not replay mid-turn tool calls on unknown-model-key error, but resets process for the next turn", async () => {
+  let spawns = 0;
+  let toolCalls = 0;
+  vi.mocked(openAcpProcess).mockImplementation(async ({ app }) => {
+    const spawnIndex = ++spawns;
+    const peer = agent()
+      .onRequest("initialize", () => ({
+        protocolVersion: PROTOCOL_VERSION,
+        agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {} } },
+      }))
+      .onRequest("session/new", () => ({ sessionId: NATIVE_SESSION_ID }))
+      .onRequest("session/resume", () => ({}))
+      .onRequest("session/prompt", async ({ params, client }) => {
+        if (spawnIndex === 1) {
+          toolCalls += 1;
+          await client.notify("session/update", {
+            sessionId: params.sessionId,
+            update: {
+              sessionUpdate: "tool_call",
+              toolCallId: "tc-1",
+              title: "Read file",
+              kind: "read",
+              status: "completed",
+            },
+          });
+          await client.notify("session/update", {
+            sessionId: params.sessionId,
+            update: {
+              sessionUpdate: "agent_message_chunk",
+              content: {
+                type: "text",
+                text: "\n⚠ agent executor error: generating and executing: unknown model key MODEL_PLACEHOLDER_M533: model not found\n",
+              },
+            },
+          });
+          return { stopReason: "end_turn" as const };
+        }
+        await client.notify("session/update", {
+          sessionId: params.sessionId,
+          update: {
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: "Continued cleanly" },
+          },
+        });
+        return { stopReason: "end_turn" as const };
+      });
+    const connection = app.connect(peer);
+    const initialization = await connection.agent.request("initialize", {
+      protocolVersion: PROTOCOL_VERSION,
+    });
+    return { connection, initialization, close: async () => connection.close() };
+  });
+
+  const session = await new AntigravityAgentClient().createSession({
+    provider: "antigravity",
+    cwd: root,
+  });
+  try {
+    const first = await session.run("Run once");
+    expect(toolCalls).toBe(1);
+    expect(spawns).toBe(1);
+    expect(first.finalText).toContain("MODEL_PLACEHOLDER_M533");
+
+    const second = await session.run("继续");
+    expect(spawns).toBe(2);
+    expect(second.finalText).toBe("Continued cleanly");
+  } finally {
+    await session.close();
+  }
+});
+
+test("preserves normal assistant responses starting with a warning symbol and keeps non-empty early config options", async () => {
+  const options: SessionConfigOption[] = [
+    {
+      id: "model",
+      category: "model",
+      name: "Model",
+      type: "select",
+      currentValue: "gemini-4-neon",
+      options: [{ value: "gemini-4-neon", name: "Gemini 4 Neon" }],
+    },
+  ];
+  vi.mocked(openAcpProcess).mockImplementationOnce(async ({ app }) => {
+    const peer = agent()
+      .onRequest("initialize", () => ({ protocolVersion: PROTOCOL_VERSION }))
+      .onRequest("session/new", async ({ client }) => {
+        await client.notify("session/update", {
+          sessionId: NATIVE_SESSION_ID,
+          update: { sessionUpdate: "config_option_update", configOptions: options },
+        });
+        return { sessionId: NATIVE_SESSION_ID, configOptions: [] };
+      })
+      .onRequest("session/prompt", async ({ params, client }) => {
+        await client.notify("session/update", {
+          sessionId: params.sessionId,
+          update: {
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: "⚠ Watch out for stale caches." },
+          },
+        });
+        return { stopReason: "end_turn" as const };
+      });
+    const connection = app.connect(peer);
+    const initialization = await connection.agent.request("initialize", {
+      protocolVersion: PROTOCOL_VERSION,
+    });
+    return { connection, initialization, close: async () => connection.close() };
+  });
+
+  const session = await new AntigravityAgentClient().createSession({
+    provider: "antigravity",
+    cwd: root,
+  });
+  try {
+    expect(session.features).toContainEqual(
+      expect.objectContaining({ id: "model", value: "gemini-4-neon" }),
+    );
+    const result = await session.run("Check");
+    expect(result.finalText).toBe("⚠ Watch out for stale caches.");
+  } finally {
+    await session.close();
+  }
 });

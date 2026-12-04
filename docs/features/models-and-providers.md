@@ -81,11 +81,11 @@ Official Codex OAuth accepts dynamic models only from the dedicated Codex catalo
 
 When a conversation cannot authenticate, Desktop shows a connection notice with a readable reason and next step. Expand **Technical details** to inspect the original error; the conversation's copy action retains that original message.
 
-| Notice or reason | Next step |
-| --- | --- |
-| **Login credential refresh failed** — unsupported country or region | Check **Host Settings → Proxy** and ensure the network exit meets the provider's requirements. |
-| **Login credential refresh failed** — connection timeout or another refresh failure | Check the host's proxy/network connection, then retry. |
-| **Model connection unavailable** — no usable credentials | Check sign-in under **Host Settings → Model connections**. If already signed in, check the proxy/network connection. |
+| Notice or reason                                                                    | Next step                                                                                                            |
+| ----------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+| **Login credential refresh failed** — unsupported country or region                 | Check **Host Settings → Proxy** and ensure the network exit meets the provider's requirements.                       |
+| **Login credential refresh failed** — connection timeout or another refresh failure | Check the host's proxy/network connection, then retry.                                                               |
+| **Model connection unavailable** — no usable credentials                            | Check sign-in under **Host Settings → Model connections**. If already signed in, check the proxy/network connection. |
 
 Older missing-key messages may have hidden a refresh failure, so Desktop does not guess their cause or claim that the account is signed out. Their original text remains in **Technical details**, including any obsolete database-creation hint. Resolve these errors through connection settings, not by creating or deleting a credentials database.
 
@@ -196,7 +196,7 @@ For OMP model connections, saving a policy applies it to subsequent requests wit
 
 OMP provider routes cover model HTTP/WebSocket traffic, OAuth login/refresh, provider usage and model discovery, remote compaction, and provider media/judgment requests. Host-level usage cards and runtime downloads use the host policy. Ordinary OMP tool/MCP fetches, local/private/metadata destinations, and explicit bypass rules stay direct. `PI_PROXY`, provider-specific proxy variables, and standard proxy environment variables no longer select OMP routes.
 
-Under **Advanced settings → Antigravity CLI**, choose **Use default**, **Connect directly**, or **Use a proxy** with a separate address. Turning off **Enable network proxy** sends Antigravity traffic direct without clearing its saved address. Desktop applies the choice and bypass rules when it next starts `agy` on that host, including when a saved conversation needs a new process. Running conversations keep their current connection, and `agy` launched separately from a terminal—including `agy acp --login`—does not use Desktop settings. Commands started by Antigravity can inherit the proxy environment from `agy`.
+Under **Advanced settings → Antigravity CLI**, choose **Use default**, **Connect directly**, or **Use a proxy** with a separate address. Turning off **Enable network proxy** stops applying Desktop's saved proxy address without clearing it, leaving `agy` to inherit the host environment like standalone `agy`; choose **Connect directly** while network proxy is enabled to clear inherited proxy environment variables and force direct connections. Desktop applies the choice and bypass rules when it next starts `agy` on that host, including when a saved conversation needs a new process. Running conversations keep their current connection, and `agy` launched separately from a terminal—including `agy acp --login`—does not use Desktop settings. Commands started by Antigravity can inherit the proxy environment from `agy`.
 
 Upgrades discard the retired `agents.providers.omp.params.proxyEnabled` setting before provider startup, including for custom providers extending OMP. Other parameters and explicit `proxyPolicy` settings remain intact; saving the configuration removes the retired key from disk. The old toggle and proxy environment variables are not converted into a policy: configure **Host Settings → Proxy** to enable routing.
 

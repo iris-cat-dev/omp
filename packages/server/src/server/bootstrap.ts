@@ -1057,7 +1057,10 @@ export async function createPaseoDaemon(
   await teamStore.recover(
     new Set(
       (await agentStorage.list())
-        .filter((record) => !record.internal && record.provider === "omp")
+        .filter(
+          (record) =>
+            !record.internal && (record.provider === "omp" || record.provider === "antigravity"),
+        )
         .map((record) => record.id),
     ),
     (leadId, error) =>
@@ -1662,7 +1665,7 @@ export async function createPaseoDaemon(
               }
               relayRuntimeInitPromise = loadRelayRuntimeModule()
                 .then(({ createRelayRuntime }) => {
-                  if (daemonStopping) return;
+                  if (daemonStopping) return undefined;
                   relayRuntime = createRelayRuntime({
                     config: getRelayConfig(),
                     logger,
@@ -1676,6 +1679,7 @@ export async function createPaseoDaemon(
                     serverId,
                     daemonKeyPair: daemonKeyPair.keyPair,
                   });
+                  return undefined;
                 })
                 .catch((error) => {
                   logger.error({ err: error }, "Failed to initialize relay runtime");

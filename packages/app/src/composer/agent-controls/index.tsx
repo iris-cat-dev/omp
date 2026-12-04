@@ -1816,7 +1816,7 @@ export const AgentControls = memo(function AgentControls({
   const client = useSessionStore((state) => state.sessions[serverId]?.client ?? null);
   const hostSupportsTeam = useHostFeature(serverId, "ompTeamWorkflow");
   const canUseTeam =
-    agent?.provider === "omp" &&
+    (agent?.provider === "omp" || agent?.provider === "antigravity") &&
     agent.canLeadTeam &&
     hostSupportsTeam &&
     agent.features?.some(hasTeamWorkflowOption);
@@ -1870,7 +1870,12 @@ export const AgentControls = memo(function AgentControls({
       providerDefinitions: agentProviderDefinitions,
       modelsByProvider: agentProviderModels,
     });
-  }, [agentProviderDefinitions, agentProviderModels, snapshotSelectedEntry, usesSessionModelControls]);
+  }, [
+    agentProviderDefinitions,
+    agentProviderModels,
+    snapshotSelectedEntry,
+    usesSessionModelControls,
+  ]);
 
   const modelSelection = resolveAgentModelSelection({
     models,
@@ -2197,7 +2202,10 @@ export function DraftAgentControls({
   const activeControlSourceId = useId();
   const { isActiveComposer } = useComposerKeyboardScope();
   const supportsTeam = useHostFeature(modelSelectorServerId, "ompTeamWorkflow");
-  const canUseTeam = selectedProvider === "omp" && Boolean(teamSetup) && supportsTeam;
+  const canUseTeam =
+    (selectedProvider === "omp" || selectedProvider === "antigravity") &&
+    Boolean(teamSetup) &&
+    supportsTeam;
   const visibleFeatures = useMemo(
     () => (canUseTeam || !features ? features : withoutTeamWorkflowOption(features)),
     [canUseTeam, features],

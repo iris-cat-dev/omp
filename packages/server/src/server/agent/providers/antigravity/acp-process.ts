@@ -38,20 +38,26 @@ const LOCAL_BYPASS = [
   "fc00::/7",
 ].join(",");
 
-function proxyEnvOverlay(policy: ProxyPolicy | undefined): NodeJS.ProcessEnv {
+export function proxyEnvOverlay(
+  policy: ProxyPolicy | undefined,
+  baseEnv: NodeJS.ProcessEnv = process.env,
+): NodeJS.ProcessEnv {
+  if (!policy?.enabled) return {};
+  const route = policy.antigravity ?? policy.default;
+  if (!route) return {};
+
   const env: NodeJS.ProcessEnv = {};
-  // Direct means direct even if the daemon inherited a proxy. Remove lowercase/mixed-case
-  // aliases too; they may otherwise win on Windows or in subprocesses launched by agy.
-  for (const key of Object.keys(process.env)) {
+  // An explicit Desktop route (proxy or direct) overrides inherited proxy variables. Remove
+  // lowercase/mixed-case aliases too; they may otherwise win on Windows or in agy child processes.
+  for (const key of Object.keys(baseEnv)) {
     if (/^(?:https?|all|no|grpc)_proxy$/i.test(key)) env[key] = undefined;
   }
-  const route = policy?.enabled ? (policy.antigravity ?? policy.default) : undefined;
-  if (route?.mode !== "proxy") return env;
+  if (route.mode !== "proxy") return env;
 
   env.HTTP_PROXY = route.url;
   env.HTTPS_PROXY = route.url;
   // OMP matches both the bare domain and its subdomains, even with a leading dot.
-  const rules = policy?.noProxy?.map((rule) => rule.replace(/^\./, "")).join(",");
+  const rules = policy.noProxy?.map((rule) => rule.replace(/^\./, "")).join(",");
   env.NO_PROXY = rules ? `${LOCAL_BYPASS},${rules}` : LOCAL_BYPASS;
   return env;
 }

@@ -77,6 +77,11 @@ const PROVIDER = "antigravity";
 const CONTROL_TIMEOUT_MS = 25_000;
 const CANCEL_TIMEOUT_MS = 3_000;
 const AUTH_REQUIRED = -32000;
+const FAST_MODEL_CATALOG_RETRY_THRESHOLD_MS = 5_000;
+const LEADING_MODEL_CATALOG_ERROR =
+  /^\s*⚠\s*(?:failed to construct executor|agent executor error):[^\n]*unknown model key\s+\S+:\s*model not found\b/i;
+const ANY_MODEL_CATALOG_ERROR =
+  /⚠\s*(?:failed to construct executor|agent executor error):[^\n]*unknown model key\s+\S+:\s*model not found\b/i;
 const SIGN_IN =
   "Sign in to Antigravity on this host by running `agy acp --login` in its terminal, then retry. Desktop does not handle the OAuth code or credentials.";
 const MISSING_CLI =
@@ -107,6 +112,8 @@ interface Turn {
   done: PromiseWithResolvers<TurnResult>;
   stopping?: Promise<void>;
   canceled: boolean;
+  hasStreamedOutput: boolean;
+  pendingWarning?: { text: string; messageId?: string };
   // Desktop already journals streamed rows; only collect an extra copy for run().
   timeline?: AgentTimelineItem[];
 }
@@ -158,10 +165,7 @@ export class AntigravityAgentClient implements AgentClient {
 
   async listFeatures(config: AgentSessionConfig): Promise<AgentFeature[]> {
     return [
-      createAntigravityWorkflowFeature(
-        config.featureValues?.[OMP_WORKFLOW_FEATURE_ID],
-        false,
-      ),
+      createAntigravityWorkflowFeature(config.featureValues?.[OMP_WORKFLOW_FEATURE_ID], false),
     ];
   }
 
@@ -337,16 +341,16 @@ class AntigravitySession implements AgentSession {
       for (const notification of earlyUpdates) {
         // A creation response supersedes earlier config snapshots, but some peers
         // only advertise options through notifications.
-        if (!creationReturnedOptions || notification.update.sessionUpdate !== "config_option_update") {
+        if (
+          !creationReturnedOptions ||
+          notification.update.sessionUpdate !== "config_option_update"
+        ) {
           this.#onUpdate(notification);
         }
       }
       earlyUpdates.length = 0;
       if (!existingId) {
-        const model = this.#config.featureValues?.model ?? this.#config.model;
-        const thinking = this.#config.featureValues?.thinking ?? this.#config.thinkingOptionId;
-        if (typeof model === "string") await this.#setOption(process, "model", model);
-        if (typeof thinking === "string") await this.#setOption(process, "thinking", thinking);
+        await this.#applyInitialOptions(process);
       }
       this.#process = process;
       return process;
@@ -356,10 +360,16 @@ class AntigravitySession implements AgentSession {
     }
   }
 
+  async #applyInitialOptions(process: AcpProcess): Promise<void> {
+    const model = this.#config.featureValues?.model ?? this.#config.model;
+    const thinking = this.#config.featureValues?.thinking ?? this.#config.thinkingOptionId;
+    if (typeof model === "string") await this.#setOption(process, "model", model);
+    if (typeof thinking === "string") await this.#setOption(process, "thinking", thinking);
+  }
+
   async #resolveSessionMcpServers(): Promise<NewSessionRequest["mcpServers"]> {
     const attachTeamMcp =
-      this.#isTeamReviewerWorker ||
-      (this.#workflowMode === "team" && this.#teamAvailableForLead);
+      this.#isTeamReviewerWorker || (this.#workflowMode === "team" && this.#teamAvailableForLead);
     if (!attachTeamMcp || !this.#desktopTeam) {
       return [];
     }
@@ -368,11 +378,12 @@ class AntigravitySession implements AgentSession {
   }
 
   #resolveSessionMeta(process: AcpProcess): Record<string, unknown> | undefined {
-    const appendPrompt = this.#isTeamReviewerWorker
-      ? ANTIGRAVITY_TEAM_REVIEWER_SYSTEM_PROMPT
-      : this.#workflowMode === "team" && this.#teamAvailableForLead
-        ? ANTIGRAVITY_TEAM_LEAD_SYSTEM_PROMPT
-        : null;
+    let appendPrompt: string | null = null;
+    if (this.#isTeamReviewerWorker) {
+      appendPrompt = ANTIGRAVITY_TEAM_REVIEWER_SYSTEM_PROMPT;
+    } else if (this.#workflowMode === "team" && this.#teamAvailableForLead) {
+      appendPrompt = ANTIGRAVITY_TEAM_LEAD_SYSTEM_PROMPT;
+    }
     if (!appendPrompt) return undefined;
     const meta = process.initialization.agentCapabilities?._meta as
       | { antigravity?: { systemPrompt?: { append?: boolean } } }
@@ -407,13 +418,17 @@ class AntigravitySession implements AgentSession {
         LoadSessionResponse | undefined,
         LoadSessionRequest
       >("session/load", request, controlDeadline());
-      this.#replaceOptions(result?.configOptions ?? replay.options ?? []);
+      this.#replaceOptions(
+        result?.configOptions?.length ? result.configOptions : (replay.options ?? []),
+      );
     } else if (canResume) {
       const result = await process.connection.agent.request<
         ResumeSessionResponse | undefined,
         ResumeSessionRequest
       >("session/resume", request, controlDeadline());
-      this.#replaceOptions(result?.configOptions ?? replay.options ?? []);
+      this.#replaceOptions(
+        result?.configOptions?.length ? result.configOptions : (replay.options ?? []),
+      );
     } else {
       throw new Error("The installed Antigravity CLI cannot resume ACP sessions.");
     }
@@ -431,7 +446,7 @@ class AntigravitySession implements AgentSession {
     if (!result.sessionId) throw new Error("Antigravity returned no session ID.");
     this.#id = result.sessionId;
     this.#options = result.configOptions ?? [];
-    return result.configOptions != null;
+    return (result.configOptions?.length ?? 0) > 0;
   }
 
   subscribe(callback: (event: AgentStreamEvent) => void): () => void {
@@ -473,26 +488,60 @@ class AntigravitySession implements AgentSession {
     switch (update.sessionUpdate) {
       case "agent_message_chunk":
         if (update.content.type === "text") {
-          turn.text.push(update.content.text);
-          this.#timeline(turn, {
-            type: "assistant_message",
-            text: update.content.text,
-            messageId: update.messageId ?? undefined,
-          });
+          this.#handleMessageChunk(turn, update.content.text, update.messageId ?? undefined);
         }
         break;
       case "agent_thought_chunk":
-        if (update.content.type === "text")
+        if (update.content.type === "text") {
+          this.#flushPendingWarning(turn);
+          turn.hasStreamedOutput = true;
           this.#timeline(turn, { type: "reasoning", text: update.content.text });
+        }
         break;
       case "tool_call":
       case "tool_call_update": {
+        this.#flushPendingWarning(turn);
+        turn.hasStreamedOutput = true;
         const tool = applyToolUpdate(turn.tools.get(update.toolCallId), update);
         turn.tools.set(tool.toolCallId, tool);
         for (const item of makeToolRows(tool)) this.#timeline(turn, item);
         break;
       }
     }
+  }
+
+  #handleMessageChunk(turn: Turn, text: string, messageId?: string): void {
+    if (
+      !turn.hasStreamedOutput &&
+      !turn.pendingWarning &&
+      turn.tools.size === 0 &&
+      text.trimStart().startsWith("⚠")
+    ) {
+      turn.pendingWarning = { text, messageId };
+      return;
+    }
+    this.#flushPendingWarning(turn);
+    turn.hasStreamedOutput = true;
+    turn.text.push(text);
+    this.#timeline(turn, { type: "assistant_message", text, messageId });
+  }
+
+  #flushPendingWarning(turn: Turn): void {
+    const pending = turn.pendingWarning;
+    if (!pending) return;
+    turn.pendingWarning = undefined;
+    turn.hasStreamedOutput = true;
+    turn.text.push(pending.text);
+    this.#timeline(turn, {
+      type: "assistant_message",
+      text: pending.text,
+      messageId: pending.messageId,
+    });
+  }
+
+  async #resetProcess(process: AcpProcess): Promise<void> {
+    if (this.#process === process) this.#process = undefined;
+    await process.close().catch(() => {});
   }
 
   async #requestPermission(params: RequestPermissionRequest): Promise<RequestPermissionResponse> {
@@ -602,7 +651,10 @@ class AntigravitySession implements AgentSession {
         ? options?.desktopTeamBrief?.trim()
         : undefined;
     const blocks: ContentBlock[] = brief
-      ? [{ type: "text", text: `<desktop_team_brief>\n${brief}\n</desktop_team_brief>\n\n` }, ...rawBlocks]
+      ? [
+          { type: "text", text: `<desktop_team_brief>\n${brief}\n</desktop_team_brief>\n\n` },
+          ...rawBlocks,
+        ]
       : rawBlocks;
     const turn: Turn = {
       id: randomUUID(),
@@ -610,6 +662,7 @@ class AntigravitySession implements AgentSession {
       tools: new Map(),
       done: Promise.withResolvers<TurnResult>(),
       canceled: false,
+      hasStreamedOutput: false,
       timeline,
     };
     this.#turn = turn;
@@ -626,26 +679,17 @@ class AntigravitySession implements AgentSession {
   async #prompt(turn: Turn, blocks: ContentBlock[]): Promise<void> {
     let failure: Error | undefined;
     try {
-      const process = await this.#connect();
-      if (!turn.canceled) {
-        if (
-          blocks.some((block) => block.type === "image") &&
-          !process.initialization.agentCapabilities?.promptCapabilities?.image
-        ) {
-          failure = new Error("The installed Antigravity CLI does not support ACP image prompts.");
-        } else {
-          const result = await process.connection.agent.request("session/prompt", {
-            sessionId: this.#id!,
-            prompt: blocks,
-          });
-          turn.canceled ||= result.stopReason === "cancelled";
-          if (result.stopReason === "refusal")
-            failure = new Error("Antigravity refused this request.");
-        }
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const outcome = await this.#runPromptAttempt(turn, blocks, attempt === 0);
+        if (outcome.retry) continue;
+        failure = outcome.failure;
+        break;
       }
     } catch (error) {
+      this.#flushPendingWarning(turn);
       failure = safeAcpError(error, "complete the turn");
     } finally {
+      this.#flushPendingWarning(turn);
       this.#settleTurnTools(turn, failure);
       if (turn.canceled) {
         this.#emit({
@@ -677,6 +721,65 @@ class AntigravitySession implements AgentSession {
             },
       );
     }
+  }
+
+  async #runPromptAttempt(
+    turn: Turn,
+    blocks: ContentBlock[],
+    canRetry: boolean,
+  ): Promise<{ retry?: true; failure?: Error }> {
+    const process = await this.#connect();
+    if (turn.canceled) return {};
+    if (
+      blocks.some((block) => block.type === "image") &&
+      !process.initialization.agentCapabilities?.promptCapabilities?.image
+    ) {
+      return {
+        failure: new Error("The installed Antigravity CLI does not support ACP image prompts."),
+      };
+    }
+    const startedAt = Date.now();
+    const result = await process.connection.agent.request("session/prompt", {
+      sessionId: this.#id!,
+      prompt: blocks,
+    });
+    turn.canceled ||= result.stopReason === "cancelled";
+    if (result.stopReason === "refusal") {
+      this.#flushPendingWarning(turn);
+      return { failure: new Error("Antigravity refused this request.") };
+    }
+    const pendingWarning = turn.pendingWarning;
+    if (
+      !turn.canceled &&
+      !turn.hasStreamedOutput &&
+      turn.tools.size === 0 &&
+      pendingWarning &&
+      LEADING_MODEL_CATALOG_ERROR.test(pendingWarning.text)
+    ) {
+      const elapsedMs = Date.now() - startedAt;
+      turn.pendingWarning = undefined;
+      await this.#resetProcess(process);
+      if (
+        canRetry &&
+        this.capabilities.supportsSessionPersistence &&
+        elapsedMs < FAST_MODEL_CATALOG_RETRY_THRESHOLD_MS
+      ) {
+        return { retry: true };
+      }
+      const detail = pendingWarning.text.trim().replace(/^⚠\s*/, "");
+      return {
+        failure: new Error(
+          `${detail}. Antigravity CLI could not load its model catalog; check network/proxy settings or sign in again with \`agy acp --login\`, then retry.`,
+        ),
+      };
+    }
+    this.#flushPendingWarning(turn);
+    if (!turn.canceled && ANY_MODEL_CATALOG_ERROR.test(turn.text.join(""))) {
+      // Earlier steps already ran; do not replay side effects, but drop the poisoned
+      // subprocess so the next turn reconnects with a fresh model catalog.
+      await this.#resetProcess(process);
+    }
+    return {};
   }
 
   #settleTurnTools(turn: Turn, failure?: Error): void {
