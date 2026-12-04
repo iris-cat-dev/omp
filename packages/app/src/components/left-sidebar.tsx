@@ -41,6 +41,7 @@ import { scheduleOnRN } from "react-native-worklets";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { StyleSheet, useUnistyles } from "react-native-unistyles";
 import {
+  resolveDesktopAppContentMinimum,
   resolveDesktopSidebarWidth,
   resolveRequestedSidebarWidth,
 } from "@/components/desktop-sidebar-layout";
@@ -1781,7 +1782,13 @@ function DesktopSidebar({
   const setSidebarWidth = usePanelStore((state) => state.setSidebarWidth);
   const { width: viewportWidth } = useWindowDimensions();
   const visibleSidebarWidth = resolveDesktopSidebarWidth({
-    requestedWidth: resolveRequestedSidebarWidth({ sidebarWidth, isTouchInteraction }),
+    requestedWidth: resolveRequestedSidebarWidth({
+      sidebarWidth,
+      isTouchInteraction,
+      touchWidthLimit:
+        viewportWidth -
+        resolveDesktopAppContentMinimum({ isSettingsRoute: pathname.includes("/settings") }),
+    }),
     viewportWidth,
   });
 

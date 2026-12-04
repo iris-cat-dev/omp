@@ -168,6 +168,12 @@ export function useTouchInteraction(): boolean {
   return useTouchInteractionState().isTouchInteraction;
 }
 
+/** On web the pointer event itself identifies a hold, even before the UI changes mode. */
+export function useAllowsTouchLongPress(isTouchInteraction: boolean): boolean {
+  const preference = useSidebarViewStore((state) => state.touchMode);
+  return isWeb ? preference !== "off" : isTouchInteraction;
+}
+
 /** True when the current environment is identified as a touch-first device (or forced on). */
 export function useIsTouchDevice(): boolean {
   return useTouchInteractionState().isTouchDevice;

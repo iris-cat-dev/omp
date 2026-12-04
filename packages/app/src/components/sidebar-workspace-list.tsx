@@ -67,7 +67,11 @@ import {
 } from "@/hooks/use-sidebar-workspace-pin";
 import { useHostFeatureMap } from "@/runtime/host-features";
 import { SIDEBAR_LIST_INSET } from "@/constants/layout";
-import { useShowPersistentActions, useTouchInteraction } from "@/hooks/use-fine-pointer";
+import {
+  useAllowsTouchLongPress,
+  useShowPersistentActions,
+  useTouchInteraction,
+} from "@/hooks/use-fine-pointer";
 import { isMousePointerEvent } from "@/utils/device-input";
 import { AdaptiveRenameModal } from "@/components/rename-modal";
 import { useProjectIcons } from "@/projects/icons";
@@ -1118,6 +1122,7 @@ function SidebarAgentDraftRow({
   const { t } = useTranslation();
   const toast = useToast();
   const isTouchInteraction = useTouchInteraction();
+  const allowsTouchLongPress = useAllowsTouchLongPress(isTouchInteraction);
   const activeRouteWorkspaceSelection = useActiveWorkspaceSelection();
   const routeActive =
     activeRouteWorkspaceSelection?.serverId === serverId &&
@@ -1204,7 +1209,7 @@ function SidebarAgentDraftRow({
       >
         <ContextMenuTrigger
           enabledOnMobile={isTouchInteraction}
-          enableTouchLongPress={isTouchInteraction}
+          enableTouchLongPress={allowsTouchLongPress}
           accessibilityRole="button"
           accessibilityLabel={t("newWorkspace.title")}
           accessibilityState={accessibilityState}
@@ -1378,6 +1383,7 @@ function ProjectHeaderRowBody({
   onFocus: () => void;
   onBlur: (event: { currentTarget: unknown }) => void;
 }) {
+  const allowsTouchLongPress = useAllowsTouchLongPress(isTouchInteraction);
   const {
     role: _dragRole,
     tabIndex: _dragTabIndex,
@@ -1437,7 +1443,7 @@ function ProjectHeaderRowBody({
         <ContextMenuTrigger
           {...triggerProps}
           enabledOnMobile={isTouchInteraction && !reorderMode}
-          enableTouchLongPress={isTouchInteraction && !reorderMode}
+          enableTouchLongPress={allowsTouchLongPress && !reorderMode}
         >
           {rowChildren}
         </ContextMenuTrigger>
@@ -1645,6 +1651,7 @@ function WorkspaceRowInner({
 }: WorkspaceRowInnerProps) {
   const { t } = useTranslation();
   const isTouchInteraction = useTouchInteraction();
+  const allowsTouchLongPress = useAllowsTouchLongPress(isTouchInteraction);
   const reorderMode = useSidebarViewStore((state) => state.reorderMode);
   const [isPressed, setIsPressed] = useState(false);
   const rowDragEnabled = !isTouchInteraction;
@@ -1804,7 +1811,7 @@ function WorkspaceRowInner({
             <SidebarWorkspaceContextMenu
               contextMenuOpen={contextMenuOpen}
               onContextMenuOpenChange={onContextMenuOpenChange}
-              enableTouchLongPress={isTouchInteraction && !reorderMode}
+              enableTouchLongPress={allowsTouchLongPress && !reorderMode}
               workspace={workspace}
               leadingProjectName={leadingProjectName}
               hostBadgeLabel={hostBadge?.label}
