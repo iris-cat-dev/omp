@@ -122,7 +122,10 @@ import type {
   AgentTimelineFetchResult,
   ManagedAgent,
 } from "./agent/agent-manager.js";
-import { assertAgentCreateTeamFeatures, createAgentCommand } from "./agent/create-agent/create.js";
+import {
+  assertSessionCreateTeamFeatures,
+  createAgentCommand,
+} from "./agent/create-agent/create.js";
 import { waitForAgentWithTimeout } from "./agent/mcp-shared.js";
 import { resolveCreateAgentIntent, type CreateAgentIntent } from "./agent/create-agent/intent.js";
 import {
@@ -4084,14 +4087,12 @@ export class Session {
     let createdAgentId: string | null = null;
     try {
       const sourceKind = this.serviceOrigin ? "service" : "user";
-      assertAgentCreateTeamFeatures(
-        config.featureValues,
-        sourceKind === "user" &&
-          config.provider === "omp" &&
-          !config.sandbox &&
-          !msg.callerAgentId &&
-          !msg.unattended,
-      );
+      assertSessionCreateTeamFeatures(this.agentManager, {
+        config,
+        sourceKind,
+        callerAgentId: msg.callerAgentId,
+        unattended: msg.unattended,
+      });
       if (msg.labels && Object.hasOwn(msg.labels, TEAM_WORKER_LABEL)) {
         throw new Error("Team Worker membership is managed by the daemon");
       }
