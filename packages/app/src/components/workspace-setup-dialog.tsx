@@ -85,6 +85,33 @@ function buildChatDraftComposerArgs({
   };
 }
 
+function resolveDraftModelAndThinking(
+  provider: CreateAgentRequestOptions["provider"],
+  composerState: {
+    effectiveModelId: string | null;
+    effectiveThinkingOptionId: string | null;
+    featureValues?: Record<string, unknown>;
+  },
+): { model?: string; thinkingOptionId?: string } {
+  if (provider !== "antigravity") {
+    return {
+      ...(composerState.effectiveModelId ? { model: composerState.effectiveModelId } : {}),
+      ...(composerState.effectiveThinkingOptionId
+        ? { thinkingOptionId: composerState.effectiveThinkingOptionId }
+        : {}),
+    };
+  }
+  const rawModel = composerState.featureValues?.model;
+  const rawThinking = composerState.featureValues?.thinking;
+  const model = typeof rawModel === "string" && rawModel.trim().length > 0 ? rawModel : undefined;
+  const thinkingOptionId =
+    typeof rawThinking === "string" && rawThinking.trim().length > 0 ? rawThinking : undefined;
+  return {
+    ...(model ? { model } : {}),
+    ...(thinkingOptionId ? { thinkingOptionId } : {}),
+  };
+}
+
 function buildCreateAgentOptions({
   composerState,
   text,
@@ -99,6 +126,7 @@ function buildCreateAgentOptions({
     selectedMode: string;
     effectiveModelId: string | null;
     effectiveThinkingOptionId: string | null;
+    featureValues?: Record<string, unknown>;
   };
   text: string;
   attachments: NonNullable<CreateAgentRequestOptions["attachments"]>;
@@ -116,16 +144,20 @@ function buildCreateAgentOptions({
   const reconciledMode = modeOptionIds.includes(composerState.selectedMode)
     ? composerState.selectedMode
     : (modeOptionIds[0] ?? "");
+  const featureValues = composerState.featureValues;
+  const { model: resolvedModel, thinkingOptionId: resolvedThinking } = resolveDraftModelAndThinking(
+    provider,
+    composerState,
+  );
   return {
     provider,
     cwd: workspaceDirectory,
     workspaceId,
     locale: getCurrentInterfaceLocale(),
     ...(reconciledMode !== "" ? { modeId: reconciledMode } : {}),
-    ...(composerState.effectiveModelId ? { model: composerState.effectiveModelId } : {}),
-    ...(composerState.effectiveThinkingOptionId
-      ? { thinkingOptionId: composerState.effectiveThinkingOptionId }
-      : {}),
+    ...(resolvedModel ? { model: resolvedModel } : {}),
+    ...(resolvedThinking ? { thinkingOptionId: resolvedThinking } : {}),
+    ...(featureValues && Object.keys(featureValues).length > 0 ? { featureValues } : {}),
     ...(text.trim() ? { initialPrompt: text.trim() } : {}),
     ...(encodedImages && encodedImages.length > 0 ? { images: encodedImages } : {}),
     ...(attachments.length > 0 ? { attachments } : {}),

@@ -22,6 +22,16 @@ export function promptBlocks(prompt: AgentPromptInput): ContentBlock[] {
 }
 
 export type ConfigSelect = Extract<SessionConfigOption, { type: "select" }>;
+export interface LegacySessionModelInfo {
+  modelId: string;
+  name?: string;
+  description?: string | null;
+}
+
+export interface LegacySessionModelState {
+  currentModelId?: string;
+  availableModels?: LegacySessionModelInfo[];
+}
 
 export function configSelect(
   options: readonly SessionConfigOption[],
@@ -32,6 +42,57 @@ export function configSelect(
     (option): option is ConfigSelect =>
       option.type === "select" && (option.category === category || option.id === category),
   );
+}
+export function hasSelectableConfigOptions(
+  options: readonly SessionConfigOption[] | undefined,
+): boolean {
+  return Boolean(options && (configSelect(options, "model") || configSelect(options, "thinking")));
+}
+
+export function legacyModelConfigOption(
+  models: LegacySessionModelState | null | undefined,
+): ConfigSelect | undefined {
+  const available = models?.availableModels;
+  if (!Array.isArray(available) || available.length === 0) return undefined;
+  const choices: Array<{ value: string; name: string; description?: string }> = [];
+  for (const entry of available) {
+    if (typeof entry?.modelId !== "string" || entry.modelId.trim().length === 0) continue;
+    const choice: { value: string; name: string; description?: string } = {
+      value: entry.modelId,
+      name: entry.name?.trim() || entry.modelId,
+    };
+    if (entry.description) choice.description = entry.description;
+    choices.push(choice);
+  }
+  if (choices.length === 0) return undefined;
+  const requested = models?.currentModelId;
+  const currentValue =
+    typeof requested === "string" && choices.some((choice) => choice.value === requested)
+      ? requested
+      : choices[0]!.value;
+  return {
+    id: "model",
+    category: "model",
+    name: "Model",
+    type: "select",
+    currentValue,
+    options: choices,
+  };
+}
+
+export function resolveSessionConfigOptions(
+  configOptions: readonly SessionConfigOption[] | null | undefined,
+  models?: LegacySessionModelState | null,
+): { options: SessionConfigOption[]; synthesizedModel: boolean } {
+  const base = configOptions ? [...configOptions] : [];
+  if (configSelect(base, "model")) {
+    return { options: base, synthesizedModel: false };
+  }
+  const fallbackModel = legacyModelConfigOption(models);
+  if (fallbackModel) {
+    return { options: [fallbackModel, ...base], synthesizedModel: true };
+  }
+  return { options: base, synthesizedModel: false };
 }
 
 export function selectFeature(id: "model" | "thinking", option: ConfigSelect): AgentFeatureSelect {

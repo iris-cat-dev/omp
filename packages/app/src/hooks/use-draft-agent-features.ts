@@ -265,19 +265,10 @@ export function useDraftAgentFeatures(input: {
         : featureValues,
     [featureValues, i18n.language, i18n.resolvedLanguage, normalizedProvider],
   );
-  const effectiveFeatureValues = (() => {
-    if (Object.keys(localizedFeatureValues).length === 0) return undefined;
-    if (normalizedProvider === "antigravity") {
-      if (localizedFeatureValues[WORKFLOW_MODE_FEATURE_ID] !== "team") return undefined;
-      return {
-        [WORKFLOW_MODE_FEATURE_ID]: "team",
-        ...(Object.hasOwn(localizedFeatureValues, TEAM_SETUP_FEATURE_ID)
-          ? { [TEAM_SETUP_FEATURE_ID]: localizedFeatureValues[TEAM_SETUP_FEATURE_ID] }
-          : {}),
-      };
-    }
-    return localizedFeatureValues;
-  })();
+  const effectiveFeatureValues = resolveEffectiveDraftFeatureValues(
+    normalizedProvider,
+    localizedFeatureValues,
+  );
   const setFeatureValue = useCallback(
     (featureId: string, value: unknown) => {
       if (
@@ -308,6 +299,7 @@ export function useDraftAgentFeatures(input: {
       if (
         input.persistPreferences === false ||
         !provider ||
+        normalizedProvider === "antigravity" ||
         !shouldPersistAgentFeatureValue(featureId)
       ) {
         return;
@@ -327,6 +319,7 @@ export function useDraftAgentFeatures(input: {
       });
     },
     [
+      normalizedProvider,
       provider,
       updatePreferences,
       input.persistPreferences,
@@ -371,4 +364,28 @@ export function useDraftAgentFeatures(input: {
     ensureMetadata,
     setFeatureValue,
   };
+}
+
+function resolveEffectiveDraftFeatureValues(
+  normalizedProvider: string | null,
+  localizedFeatureValues: Record<string, unknown>,
+): Record<string, unknown> | undefined {
+  if (Object.keys(localizedFeatureValues).length === 0) return undefined;
+  if (normalizedProvider !== "antigravity") return localizedFeatureValues;
+  const next: Record<string, unknown> = {};
+  if (localizedFeatureValues[WORKFLOW_MODE_FEATURE_ID] === "team") {
+    next[WORKFLOW_MODE_FEATURE_ID] = "team";
+    if (Object.hasOwn(localizedFeatureValues, TEAM_SETUP_FEATURE_ID)) {
+      next[TEAM_SETUP_FEATURE_ID] = localizedFeatureValues[TEAM_SETUP_FEATURE_ID];
+    }
+  }
+  const agyModel = localizedFeatureValues.model;
+  if (typeof agyModel === "string" && agyModel.trim().length > 0) {
+    next.model = agyModel;
+  }
+  const agyThinking = localizedFeatureValues.thinking;
+  if (typeof agyThinking === "string" && agyThinking.trim().length > 0) {
+    next.thinking = agyThinking;
+  }
+  return Object.keys(next).length > 0 ? next : undefined;
 }

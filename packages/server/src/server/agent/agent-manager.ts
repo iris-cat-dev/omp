@@ -1386,20 +1386,19 @@ export class AgentManager {
     const normalizedConfig = await this.normalizeConfig(config, { resolveDefaultModel: false });
     const client = this.requireClient(normalizedConfig.provider);
     if (normalizedConfig.provider === "antigravity") {
-      const stored = await this.findStoredInspection(normalizedConfig, "features");
-      const baseFeatures = stored?.features ?? [];
+      const baseFeatures = await this.findLatestAntigravitySessionFeatures(normalizedConfig.cwd);
       const teamAvailable = Boolean(
         options?.allowTeam &&
-          this.supportsAntigravityTeamWorkflow() &&
-          !normalizedConfig.sandbox &&
-          !normalizedConfig.internal,
+        this.supportsAntigravityTeamWorkflow() &&
+        !normalizedConfig.sandbox &&
+        !normalizedConfig.internal,
       );
       return [
         createAntigravityWorkflowFeature(
           normalizedConfig.featureValues?.[OMP_WORKFLOW_FEATURE_ID],
           teamAvailable,
         ),
-        ...baseFeatures.filter((feature) => feature.id !== OMP_WORKFLOW_FEATURE_ID),
+        ...baseFeatures,
       ];
     }
     if (normalizedConfig.provider !== "omp") {
@@ -1428,6 +1427,57 @@ export class AgentManager {
     throw new Error(
       `Feature metadata is unavailable for ${normalizedConfig.provider}. Start or resume a session explicitly to refresh capabilities.`,
     );
+  }
+
+  private async findLatestAntigravitySessionFeatures(cwd: string): Promise<AgentFeature[]> {
+    interface Candidate {
+      features: AgentFeature[];
+      hasModel: boolean;
+      sameCwd: boolean;
+      updatedAtMs: number;
+    }
+    let best: Candidate | null = null;
+    const consider = (
+      candidateCwd: string,
+      rawFeatures: readonly AgentFeature[] | undefined,
+      updatedAtMs: number,
+    ): void => {
+      if (!rawFeatures?.length) return;
+      const selectable = rawFeatures.filter(
+        (feature) =>
+          (feature.id === "model" || feature.id === "thinking") &&
+          feature.type === "select" &&
+          feature.options.length > 0,
+      );
+      if (selectable.length === 0) return;
+      const candidate: Candidate = {
+        features: selectable,
+        hasModel: selectable.some((feature) => feature.id === "model"),
+        sameCwd: candidateCwd === cwd,
+        updatedAtMs: Number.isFinite(updatedAtMs) ? updatedAtMs : 0,
+      };
+      if (
+        !best ||
+        Number(candidate.hasModel) > Number(best.hasModel) ||
+        (candidate.hasModel === best.hasModel &&
+          (Number(candidate.sameCwd) > Number(best.sameCwd) ||
+            (candidate.sameCwd === best.sameCwd && candidate.updatedAtMs > best.updatedAtMs)))
+      ) {
+        best = candidate;
+      }
+    };
+
+    for (const agent of this.agents.values()) {
+      if (agent.provider !== "antigravity" || agent.config.internal) continue;
+      consider(agent.config.cwd, agent.features, agent.updatedAt.getTime());
+    }
+    if (this.registry) {
+      for (const record of await this.registry.list()) {
+        if (record.internal || record.provider !== "antigravity") continue;
+        consider(record.cwd, record.features, Date.parse(record.updatedAt));
+      }
+    }
+    return best ? structuredClone((best as Candidate).features) : [];
   }
 
   private async findStoredInspection(
@@ -1792,8 +1842,7 @@ export class AgentManager {
     const existing =
       this.agents.get(resolvedAgentId) ?? (await this.registry?.get(resolvedAgentId));
     if (workerLead !== undefined) {
-      const validWorkerProvider =
-        config.provider === "omp" || config.provider === "antigravity";
+      const validWorkerProvider = config.provider === "omp" || config.provider === "antigravity";
       const validWorkerMode = config.provider === "omp" ? config.modeId === "full" : true;
       if (
         !this.teamService?.hasWorkerTicket(resolvedAgentId, options.desktopTeamTicket) ||
@@ -1860,7 +1909,11 @@ export class AgentManager {
       options.labels,
       options.workspaceId,
     );
-    const providerLaunchConfig = this.resolveProviderLaunchConfig(client, storedConfig, launchContext);
+    const providerLaunchConfig = this.resolveProviderLaunchConfig(
+      client,
+      storedConfig,
+      launchContext,
+    );
     const createOptions = this.buildCreateSessionOptions(options);
     const session = await client.createSession(providerLaunchConfig, launchContext, createOptions);
     await this.requireExternalMcpSupport(session, storedConfig);
@@ -1993,7 +2046,11 @@ export class AgentManager {
           saved?.labels ?? options?.labels,
           options?.workspaceId ?? saved?.workspaceId ?? undefined,
         );
-    const providerLaunchConfig = this.resolveProviderLaunchConfig(client, storedConfig, launchContext);
+    const providerLaunchConfig = this.resolveProviderLaunchConfig(
+      client,
+      storedConfig,
+      launchContext,
+    );
     const session = await client.resumeSession(
       handle,
       providerLaunchConfig,
@@ -2056,7 +2113,11 @@ export class AgentManager {
 
     const storedConfig = await this.normalizeConfig({ provider: input.provider, cwd: input.cwd });
     const launchContext = await this.buildLaunchContext(resolvedAgentId, client, storedConfig);
-    const providerLaunchConfig = this.resolveProviderLaunchConfig(client, storedConfig, launchContext);
+    const providerLaunchConfig = this.resolveProviderLaunchConfig(
+      client,
+      storedConfig,
+      launchContext,
+    );
     const imported = await client.importSession(
       {
         providerHandleId: input.providerHandleId,
@@ -2157,7 +2218,11 @@ export class AgentManager {
       existing.labels,
       existing.workspaceId ?? undefined,
     );
-    const providerLaunchConfig = this.resolveProviderLaunchConfig(client, storedConfig, launchContext);
+    const providerLaunchConfig = this.resolveProviderLaunchConfig(
+      client,
+      storedConfig,
+      launchContext,
+    );
 
     const session = handle
       ? await client.resumeSession(handle, providerLaunchConfig, launchContext)
@@ -3016,7 +3081,9 @@ export class AgentManager {
             );
             const features = [
               nextWorkflow,
-              ...(current.features ?? []).filter((feature) => feature.id !== OMP_WORKFLOW_FEATURE_ID),
+              ...(current.features ?? []).filter(
+                (feature) => feature.id !== OMP_WORKFLOW_FEATURE_ID,
+              ),
             ];
             return { ...current, config: { ...current.config, featureValues }, features };
           });

@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import equal from "fast-deep-equal";
 import type {
   ContentBlock,
   LoadSessionRequest,
@@ -61,9 +62,12 @@ import { openAcpProcess, resolveAgyExecutable, type AcpProcess } from "./acp-pro
 import {
   applyToolUpdate,
   configSelect,
+  hasSelectableConfigOptions,
   makeToolRows,
   promptBlocks,
+  resolveSessionConfigOptions,
   selectFeature,
+  type LegacySessionModelState,
 } from "./events.js";
 import { OMP_WORKFLOW_FEATURE_ID } from "../omp/workflow-config.js";
 import {
@@ -105,6 +109,11 @@ const CAPABILITIES: AgentCapabilityFlags = {
 type TimelineEvent = Extract<AgentStreamEvent, { type: "timeline" }>;
 type TurnResult = { result: AgentRunResult } | { error: Error };
 
+interface SessionResponseWithModels {
+  configOptions?: SessionConfigOption[] | null;
+  models?: LegacySessionModelState | null;
+}
+
 interface Turn {
   id: string;
   text: string[];
@@ -134,6 +143,7 @@ function safeAcpError(error: unknown, action: string): Error {
 export class AntigravityAgentClient implements AgentClient {
   readonly provider = PROVIDER;
   readonly capabilities = CAPABILITIES;
+  readonly #sessions = new Set<AntigravitySession>();
   private proxyPolicy: ProxyPolicy | undefined;
 
   constructor(proxyPolicy?: ProxyPolicy) {
@@ -141,8 +151,12 @@ export class AntigravityAgentClient implements AgentClient {
   }
 
   async setDefaultProxyPolicy(policy: ProxyPolicy): Promise<void> {
-    // The environment of an already running ACP process stays unchanged.
+    const changed = !equal(this.proxyPolicy, policy);
     this.proxyPolicy = policy;
+    if (!changed) return;
+    await Promise.allSettled(
+      Array.from(this.#sessions, (session) => session.handleProxyPolicyChanged()),
+    );
   }
 
   async isAvailable(): Promise<boolean> {
@@ -179,9 +193,16 @@ export class AntigravityAgentClient implements AgentClient {
       () => this.proxyPolicy,
       false,
       launchContext?.desktopTeam,
+      () => this.#sessions.delete(session),
     );
-    await session.open();
-    return session;
+    this.#sessions.add(session);
+    try {
+      await session.open();
+      return session;
+    } catch (error) {
+      this.#sessions.delete(session);
+      throw error;
+    }
   }
 
   async resumeSession(
@@ -200,9 +221,16 @@ export class AntigravityAgentClient implements AgentClient {
       () => this.proxyPolicy,
       options?.purpose === "history",
       launchContext?.desktopTeam,
+      () => this.#sessions.delete(session),
     );
-    await session.open();
-    return session;
+    this.#sessions.add(session);
+    try {
+      await session.open();
+      return session;
+    } catch (error) {
+      this.#sessions.delete(session);
+      throw error;
+    }
   }
 }
 
@@ -222,6 +250,8 @@ class AntigravitySession implements AgentSession {
   #opening: Promise<AcpProcess> | undefined;
   #turn: Turn | undefined;
   #options: SessionConfigOption[] = [];
+  #modelViaLegacySetModel = false;
+  #proxyDirty = false;
   #commands: AgentSlashCommand[] = [];
   #history: TimelineEvent[] = [];
   #closing: Promise<void> | undefined;
@@ -232,8 +262,8 @@ class AntigravitySession implements AgentSession {
     private readonly getProxyPolicy: () => ProxyPolicy | undefined,
     historyOnly = false,
     desktopTeam?: AgentLaunchContext["desktopTeam"],
+    private readonly onClose?: () => void,
   ) {
-    // Do not silently weaken a Desktop-enforced sandbox or inject its internal tools.
     if (config.sandbox)
       throw new Error("Desktop-managed sandboxes are not supported by Antigravity.");
     if (Object.keys(config.mcpServers ?? {}).length) {
@@ -413,25 +443,29 @@ class AntigravitySession implements AgentSession {
       ...(_meta ? { _meta } : {}),
     };
     // Load replays history. Keep it off the live timeline, which has its own journal.
+    let result: SessionResponseWithModels | undefined;
     if (caps?.loadSession && (initial || !canResume)) {
-      const result = await process.connection.agent.request<
+      result = await process.connection.agent.request<
         LoadSessionResponse | undefined,
         LoadSessionRequest
       >("session/load", request, controlDeadline());
-      this.#replaceOptions(
-        result?.configOptions?.length ? result.configOptions : (replay.options ?? []),
-      );
     } else if (canResume) {
-      const result = await process.connection.agent.request<
+      result = await process.connection.agent.request<
         ResumeSessionResponse | undefined,
         ResumeSessionRequest
       >("session/resume", request, controlDeadline());
-      this.#replaceOptions(
-        result?.configOptions?.length ? result.configOptions : (replay.options ?? []),
-      );
     } else {
       throw new Error("The installed Antigravity CLI cannot resume ACP sessions.");
     }
+    const resolved = resolveSessionConfigOptions(result?.configOptions, result?.models);
+    const useResult =
+      hasSelectableConfigOptions(resolved.options) || !hasSelectableConfigOptions(replay.options);
+    this.#modelViaLegacySetModel = useResult ? resolved.synthesizedModel : false;
+    let nextOptions = replay.options ?? [];
+    if (useResult && resolved.options.length > 0) {
+      nextOptions = resolved.options;
+    }
+    this.#replaceOptions(nextOptions);
     this.#commands = replay.commands ?? this.#commands;
   }
 
@@ -445,8 +479,13 @@ class AntigravitySession implements AgentSession {
     );
     if (!result.sessionId) throw new Error("Antigravity returned no session ID.");
     this.#id = result.sessionId;
-    this.#options = result.configOptions ?? [];
-    return (result.configOptions?.length ?? 0) > 0;
+    const resolved = resolveSessionConfigOptions(
+      result.configOptions,
+      (result as SessionResponseWithModels).models,
+    );
+    this.#options = resolved.options;
+    this.#modelViaLegacySetModel = resolved.synthesizedModel;
+    return hasSelectableConfigOptions(resolved.options);
   }
 
   subscribe(callback: (event: AgentStreamEvent) => void): () => void {
@@ -466,7 +505,17 @@ class AntigravitySession implements AgentSession {
   #onUpdate({ sessionId, update }: SessionNotification): void {
     if (sessionId !== this.#id || this.#lifetime.signal.aborted) return;
     if (update.sessionUpdate === "config_option_update") {
-      this.#replaceOptions(update.configOptions);
+      if (configSelect(update.configOptions, "model")) {
+        this.#modelViaLegacySetModel = false;
+        this.#replaceOptions(update.configOptions);
+      } else if (this.#modelViaLegacySetModel) {
+        const existingModel = configSelect(this.#options, "model");
+        this.#replaceOptions(
+          existingModel ? [existingModel, ...update.configOptions] : update.configOptions,
+        );
+      } else {
+        this.#replaceOptions(update.configOptions);
+      }
       return;
     }
     if (update.sessionUpdate === "available_commands_update") {
@@ -542,6 +591,22 @@ class AntigravitySession implements AgentSession {
   async #resetProcess(process: AcpProcess): Promise<void> {
     if (this.#process === process) this.#process = undefined;
     await process.close().catch(() => {});
+  }
+
+  async handleProxyPolicyChanged(): Promise<void> {
+    if (this.#historyOnly || this.#lifetime.signal.aborted) return;
+    if (this.#turn) {
+      this.#proxyDirty = true;
+      return;
+    }
+    if (!this.capabilities.supportsSessionPersistence || !this.#id) return;
+    const missingModel = !configSelect(this.#options, "model");
+    if (this.#process) {
+      await this.#resetProcess(this.#process);
+    }
+    if (missingModel && !this.#lifetime.signal.aborted) {
+      await this.#connect().catch(() => {});
+    }
   }
 
   async #requestPermission(params: RequestPermissionRequest): Promise<RequestPermissionResponse> {
@@ -691,6 +756,11 @@ class AntigravitySession implements AgentSession {
     } finally {
       this.#flushPendingWarning(turn);
       this.#settleTurnTools(turn, failure);
+      if (this.#proxyDirty && !this.#lifetime.signal.aborted) {
+        this.#proxyDirty = false;
+        const staleProcess = this.#process;
+        if (staleProcess) void this.#resetProcess(staleProcess);
+      }
       if (turn.canceled) {
         this.#emit({
           type: "turn_canceled",
@@ -874,6 +944,31 @@ class AntigravitySession implements AgentSession {
       throw new Error(`This Antigravity ${id} option is no longer available.`);
     }
     if (option.currentValue === value) return;
+    if (id === "model" && this.#modelViaLegacySetModel) {
+      await process.connection.agent
+        .request<unknown, { sessionId: string; modelId: string }>(
+          "session/set_model",
+          {
+            sessionId: this.#id!,
+            modelId: value,
+          },
+          controlDeadline(),
+        )
+        .catch(async (error: unknown) => {
+          if (isAcpRequestError(error) && error.code === -32800) await process.close();
+          throw safeAcpError(error, `change ${id}`);
+        });
+      if (this.#modelViaLegacySetModel) {
+        this.#replaceOptions(
+          this.#options.map((entry) =>
+            entry.type === "select" && (entry.category === "model" || entry.id === "model")
+              ? { ...entry, currentValue: value }
+              : entry,
+          ),
+        );
+      }
+      return;
+    }
     const result = await process.connection.agent
       .request(
         "session/set_config_option",
@@ -890,6 +985,9 @@ class AntigravitySession implements AgentSession {
         if (isAcpRequestError(error) && error.code === -32800) await process.close();
         throw safeAcpError(error, `change ${id}`);
       });
+    if (configSelect(result.configOptions, "model")) {
+      this.#modelViaLegacySetModel = false;
+    }
     this.#replaceOptions(result.configOptions);
   }
 
@@ -965,6 +1063,7 @@ class AntigravitySession implements AgentSession {
     this.#teamMcpBridge = undefined;
     await turn?.done.promise;
     this.#events.clear();
+    this.onClose?.();
   }
 
   async terminate(): Promise<void> {
