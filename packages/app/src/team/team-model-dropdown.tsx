@@ -135,6 +135,83 @@ function AgyChoiceRow({
   );
 }
 
+function AgyModelOptionRow({
+  option,
+  selected,
+  onPick,
+}: {
+  option: { id: string; label: string };
+  selected: boolean;
+  onPick: (modelId: string) => void;
+}) {
+  const handleSelect = useCallback(() => onPick(option.id), [onPick, option.id]);
+  return (
+    <MenuItem
+      selected={selected}
+      onSelect={handleSelect}
+      testID={`team-model-agy-live-model-${option.id}`}
+    >
+      {option.label}
+    </MenuItem>
+  );
+}
+
+function AgyMenuItems({
+  agyModelOptions,
+  agyThinkingOptions,
+  isAgyActive,
+  selectedModelId,
+  selectedThinkingOptionId,
+  onPickModel,
+  onPickThinking,
+}: {
+  agyModelOptions?: readonly { id: string; label: string }[];
+  agyThinkingOptions?: readonly { id: string; label: string }[];
+  isAgyActive: boolean;
+  selectedModelId: string | null;
+  selectedThinkingOptionId: string | null;
+  onPickModel: (modelId: string) => void;
+  onPickThinking: (thinkingOptionId: string | null) => void;
+}) {
+  const { t } = useTranslation();
+  return (
+    <>
+      {agyModelOptions && agyModelOptions.length > 0 ? (
+        <>
+          {agyModelOptions.map((option) => (
+            <AgyModelOptionRow
+              key={`agy-model-${option.id}`}
+              option={option}
+              selected={isAgyActive && selectedModelId === option.id}
+              onPick={onPickModel}
+            />
+          ))}
+          <MenuSeparator />
+        </>
+      ) : null}
+      {agyThinkingOptions && agyThinkingOptions.length > 0
+        ? agyThinkingOptions.map((option) => (
+            <AgyChoiceRow
+              key={`agy-thinking-${option.id}`}
+              thinkingOptionId={option.id}
+              label={`CLI · ${option.label}`}
+              selected={isAgyActive && selectedThinkingOptionId === option.id}
+              onPick={onPickThinking}
+            />
+          ))
+        : AGY_THINKING_CHOICES.map((choice) => (
+            <AgyChoiceRow
+              key={choice.id ?? "default"}
+              thinkingOptionId={choice.id}
+              label={"labelKey" in choice ? t(choice.labelKey) : choice.label}
+              selected={isAgyActive && selectedThinkingOptionId === choice.id}
+              onPick={onPickThinking}
+            />
+          ))}
+    </>
+  );
+}
+
 function AgyCustomModelEntry({
   initialModelId,
   onCommit,
@@ -285,11 +362,11 @@ export function TeamModelDropdown({
     (thinkingOptionId: string | null) => {
       onSelect({
         provider: "antigravity",
-        modelId: allowOmp ? null : (value.modelId ?? null),
+        modelId: value.provider === "antigravity" ? (value.modelId ?? null) : null,
         thinkingOptionId,
       });
     },
-    [allowOmp, onSelect, value.modelId],
+    [onSelect, value.modelId, value.provider],
   );
 
   const handleCommitAgyCustom = useCallback(
@@ -414,40 +491,15 @@ export function TeamModelDropdown({
         >
           {isAgyActive && !pendingGroup ? (
             <>
-              {agyModelOptions && agyModelOptions.length > 0 ? (
-                <>
-                  {agyModelOptions.map((option) => (
-                    <MenuItem
-                      key={`agy-model-${option.id}`}
-                      selected={value.modelId === option.id}
-                      onSelect={() => handleCommitAgyCustom(option.id)}
-                      testID={`team-model-agy-live-model-${option.id}`}
-                    >
-                      {option.label}
-                    </MenuItem>
-                  ))}
-                  <MenuSeparator />
-                </>
-              ) : null}
-              {agyThinkingOptions && agyThinkingOptions.length > 0
-                ? agyThinkingOptions.map((option) => (
-                    <AgyChoiceRow
-                      key={`agy-thinking-${option.id}`}
-                      thinkingOptionId={option.id}
-                      label={`CLI · ${option.label}`}
-                      selected={(value.thinkingOptionId ?? null) === option.id}
-                      onPick={handleSelectAgyThinking}
-                    />
-                  ))
-                : AGY_THINKING_CHOICES.map((choice) => (
-                    <AgyChoiceRow
-                      key={choice.id ?? "default"}
-                      thinkingOptionId={choice.id}
-                      label={"labelKey" in choice ? t(choice.labelKey) : choice.label}
-                      selected={isAgyActive && (value.thinkingOptionId ?? null) === choice.id}
-                      onPick={handleSelectAgyThinking}
-                    />
-                  ))}
+              <AgyMenuItems
+                agyModelOptions={agyModelOptions}
+                agyThinkingOptions={agyThinkingOptions}
+                isAgyActive={isAgyActive}
+                selectedModelId={value.modelId}
+                selectedThinkingOptionId={value.thinkingOptionId ?? null}
+                onPickModel={handleCommitAgyCustom}
+                onPickThinking={handleSelectAgyThinking}
+              />
               {!agyModelOptions?.length ? (
                 <>
                   <MenuSeparator />

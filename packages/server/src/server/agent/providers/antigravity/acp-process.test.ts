@@ -1,6 +1,5 @@
 import { describe, expect, test } from "vitest";
-import { proxyEnvOverlay } from "./acp-process.js";
-
+import { parseMacSystemProxy, parseWindowsSystemProxy, proxyEnvOverlay } from "./acp-process.js";
 const INHERITED_ENV: NodeJS.ProcessEnv = {
   PATH: "/usr/bin",
   HTTP_PROXY: "http://127.0.0.1:7890",
@@ -97,5 +96,117 @@ describe("proxyEnvOverlay", () => {
     expect(overlay.HTTP_PROXY).toBe("http://127.0.0.1:8888");
     expect(overlay.HTTPS_PROXY).toBe("http://127.0.0.1:8888");
     expect(overlay.ALL_PROXY).toBeUndefined();
+  });
+
+  test("falls back to OS system proxy only when policy is inactive and no host proxy env is set", () => {
+    const systemProxy: NodeJS.ProcessEnv = {
+      HTTP_PROXY: "http://127.0.0.1:7897",
+      HTTPS_PROXY: "http://127.0.0.1:7897",
+      NO_PROXY: "localhost,127.0.0.0/8",
+    };
+    expect(proxyEnvOverlay(undefined, { PATH: "/usr/bin" }, systemProxy)).toEqual(systemProxy);
+    expect(proxyEnvOverlay({ enabled: false }, { PATH: "/usr/bin" }, systemProxy)).toEqual(
+      systemProxy,
+    );
+    // Inherited env vars take precedence over OS system proxy fallback.
+    expect(proxyEnvOverlay(undefined, INHERITED_ENV, systemProxy)).toEqual({});
+    // Explicit direct policy must not fall back to OS system proxy.
+    expect(
+      proxyEnvOverlay(
+        { enabled: true, default: { mode: "direct" } },
+        { PATH: "/usr/bin" },
+        systemProxy,
+      ),
+    ).toEqual({});
+  });
+});
+
+describe("parseWindowsSystemProxy", () => {
+  test("returns empty overlay when Windows system proxy is disabled", () => {
+    const output = [
+      "HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings",
+      "    ProxyEnable    REG_DWORD    0x0",
+      "    ProxyServer    REG_SZ    127.0.0.1:7897",
+    ].join("\r\n");
+    expect(parseWindowsSystemProxy(output)).toEqual({});
+  });
+
+  test("parses host:port Windows system proxy and merges ProxyOverride into NO_PROXY", () => {
+    const output = [
+      "HKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings",
+      "    ProxyEnable    REG_DWORD    0x1",
+      "    ProxyServer    REG_SZ    127.0.0.1:7897",
+      "    ProxyOverride    REG_SZ    localhost;127.*;10.*;*.corp.local;<local>",
+    ].join("\r\n");
+    const env = parseWindowsSystemProxy(output);
+    expect(env.HTTP_PROXY).toBe("http://127.0.0.1:7897");
+    expect(env.HTTPS_PROXY).toBe("http://127.0.0.1:7897");
+    expect(env.ALL_PROXY).toBeUndefined();
+    expect(env.NO_PROXY).toContain("localhost");
+    expect(env.NO_PROXY).toContain(".corp.local");
+    expect(env.NO_PROXY).not.toContain("<local>");
+    expect(env.NO_PROXY).not.toContain("127.*");
+  });
+
+  test("parses per-protocol Windows ProxyServer including HTTP CONNECT https= and socks=", () => {
+    const output = [
+      "    ProxyEnable    REG_DWORD    0x1",
+      "    ProxyServer    REG_SZ    http=127.0.0.1:7890;https=127.0.0.1:7890;socks=127.0.0.1:7891",
+    ].join("\r\n");
+    const env = parseWindowsSystemProxy(output);
+    expect(env.HTTP_PROXY).toBe("http://127.0.0.1:7890");
+    expect(env.HTTPS_PROXY).toBe("http://127.0.0.1:7890");
+    expect(env.ALL_PROXY).toBe("socks5://127.0.0.1:7891");
+  });
+
+  test("parses socks-only Windows ProxyServer", () => {
+    const output = [
+      "    ProxyEnable    REG_DWORD    0x1",
+      "    ProxyServer    REG_SZ    socks=127.0.0.1:1080",
+    ].join("\r\n");
+    const env = parseWindowsSystemProxy(output);
+    expect(env.HTTP_PROXY).toBe("socks5://127.0.0.1:1080");
+    expect(env.HTTPS_PROXY).toBe("socks5://127.0.0.1:1080");
+    expect(env.ALL_PROXY).toBe("socks5://127.0.0.1:1080");
+  });
+});
+
+describe("parseMacSystemProxy", () => {
+  test("parses scutil HTTP/HTTPS proxy and ExceptionsList", () => {
+    const output = [
+      "<dictionary> {",
+      "  ExceptionsList : <array> {",
+      "    0 : *.local",
+      "    1 : corp.internal",
+      "  }",
+      "  HTTPEnable : 1",
+      "  HTTPPort : 7890",
+      "  HTTPProxy : 127.0.0.1",
+      "  HTTPSEnable : 1",
+      "  HTTPSPort : 7890",
+      "  HTTPSProxy : 127.0.0.1",
+      "}",
+    ].join("\n");
+    const env = parseMacSystemProxy(output);
+    expect(env.HTTP_PROXY).toBe("http://127.0.0.1:7890");
+    expect(env.HTTPS_PROXY).toBe("http://127.0.0.1:7890");
+    expect(env.NO_PROXY).toContain(".local");
+    expect(env.NO_PROXY).toContain("corp.internal");
+  });
+
+  test("falls back to SOCKS proxy in scutil when HTTP/HTTPS are disabled", () => {
+    const output = [
+      "<dictionary> {",
+      "  HTTPEnable : 0",
+      "  HTTPSEnable : 0",
+      "  SOCKSEnable : 1",
+      "  SOCKSPort : 7891",
+      "  SOCKSProxy : 127.0.0.1",
+      "}",
+    ].join("\n");
+    const env = parseMacSystemProxy(output);
+    expect(env.HTTP_PROXY).toBe("socks5://127.0.0.1:7891");
+    expect(env.HTTPS_PROXY).toBe("socks5://127.0.0.1:7891");
+    expect(env.ALL_PROXY).toBe("socks5://127.0.0.1:7891");
   });
 });

@@ -5,7 +5,7 @@ import {
   type NewSessionRequest,
   type SessionConfigOption,
 } from "@agentclientprotocol/sdk";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
@@ -514,4 +514,295 @@ test("preserves normal assistant responses starting with a warning symbol and ke
   } finally {
     await session.close();
   }
+});
+
+test("does not let mode-only configOptions hide model/thinking updates on session/new or session/load", async () => {
+  const modeOnly: SessionConfigOption[] = [
+    {
+      id: "mode",
+      category: "mode",
+      name: "Mode",
+      type: "select",
+      currentValue: "default",
+      options: [{ value: "default", name: "Default" }],
+    },
+  ];
+  const withModel: SessionConfigOption[] = [
+    {
+      id: "model",
+      category: "model",
+      name: "Model",
+      type: "select",
+      currentValue: "gemini-4-neon",
+      options: [{ value: "gemini-4-neon", name: "Gemini 4 Neon" }],
+    },
+    ...modeOnly,
+  ];
+  vi.mocked(openAcpProcess).mockImplementation(async ({ app }) => {
+    const peer = agent()
+      .onRequest("initialize", () => ({
+        protocolVersion: PROTOCOL_VERSION,
+        agentCapabilities: { loadSession: true },
+      }))
+      .onRequest("session/new", async ({ client }) => {
+        await client.notify("session/update", {
+          sessionId: NATIVE_SESSION_ID,
+          update: { sessionUpdate: "config_option_update", configOptions: withModel },
+        });
+        return { sessionId: NATIVE_SESSION_ID, configOptions: modeOnly };
+      })
+      .onRequest("session/load", async ({ params, client }) => {
+        await client.notify("session/update", {
+          sessionId: params.sessionId,
+          update: { sessionUpdate: "config_option_update", configOptions: withModel },
+        });
+        return { configOptions: modeOnly };
+      });
+    const connection = app.connect(peer);
+    const initialization = await connection.agent.request("initialize", {
+      protocolVersion: PROTOCOL_VERSION,
+    });
+    return { connection, initialization, close: async () => connection.close() };
+  });
+
+  const client = new AntigravityAgentClient();
+  const created = await client.createSession({ provider: "antigravity", cwd: root });
+  try {
+    expect(created.features).toContainEqual(
+      expect.objectContaining({ id: "model", value: "gemini-4-neon" }),
+    );
+  } finally {
+    await created.close();
+  }
+
+  const resumed = await client.resumeSession({
+    provider: "antigravity",
+    sessionId: NATIVE_SESSION_ID,
+    metadata: { cwd: root },
+  });
+  try {
+    expect(resumed.features).toContainEqual(
+      expect.objectContaining({ id: "model", value: "gemini-4-neon" }),
+    );
+  } finally {
+    await resumed.close();
+  }
+});
+
+test("falls back to legacy ACP models field and session/set_model when configOptions omits model", async () => {
+  const setModelCalls: Array<{ sessionId: string; modelId: string }> = [];
+  vi.mocked(openAcpProcess).mockImplementationOnce(async ({ app }) => {
+    const peer = agent()
+      .onRequest("initialize", () => ({ protocolVersion: PROTOCOL_VERSION }))
+      .onRequest("session/new", () => ({
+        sessionId: NATIVE_SESSION_ID,
+        configOptions: [
+          {
+            id: "mode",
+            category: "mode",
+            name: "Mode",
+            type: "select",
+            currentValue: "default",
+            options: [{ value: "default", name: "Default" }],
+          },
+        ],
+        models: {
+          currentModelId: "gemini-3-pro",
+          availableModels: [
+            { modelId: "gemini-3-pro", name: "Gemini 3 Pro" },
+            { modelId: "claude-sonnet-4-6", name: "Claude Sonnet 4.6" },
+          ],
+        },
+      }))
+      .onRequest(
+        "session/set_model",
+        (raw) => raw as { sessionId: string; modelId: string },
+        ({ params }) => {
+          setModelCalls.push(params);
+          return {};
+        },
+      );
+    const connection = app.connect(peer);
+    const initialization = await connection.agent.request("initialize", {
+      protocolVersion: PROTOCOL_VERSION,
+    });
+    return { connection, initialization, close: async () => connection.close() };
+  });
+
+  const session = await new AntigravityAgentClient().createSession({
+    provider: "antigravity",
+    cwd: root,
+  });
+  try {
+    expect(session.features).toContainEqual(
+      expect.objectContaining({
+        id: "model",
+        value: "gemini-3-pro",
+        options: [
+          { id: "gemini-3-pro", label: "Gemini 3 Pro", description: undefined },
+          { id: "claude-sonnet-4-6", label: "Claude Sonnet 4.6", description: undefined },
+        ],
+      }),
+    );
+    await session.setFeature?.("model", "claude-sonnet-4-6");
+    expect(setModelCalls).toEqual([{ sessionId: NATIVE_SESSION_ID, modelId: "claude-sonnet-4-6" }]);
+    expect(session.features).toContainEqual(
+      expect.objectContaining({ id: "model", value: "claude-sonnet-4-6" }),
+    );
+  } finally {
+    await session.close();
+  }
+});
+
+test("reloads idle Antigravity sessions missing models when host proxy policy changes", async () => {
+  let spawns = 0;
+  const seenPolicies: Array<unknown> = [];
+  vi.mocked(openAcpProcess).mockImplementation(async ({ app, proxyPolicy }) => {
+    const spawnIndex = ++spawns;
+    seenPolicies.push(proxyPolicy);
+    const peer = agent()
+      .onRequest("initialize", () => ({
+        protocolVersion: PROTOCOL_VERSION,
+        agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {} } },
+      }))
+      .onRequest("session/new", () => ({
+        sessionId: NATIVE_SESSION_ID,
+        configOptions: [],
+      }))
+      .onRequest("session/resume", () => ({
+        configOptions:
+          spawnIndex >= 2
+            ? [
+                {
+                  id: "model",
+                  category: "model",
+                  name: "Model",
+                  type: "select",
+                  currentValue: "gemini-4-neon",
+                  options: [{ value: "gemini-4-neon", name: "Gemini 4 Neon" }],
+                },
+              ]
+            : [],
+      }));
+    const connection = app.connect(peer);
+    const initialization = await connection.agent.request("initialize", {
+      protocolVersion: PROTOCOL_VERSION,
+    });
+    return { connection, initialization, close: async () => connection.close() };
+  });
+
+  const client = new AntigravityAgentClient({ enabled: false });
+  const session = await client.createSession({ provider: "antigravity", cwd: root });
+  const featureEvents: string[] = [];
+  session.subscribe((event) => {
+    if (event.type === "features_changed") featureEvents.push(event.type);
+  });
+  try {
+    expect(session.features).toEqual([]);
+    await client.setDefaultProxyPolicy({
+      enabled: true,
+      default: { mode: "proxy", url: "http://127.0.0.1:7890" },
+    });
+    expect(spawns).toBe(2);
+    expect(seenPolicies[1]).toEqual({
+      enabled: true,
+      default: { mode: "proxy", url: "http://127.0.0.1:7890" },
+    });
+    expect(session.features).toContainEqual(
+      expect.objectContaining({ id: "model", value: "gemini-4-neon" }),
+    );
+    expect(featureEvents.length).toBeGreaterThan(0);
+  } finally {
+    await session.close();
+  }
+});
+
+test("listDraftFeatures returns cached Antigravity model/thinking across workspaces and ignores broken model-less records", async () => {
+  const healthyOptions: SessionConfigOption[] = [
+    {
+      id: "model",
+      category: "model",
+      name: "Model",
+      type: "select",
+      currentValue: "gemini-4-neon",
+      options: [
+        { value: "gemini-4-neon", name: "Gemini 4 Neon" },
+        { value: "claude-sonnet-4-6", name: "Claude Sonnet 4.6" },
+      ],
+    },
+    {
+      id: "thought_level",
+      category: "thought_level",
+      name: "Thinking",
+      type: "select",
+      currentValue: "high",
+      options: [{ value: "high", name: "High" }],
+    },
+  ];
+  let sessionCount = 0;
+  vi.mocked(openAcpProcess).mockImplementation(async ({ app }) => {
+    const index = ++sessionCount;
+    const peer = agent()
+      .onRequest("initialize", () => ({
+        protocolVersion: PROTOCOL_VERSION,
+        agentCapabilities: { loadSession: true },
+      }))
+      .onRequest("session/new", () => ({
+        sessionId: `${NATIVE_SESSION_ID}-${index}`,
+        configOptions: index === 1 ? healthyOptions : [],
+      }))
+      .onRequest("session/set_config_option", ({ params }) => {
+        const updated: SessionConfigOption[] = [];
+        for (const opt of healthyOptions) {
+          updated.push(
+            opt.id === params.configId ? { ...opt, currentValue: String(params.value) } : opt,
+          );
+        }
+        return { configOptions: updated };
+      });
+    const connection = app.connect(peer);
+    const initialization = await connection.agent.request("initialize", {
+      protocolVersion: PROTOCOL_VERSION,
+    });
+    return { connection, initialization, close: async () => connection.close() };
+  });
+
+  // Session 1 has models and selects a specific model.
+  await agentManager.createAgent(
+    { provider: "antigravity", cwd: root, model: "claude-sonnet-4-6" },
+    AGENT_ID,
+    WORKSPACE,
+  );
+  await closeAgentAndFlush();
+
+  // Session 2 is newer in the same cwd, but failed to load models.
+  const brokenId = "00000000-0000-4000-8000-000000000312";
+  await agentManager.createAgent({ provider: "antigravity", cwd: root }, brokenId, {
+    workspaceId: "workspace-antigravity-2",
+  });
+  await agentManager.closeAgent(brokenId);
+  await agentManager.flush();
+  await agentStorage.flush();
+
+  openManager();
+  // Draft in a brand-new workspace cwd still gets the cached Antigravity model/thinking catalog.
+  const otherCwd = join(root, "other-workspace");
+  await mkdir(otherCwd, { recursive: true });
+  const draftFeatures = await agentManager.listDraftFeatures({
+    provider: "antigravity",
+    cwd: otherCwd,
+  });
+  expect(draftFeatures).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({ id: "workflow_mode" }),
+      expect.objectContaining({
+        id: "model",
+        options: expect.arrayContaining([
+          expect.objectContaining({ id: "gemini-4-neon" }),
+          expect.objectContaining({ id: "claude-sonnet-4-6" }),
+        ]),
+      }),
+      expect.objectContaining({ id: "thinking" }),
+    ]),
+  );
 });

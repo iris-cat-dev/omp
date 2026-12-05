@@ -1,4 +1,5 @@
 import type { ClientApp, ClientConnection, InitializeResponse } from "@agentclientprotocol/sdk";
+import { execFile } from "node:child_process";
 import type { ProxyPolicy } from "@omp-desktop/protocol/provider-config";
 import { constants } from "node:fs";
 
@@ -12,11 +13,14 @@ function loadAcpSdk(): Promise<AcpSdkModule> {
 import { access, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import { delimiter, extname, isAbsolute, resolve } from "node:path";
+import { promisify } from "node:util";
 import { Readable, Writable } from "node:stream";
 import { spawnProcess } from "../../../../utils/spawn.js";
 import { terminateWithTreeKill } from "../../../../utils/tree-kill.js";
 import { resolveDaemonVersion } from "../../../daemon-version.js";
 
+const execFileAsync = promisify(execFile);
+const SYSTEM_PROXY_TIMEOUT_MS = 1_500;
 const INITIALIZE_TIMEOUT_MS = 15_000;
 const GRACEFUL_SHUTDOWN_TIMEOUT_MS = 2_000;
 const FORCE_SHUTDOWN_TIMEOUT_MS = 1_000;
@@ -38,13 +42,203 @@ const LOCAL_BYPASS = [
   "fc00::/7",
 ].join(",");
 
+function hasInheritedProxyEnv(baseEnv: NodeJS.ProcessEnv): boolean {
+  return Object.entries(baseEnv).some(
+    ([key, value]) =>
+      /^(?:https?|all)_proxy$/i.test(key) && typeof value === "string" && value.trim().length > 0,
+  );
+}
+
+function formatHostPort(host: string, port: string): string {
+  const trimmedHost = host.trim();
+  const normalizedHost =
+    trimmedHost.includes(":") && !trimmedHost.startsWith("[") ? `[${trimmedHost}]` : trimmedHost;
+  return `${normalizedHost}:${port.trim()}`;
+}
+
+function normalizeProxyUrl(raw: string, defaultScheme: "http" | "socks5"): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const candidate = /^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed)
+    ? trimmed
+    : `${defaultScheme}://${trimmed}`;
+  try {
+    const parsed = new URL(candidate);
+    if (!parsed.hostname) return null;
+    if (!/^(?:https?|socks5h?):$/i.test(parsed.protocol)) return null;
+    return candidate;
+  } catch {
+    return null;
+  }
+}
+
+function buildNoProxyValue(extraRules: readonly string[]): string {
+  const seen = new Set(LOCAL_BYPASS.split(","));
+  const merged = [...seen];
+  for (const raw of extraRules) {
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.toLowerCase() === "<local>") continue;
+    const normalized = trimmed.startsWith("*.") ? trimmed.slice(1) : trimmed;
+    // Go's httpproxy does not support glob wildcards like `127.*`; loopback/RFC1918
+    // ranges are already covered by LOCAL_BYPASS CIDRs.
+    if (normalized.includes("*")) continue;
+    const key = normalized.toLowerCase();
+    if (!seen.has(key)) {
+      seen.add(key);
+      merged.push(normalized);
+    }
+  }
+  return merged.join(",");
+}
+
+function parseWindowsKeyedProxyServer(serverRaw: string): NodeJS.ProcessEnv {
+  const entries = new Map<string, string>();
+  for (const part of serverRaw.split(";")) {
+    const eq = part.indexOf("=");
+    if (eq <= 0) continue;
+    const scheme = part.slice(0, eq).trim().toLowerCase();
+    const target = part.slice(eq + 1).trim();
+    if (scheme && target) entries.set(scheme, target);
+  }
+  const env: NodeJS.ProcessEnv = {};
+  // WinINET `https=host:port` specifies an HTTP CONNECT proxy for HTTPS traffic unless
+  // an explicit scheme is included.
+  const httpTarget = entries.get("http");
+  const httpsTarget = entries.get("https");
+  const socksTarget = entries.get("socks") ?? entries.get("socks5") ?? entries.get("socks4");
+  const httpUrl = httpTarget ? normalizeProxyUrl(httpTarget, "http") : null;
+  const httpsUrl = httpsTarget ? normalizeProxyUrl(httpsTarget, "http") : null;
+  const socksUrl = socksTarget ? normalizeProxyUrl(socksTarget, "socks5") : null;
+  if (httpUrl) env.HTTP_PROXY = httpUrl;
+  if (httpsUrl) env.HTTPS_PROXY = httpsUrl;
+  if (socksUrl) {
+    env.HTTP_PROXY ??= socksUrl;
+    env.HTTPS_PROXY ??= socksUrl;
+    env.ALL_PROXY = socksUrl;
+  }
+  return env;
+}
+
+function parseWindowsSimpleProxyServer(serverRaw: string): NodeJS.ProcessEnv {
+  const url = normalizeProxyUrl(serverRaw, "http");
+  if (!url) return {};
+  const env: NodeJS.ProcessEnv = { HTTP_PROXY: url, HTTPS_PROXY: url };
+  if (/^socks5h?:\/\//i.test(url)) env.ALL_PROXY = url;
+  return env;
+}
+
+export function parseWindowsSystemProxy(regOutput: string): NodeJS.ProcessEnv {
+  const values = new Map<string, string>();
+  for (const line of regOutput.split(/\r?\n/)) {
+    const match = /^\s*(\S+)\s+REG_\S+\s+(.*)$/i.exec(line);
+    if (match) values.set(match[1].toLowerCase(), match[2].trim());
+  }
+  const enableRaw = values.get("proxyenable");
+  if (!enableRaw || Number.parseInt(enableRaw, 0) !== 1) return {};
+
+  const serverRaw = values.get("proxyserver")?.trim() ?? "";
+  if (!serverRaw) return {};
+
+  const env = serverRaw.includes("=")
+    ? parseWindowsKeyedProxyServer(serverRaw)
+    : parseWindowsSimpleProxyServer(serverRaw);
+  if (!env.HTTP_PROXY && !env.HTTPS_PROXY && !env.ALL_PROXY) return {};
+  const overrides = (values.get("proxyoverride") ?? "").split(";");
+  env.NO_PROXY = buildNoProxyValue(overrides);
+  return env;
+}
+
+function parseScutilProxyOutput(scutilOutput: string): {
+  fields: Map<string, string>;
+  exceptions: string[];
+} {
+  const fields = new Map<string, string>();
+  const exceptions: string[] = [];
+  let inExceptions = false;
+  for (const line of scutilOutput.split(/\r?\n/)) {
+    if (inExceptions) {
+      if (/^\s*\}/.test(line)) {
+        inExceptions = false;
+      } else {
+        const item = /^\s*\d+\s*:\s*(.+)$/.exec(line);
+        if (item) exceptions.push(item[1].trim());
+      }
+      continue;
+    }
+    if (/^\s*ExceptionsList\s*:\s*<array>\s*\{/.test(line)) {
+      inExceptions = true;
+      continue;
+    }
+    const match = /^\s*([A-Za-z0-9_]+)\s*:\s*(.+)$/.exec(line);
+    if (match) fields.set(match[1], match[2].trim());
+  }
+  return { fields, exceptions };
+}
+
+function readScutilEndpoint(
+  fields: ReadonlyMap<string, string>,
+  prefix: "HTTP" | "HTTPS" | "SOCKS",
+  defaultScheme: "http" | "socks5",
+): string | null {
+  if (fields.get(`${prefix}Enable`) !== "1") return null;
+  const host = fields.get(`${prefix}Proxy`);
+  const port = fields.get(`${prefix}Port`);
+  if (!host || !port) return null;
+  return normalizeProxyUrl(formatHostPort(host, port), defaultScheme);
+}
+
+export function parseMacSystemProxy(scutilOutput: string): NodeJS.ProcessEnv {
+  const { fields, exceptions } = parseScutilProxyOutput(scutilOutput);
+  const env: NodeJS.ProcessEnv = {};
+  const httpUrl = readScutilEndpoint(fields, "HTTP", "http");
+  const httpsUrl = readScutilEndpoint(fields, "HTTPS", "http");
+  if (httpUrl) env.HTTP_PROXY = httpUrl;
+  if (httpsUrl) env.HTTPS_PROXY = httpsUrl;
+  if (!env.HTTP_PROXY && !env.HTTPS_PROXY) {
+    const socksUrl = readScutilEndpoint(fields, "SOCKS", "socks5");
+    if (socksUrl) {
+      env.HTTP_PROXY = socksUrl;
+      env.HTTPS_PROXY = socksUrl;
+      env.ALL_PROXY = socksUrl;
+    }
+  }
+  if (!env.HTTP_PROXY && !env.HTTPS_PROXY && !env.ALL_PROXY) return {};
+  env.NO_PROXY = buildNoProxyValue(exceptions);
+  return env;
+}
+
+async function resolveOsSystemProxyEnv(): Promise<NodeJS.ProcessEnv> {
+  try {
+    if (process.platform === "win32") {
+      const { stdout } = await execFileAsync(
+        "reg.exe",
+        ["query", "HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings"],
+        { timeout: SYSTEM_PROXY_TIMEOUT_MS, windowsHide: true },
+      );
+      return parseWindowsSystemProxy(stdout);
+    }
+    if (process.platform === "darwin") {
+      const { stdout } = await execFileAsync("/usr/sbin/scutil", ["--proxy"], {
+        timeout: SYSTEM_PROXY_TIMEOUT_MS,
+      });
+      return parseMacSystemProxy(stdout);
+    }
+  } catch {
+    // Best-effort fallback only: never fail session creation when OS proxy lookup is unavailable.
+  }
+  return {};
+}
+
 export function proxyEnvOverlay(
   policy: ProxyPolicy | undefined,
   baseEnv: NodeJS.ProcessEnv = process.env,
+  fallbackSystemProxyEnv?: NodeJS.ProcessEnv,
 ): NodeJS.ProcessEnv {
-  if (!policy?.enabled) return {};
-  const route = policy.antigravity ?? policy.default;
-  if (!route) return {};
+  const route = policy?.enabled ? (policy.antigravity ?? policy.default) : undefined;
+  if (!route) {
+    if (hasInheritedProxyEnv(baseEnv)) return {};
+    return fallbackSystemProxyEnv ? { ...fallbackSystemProxyEnv } : {};
+  }
 
   const env: NodeJS.ProcessEnv = {};
   // An explicit Desktop route (proxy or direct) overrides inherited proxy variables. Remove
@@ -57,9 +251,21 @@ export function proxyEnvOverlay(
   env.HTTP_PROXY = route.url;
   env.HTTPS_PROXY = route.url;
   // OMP matches both the bare domain and its subdomains, even with a leading dot.
-  const rules = policy.noProxy?.map((rule) => rule.replace(/^\./, "")).join(",");
+  const rules = policy?.noProxy?.map((rule) => rule.replace(/^\./, "")).join(",");
   env.NO_PROXY = rules ? `${LOCAL_BYPASS},${rules}` : LOCAL_BYPASS;
   return env;
+}
+
+async function resolveAcpProxyEnvOverlay(
+  policy: ProxyPolicy | undefined,
+  baseEnv: NodeJS.ProcessEnv,
+): Promise<NodeJS.ProcessEnv> {
+  const hasExplicitRoute = Boolean(policy?.enabled && (policy.antigravity ?? policy.default));
+  const systemProxyEnv =
+    !hasExplicitRoute && !hasInheritedProxyEnv(baseEnv)
+      ? await resolveOsSystemProxyEnv()
+      : undefined;
+  return proxyEnvOverlay(policy, baseEnv, systemProxyEnv);
 }
 
 export interface AcpProcess {
@@ -125,12 +331,13 @@ export async function openAcpProcess(options: {
   if (!isDirectExecutablePath(executable)) throw new Error("Invalid Antigravity CLI path.");
 
   const version = resolveDaemonVersion();
+  const envOverlay = await resolveAcpProxyEnvOverlay(options.proxyPolicy, process.env);
   // Stderr is not part of ACP and may contain sensitive diagnostics. Never capture it.
   const child = spawnProcess(resolve(executable), ["acp"], {
     cwd,
     shell: false,
     stdio: ["pipe", "pipe", "ignore"],
-    envOverlay: proxyEnvOverlay(options.proxyPolicy),
+    envOverlay,
   });
   const childClosed = Promise.withResolvers<void>();
   child.once("close", () => childClosed.resolve());

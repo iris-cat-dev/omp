@@ -54,10 +54,7 @@ import {
 } from "@omp-desktop/protocol/agent-team";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { buildSelectableProviderSelectorProviders } from "@/provider-selection/provider-selection";
-import {
-  TEAM_WORKBENCH_MIN_PANE_WIDTH,
-  TeamWorkbench,
-} from "@/team/team-workbench";
+import { TEAM_WORKBENCH_MIN_PANE_WIDTH, TeamWorkbench } from "@/team/team-workbench";
 import type { TeamModelSelectionValue } from "@/team/team-model-dropdown";
 import type { WorkspaceComposerAttachment } from "@/attachments/types";
 import {
@@ -217,25 +214,41 @@ async function submitDraftCreateRequest(input: {
     modeOptionIds: composerState.modeOptions.map((mode) => mode.id),
     selectedMode: composerState.selectedMode,
   });
-  let featureValues = autoSubmitConfig?.featureValues ?? composerState.featureValues;
-  const parsedTeamSetup = TeamSetupSchema.safeParse(featureValues?.[TEAM_SETUP_FEATURE_ID]).data;
+  let rawFeatureValues = autoSubmitConfig?.featureValues ?? composerState.featureValues;
+  const parsedTeamSetup = TeamSetupSchema.safeParse(rawFeatureValues?.[TEAM_SETUP_FEATURE_ID]).data;
+  const draftAntigravityModel =
+    typeof rawFeatureValues?.model === "string" && rawFeatureValues.model.trim().length > 0
+      ? rawFeatureValues.model
+      : undefined;
+  const draftAntigravityThinking =
+    typeof rawFeatureValues?.thinking === "string" && rawFeatureValues.thinking.trim().length > 0
+      ? rawFeatureValues.thinking
+      : undefined;
   const resolvedModel =
     autoSubmitConfig?.model ??
     (provider === "antigravity"
-      ? (input.antigravityLeadOverride?.modelId || undefined)
+      ? input.antigravityLeadOverride?.modelId || draftAntigravityModel || undefined
       : composerState.effectiveModelId || undefined);
   if (
     parsedTeamSetup?.leadAccountId &&
     (provider !== "omp" || !isTeamCodexModel(provider, resolvedModel))
   ) {
     delete parsedTeamSetup.leadAccountId;
-    featureValues = { ...featureValues, [TEAM_SETUP_FEATURE_ID]: parsedTeamSetup };
+    rawFeatureValues = { ...rawFeatureValues, [TEAM_SETUP_FEATURE_ID]: parsedTeamSetup };
   }
   const resolvedThinking =
     autoSubmitConfig?.thinkingOptionId ??
     (provider === "antigravity"
-      ? (input.antigravityLeadOverride?.thinkingOptionId || undefined)
+      ? input.antigravityLeadOverride?.thinkingOptionId || draftAntigravityThinking || undefined
       : composerState.effectiveThinkingOptionId || undefined);
+  const featureValues =
+    provider === "antigravity" && rawFeatureValues
+      ? {
+          ...rawFeatureValues,
+          ...(resolvedModel ? { model: resolvedModel } : {}),
+          ...(resolvedThinking ? { thinking: resolvedThinking } : {}),
+        }
+      : rawFeatureValues;
   const config = buildWorkspaceDraftAgentConfig({
     provider,
     cwd,
@@ -755,8 +768,7 @@ export function WorkspaceDraftAgentTab({
   const draftAntigravityAvailable = useMemo(
     () =>
       draftProviderEntries?.some(
-        (entry) =>
-          entry.provider === "antigravity" && entry.enabled && entry.status === "ready",
+        (entry) => entry.provider === "antigravity" && entry.enabled && entry.status === "ready",
       ) === true,
     [draftProviderEntries],
   );
@@ -765,13 +777,49 @@ export function WorkspaceDraftAgentTab({
   );
   const draftLeadProvider: "omp" | "antigravity" =
     draftProvider === "antigravity" ? "antigravity" : "omp";
+  const draftAntigravityModelFeature = useMemo(
+    () => draftFeatures?.find((feature) => feature.type === "select" && feature.id === "model"),
+    [draftFeatures],
+  );
+  const draftAntigravityThinkingFeature = useMemo(
+    () => draftFeatures?.find((feature) => feature.type === "select" && feature.id === "thinking"),
+    [draftFeatures],
+  );
+  const draftAntigravityModelOptions = useMemo(
+    () =>
+      draftAntigravityModelFeature?.type === "select"
+        ? draftAntigravityModelFeature.options.map((option) => ({
+            id: option.id,
+            label: option.label,
+          }))
+        : undefined,
+    [draftAntigravityModelFeature],
+  );
+  const draftAntigravityThinkingOptions = useMemo(
+    () =>
+      draftAntigravityThinkingFeature?.type === "select"
+        ? draftAntigravityThinkingFeature.options.map((option) => ({
+            id: option.id,
+            label: option.label,
+          }))
+        : undefined,
+    [draftAntigravityThinkingFeature],
+  );
+  const draftFeatureModelId =
+    typeof composerState.featureValues?.model === "string"
+      ? composerState.featureValues.model
+      : null;
+  const draftFeatureThinkingId =
+    typeof composerState.featureValues?.thinking === "string"
+      ? composerState.featureValues.thinking
+      : null;
   const draftLeadModelId =
     draftLeadProvider === "antigravity"
-      ? draftAgyLeadOverride.modelId
+      ? (draftAgyLeadOverride.modelId ?? draftFeatureModelId)
       : composerState.effectiveModelId || null;
   const draftLeadThinkingOptionId =
     draftLeadProvider === "antigravity"
-      ? draftAgyLeadOverride.thinkingOptionId
+      ? (draftAgyLeadOverride.thinkingOptionId ?? draftFeatureThinkingId)
       : composerState.effectiveThinkingOptionId || null;
   const draftSetProviderAndModel = composerState.setProviderAndModelFromUser;
   const handleSelectDraftLeadModel = useCallback(
@@ -781,13 +829,15 @@ export function WorkspaceDraftAgentTab({
           modelId: selection.modelId,
           thinkingOptionId: selection.thinkingOptionId ?? null,
         });
+        if (selection.modelId) draftOnSetFeature?.("model", selection.modelId);
+        if (selection.thinkingOptionId) draftOnSetFeature?.("thinking", selection.thinkingOptionId);
         draftSetProviderAndModel("antigravity", "");
         return;
       }
       setDraftAgyLeadOverride({ modelId: null, thinkingOptionId: null });
       draftSetProviderAndModel("omp", selection.modelId ?? "");
     },
-    [draftSetProviderAndModel],
+    [draftOnSetFeature, draftSetProviderAndModel],
   );
   const draftTeamSetupSource = useMemo(
     () =>
@@ -804,6 +854,8 @@ export function WorkspaceDraftAgentTab({
             leadThinkingOptionId: draftLeadThinkingOptionId,
             leadName: draftTeamSetup?.leadName ?? null,
             onSelectLeadModel: handleSelectDraftLeadModel,
+            antigravityModelOptions: draftAntigravityModelOptions,
+            antigravityThinkingOptions: draftAntigravityThinkingOptions,
             antigravityAvailable: draftAntigravityAvailable,
             externalWorkersSupported: draftExternalWorkersSupported,
           }
@@ -812,6 +864,8 @@ export function WorkspaceDraftAgentTab({
       applyDraftTeamSetup,
       client,
       draftAntigravityAvailable,
+      draftAntigravityModelOptions,
+      draftAntigravityThinkingOptions,
       draftExternalWorkersSupported,
       draftLeadModelId,
       draftLeadProvider,
@@ -832,12 +886,7 @@ export function WorkspaceDraftAgentTab({
       disabled: isSubmitting,
       teamSetup: draftTeamSetupSource,
     }),
-    [
-      composerState.agentControls,
-      draftTeamSetupSource,
-      handleDropdownCloseFocus,
-      isSubmitting,
-    ],
+    [composerState.agentControls, draftTeamSetupSource, handleDropdownCloseFocus, isSubmitting],
   );
   let draftGoalEnabled = false;
   let draftGoalObjective = "";
@@ -868,74 +917,77 @@ export function WorkspaceDraftAgentTab({
     <View style={styles.root} onLayout={handleDraftRootLayout}>
       <View style={styles.container}>
         <View style={styles.contentContainer}>
-        {isSubmitting && draftAgent ? (
-          <View style={styles.streamContainer}>
-            <AgentStreamView
-              agentId={tabId}
-              serverId={serverId}
-              context={draftAgent}
-              streamItems={submittedStreamItems}
-              pendingMessageSubmissions={pendingMessageSubmissions}
-              turnPresentation={DRAFT_TURN_PRESENTATION}
-              pendingPermissions={EMPTY_PENDING_PERMISSIONS}
-              onOpenWorkspaceFile={onOpenWorkspaceFile}
-            />
-          </View>
-        ) : (
-          <ScrollView style={styles.scrollView} contentContainerStyle={styles.configScrollContent}>
-            <View style={styles.configSection}>
-              {formErrorMessage ? (
-                <View style={styles.errorContainer}>
-                  <Text style={styles.errorText}>{formErrorMessage}</Text>
-                </View>
-              ) : null}
+          {isSubmitting && draftAgent ? (
+            <View style={styles.streamContainer}>
+              <AgentStreamView
+                agentId={tabId}
+                serverId={serverId}
+                context={draftAgent}
+                streamItems={submittedStreamItems}
+                pendingMessageSubmissions={pendingMessageSubmissions}
+                turnPresentation={DRAFT_TURN_PRESENTATION}
+                pendingPermissions={EMPTY_PENDING_PERMISSIONS}
+                onOpenWorkspaceFile={onOpenWorkspaceFile}
+              />
             </View>
-          </ScrollView>
-        )}
-      </View>
+          ) : (
+            <ScrollView
+              style={styles.scrollView}
+              contentContainerStyle={styles.configScrollContent}
+            >
+              <View style={styles.configSection}>
+                {formErrorMessage ? (
+                  <View style={styles.errorContainer}>
+                    <Text style={styles.errorText}>{formErrorMessage}</Text>
+                  </View>
+                ) : null}
+              </View>
+            </ScrollView>
+          )}
+        </View>
 
-      <ReanimatedAnimated.View style={inputAreaWrapperStyle} onLayout={onInputAreaLayout}>
-        {importPillPress ? (
-          <View style={styles.importPillRow}>
-            <View style={styles.importPillContent}>
-              <ComposerImportPill onPress={importPillPress} />
+        <ReanimatedAnimated.View style={inputAreaWrapperStyle} onLayout={onInputAreaLayout}>
+          {importPillPress ? (
+            <View style={styles.importPillRow}>
+              <View style={styles.importPillContent}>
+                <ComposerImportPill onPress={importPillPress} />
+              </View>
             </View>
-          </View>
-        ) : null}
-        {draftGoalEnabled ? (
-          <GoalBar
-            goal={null}
-            initialObjective={draftGoalObjective}
-            disabled={isSubmitting}
-            onSave={saveDraftGoal}
-            onAction={controlDraftGoal}
+          ) : null}
+          {draftGoalEnabled ? (
+            <GoalBar
+              goal={null}
+              initialObjective={draftGoalObjective}
+              disabled={isSubmitting}
+              onSave={saveDraftGoal}
+              onAction={controlDraftGoal}
+            />
+          ) : null}
+          <Composer
+            agentId={tabId}
+            serverId={serverId}
+            workspaceId={workspaceId}
+            externalKeyboardShift
+            isPaneFocused={isPaneFocused}
+            onSubmitMessage={handleCreateFromInput}
+            isSubmitLoading={isSubmitting}
+            blurOnSubmit={true}
+            value={draftInput.text}
+            onChangeText={draftInput.editText}
+            textReplacementKey={draftInput.textReplacementKey}
+            attachments={draftInput.attachments}
+            attachmentScopeKeys={attachmentScopeKeys}
+            onOpenWorkspaceAttachment={handleOpenWorkspaceAttachment}
+            onChangeAttachments={draftInput.setAttachments}
+            cwd={composerState.workingDir}
+            clearDraft={draftInput.clear}
+            autoFocus={shouldAutoFocusWorkspaceDraftComposer({ isPaneFocused, isSubmitting })}
+            autoFocusKey={String(draftInput.attachmentFocusRequestId)}
+            onFocusInput={handleFocusInputCallback}
+            commandDraftConfig={composerState.commandDraftConfig}
+            agentControls={composerAgentControls}
+            isCompactLayout={isCompactComposerLayout}
           />
-        ) : null}
-        <Composer
-          agentId={tabId}
-          serverId={serverId}
-          workspaceId={workspaceId}
-          externalKeyboardShift
-          isPaneFocused={isPaneFocused}
-          onSubmitMessage={handleCreateFromInput}
-          isSubmitLoading={isSubmitting}
-          blurOnSubmit={true}
-          value={draftInput.text}
-          onChangeText={draftInput.editText}
-          textReplacementKey={draftInput.textReplacementKey}
-          attachments={draftInput.attachments}
-          attachmentScopeKeys={attachmentScopeKeys}
-          onOpenWorkspaceAttachment={handleOpenWorkspaceAttachment}
-          onChangeAttachments={draftInput.setAttachments}
-          cwd={composerState.workingDir}
-          clearDraft={draftInput.clear}
-          autoFocus={shouldAutoFocusWorkspaceDraftComposer({ isPaneFocused, isSubmitting })}
-          autoFocusKey={String(draftInput.attachmentFocusRequestId)}
-          onFocusInput={handleFocusInputCallback}
-          commandDraftConfig={composerState.commandDraftConfig}
-          agentControls={composerAgentControls}
-          isCompactLayout={isCompactComposerLayout}
-        />
         </ReanimatedAnimated.View>
       </View>
       {draftTeamEnabled ? (

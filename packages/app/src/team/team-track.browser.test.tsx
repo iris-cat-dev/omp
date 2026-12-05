@@ -190,9 +190,7 @@ it("toggles the parallel Team Workbench, inspects OMP and agy worker details, co
     return activityState;
   });
   const onReadActivity = vi.fn(async () => activityState);
-  const onReadCycle = vi.fn(async (cycle: number | null) =>
-    cycle === 1 ? pastView : currentView,
-  );
+  const onReadCycle = vi.fn(async (cycle: number | null) => (cycle === 1 ? pastView : currentView));
   const onOpenWorkerSplit = vi.fn();
 
   let draftApplied: TeamSetup | null = null;
@@ -284,7 +282,12 @@ it("toggles the parallel Team Workbench, inspects OMP and agy worker details, co
           selected
           compact={false}
           connection="ready"
-          lead={{ modelId: "anthropic/claude-opus-4-6", workingIntent: null, startedAt: null, canOpen: false }}
+          lead={{
+            modelId: "anthropic/claude-opus-4-6",
+            workingIntent: null,
+            startedAt: null,
+            canOpen: false,
+          }}
           workbenchOpen={open}
           onToggleWorkbench={() => setOpen((prev) => !prev)}
         />
@@ -317,6 +320,7 @@ it("toggles the parallel Team Workbench, inspects OMP and agy worker details, co
               });
             },
             antigravityAvailable: true,
+            antigravityModelOptions: [{ id: "gemini-2.5-pro", label: "Gemini 2.5 Pro" }],
             externalWorkersSupported: true,
           }}
           providers={[
@@ -351,7 +355,12 @@ it("toggles the parallel Team Workbench, inspects OMP and agy worker details, co
           selected
           collaborationSupported
           connection="ready"
-          lead={{ modelId: "anthropic/claude-opus-4-6", workingIntent: null, startedAt: null, canOpen: false }}
+          lead={{
+            modelId: "anthropic/claude-opus-4-6",
+            workingIntent: null,
+            startedAt: null,
+            canOpen: false,
+          }}
           liveWorkers={
             new Map([
               [
@@ -393,10 +402,12 @@ it("toggles the parallel Team Workbench, inspects OMP and agy worker details, co
 
     // Open inline Worker Detail View for the queued OMP worker (independent of transcript).
     await page.getByTestId(`team-worker-inspect-${ompWorker.id}`).click();
-    await expect.element(page.getByTestId(`team-worker-detail-${ompWorker.id}`)).toBeInTheDocument();
-    await expect.element(page.getByTestId("team-worker-detail-assignment")).toHaveTextContent(
-      "Include the literal <retry> marker & the final outcome.",
-    );
+    await expect
+      .element(page.getByTestId(`team-worker-detail-${ompWorker.id}`))
+      .toBeInTheDocument();
+    await expect
+      .element(page.getByTestId("team-worker-detail-assignment"))
+      .toHaveTextContent("Include the literal <retry> marker & the final outcome.");
 
     // Go back and switch to past cycle 1 via History strip.
     await page.getByTestId("team-worker-detail-back").click();
@@ -426,9 +437,9 @@ it("toggles the parallel Team Workbench, inspects OMP and agy worker details, co
       text: "Focus on test coverage.",
       urgent: true,
     });
-    await expect.element(page.getByTestId("team-message-1")).toHaveTextContent(
-      "Focus on test coverage.",
-    );
+    await expect
+      .element(page.getByTestId("team-message-1"))
+      .toHaveTextContent("Focus on test coverage.");
 
     // Provider and model remain separate choices; non-Codex rows have no account selector.
     await page.getByTestId("team-workbench-tab-setup").click();
@@ -512,9 +523,9 @@ it("toggles the parallel Team Workbench, inspects OMP and agy worker details, co
       .toHaveTextContent("Weekly quota 100% left");
     await page.getByTestId("team-setup-review-gate").click();
     await page.getByTestId("team-setup-rules-toggle").click();
-    await expect.element(page.getByTestId("team-setup-routing-policy-desc")).toHaveTextContent(
-      "assigned model",
-    );
+    await expect
+      .element(page.getByTestId("team-setup-routing-policy-desc"))
+      .toHaveTextContent("assigned model");
     await page.getByTestId("team-setup-worker-count-inc").click();
     await expect.element(page.getByTestId("team-setup-worker-count-value")).toHaveTextContent("2");
     await page.getByTestId("team-setup-max-parallel-inc").click();
@@ -531,9 +542,11 @@ it("toggles the parallel Team Workbench, inspects OMP and agy worker details, co
       .element(page.getByTestId("team-setup-worker-model-0-account"))
       .toHaveTextContent("Usage temporarily unavailable");
 
-    // Pick Antigravity CLI (agy) -> CLI · High from Worker 2's 2-level dropdown.
+    // CLI-reported models and thinking are still selectable for an Antigravity Worker.
     await page.getByTestId("team-setup-worker-model-1-provider").click();
     await page.getByRole("menuitem", { name: "Antigravity CLI (agy)" }).click();
+    await page.getByTestId("team-setup-worker-model-1").click();
+    await page.getByTestId("team-model-agy-live-model-gemini-2.5-pro").click();
     await page.getByTestId("team-setup-worker-model-1").click();
     await page.getByTestId("team-model-agy-choice-high").click();
     await expect
@@ -560,7 +573,7 @@ it("toggles the parallel Team Workbench, inspects OMP and agy worker details, co
         expect.objectContaining({ modelId: "openai-codex/gpt-5.4", accountId: "44" }),
         expect.objectContaining({
           provider: "antigravity",
-          modelId: null,
+          modelId: "gemini-2.5-pro",
           thinkingOptionId: "high",
         }),
       ],

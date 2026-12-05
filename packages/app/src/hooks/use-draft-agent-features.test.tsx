@@ -255,3 +255,81 @@ describe("draft catalog speed controls", () => {
     expect(result.featureValues?.fast_mode).toBe("ultrafast");
   });
 });
+
+describe("antigravity draft session model and thinking features", () => {
+  const agyWorkflow: AgentFeature = {
+    type: "select",
+    id: "workflow_mode",
+    label: "Workflow",
+    value: "standard",
+    options: [
+      { id: "standard", label: "Standard" },
+      { id: "team", label: "Team" },
+    ],
+  };
+  const agyModel: AgentFeature = {
+    type: "select",
+    id: "model",
+    label: "Model",
+    value: "gemini-4-neon",
+    options: [
+      { id: "gemini-4-neon", label: "Gemini 4 Neon" },
+      { id: "claude-sonnet-4-6", label: "Claude Sonnet 4.6" },
+    ],
+  };
+  const agyThinking: AgentFeature = {
+    type: "select",
+    id: "thinking",
+    label: "Thinking",
+    value: "high",
+    options: [
+      { id: "low", label: "Low" },
+      { id: "high", label: "High" },
+    ],
+  };
+
+  function AgyProbe() {
+    result = useDraftAgentFeatures({
+      serverId: "server-1",
+      provider: "antigravity",
+      cwd: "/repo",
+      modeId: null,
+      modelId: null,
+      thinkingOptionId: null,
+    });
+    return null;
+  }
+
+  it("keeps user-selected model and thinking in standard and team Antigravity drafts without persisting to global preferences", async () => {
+    state.hostSupportsTeam = true;
+    state.listProviderFeatures.mockResolvedValue({
+      features: [agyWorkflow, agyModel, agyThinking],
+    });
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={queryClient}>
+          <AgyProbe />
+        </QueryClientProvider>,
+      );
+    });
+    await vi.waitFor(() =>
+      expect(result.features).toContainEqual(expect.objectContaining({ id: "model" })),
+    );
+    // Before explicit selection, no stale model/thinking override is sent.
+    expect(result.featureValues).toBeUndefined();
+    act(() => result.setFeatureValue("model", "claude-sonnet-4-6"));
+    act(() => result.setFeatureValue("thinking", "low"));
+    expect(result.featureValues).toEqual({
+      model: "claude-sonnet-4-6",
+      thinking: "low",
+    });
+    expect(state.saved).toEqual({});
+
+    act(() => result.setFeatureValue("workflow_mode", "team"));
+    expect(result.featureValues).toEqual({
+      workflow_mode: "team",
+      model: "claude-sonnet-4-6",
+      thinking: "low",
+    });
+  });
+});
