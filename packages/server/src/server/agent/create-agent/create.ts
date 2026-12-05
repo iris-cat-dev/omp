@@ -173,18 +173,41 @@ interface ResolvedCreateAgent {
   createdWorktree?: CreatePaseoWorktreeWorkflowResult;
 }
 
-export function assertAgentCreateTeamFeatures(
+function assertAgentCreateTeamFeatures(
   features: Record<string, unknown> | undefined,
-  allowTeam: boolean,
+  allowTeam?: () => boolean,
 ): void {
   if (!features) return;
   const teamSelected = features[OMP_WORKFLOW_FEATURE_ID] === "team";
-  if (teamSelected && !allowTeam) {
-    throw new Error("Only an interactive OMP conversation can create a team");
+  if (teamSelected && !allowTeam?.()) {
+    throw new Error(
+      "Only an interactive top-level conversation with Team support can create a team",
+    );
   }
   if (Object.hasOwn(features, TEAM_SETUP_FEATURE_ID) && !teamSelected) {
     throw new Error("team_setup requires an explicit Team workflow selection");
   }
+}
+
+export function assertSessionCreateTeamFeatures(
+  agentManager: AgentManager,
+  {
+    config,
+    sourceKind,
+    callerAgentId,
+    unattended,
+  }: Pick<CreateAgentFromSessionInput, "config" | "sourceKind" | "callerAgentId" | "unattended">,
+): void {
+  assertAgentCreateTeamFeatures(
+    config.featureValues,
+    () =>
+      sourceKind === "user" &&
+      !config.internal &&
+      !config.sandbox &&
+      !callerAgentId &&
+      !unattended &&
+      agentManager.supportsTeamWorkflowForProvider(config.provider),
+  );
 }
 
 export async function createAgentCommand(
@@ -244,15 +267,7 @@ async function resolveSessionCreateAgent(
   dependencies: CreateAgentCommandDependencies,
   input: CreateAgentFromSessionInput,
 ): Promise<ResolvedCreateAgent> {
-  assertAgentCreateTeamFeatures(
-    input.config.featureValues,
-    input.sourceKind === "user" &&
-      input.config.provider === "omp" &&
-      !input.config.internal &&
-      !input.config.sandbox &&
-      !input.callerAgentId &&
-      !input.unattended,
-  );
+  assertSessionCreateTeamFeatures(dependencies.agentManager, input);
   const trimmedPrompt = input.initialPrompt?.trim();
   const {
     sessionConfig: builtSessionConfig,
@@ -337,8 +352,8 @@ async function resolveMcpCreateAgent(
   dependencies: CreateAgentCommandDependencies,
   input: CreateAgentFromMcpInput,
 ): Promise<ResolvedCreateAgent> {
-  assertAgentCreateTeamFeatures(input.features, false);
-  assertAgentCreateTeamFeatures(input.config?.featureValues, false);
+  assertAgentCreateTeamFeatures(input.features);
+  assertAgentCreateTeamFeatures(input.config?.featureValues);
   if (input.labels && Object.hasOwn(input.labels, TEAM_WORKER_LABEL)) {
     throw new Error("Team Worker membership is managed by the daemon");
   }

@@ -275,6 +275,56 @@ describe("OMP Team over the Desktop daemon", () => {
     }
   });
 
+  test("starts the first Team cycle from a new Antigravity leader conversation", async () => {
+    const fixture = await createTeamFixture(models);
+    const { client, antigravity } = fixture;
+    try {
+      const initialPrompt = "Coordinate the release notes.";
+      const { id } = await client.createAgent({
+        provider: "antigravity",
+        cwd: fixture.cwd,
+        initialPrompt,
+        featureValues: { workflow_mode: "team", team_setup: manualSetup },
+      });
+
+      const turn = await antigravity.turn(id);
+      expect(turn.prompt).toContain(initialPrompt);
+      expect(await getTeam(client, { op: "get", leadId: id })).toMatchObject({
+        setup: manualSetup,
+        cycle: { number: 1, objective: initialPrompt },
+      });
+      await turn.finish("Ready to coordinate.");
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  test("rejects Team creation for unattended, child, sandboxed, and unsupported conversations", async () => {
+    const fixture = await createTeamFixture(models);
+    const { client } = fixture;
+    try {
+      const parent = await client.createAgent({ provider: "antigravity", cwd: fixture.cwd });
+      for (const overrides of [
+        { unattended: true },
+        { callerAgentId: parent.id },
+        { sandbox: { root: fixture.cwd } },
+        { provider: "codex" as const },
+      ]) {
+        await expect(
+          client.createAgent({
+            provider: "antigravity",
+            cwd: fixture.cwd,
+            initialPrompt: "Coordinate the release notes.",
+            featureValues: { workflow_mode: "team", team_setup: manualSetup },
+            ...overrides,
+          }),
+        ).rejects.toThrow("Only an interactive top-level conversation with Team support");
+      }
+    } finally {
+      await fixture.close();
+    }
+  });
+
   test("opens a pre-Team conversation in Team without replacing its native transcript", async () => {
     const fixture = await createTeamFixture(models, { teamAvailableAtStartup: false });
     try {
