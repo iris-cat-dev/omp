@@ -1,5 +1,6 @@
 import React from "react";
 import { cleanup, render } from "@testing-library/react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
 import type * as Lucide from "lucide-react-native";
@@ -14,6 +15,15 @@ import {
 import { ComposerKeyboardScopeProvider } from "@/composer/keyboard-scope";
 import { i18n } from "@/i18n/i18next";
 import { TeamSetupControl } from "./team-setup-form";
+
+vi.mock("expo-clipboard", () => ({ setStringAsync: vi.fn() }));
+vi.mock("@/stores/session-store", () => ({
+  useSessionStore: (selector: (state: { sessions: Record<string, never> }) => unknown) =>
+    selector({ sessions: {} }),
+}));
+vi.mock("@/hooks/use-omp-provider-account-notes", () => ({
+  useOmpProviderAccountNotes: () => ({ notes: {} }),
+}));
 
 vi.mock("lucide-react-native", async (importOriginal) => {
   const icons = await importOriginal<typeof Lucide>();
@@ -55,18 +65,45 @@ it("keeps a confirmed live setup through a stale refresh without retaining unapp
       rejectNextApply = false;
       throw new Error("Configuration changed on the host");
     }
-    return { kind: "team", team: { ...view, revision: 2, setup: request.setup } };
+    return {
+      kind: "team",
+      team: {
+        ...view,
+        revision: (request.expectedRevision ?? view.revision) + 1,
+        setup: request.setup,
+      },
+    };
   });
-  const client = { requestAgentTeam } as unknown as DaemonClient;
-  const tree = (running = false) => (
-    <ComposerKeyboardScopeProvider isActiveComposer>
-      <TeamSetupControl
-        showLabel={false}
-        source={{ client, ready: true, view, onRefresh: () => {} }}
-        providers={[]}
-        running={running}
-      />
-    </ComposerKeyboardScopeProvider>
+  const legacyClient = { requestAgentTeam } as unknown as DaemonClient;
+  const pinnedClient = {
+    requestAgentTeam,
+    getLastServerInfoMessage: () => ({ features: { ompTeamAccountSelection: true } }),
+  } as unknown as DaemonClient;
+  const pinnedView: TeamView = {
+    ...view,
+    revision: 3,
+    setup: { ...view.setup, leadAccountId: "11" },
+  };
+  const queryClient = new QueryClient();
+  const tree = (running = false, restored = false) => (
+    <QueryClientProvider client={queryClient}>
+      <ComposerKeyboardScopeProvider isActiveComposer>
+        <TeamSetupControl
+          showLabel={false}
+          source={{
+            client: restored ? pinnedClient : legacyClient,
+            serverId: "legacy-host",
+            ready: true,
+            view: restored ? pinnedView : view,
+            leadModelId: "openai-codex/gpt-5.4",
+            onRefresh: () => {},
+            onSelectLeadModel: () => {},
+          }}
+          providers={[]}
+          running={running}
+        />
+      </ComposerKeyboardScopeProvider>
+    </QueryClientProvider>
   );
   const screen = render(tree());
   const trigger = page.getByRole("button", { name: "Team configuration" });
@@ -76,6 +113,8 @@ it("keeps a confirmed live setup through a stale refresh without retaining unapp
   const apply = footer.getByRole("button", { name: "Apply to this conversation" });
 
   await trigger.click();
+  await expect.element(page.getByTestId("team-setup-lead-model")).toBeInTheDocument();
+  await expect.element(page.getByTestId("team-setup-lead-model-account")).not.toBeInTheDocument();
   await name.fill("Unapplied");
   await dialog.getByRole("button", { name: "Close" }).click();
   await expect.element(dialog).not.toBeInTheDocument();
@@ -102,4 +141,27 @@ it("keeps a confirmed live setup through a stale refresh without retaining unapp
   await expect
     .element(footer.getByRole("status"))
     .toHaveTextContent("Finish or stop this team cycle");
+
+  await dialog.getByRole("button", { name: "Close" }).click();
+  screen.rerender(tree(true, true));
+  await trigger.click();
+  const leadAccount = page.getByTestId("team-setup-lead-model-account");
+  await expect.element(leadAccount).toHaveTextContent("Pinned account unavailable");
+  await expect.element(leadAccount).toHaveAttribute("aria-disabled", "true");
+  await expect.element(apply).toBeDisabled();
+
+  screen.rerender(tree(false, true));
+  await leadAccount.click();
+  await page.getByTestId("team-setup-lead-model-account-automatic").click();
+  await apply.click();
+  await expect
+    .element(footer.getByRole("status"))
+    .toHaveTextContent("Applied to this conversation.");
+  await expect.element(leadAccount).toHaveTextContent("Automatic selection");
+  expect(requestAgentTeam.mock.lastCall?.[0]).toEqual({
+    op: "setup",
+    leadId: LEAD_ID,
+    setup: view.setup,
+    expectedRevision: pinnedView.revision,
+  });
 });

@@ -74,6 +74,207 @@ describe("OMP Team over the Desktop daemon", () => {
   });
   afterEach(() => vi.unstubAllEnvs());
 
+  test("keeps Team Automatic available when the SDK cannot bind Codex accounts", async () => {
+    const codex = { provider: "openai-codex", id: "team-model" } satisfies OmpModel;
+    const fixture = await createTeamFixture([codex]);
+    const { client, runtime } = fixture;
+    try {
+      const features = client.getLastServerInfoMessage()?.features;
+      expect(features?.ompTeamWorkflow).toBe(true);
+      expect(features).not.toHaveProperty("ompTeamAccountSelection");
+      const setup = { ...manualSetup, workers: [{ ...manualProfile, modelId: modelId(codex) }] };
+      await expect(fixture.createLead({ ...setup, leadAccountId: "11" })).rejects.toThrow(
+        "Team Codex account selection requires an updated Desktop OMP SDK",
+      );
+      const leadId = await fixture.createLead(setup);
+      expect((await runtime.turn(leadId)).desktopTeamAccountId).toBeNull();
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  test("preserves separate Codex accounts for scored Workers, Reviewers, and the lead after restart", async () => {
+    const codex = { provider: "openai-codex", id: "team-model", int: 80 } satisfies OmpModel;
+    const fixture = await createTeamFixture([codex], { teamAccountsAvailable: true });
+    try {
+      expect(fixture.client.getLastServerInfoMessage()?.features?.ompTeamAccountSelection).toBe(
+        true,
+      );
+      const leadId = await fixture.createLead({
+        ...manualSetup,
+        leadAccountId: "11",
+        reviewerModelId: modelId(codex),
+        reviewerAccountId: "33",
+        workers: [{ ...manualProfile, modelId: modelId(codex), accountId: "22" }],
+        modelRouting: "score",
+      });
+      const lead = await fixture.runtime.turn(leadId);
+      expect(lead.desktopTeamAccountId).toBe(11);
+      const [workerAssignment, reviewAssignment] = await dispatch(
+        lead,
+        assignment("scored", { profileId: "auto", difficulty: "routine" }),
+        assignment("review", {
+          files: [],
+          readOnly: true,
+          role: "reviewer",
+          reviewFocus: "Correctness",
+        }),
+      );
+      const workerId = workerAssignment!.workerId;
+      const reviewerId = reviewAssignment!.workerId;
+      const firstWorker = await fixture.runtime.turn(workerId);
+      await firstWorker.finish("Implemented.");
+      await waitForTeam(
+        fixture.client,
+        leadId,
+        (view) => worker(view, workerId).phase === "completed",
+      );
+      const firstReviewer = await fixture.runtime.turn(reviewerId);
+      expect(firstWorker.desktopTeamAccountId).toBe(22);
+      expect(firstReviewer.desktopTeamAccountId).toBe(33);
+      await hostResult(lead, "team_followup", {
+        workerId,
+        key: "retry-worker",
+        assignment: "Verify the original implementation.",
+      });
+      expect((await fixture.runtime.turn(workerId, 2)).desktopTeamAccountId).toBe(22);
+      await fixture.restart();
+
+      const { client, runtime } = fixture;
+      runtime.revokedTeamAccounts.add(22);
+      const restored = await getTeam(client, { op: "watch", leadId });
+      expect(restored.setup.leadAccountId).toBe("11");
+      expect(worker(restored, workerId).accountId).toBe("22");
+      expect(worker(restored, reviewerId).accountId).toBe("33");
+      await getTeam(client, { op: "resume", leadId });
+      const reviewer = await runtime.turn(reviewerId);
+      expect(reviewer.launch.session).toBe(firstReviewer.session.state.sessionFile);
+      expect(reviewer.desktopTeamAccountId).toBe(33);
+      const failed = await waitForTeam(
+        client,
+        leadId,
+        (view) => worker(view, workerId).phase === "failed",
+      );
+      expect(worker(failed, workerId).error).toContain(
+        "selected Codex OAuth account is unavailable",
+      );
+      expect(runtime.turns.some(({ agentId }) => agentId === workerId)).toBe(false);
+      await hostResult(reviewer, "team_submit_review", {
+        verdict: "pass",
+        evidence: "Checked the restored transcript.",
+      });
+      await reviewer.finish("Reviewed.");
+      expect((await runtime.turn(leadId)).desktopTeamAccountId).toBe(11);
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  test("refuses a live lead's unavailable Codex choice without sending a prompt, then permits Automatic", async () => {
+    const codex = { provider: "openai-codex", id: "team-model", int: 80 } satisfies OmpModel;
+    const fixture = await createTeamFixture([codex], { teamAccountsAvailable: true });
+    const { client, runtime } = fixture;
+    try {
+      const setup = {
+        ...manualSetup,
+        workers: [{ ...manualProfile, modelId: modelId(codex) }],
+      };
+      const leadId = await fixture.createLead({ ...setup, leadAccountId: "11" });
+      const lead = await runtime.turn(leadId);
+      const running = await getTeam(client, { op: "get", leadId });
+      await expect(
+        getTeam(client, {
+          op: "setup",
+          leadId,
+          setup: { ...setup, leadAccountId: "22" },
+          expectedRevision: running.revision,
+        }),
+      ).rejects.toThrow(/active|unfinished Team cycle/);
+      expect((await getTeam(client, { op: "get", leadId })).setup.leadAccountId).toBe("11");
+      await hostResult(lead, "team_finish", { summary: "Finished the first cycle." });
+      await lead.finish("Finished the first cycle.");
+      const completed = await waitForTeam(
+        client,
+        leadId,
+        ({ cycle }) => cycle?.phase === "completed",
+      );
+      runtime.revokedTeamAccounts.add(22);
+      await getTeam(client, {
+        op: "setup",
+        leadId,
+        setup: { ...setup, leadAccountId: "22" },
+        expectedRevision: completed.revision,
+      });
+      await expect(
+        client.sendAgentMessage(leadId, "Do not use the previous or an automatic account."),
+      ).rejects.toThrow("selected Codex OAuth account is unavailable");
+      const failed = await waitForTeam(
+        client,
+        leadId,
+        ({ cycle }) =>
+          cycle?.error?.includes("selected Codex OAuth account is unavailable") === true,
+      );
+      expect(runtime.turns.filter(({ agentId }) => agentId === leadId)).toEqual([lead]);
+      await getTeam(client, {
+        op: "setup",
+        leadId,
+        setup: { ...setup, leadAccountId: "33" },
+        expectedRevision: failed.revision,
+      });
+      await client.sendAgentMessage(leadId, "Use the newly selected account.");
+      const switched = await runtime.turn(leadId, 2);
+      expect(switched.session).toBe(lead.session);
+      expect(switched.desktopTeamAccountId).toBe(33);
+      await switched.finish("Switched accounts.");
+      const ready = await waitForTeam(client, leadId, ({ cycle }) => cycle?.phase === "ready");
+      await getTeam(client, { op: "setup", leadId, setup, expectedRevision: ready.revision });
+      await client.sendAgentMessage(leadId, "Use Automatic now.");
+      const automatic = await runtime.turn(leadId, 3);
+      expect(automatic.session).toBe(lead.session);
+      expect(automatic.desktopTeamAccountId).toBeNull();
+      await automatic.finish("Automatic worked.");
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  test("clears a live lead's native pin on a non-Codex model and keeps Automatic after Apply", async () => {
+    const codex = { provider: "openai-codex", id: "team-model" } satisfies OmpModel;
+    const fixture = await createTeamFixture([codex, standard], { teamAccountsAvailable: true });
+    const { client, runtime } = fixture;
+    try {
+      const leadId = await fixture.createLead({ ...manualSetup, leadAccountId: "11" });
+      const lead = await runtime.turn(leadId);
+      await lead.finish("First turn complete.");
+      await waitForTeam(client, leadId, ({ cycle }) => cycle?.phase === "ready");
+
+      lead.session.setModelResult = standard;
+      await client.setAgentModel(leadId, modelId(standard));
+      await client.sendAgentMessage(leadId, "Use the non-Codex model.");
+      const nonCodex = await runtime.turn(leadId, 2);
+      expect(nonCodex.session.state.model).toEqual(standard);
+      expect(nonCodex.desktopTeamAccountId).toBeNull();
+      await nonCodex.finish("Non-Codex turn complete.");
+      const ready = await waitForTeam(client, leadId, ({ cycle }) => cycle?.phase === "ready");
+
+      await getTeam(client, {
+        op: "setup",
+        leadId,
+        setup: manualSetup,
+        expectedRevision: ready.revision,
+      });
+      lead.session.setModelResult = codex;
+      await client.setAgentModel(leadId, modelId(codex));
+      await client.sendAgentMessage(leadId, "Use Codex Automatic.");
+      const automatic = await runtime.turn(leadId, 3);
+      expect(automatic.session.state.model).toEqual(codex);
+      expect(automatic.desktopTeamAccountId).toBeNull();
+      await automatic.finish("Codex Automatic turn complete.");
+    } finally {
+      await fixture.close();
+    }
+  });
+
   test("starts the first Team cycle from a new Antigravity leader conversation", async () => {
     const fixture = await createTeamFixture(models);
     const { client, antigravity } = fixture;

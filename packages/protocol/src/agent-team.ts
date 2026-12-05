@@ -11,6 +11,25 @@ export const TeamWorkerProviderSchema = z.enum(["omp", "antigravity"]);
 export type TeamWorkerProvider = z.output<typeof TeamWorkerProviderSchema>;
 const ModelIdSchema = z.string().min(1);
 const ThinkingOptionIdSchema = z.string().trim().min(1).max(80);
+// Management credential row ID, never an OAuth token or upstream account identifier.
+export const TeamAccountIdSchema = z
+  .string()
+  .max(16)
+  .refine((id) => {
+    const value = Number(id);
+    return Number.isSafeInteger(value) && value > 0 && String(value) === id;
+  }, "Invalid credential ID");
+
+export function isTeamCodexModel(
+  provider: TeamWorkerProvider | undefined,
+  modelId: string | null | undefined,
+): boolean {
+  return (
+    provider !== "antigravity" &&
+    Boolean(modelId?.startsWith("openai-codex/") && modelId.length > "openai-codex/".length)
+  );
+}
+
 const CycleNumberSchema = z.int().positive();
 const RevisionSchema = z.int().nonnegative();
 const CursorSchema = z.int().nonnegative();
@@ -21,18 +40,25 @@ export const TeamProfileSchema = z
     provider: TeamWorkerProviderSchema.optional(),
     modelId: ModelIdSchema.nullable(),
     thinkingOptionId: ThinkingOptionIdSchema.nullable().optional(),
+    accountId: TeamAccountIdSchema.optional(),
   })
-  .strict();
+  .strict()
+  .refine(({ provider, modelId, accountId }) => !accountId || isTeamCodexModel(provider, modelId), {
+    path: ["accountId"],
+    message: "A pinned account requires an explicit Codex model",
+  });
 
 export const TeamRoutingPolicySchema = z.enum(["cheap", "balanced", "best"]);
 
 export const TeamSetupSchema = z
   .object({
     leadName: TeamNameSchema.optional(),
+    leadAccountId: TeamAccountIdSchema.optional(),
     reviewerName: TeamNameSchema.optional(),
     reviewerProvider: TeamWorkerProviderSchema.optional(),
     reviewerModelId: ModelIdSchema.nullable().optional(),
     reviewerThinkingOptionId: ThinkingOptionIdSchema.nullable().optional(),
+    reviewerAccountId: TeamAccountIdSchema.optional(),
     workers: z.array(TeamProfileSchema).min(1).max(8),
     maxParallel: z.int().min(1).max(8).default(3),
     modelRouting: z.enum(["manual", "score"]).default("manual"),
@@ -40,7 +66,14 @@ export const TeamSetupSchema = z
     reviewGate: z.boolean().optional(),
   })
   .strict()
-  .superRefine(({ workers }, ctx) => {
+  .superRefine(({ workers, reviewerProvider, reviewerModelId, reviewerAccountId }, ctx) => {
+    if (reviewerAccountId && !isTeamCodexModel(reviewerProvider, reviewerModelId)) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["reviewerAccountId"],
+        message: "A pinned account requires an explicit Codex model",
+      });
+    }
     const ids = new Set<string>();
     const names = new Set<string>();
     for (const [index, worker] of workers.entries()) {
@@ -164,6 +197,7 @@ export const TeamWorkerViewSchema = z
     provider: TeamWorkerProviderSchema.optional(),
     modelId: ModelIdSchema.nullable(),
     thinkingOptionId: ThinkingOptionIdSchema.nullable().optional(),
+    accountId: TeamAccountIdSchema.optional(),
     modelSelection: TeamModelSelectionSchema,
     phase: TeamWorkerPhaseSchema,
     waitingReason: z.string().nullable(),

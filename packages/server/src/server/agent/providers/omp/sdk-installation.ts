@@ -4,7 +4,11 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { z } from "zod";
 import type { ProviderRuntimeSettings } from "../../provider-launch-config.js";
-import { OMP_SDK_ROOT_ENV, OMP_SDK_TEAM_WORKER_VERSION } from "./sdk-host-protocol.js";
+import {
+  OMP_SDK_ROOT_ENV,
+  OMP_SDK_TEAM_ACCOUNT_VERSION,
+  OMP_SDK_TEAM_WORKER_VERSION,
+} from "./sdk-host-protocol.js";
 
 const sdkMetadata = z.object({
   name: z.literal("@oh-my-pi/pi-coding-agent"),
@@ -23,6 +27,9 @@ const desktopTeamModules = z.object({
   buildTarget: z.literal("desktop"),
   desktopTeamWorkerVersion: z.literal(OMP_SDK_TEAM_WORKER_VERSION),
 });
+const desktopTeamAccountModules = desktopTeamModules.extend({
+  desktopTeamAccountVersion: z.literal(OMP_SDK_TEAM_ACCOUNT_VERSION),
+});
 const sdkIpcModule = z.object({
   ipcEndpoint: z.custom<(dir: string, name: string) => string>(
     (value) => typeof value === "function",
@@ -40,14 +47,14 @@ export interface OmpSdkInstallation {
 }
 
 /** Read capability metadata without evaluating the SDK (which initializes process-wide hooks). */
-export function hasOmpSdkTeamWorker(root: string): boolean {
+export function hasOmpSdkTeamWorker(root: string, requireAccountSelection = false): boolean {
   try {
     const nodeDir = path.join(root, "dist", "node");
     return (
       desktopSdkMetadata.safeParse(
         JSON.parse(readFileSync(path.join(root, "package.json"), "utf8")),
       ).success &&
-      desktopTeamModules.safeParse(
+      (requireAccountSelection ? desktopTeamAccountModules : desktopTeamModules).safeParse(
         JSON.parse(readFileSync(path.join(nodeDir, "modules.json"), "utf8")),
       ).success &&
       statSync(path.join(nodeDir, "rpc.mjs")).isFile()
@@ -78,6 +85,7 @@ function resolveInstalledSdkRoot(): string | undefined {
 export function supportsOmpDesktopTeamSdk(
   settings?: ProviderRuntimeSettings,
   env: Readonly<Record<string, string | undefined>> = process.env,
+  requireAccountSelection = false,
 ): boolean {
   const bundledRoot = process.env[OMP_SDK_ROOT_ENV];
   if (
@@ -94,7 +102,7 @@ export function supportsOmpDesktopTeamSdk(
   try {
     // Desktop-managed remote installations resolve their co-installed SDK via Node.
     const root = bundledRoot ?? resolveInstalledSdkRoot();
-    return !!root && path.isAbsolute(root) && hasOmpSdkTeamWorker(root);
+    return !!root && path.isAbsolute(root) && hasOmpSdkTeamWorker(root, requireAccountSelection);
   } catch {
     return false;
   }

@@ -42,6 +42,7 @@ import {
 import {
   OMP_SDK_ROOT_ENV,
   OMP_SDK_LAUNCH_ENV,
+  OMP_SDK_TEAM_ACCOUNT_REQUIRED,
   OMP_SDK_TEAM_WORKER_REQUIRED,
   OmpSdkHostLaunchSchema,
 } from "./sdk-host-protocol.js";
@@ -67,6 +68,10 @@ export class OmpSdkRuntime implements OmpRuntime {
 
   get supportsDesktopTeamWorkflow(): boolean {
     return supportsOmpDesktopTeamSdk(this.options.runtimeSettings);
+  }
+
+  get supportsDesktopTeamAccountSelection(): boolean {
+    return supportsOmpDesktopTeamSdk(this.options.runtimeSettings, process.env, true);
   }
 
   getInstallation(): Promise<OmpSdkInstallation> {
@@ -125,6 +130,12 @@ export class OmpSdkRuntime implements OmpRuntime {
       supportsOmpDesktopTeamSdk(runtimeSettings, env);
     if (input.desktopTeamWorker && (!enableDesktopTeamWorkflow || input.modeId !== "full")) {
       throw new Error(OMP_SDK_TEAM_WORKER_REQUIRED);
+    }
+    if (
+      input.desktopTeamAccountId !== undefined &&
+      (!enableDesktopTeamWorkflow || !supportsOmpDesktopTeamSdk(runtimeSettings, env, true))
+    ) {
+      throw new Error(OMP_SDK_TEAM_ACCOUNT_REQUIRED);
     }
     const installation = await resolveOmpSdkInstallation(runtimeSettings, env);
     const command = await resolveOmpSdkHostCommand();
@@ -355,6 +366,7 @@ export class OmpSdkRuntime implements OmpRuntime {
       desktopPluginPrompts: !input.sandbox && !input.desktopTeamWorker,
       desktopPlanMode: !input.sandbox && !input.noSession && !input.desktopTeamWorker,
       desktopTeamWorker: input.desktopTeamWorker,
+      desktopTeamAccountId: input.desktopTeamAccountId,
       thinkingOptionId: input.thinkingOptionId,
       session: input.session,
       noSession: input.noSession,

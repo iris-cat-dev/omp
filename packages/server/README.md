@@ -97,6 +97,29 @@ npm installation. Management uses OMP's existing stores. Selecting the SDK
 backend does not provision or enable plugins; explicit install/link/enable
 commands retain their existing CLI behavior.
 
+## OMP Team Codex account routing
+
+Team Lead, Reviewer and Worker account choices are opt-in. An explicit choice
+binds an `openai-codex` model to that OAuth credential on the daemon host,
+including resumed sessions and Worker retries. If the selected credential is
+unavailable, the request fails instead of using another account, API key, or
+model. A lead can change accounts only between active requests. Switching to
+a non-Codex model releases the native binding; applying the Team setup clears
+the stored choice. `Automatic` and ordinary conversations retain their
+existing routing.
+
+Team state and preset reads share their writer queues so snapshot requests do
+not hold a Windows file handle open during atomic replacement.
+
+Package the updated daemon and the matching Desktop-target Node SDK together.
+The SDK's `dist/node/modules.json` must declare `desktopTeamAccountVersion: 1`
+and its `dist/node/rpc.mjs` must export `NODE_RPC_DESKTOP_TEAM_ACCOUNT_VERSION`
+with value `1`. Build the release SDK and daemon via `npm run build:server:clean`
+from the pinned SDK source; if importing a prebuilt SDK, use an artifact from
+the matching SDK revision and target. Copying only web assets or rebuilding
+only the daemon cannot enable pinned routing; the standalone CLI is not a
+fallback for a pinned Team session.
+
 ## OMP image bridge lifetime
 
 The native image-settings bridge belongs to one RPC child process. Confirmed

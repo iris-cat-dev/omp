@@ -77,6 +77,7 @@ export interface OmpStartSessionInput {
   providerApiKeyManagement?: true;
   /** Private Desktop worker launch. Never translate this into CLI arguments. */
   desktopTeamWorker?: { readOnly: boolean };
+  desktopTeamAccountId?: number;
   model?: string;
   thinkingOptionId?: string;
   modeId?: string;
@@ -165,6 +166,7 @@ export interface OmpRuntimeSession {
     tools: readonly string[] | null,
     desktopTeamRole?: "lead" | "worker",
   ): Promise<string[]>;
+  setDesktopTeamAccount?(credentialId: number | null): Promise<void>;
   sendHostToolResult(result: OmpRpcHostToolResult): void;
   sendHostToolUpdate(update: OmpRpcHostToolUpdate): void;
   sendPluginPromptResult?(
@@ -194,6 +196,7 @@ export interface OmpRuntimeSession {
 export interface OmpRuntime {
   /** True only when the backend can provide the Desktop Team execution controls. */
   readonly supportsDesktopTeamWorkflow?: boolean;
+  readonly supportsDesktopTeamAccountSelection?: boolean;
   startSession(input: OmpStartSessionInput): Promise<OmpRuntimeSession>;
 }
 

@@ -3,19 +3,18 @@ import { Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import { ChevronDown } from "lucide-react-native";
-import type { TeamWorkerProvider } from "@omp-desktop/protocol/agent-team";
+import { isTeamCodexModel, type TeamWorkerProvider } from "@omp-desktop/protocol/agent-team";
 import {
   MenuHint,
   MenuItem,
   MenuRoot,
   MenuSeparator,
-  MenuSubTrigger,
   MenuSurface,
   MenuTextField,
   MenuTrigger,
   useMenuContext,
-  type MenuPageDefinition,
 } from "@/components/ui/menu";
+import { resolveOmpModelProviderNamespace } from "@/provider-selection/omp-model-provider";
 import type { ProviderSelectionModelRow } from "@/provider-selection/provider-selection";
 import type { Theme } from "@/styles/theme";
 
@@ -33,6 +32,14 @@ export interface TeamModelSelectionValue {
   provider: TeamWorkerProvider;
   modelId: string | null;
   thinkingOptionId?: string | null;
+  accountId?: string;
+}
+
+export interface TeamAccountOption {
+  id: string;
+  label: string;
+  plan: string | null;
+  quotaSummary: string;
 }
 
 interface ProviderGroup {
@@ -42,18 +49,20 @@ interface ProviderGroup {
 }
 
 function groupOmpModels(rows: readonly ProviderSelectionModelRow[]): ProviderGroup[] {
-  const byLabel = new Map<string, ProviderSelectionModelRow[]>();
+  const groups = new Map<string, ProviderGroup>();
   for (const row of rows) {
-    const label = row.providerLabel || "OMP";
-    const list = byLabel.get(label);
-    if (list) list.push(row);
-    else byLabel.set(label, [row]);
+    const id = resolveOmpModelProviderNamespace(row.modelId);
+    const group = groups.get(id);
+    if (group) group.rows.push(row);
+    else groups.set(id, { id, label: row.providerLabel || id, rows: [row] });
   }
-  return [...byLabel.entries()].map(([label, groupRows], index) => ({
-    id: `omp-group-${index}`,
-    label,
-    rows: groupRows,
-  }));
+  const result = [...groups.values()];
+  const labelCounts = new Map<string, number>();
+  for (const { label } of result) labelCounts.set(label, (labelCounts.get(label) ?? 0) + 1);
+  for (const group of result) {
+    if ((labelCounts.get(group.label) ?? 0) > 1) group.label += ` (${group.id})`;
+  }
+  return result;
 }
 
 function formatTriggerLabel(input: {
@@ -153,7 +162,6 @@ function AgyMenuItems({
   isAgyActive,
   selectedModelId,
   selectedThinkingOptionId,
-  requireNullModelForDefaultThinking,
   onPickModel,
   onPickThinking,
 }: {
@@ -162,7 +170,6 @@ function AgyMenuItems({
   isAgyActive: boolean;
   selectedModelId: string | null;
   selectedThinkingOptionId: string | null;
-  requireNullModelForDefaultThinking: boolean;
   onPickModel: (modelId: string) => void;
   onPickThinking: (thinkingOptionId: string | null) => void;
 }) {
@@ -197,11 +204,7 @@ function AgyMenuItems({
               key={choice.id ?? "default"}
               thinkingOptionId={choice.id}
               label={"labelKey" in choice ? t(choice.labelKey) : choice.label}
-              selected={
-                isAgyActive &&
-                (!requireNullModelForDefaultThinking || selectedModelId === null) &&
-                selectedThinkingOptionId === choice.id
-              }
+              selected={isAgyActive && selectedThinkingOptionId === choice.id}
               onPick={onPickThinking}
             />
           ))}
@@ -248,6 +251,8 @@ export function TeamModelDropdown({
   value,
   ompRows,
   modelRows,
+  accountOptions,
+  accountDisabled,
   allowInherit,
   inheritLabel,
   allowOmp = true,
@@ -257,7 +262,6 @@ export function TeamModelDropdown({
   agyModelOptions,
   agyThinkingOptions,
   disabled,
-  subSide = "left",
   accessibilityLabel,
   testID,
   onOpen,
@@ -266,6 +270,8 @@ export function TeamModelDropdown({
   value: TeamModelSelectionValue;
   ompRows: readonly ProviderSelectionModelRow[];
   modelRows: ReadonlyMap<string, ProviderSelectionModelRow>;
+  accountOptions?: readonly TeamAccountOption[];
+  accountDisabled?: boolean;
   allowInherit: boolean;
   inheritLabel?: string;
   allowOmp?: boolean;
@@ -275,7 +281,6 @@ export function TeamModelDropdown({
   agyModelOptions?: readonly { id: string; label: string }[];
   agyThinkingOptions?: readonly { id: string; label: string }[];
   disabled: boolean;
-  subSide?: "left" | "right";
   accessibilityLabel: string;
   testID?: string;
   onOpen?: () => void;
@@ -283,6 +288,11 @@ export function TeamModelDropdown({
 }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
+  const [providerDraft, setProviderDraft] = useState<{
+    id: string;
+    modelId: string | null;
+    provider: TeamWorkerProvider;
+  }>();
 
   const handleOpenChange = useCallback(
     (nextOpen: boolean) => {
@@ -293,19 +303,59 @@ export function TeamModelDropdown({
   );
 
   const groups = useMemo(() => groupOmpModels(ompRows), [ompRows]);
-  const triggerLabel = formatTriggerLabel({ value, modelRows, allowInherit, inheritLabel, t });
+  const activeGroup = groups.find((group) =>
+    group.rows.some((row) => row.modelId === value.modelId),
+  );
+  const pendingGroup =
+    providerDraft?.modelId === value.modelId && providerDraft?.provider === value.provider
+      ? groups.find((group) => group.id === providerDraft.id)
+      : undefined;
+  const selectedGroup = pendingGroup ?? activeGroup;
+  const triggerLabel =
+    pendingGroup && pendingGroup !== activeGroup
+      ? t("teamSetup.selectModelPlaceholder")
+      : formatTriggerLabel({ value, modelRows, allowInherit, inheritLabel, t });
   const isInheritActive = allowInherit && value.provider === "omp" && value.modelId === null;
   const isAgyActive = value.provider === "antigravity";
+  const showAccount =
+    accountOptions !== undefined &&
+    (!pendingGroup || pendingGroup === activeGroup) &&
+    isTeamCodexModel(value.provider, value.modelId);
+  const accountTitle = t("agentControls.features.oauthAccount.title");
+  const automaticAccount = t("agentControls.quota.automatic");
+  const selectedAccount = value.accountId
+    ? accountOptions?.find(({ id }) => id === value.accountId)
+    : undefined;
+  const accountLabel =
+    selectedAccount?.label ??
+    (value.accountId ? t("teamSetup.accountUnavailable") : automaticAccount);
+  const accountAccessibilityLabel = selectedAccount
+    ? `${accountTitle}: ${accountLabel} · ${selectedAccount.quotaSummary}`
+    : `${accountTitle}: ${accountLabel}`;
+
+  const handleSelectAccount = (accountId?: string) => {
+    if (accountId !== value.accountId) onSelect({ ...value, accountId });
+  };
 
   const handleSelectInherit = useCallback(() => {
+    setProviderDraft(undefined);
     onSelect({ provider: "omp", modelId: null, thinkingOptionId: null });
   }, [onSelect]);
 
   const handleSelectOmpModel = useCallback(
     (modelId: string) => {
-      onSelect({ provider: "omp", modelId, thinkingOptionId: null });
+      setProviderDraft(undefined);
+      onSelect({
+        provider: "omp",
+        modelId,
+        thinkingOptionId: null,
+        accountId:
+          isTeamCodexModel(value.provider, value.modelId) && isTeamCodexModel("omp", modelId)
+            ? value.accountId
+            : undefined,
+      });
     },
-    [onSelect],
+    [onSelect, value.accountId, value.modelId, value.provider],
   );
 
   const handleSelectAgyThinking = useCallback(
@@ -331,82 +381,6 @@ export function TeamModelDropdown({
     [onSelect, value.provider, value.thinkingOptionId],
   );
 
-  const pages = useMemo<MenuPageDefinition[]>(() => {
-    const result: MenuPageDefinition[] = [];
-    if (allowAntigravity) {
-      result.push({
-        id: "antigravity",
-        title: t("teamSetup.engineAntigravity"),
-        content: (
-          <>
-            <AgyMenuItems
-              agyModelOptions={agyModelOptions}
-              agyThinkingOptions={agyThinkingOptions}
-              isAgyActive={isAgyActive}
-              selectedModelId={value.modelId}
-              selectedThinkingOptionId={value.thinkingOptionId ?? null}
-              requireNullModelForDefaultThinking
-              onPickModel={handleCommitAgyCustom}
-              onPickThinking={handleSelectAgyThinking}
-            />
-            <MenuSeparator />
-            <AgyCustomModelEntry
-              initialModelId={isAgyActive ? (value.modelId ?? "") : ""}
-              onCommit={handleCommitAgyCustom}
-            />
-            <MenuHint>
-              {antigravityAvailable
-                ? (antigravityHint ??
-                  t(allowInherit ? "teamSetup.antigravityHint" : "teamSetup.antigravityLeadHint"))
-                : t("teamSetup.antigravityUnavailable")}
-            </MenuHint>
-          </>
-        ),
-      });
-    }
-    for (const group of groups) {
-      result.push({
-        id: group.id,
-        title: group.label,
-        content: (
-          <>
-            {group.rows.map((row) => (
-              <ModelOptionRow
-                key={row.modelId}
-                row={row}
-                selected={value.provider === "omp" && value.modelId === row.modelId}
-                onPick={handleSelectOmpModel}
-              />
-            ))}
-          </>
-        ),
-      });
-    }
-    return result;
-  }, [
-    agyModelOptions,
-    agyThinkingOptions,
-    antigravityHint,
-    allowAntigravity,
-    allowInherit,
-    antigravityAvailable,
-    groups,
-    handleCommitAgyCustom,
-    handleSelectAgyThinking,
-    handleSelectOmpModel,
-    isAgyActive,
-    t,
-    value.modelId,
-    value.provider,
-    value.thinkingOptionId,
-  ]);
-
-  const agySummaryValue = useMemo(() => {
-    if (!isAgyActive) return undefined;
-    if (value.modelId) return value.modelId;
-    return value.thinkingOptionId ?? t("teamSetup.antigravityThinkingDefault");
-  }, [isAgyActive, t, value.modelId, value.thinkingOptionId]);
-
   const triggerStyle = useCallback(
     ({ pressed, hovered }: { pressed: boolean; hovered?: boolean }) => [
       styles.trigger,
@@ -418,67 +392,104 @@ export function TeamModelDropdown({
   );
 
   return (
-    <MenuRoot open={open} onOpenChange={handleOpenChange} compactMode="sheet">
-      <MenuTrigger
-        disabled={disabled}
-        accessibilityRole="button"
-        accessibilityLabel={accessibilityLabel}
-        style={triggerStyle}
-        testID={testID}
+    <View style={styles.controls}>
+      <MenuRoot
+        onOpenChange={(nextOpen) => {
+          if (nextOpen) onOpen?.();
+        }}
+        compactMode="sheet"
       >
-        <Text
-          style={[
-            styles.triggerText,
-            isAgyActive ? styles.triggerTextAgy : null,
-            !value.modelId && !allowInherit ? styles.triggerPlaceholder : null,
-          ]}
-          numberOfLines={1}
+        <MenuTrigger
+          disabled={disabled}
+          accessibilityLabel={t("teamSetup.selectProvider")}
+          style={triggerStyle}
+          testID={testID ? `${testID}-provider` : undefined}
         >
-          {triggerLabel}
-        </Text>
-        <ThemedChevronDown size={14} uniProps={mutedIconProps} />
-      </MenuTrigger>
-
-      <MenuSurface
-        side="bottom"
-        align="end"
-        subSide={subSide}
-        offset={4}
-        minWidth={210}
-        maxWidth={280}
-        maxHeight={360}
-        scrollable
-        sheetTitle={accessibilityLabel}
-        pages={pages}
-        testID={testID ? `${testID}-menu` : undefined}
-      >
-        {allowInherit ? (
-          <>
+          <Text style={styles.triggerText} numberOfLines={1}>
+            {pendingGroup?.label ??
+              (isAgyActive ? t("teamSetup.engineAntigravity") : selectedGroup?.label) ??
+              (isInheritActive
+                ? (inheritLabel ?? t("teamSetup.inheritLead"))
+                : t("teamSetup.selectProvider"))}
+          </Text>
+          <ThemedChevronDown size={14} uniProps={mutedIconProps} />
+        </MenuTrigger>
+        <MenuSurface side="bottom" align="end" offset={4} minWidth={210} maxHeight={360} scrollable>
+          {allowInherit ? (
             <MenuItem
-              selected={isInheritActive}
+              selected={isInheritActive && !pendingGroup}
               onSelect={handleSelectInherit}
               testID={testID ? `${testID}-inherit` : undefined}
             >
               {inheritLabel ?? t("teamSetup.inheritLead")}
             </MenuItem>
-            <MenuSeparator />
-          </>
-        ) : null}
+          ) : null}
+          {allowAntigravity ? (
+            <MenuItem
+              selected={isAgyActive && !pendingGroup}
+              onSelect={() => {
+                setProviderDraft(undefined);
+                if (!isAgyActive) handleSelectAgyThinking(null);
+              }}
+            >
+              {t("teamSetup.engineAntigravity")}
+            </MenuItem>
+          ) : null}
+          {allowOmp
+            ? groups.map((group) => (
+                <MenuItem
+                  key={group.id}
+                  selected={selectedGroup === group && (!isAgyActive || Boolean(pendingGroup))}
+                  onSelect={() =>
+                    setProviderDraft({
+                      id: group.id,
+                      modelId: value.modelId,
+                      provider: value.provider,
+                    })
+                  }
+                >
+                  {group.label}
+                </MenuItem>
+              ))
+            : null}
+          {allowOmp && groups.length === 0 ? (
+            <MenuHint>{t("teamSetup.noModelsAvailable")}</MenuHint>
+          ) : null}
+        </MenuSurface>
+      </MenuRoot>
+      <MenuRoot open={open} onOpenChange={handleOpenChange} compactMode="sheet">
+        <MenuTrigger
+          disabled={disabled || (!selectedGroup && !isAgyActive)}
+          accessibilityRole="button"
+          accessibilityLabel={accessibilityLabel}
+          style={triggerStyle}
+          testID={testID}
+        >
+          <Text
+            style={[
+              styles.triggerText,
+              isAgyActive ? styles.triggerTextAgy : null,
+              !value.modelId && !allowInherit ? styles.triggerPlaceholder : null,
+            ]}
+            numberOfLines={1}
+          >
+            {triggerLabel}
+          </Text>
+          <ThemedChevronDown size={14} uniProps={mutedIconProps} />
+        </MenuTrigger>
 
-        {allowAntigravity ? (
-          allowOmp ? (
-            <>
-              <MenuSubTrigger
-                id="antigravity"
-                indicator={isAgyActive}
-                value={agySummaryValue}
-                testID={testID ? `${testID}-sub-antigravity` : undefined}
-              >
-                {t("teamSetup.engineAntigravity")}
-              </MenuSubTrigger>
-              {groups.length > 0 ? <MenuSeparator /> : null}
-            </>
-          ) : (
+        <MenuSurface
+          side="bottom"
+          align="end"
+          offset={4}
+          minWidth={210}
+          maxWidth={280}
+          maxHeight={360}
+          scrollable
+          sheetTitle={accessibilityLabel}
+          testID={testID ? `${testID}-menu` : undefined}
+        >
+          {isAgyActive && !pendingGroup ? (
             <>
               <AgyMenuItems
                 agyModelOptions={agyModelOptions}
@@ -486,7 +497,6 @@ export function TeamModelDropdown({
                 isAgyActive={isAgyActive}
                 selectedModelId={value.modelId}
                 selectedThinkingOptionId={value.thinkingOptionId ?? null}
-                requireNullModelForDefaultThinking={false}
                 onPickModel={handleCommitAgyCustom}
                 onPickThinking={handleSelectAgyThinking}
               />
@@ -499,45 +509,85 @@ export function TeamModelDropdown({
                   />
                 </>
               ) : null}
-              {!antigravityAvailable ? (
-                <MenuHint>{t("teamSetup.antigravityUnavailable")}</MenuHint>
-              ) : null}
+              <MenuHint>
+                {antigravityAvailable
+                  ? (antigravityHint ??
+                    t(allowInherit ? "teamSetup.antigravityHint" : "teamSetup.antigravityLeadHint"))
+                  : t("teamSetup.antigravityUnavailable")}
+              </MenuHint>
             </>
-          )
-        ) : null}
+          ) : null}
 
-        {allowOmp ? (
-          groups.length === 0 ? (
-            <MenuHint>{t("teamSetup.noModelsAvailable")}</MenuHint>
-          ) : (
-            groups.map((group) => {
-              const activeInGroup =
-                value.provider === "omp" &&
-                value.modelId !== null &&
-                group.rows.some((row) => row.modelId === value.modelId);
-              const activeLabel = activeInGroup
-                ? group.rows.find((row) => row.modelId === value.modelId)?.modelLabel
-                : undefined;
-              return (
-                <MenuSubTrigger
-                  key={group.id}
-                  id={group.id}
-                  indicator={activeInGroup}
-                  value={activeLabel}
-                  testID={testID ? `${testID}-sub-${group.label}` : undefined}
-                >
-                  {group.label}
-                </MenuSubTrigger>
-              );
-            })
-          )
-        ) : null}
-      </MenuSurface>
-    </MenuRoot>
+          {(!isAgyActive || pendingGroup) &&
+            selectedGroup?.rows.map((row) => (
+              <ModelOptionRow
+                key={row.modelId}
+                row={row}
+                selected={value.provider === "omp" && value.modelId === row.modelId}
+                onPick={handleSelectOmpModel}
+              />
+            ))}
+        </MenuSurface>
+      </MenuRoot>
+      {showAccount ? (
+        <MenuRoot compactMode="sheet">
+          <MenuTrigger
+            disabled={disabled || accountDisabled}
+            accessibilityLabel={accountAccessibilityLabel}
+            style={triggerStyle}
+            testID={testID ? `${testID}-account` : undefined}
+          >
+            <View style={styles.accountTriggerContent}>
+              <Text style={styles.triggerText} numberOfLines={1}>
+                {accountLabel}
+              </Text>
+              {selectedAccount ? (
+                <Text style={styles.accountQuotaText}>{selectedAccount.quotaSummary}</Text>
+              ) : null}
+            </View>
+            <ThemedChevronDown size={14} uniProps={mutedIconProps} />
+          </MenuTrigger>
+          <MenuSurface
+            side="bottom"
+            align="end"
+            offset={4}
+            minWidth={210}
+            maxWidth={280}
+            maxHeight={360}
+            scrollable
+            sheetTitle={accountTitle}
+          >
+            <MenuItem
+              selected={!value.accountId}
+              onSelect={() => handleSelectAccount()}
+              testID={testID ? `${testID}-account-automatic` : undefined}
+            >
+              {automaticAccount}
+            </MenuItem>
+            {accountOptions.map(({ id, label, plan, quotaSummary }) => (
+              <MenuItem
+                key={id}
+                selected={value.accountId === id}
+                description={plan ? `${quotaSummary} · ${plan}` : quotaSummary}
+                onSelect={() => handleSelectAccount(id)}
+                testID={testID ? `${testID}-account-${id}` : undefined}
+              >
+                {label}
+              </MenuItem>
+            ))}
+          </MenuSurface>
+        </MenuRoot>
+      ) : null}
+    </View>
   );
 }
 
 const styles = StyleSheet.create((theme) => ({
+  controls: {
+    flex: 1,
+    minWidth: 0,
+    gap: theme.spacing[1],
+  },
   trigger: {
     flex: 1,
     minWidth: 0,
@@ -567,6 +617,15 @@ const styles = StyleSheet.create((theme) => ({
     flex: 1,
     minWidth: 0,
     color: theme.colors.foreground,
+    fontSize: theme.fontSize.sm,
+  },
+  accountTriggerContent: {
+    flex: 1,
+    minWidth: 0,
+    paddingVertical: theme.spacing[1],
+  },
+  accountQuotaText: {
+    color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.sm,
   },
   triggerTextAgy: {

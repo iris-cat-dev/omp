@@ -41,6 +41,7 @@ export type NativeTurn = {
   prompt: string;
   session: FakeOmpSession;
   launch: Pick<OmpStartSessionInput, "model" | "session">;
+  desktopTeamAccountId: number | null;
   finish(text?: string): Promise<void>;
 };
 
@@ -51,6 +52,8 @@ export function modelId(model: OmpModel): string {
 /** Script only the native RPC peer; the daemon owns all Team behavior and storage. */
 export class ScriptedOmp extends FakeOmp {
   override supportsDesktopTeamWorkflow = true;
+  supportsDesktopTeamAccountSelection = false;
+  readonly revokedTeamAccounts = new Set<number>();
   readonly turns: NativeTurn[] = [];
   readonly conversations: Array<{ agentId: string }> = [];
   nextPromptError: Error | null = null;
@@ -65,12 +68,25 @@ export class ScriptedOmp extends FakeOmp {
   }
 
   override async startSession(input: OmpStartSessionInput): Promise<FakeOmpSession> {
+    const requireAvailableTeamAccount = (id: number | null) => {
+      if (id !== null && this.revokedTeamAccounts.has(id)) {
+        throw new Error("The selected Codex OAuth account is unavailable");
+      }
+    };
+    let desktopTeamAccountId = input.desktopTeamAccountId ?? null;
+    requireAvailableTeamAccount(desktopTeamAccountId);
     const session = await super.startSession(input);
     session.models = this.catalog;
     if (input.model) {
       session.state.model =
         this.catalog.find((model) => modelId(model) === input.model) ?? session.state.model;
     }
+    Object.assign(session, {
+      async setDesktopTeamAccount(id: number | null) {
+        requireAvailableTeamAccount(id);
+        desktopTeamAccountId = id;
+      },
+    });
     const owner = input.env?.OMP_DESKTOP_SERVICE_OWNER;
     if (!owner?.startsWith("desktop:") || input.noSession) return session;
     const agentId = owner.slice("desktop:".length);
@@ -100,6 +116,7 @@ export class ScriptedOmp extends FakeOmp {
     };
     const nativePrompt = session.prompt.bind(session);
     session.prompt = async (prompt, images, options) => {
+      requireAvailableTeamAccount(desktopTeamAccountId);
       if (this.nextPromptError) {
         const error = this.nextPromptError;
         this.nextPromptError = null;
@@ -116,6 +133,7 @@ export class ScriptedOmp extends FakeOmp {
         prompt,
         session,
         launch: { model: input.model, session: input.session },
+        desktopTeamAccountId,
         finish: async (text) => {
           if (text === undefined) {
             session.finishTurnWithEmptyAgentEnd();
@@ -391,6 +409,7 @@ export async function createTeamFixture(
     teamAvailableAtStartup?: boolean;
     deferWorkerPromptEcho?: boolean;
     antigravityAvailable?: boolean;
+    teamAccountsAvailable?: boolean;
   },
 ) {
   const root = await mkdtemp(join(tmpdir(), "desktop-team-e2e-"));
@@ -408,6 +427,7 @@ export async function createTeamFixture(
   }> => {
     const runtime = new ScriptedOmp(nativeDir, catalog, options?.deferWorkerPromptEcho);
     runtime.supportsDesktopTeamWorkflow = teamAvailable;
+    runtime.supportsDesktopTeamAccountSelection = options?.teamAccountsAvailable === true;
     const antigravity = new ScriptedAntigravityClient(options?.antigravityAvailable ?? true);
     const context = await createDaemonTestContext({
       paseoHomeRoot: root,

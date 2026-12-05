@@ -47,6 +47,7 @@ import type { AgentCapabilityFlags } from "@omp-desktop/protocol/agent-types";
 import type { AgentSnapshotPayload } from "@omp-desktop/protocol/messages";
 import type { DaemonClient } from "@omp-desktop/client/internal/daemon-client";
 import {
+  isTeamCodexModel,
   TEAM_SETUP_FEATURE_ID,
   TeamSetupSchema,
   type TeamSetup,
@@ -213,7 +214,7 @@ async function submitDraftCreateRequest(input: {
     modeOptionIds: composerState.modeOptions.map((mode) => mode.id),
     selectedMode: composerState.selectedMode,
   });
-  const rawFeatureValues = autoSubmitConfig?.featureValues ?? composerState.featureValues;
+  let rawFeatureValues = autoSubmitConfig?.featureValues ?? composerState.featureValues;
   const parsedTeamSetup = TeamSetupSchema.safeParse(rawFeatureValues?.[TEAM_SETUP_FEATURE_ID]).data;
   const draftAntigravityModel =
     typeof rawFeatureValues?.model === "string" && rawFeatureValues.model.trim().length > 0
@@ -228,6 +229,13 @@ async function submitDraftCreateRequest(input: {
     (provider === "antigravity"
       ? input.antigravityLeadOverride?.modelId || draftAntigravityModel || undefined
       : composerState.effectiveModelId || undefined);
+  if (
+    parsedTeamSetup?.leadAccountId &&
+    (provider !== "omp" || !isTeamCodexModel(provider, resolvedModel))
+  ) {
+    delete parsedTeamSetup.leadAccountId;
+    rawFeatureValues = { ...rawFeatureValues, [TEAM_SETUP_FEATURE_ID]: parsedTeamSetup };
+  }
   const resolvedThinking =
     autoSubmitConfig?.thinkingOptionId ??
     (provider === "antigravity"
@@ -836,6 +844,7 @@ export function WorkspaceDraftAgentTab({
       workspaceDirectory && draftOnSetFeature
         ? {
             client,
+            serverId,
             ready: isConnected,
             setup: draftTeamSetup,
             onApply: applyDraftTeamSetup,
@@ -865,6 +874,7 @@ export function WorkspaceDraftAgentTab({
       draftTeamSetup,
       handleOpenDraftTeamSetup,
       handleSelectDraftLeadModel,
+      serverId,
       isConnected,
       workspaceDirectory,
     ],

@@ -7,6 +7,8 @@ import { createCodexCatalogFetch } from "./codex-catalog-policy.js";
 import { hasOmpSdkTeamWorker, resolveOmpSdkInstallation } from "./sdk-installation.js";
 import {
   OMP_SDK_LAUNCH_ENV,
+  OMP_SDK_TEAM_ACCOUNT_REQUIRED,
+  OMP_SDK_TEAM_ACCOUNT_VERSION,
   OMP_SDK_TEAM_WORKER_REQUIRED,
   OMP_SDK_TEAM_WORKER_VERSION,
   OmpSdkHostLaunchSchema,
@@ -16,6 +18,7 @@ import {
 const hostModule = z.object({
   NODE_RPC_SANDBOX_VERSION: z.number().optional(),
   NODE_RPC_DESKTOP_TEAM_WORKER_VERSION: z.unknown().optional(),
+  NODE_RPC_DESKTOP_TEAM_ACCOUNT_VERSION: z.unknown().optional(),
   startNodeRpcHost: z.custom<(options: OmpSdkHostLaunch) => Promise<never>>(
     (value) => typeof value === "function",
     "The selected SDK does not export startNodeRpcHost; rebuild its Node artifacts",
@@ -74,6 +77,15 @@ export async function runOmpSdkHost(): Promise<void> {
   ) {
     throw new Error(OMP_SDK_TEAM_WORKER_REQUIRED);
   }
+  if (
+    launch.desktopTeamAccountId !== undefined &&
+    (launch.sandbox ||
+      launch.noSession ||
+      launch.protocolMode !== "rpc-ui" ||
+      !hasOmpSdkTeamWorker(installation.root, true))
+  ) {
+    throw new Error(OMP_SDK_TEAM_ACCOUNT_REQUIRED);
+  }
   if (!path.isAbsolute(launch.cwd)) throw new Error("OMP SDK cwd must be absolute");
   process.chdir(launch.cwd);
   // Catalog policy must wrap fetch and database access before SDK initialization.
@@ -85,6 +97,12 @@ export async function runOmpSdkHost(): Promise<void> {
     sdk.NODE_RPC_DESKTOP_TEAM_WORKER_VERSION !== OMP_SDK_TEAM_WORKER_VERSION
   ) {
     throw new Error(OMP_SDK_TEAM_WORKER_REQUIRED);
+  }
+  if (
+    launch.desktopTeamAccountId !== undefined &&
+    sdk.NODE_RPC_DESKTOP_TEAM_ACCOUNT_VERSION !== OMP_SDK_TEAM_ACCOUNT_VERSION
+  ) {
+    throw new Error(OMP_SDK_TEAM_ACCOUNT_REQUIRED);
   }
   // SDK initialization installs its undici proxy fetch onto globalThis.fetch on Node,
   // replacing the preload wrapper. Re-wrap so the Codex catalog guard stays outermost.

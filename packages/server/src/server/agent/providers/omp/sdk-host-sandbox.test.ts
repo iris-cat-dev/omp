@@ -154,3 +154,34 @@ describe("mandatory Desktop SDK Team Worker capability", () => {
     );
   });
 });
+
+it.each([undefined, 2, 1])(
+  "requires the native account export for a bound Reviewer (version %s)",
+  async (version) => {
+    vi.stubEnv(
+      OMP_SDK_LAUNCH_ENV,
+      JSON.stringify({
+        cwd: process.cwd(),
+        protocolMode: "rpc-ui",
+        model: "openai-codex/team-model",
+        desktopTeamWorker: { readOnly: true },
+        desktopTeamAccountId: 22,
+      }),
+    );
+    mocks.hasTeam.mockReturnValue(true);
+    mocks.load.mockImplementation((entry: string) =>
+      entry === "/trusted-preload"
+        ? undefined
+        : {
+            startNodeRpcHost: mocks.start,
+            NODE_RPC_DESKTOP_TEAM_WORKER_VERSION: 1,
+            NODE_RPC_DESKTOP_TEAM_ACCOUNT_VERSION: version,
+          },
+    );
+    await expect(runOmpSdkHost()).rejects.toThrow(
+      version === 1
+        ? "Reached SDK startup"
+        : "Team Codex account selection requires an updated Desktop OMP SDK",
+    );
+  },
+);

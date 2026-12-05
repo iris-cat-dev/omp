@@ -28,6 +28,7 @@ import {
   PARENT_AGENT_ID_LABEL,
 } from "@omp-desktop/protocol/agent-labels";
 import {
+  isTeamCodexModel,
   TEAM_SETUP_FEATURE_ID,
   TEAM_WORKER_LABEL,
   TeamSetupSchema,
@@ -126,6 +127,7 @@ import {
   type ProviderSubagentInputEvent,
   type ProviderSubagentStoreEvent,
 } from "./provider-subagents/store.js";
+import { OMP_SDK_TEAM_ACCOUNT_REQUIRED } from "./providers/omp/sdk-host-protocol.js";
 import { TEAM_SDK_REQUIRED, TEAM_WORKER_MANAGED, type TeamService } from "./team/service.js";
 import { createTeamToolCatalog } from "./team/tools.js";
 import type { PermissionOrigin } from "./team/approvals.js";
@@ -967,6 +969,7 @@ export class AgentManager {
         const client = this.clients.get(provider);
         return client ? client.isAvailable() : false;
       },
+      supportsAccountSelection: () => this.supportsOmpTeamAccountSelection(),
       openWorker: async (ticket, worker) => {
         const registry = this.requireRegistry();
         const lead = this.getAgent(ticket.leadId) ?? (await registry.get(ticket.leadId));
@@ -1071,6 +1074,13 @@ export class AgentManager {
       this.providerEnabled.get("omp") !== false &&
       client?.capabilities.supportsNativePaseoTools === true &&
       client.capabilities.supportsDesktopTeamWorkflow === true
+    );
+  }
+
+  supportsOmpTeamAccountSelection(): boolean {
+    return (
+      this.supportsOmpTeamWorkflow() &&
+      this.clients.get("omp")?.capabilities.supportsDesktopTeamAccountSelection === true
     );
   }
 
@@ -1886,11 +1896,15 @@ export class AgentManager {
       }
       if (!this.teamService || !this.supportsTeamWorkflowForProvider(config.provider))
         throw new Error(TEAM_SDK_REQUIRED);
-      const setup = features?.[TEAM_SETUP_FEATURE_ID];
-      await this.teamService.configure(
-        resolvedAgentId,
-        setup === undefined ? undefined : TeamSetupSchema.parse(setup),
-      );
+      const suppliedSetup = features?.[TEAM_SETUP_FEATURE_ID];
+      const setup = suppliedSetup === undefined ? undefined : TeamSetupSchema.parse(suppliedSetup);
+      if (
+        setup?.leadAccountId !== undefined &&
+        (config.provider !== "omp" || !isTeamCodexModel("omp", config.model?.trim()))
+      ) {
+        throw new Error("A Team lead Codex account requires an explicit OMP Codex model");
+      }
+      await this.teamService.configure(resolvedAgentId, setup);
       const featureValues = { ...features };
       delete featureValues[TEAM_SETUP_FEATURE_ID];
       config = { ...config, featureValues };
@@ -3772,7 +3786,7 @@ export class AgentManager {
         } else if (isLead) {
           if (!team || !this.supportsTeamWorkflowForProvider(agent.provider))
             throw new Error(TEAM_SDK_REQUIRED);
-          const desktopTeamBrief = await team.admitLead(
+          const { brief, accountId } = await team.admitLead(
             agentId,
             pendingRun.token,
             submittedPromptText(prompt) || "Attachment",
@@ -3780,7 +3794,11 @@ export class AgentManager {
           );
           if (team.getLeadToken(agentId) !== pendingRun.token)
             throw new AgentRunAdmissionCancelledError(agentId);
-          runOptions = { ...options, desktopTeamBrief };
+          runOptions = {
+            ...options,
+            desktopTeamBrief: brief,
+            desktopTeamAccountId: accountId === undefined ? undefined : Number(accountId),
+          };
         }
         this.assertRunAdmission(admission, agentId);
         if (pendingRun.settled) throw new AgentRunAdmissionCancelledError(agentId);
@@ -7616,6 +7634,7 @@ export class AgentManager {
         if (
           !worker ||
           worker.provider !== "antigravity" ||
+          worker.accountId !== undefined ||
           labels?.[PARENT_AGENT_ID_LABEL] !== (worker.parentWorkerId ?? workerLead)
         ) {
           throw new Error(TEAM_WORKER_MANAGED);
@@ -7652,11 +7671,19 @@ export class AgentManager {
           config.model !== worker.modelId)
       )
         throw new Error(TEAM_WORKER_MANAGED);
-      if (teamSelected && !(await this.teamService.store.read(agentId)))
-        throw new Error("Team configuration not found");
+      const teamState = teamSelected ? await this.teamService.store.read(agentId) : null;
+      if (teamSelected && !teamState) throw new Error("Team configuration not found");
+      const accountId =
+        worker?.accountId ??
+        (!config.model || isTeamCodexModel("omp", config.model)
+          ? teamState?.setup.leadAccountId
+          : undefined);
+      if (accountId !== undefined && !this.supportsOmpTeamAccountSelection())
+        throw new Error(OMP_SDK_TEAM_ACCOUNT_REQUIRED);
       context.desktopTeam = {
         available: true,
         ...(worker ? { worker: { readOnly: worker.readOnly } } : {}),
+        ...(accountId !== undefined ? { accountId: Number(accountId) } : {}),
         tools: createTeamToolCatalog(
           this.teamService,
           workerLead ?? agentId,

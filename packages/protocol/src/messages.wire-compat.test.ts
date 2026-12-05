@@ -1,5 +1,6 @@
 import { describe, expect, test } from "vitest";
 import { z } from "zod";
+import { defaultTeamSetup } from "./agent-team.js";
 import {
   AgentSnapshotPayloadSchema,
   AgentTimelineItemPayloadSchema,
@@ -7,8 +8,10 @@ import {
   OmpProviderManagementSchema,
   OmpProviderAccountOrderUpdateRequestMessageSchema,
   ServerInfoStatusPayloadSchema,
+  WSInboundMessageSchema,
   WSHelloMessageSchema,
 } from "./messages.js";
+import { validateWSOutboundMessage } from "./validation/ws-outbound.js";
 
 const LegacySubAgentToolCallSchema = z.object({
   type: z.literal("tool_call"),
@@ -76,6 +79,96 @@ describe("wire schema compatibility", () => {
         capabilities: { project_updates: true },
       },
     ]);
+  });
+
+  test("Team presets round-trip opaque credentials and reject non-Codex pins", () => {
+    const base = defaultTeamSetup();
+    const model = "openai-codex/gpt-5.4";
+    const worker = base.workers[0]!;
+    const setup = {
+      ...base,
+      leadAccountId: "12",
+      reviewerModelId: model,
+      reviewerAccountId: "34",
+      workers: [{ ...worker, modelId: model, accountId: "56" }],
+    };
+    const request = { op: "savePreset", name: "Pinned", expectedRevision: 0, setup };
+    const inbound = {
+      type: "session",
+      message: { type: "agent.team.request", requestId: "setup-preset", input: request },
+    };
+    expect(WSInboundMessageSchema.parse(inbound)).toEqual(inbound);
+    const outbound = {
+      type: "session",
+      message: {
+        type: "agent.team.response",
+        payload: {
+          requestId: "setup-preset",
+          error: null,
+          result: {
+            kind: "presets",
+            revision: 1,
+            presets: [{ id: worker.id, name: "Pinned", setup }],
+          },
+        },
+      },
+    };
+    expect(validateWSOutboundMessage(outbound)).toEqual({ success: true, data: outbound });
+
+    for (const invalidSetup of [
+      { ...setup, leadAccountId: "oauth-refresh-token" },
+      { ...setup, leadAccountId: "12\n" },
+      { ...setup, reviewerModelId: null },
+      {
+        ...setup,
+        workers: [{ ...worker, modelId: model, provider: "antigravity", accountId: "56" }],
+      },
+    ]) {
+      expect(
+        WSInboundMessageSchema.safeParse({
+          ...inbound,
+          message: { ...inbound.message, input: { ...request, setup: invalidSetup } },
+        }).success,
+      ).toBe(false);
+    }
+  });
+
+  test("legacy Team setup without pins remains automatic on the wire", () => {
+    const worker = defaultTeamSetup().workers[0]!;
+    const setup = { workers: [worker] };
+    const parsed = WSInboundMessageSchema.parse({
+      type: "session",
+      message: {
+        type: "agent.team.request",
+        requestId: "legacy-preset",
+        input: { op: "savePreset", name: "Legacy", setup, expectedRevision: 0 },
+      },
+    });
+    expect(parsed).toEqual({
+      type: "session",
+      message: {
+        type: "agent.team.request",
+        requestId: "legacy-preset",
+        input: { op: "savePreset", name: "Legacy", setup: defaultTeamSetup(), expectedRevision: 0 },
+      },
+    });
+  });
+
+  test("production WebSocket validation keeps the Team account selection capability", () => {
+    const message = {
+      type: "session",
+      message: {
+        type: "status",
+        payload: {
+          status: "server_info",
+          serverId: "capable-server",
+          hostname: null,
+          version: null,
+          features: { ompTeamAccountSelection: true },
+        },
+      },
+    };
+    expect(validateWSOutboundMessage(message)).toEqual({ success: true, data: message });
   });
 
   test("server info preserves current features while stripping unknown legacy entries", () => {

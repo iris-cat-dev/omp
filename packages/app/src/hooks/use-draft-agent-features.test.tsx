@@ -3,6 +3,7 @@ import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { defaultTeamSetup, TEAM_SETUP_FEATURE_ID } from "@omp-desktop/protocol/agent-team";
 import type {
   AgentFeature,
   AgentModelDefinition,
@@ -151,6 +152,32 @@ it("removes the root-only Team workflow when an open draft becomes a child", asy
     options: workflow.options.filter(({ id }) => id !== "team"),
   });
   expect(result.featureValues?.workflow_mode).toBeUndefined();
+});
+
+it("drops only the draft Lead's account pin when its model leaves Codex", async () => {
+  state.hostSupportsTeam = true;
+  const workflow: AgentFeature = {
+    id: "workflow_mode",
+    label: "Workflow",
+    type: "select",
+    value: "standard",
+    options: ["standard", "team"].map((id) => ({ id, label: id })),
+  };
+  state.listProviderFeatures.mockResolvedValue({ features: [workflow] });
+  const codex = "openai-codex/gpt-5.4";
+  const setup = defaultTeamSetup();
+  setup.workers[0] = { ...setup.workers[0]!, modelId: codex, accountId: "22" };
+
+  await render(codex);
+  act(() => {
+    result.setFeatureValue("workflow_mode", "team");
+    result.setFeatureValue(TEAM_SETUP_FEATURE_ID, { ...setup, leadAccountId: "11" });
+  });
+  expect(result.featureValues?.[TEAM_SETUP_FEATURE_ID]).toHaveProperty("leadAccountId", "11");
+
+  await render("anthropic/claude-opus-4-6");
+  await render(codex);
+  expect(result.featureValues?.[TEAM_SETUP_FEATURE_ID]).toEqual(setup);
 });
 
 describe("draft catalog speed controls", () => {
