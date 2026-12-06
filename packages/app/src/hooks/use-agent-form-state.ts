@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useReducer, useRef } from "react";
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import type { AgentProviderDefinition } from "@omp-desktop/protocol/provider-manifest";
 import type {
   AgentMode,
@@ -12,7 +12,7 @@ import {
   buildSelectableProviderSelectorProviders,
   type ProviderSelectorProvider,
 } from "@/provider-selection/provider-selection";
-import { filterSelectableModels } from "@/provider-selection/model-catalog";
+import { filterSelectableModels, findModelByReference } from "@/provider-selection/model-catalog";
 import { OptimisticFormPreferences } from "@/create-agent-preferences/optimistic-preferences";
 import { useProvidersSnapshot } from "./use-providers-snapshot";
 import {
@@ -21,6 +21,7 @@ import {
   type FormPreferences,
 } from "./use-form-preferences";
 import {
+  detectPreferredModelFallback,
   resolveAgentForm,
   resolveEffectiveModel,
   normalizeSelectedModelId,
@@ -35,9 +36,9 @@ import {
   SELECTABLE_PROVIDER_STATUSES,
   type FormInitialValues,
   type FormState,
+  type ModelFallbackNotice,
   type ProviderModelsByProvider,
 } from "@/provider-selection/resolve-agent-form";
-
 export type { FormInitialValues } from "@/provider-selection/resolve-agent-form";
 
 export interface UseAgentFormStateOptions {
@@ -77,6 +78,7 @@ export interface UseAgentFormStateResult {
   availableThinkingOptions: NonNullable<AgentModelDefinition["thinkingOptions"]>;
   isModelLoading: boolean;
   modelError: string | null;
+  modelFallbackNotice: ModelFallbackNotice | null;
   refreshProviderModels: (provider?: AgentProvider) => void;
   refetchProviderModelsIfStale: () => void;
   setProviderAndModelFromUser: (provider: AgentProvider, modelId: string) => void;
@@ -263,9 +265,11 @@ export function useAgentFormState(options: UseAgentFormStateOptions = {}): UseAg
       resolution: INITIAL_AGENT_FORM_RESOLUTION,
     }),
   );
+  const [modelFallbackNotice, setModelFallbackNotice] = useState<ModelFallbackNotice | null>(null);
 
   useEffect(() => {
     if (!isVisible) {
+      setModelFallbackNotice(null);
       dispatch({ type: "RESET" });
     }
   }, [isVisible]);
@@ -376,6 +380,33 @@ export function useAgentFormState(options: UseAgentFormStateOptions = {}): UseAg
       return;
     }
 
+    let preferredProvider = formState.provider;
+    if (
+      combinedInitialValues?.provider &&
+      snapshotResolvableProviderDefinitionMap.has(combinedInitialValues.provider)
+    ) {
+      preferredProvider = combinedInitialValues.provider;
+    } else if (
+      preferences.provider &&
+      snapshotResolvableProviderDefinitionMap.has(preferences.provider)
+    ) {
+      preferredProvider = preferences.provider;
+    }
+    const preferredProviderModels = preferredProvider
+      ? (snapshotProviderModelsByProvider.get(preferredProvider) ?? null)
+      : null;
+    const preferredRequestedModel =
+      combinedInitialValues?.model ??
+      (preferredProvider ? preferences.providerPreferences?.[preferredProvider]?.model : undefined);
+    const detectedFallback = detectPreferredModelFallback({
+      provider: preferredProvider,
+      requestedModelId: preferredRequestedModel,
+      availableModels: preferredProviderModels,
+    });
+    if (detectedFallback) {
+      setModelFallbackNotice(detectedFallback);
+    }
+
     dispatch({
       type: "COMPLETE_RESOLUTION",
       initialValues: combinedInitialValues,
@@ -385,6 +416,7 @@ export function useAgentFormState(options: UseAgentFormStateOptions = {}): UseAg
     });
   }, [
     combinedInitialValues,
+    formState.provider,
     formState.serverId,
     isCreateFlow,
     isPreferencesLoading,
@@ -394,6 +426,46 @@ export function useAgentFormState(options: UseAgentFormStateOptions = {}): UseAg
     snapshotEntries,
     snapshotProviderModelsByProvider,
     snapshotResolvableProviderDefinitionMap,
+  ]);
+
+  useEffect(() => {
+    if (
+      !isVisible ||
+      !isCreateFlow ||
+      resolution.status !== "completed" ||
+      !formState.provider ||
+      snapshotSelectedEntry?.status !== "ready" ||
+      !availableModels ||
+      availableModels.length === 0
+    ) {
+      return;
+    }
+    const currentModel = normalizeSelectedModelId(formState.model);
+    if (!currentModel || findModelByReference(availableModels, currentModel)) {
+      return;
+    }
+    const detectedFallback = detectPreferredModelFallback({
+      provider: formState.provider,
+      requestedModelId: currentModel,
+      availableModels,
+    });
+    if (detectedFallback) {
+      setModelFallbackNotice(detectedFallback);
+    }
+    dispatch({
+      type: "RECONCILE_UNAVAILABLE_MODEL",
+      availableModels,
+      providerPrefs:
+        preferenceOverlayRef.current.current().providerPreferences?.[formState.provider],
+    });
+  }, [
+    availableModels,
+    formState.model,
+    formState.provider,
+    isCreateFlow,
+    isVisible,
+    resolution.status,
+    snapshotSelectedEntry?.status,
   ]);
 
   const onlineServerIdsKey = onlineServerIds.join("|");
@@ -468,7 +540,7 @@ export function useAgentFormState(options: UseAgentFormStateOptions = {}): UseAg
     (modeId: string) => {
       dispatch({ type: "SET_MODE_FROM_USER", modeId });
       const provider = formState.provider;
-      if (provider && provider !== "antigravity") {
+      if (provider) {
         void updateCurrentPreferences((current) =>
           mergeSelectedComposerPreferences({
             preferences: current,
@@ -515,13 +587,15 @@ export function useAgentFormState(options: UseAgentFormStateOptions = {}): UseAg
   const setThinkingOptionFromUser = useCallback(
     (thinkingOptionId: string) => {
       dispatch({ type: "SET_THINKING_OPTION_FROM_USER", thinkingOptionId });
-      const { provider, model: modelId } = formState;
+      const provider = formState.provider;
+      const modelId = formState.model || resolveDefaultModelId(availableModels);
       if (provider && modelId) {
         void updateCurrentPreferences((current) =>
           mergeSelectedComposerPreferences({
             preferences: current,
             provider,
             updates: {
+              model: modelId,
               thinkingByModel: {
                 [modelId]: thinkingOptionId,
               },
@@ -530,7 +604,7 @@ export function useAgentFormState(options: UseAgentFormStateOptions = {}): UseAg
         );
       }
     },
-    [formState, updateCurrentPreferences],
+    [availableModels, formState.model, formState.provider, updateCurrentPreferences],
   );
 
   const setWorkingDir = useCallback((value: string) => {
@@ -571,7 +645,10 @@ export function useAgentFormState(options: UseAgentFormStateOptions = {}): UseAg
   const agentDefinition = formState.provider
     ? providerDefinitionMap.get(formState.provider)
     : undefined;
-  const effectiveModel = resolveEffectiveModel(availableModels, formState.model);
+  const effectiveModel = resolveEffectiveModel(
+    availableModels,
+    formState.model || resolveDefaultModelId(availableModels),
+  );
   const availableThinkingOptionsRaw = effectiveModel?.thinkingOptions;
   const availableThinkingOptions = useMemo(
     () => availableThinkingOptionsRaw ?? [],
@@ -579,7 +656,6 @@ export function useAgentFormState(options: UseAgentFormStateOptions = {}): UseAg
   );
   const isModelLoading = isModelSelectionLoading;
   const modelError = snapshotError;
-
   const workingDirIsEmpty = !formState.workingDir.trim();
 
   return useMemo(
@@ -610,6 +686,7 @@ export function useAgentFormState(options: UseAgentFormStateOptions = {}): UseAg
       availableThinkingOptions,
       isModelLoading,
       modelError,
+      modelFallbackNotice,
       refreshProviderModels,
       refetchProviderModelsIfStale,
       setProviderAndModelFromUser,
@@ -644,6 +721,7 @@ export function useAgentFormState(options: UseAgentFormStateOptions = {}): UseAg
       availableThinkingOptions,
       isModelLoading,
       modelError,
+      modelFallbackNotice,
       refreshProviderModels,
       refetchProviderModelsIfStale,
       setProviderAndModelFromUser,

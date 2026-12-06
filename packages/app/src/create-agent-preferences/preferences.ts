@@ -9,6 +9,8 @@ const TRANSIENT_FEATURE_IDS: Record<string, true> = {
   oauth_account_credential: true,
   goal_objective: true,
   goal_status: true,
+  model: true,
+  thinking: true,
   [TEAM_SETUP_FEATURE_ID]: true,
 };
 

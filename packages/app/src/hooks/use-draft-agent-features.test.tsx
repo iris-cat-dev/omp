@@ -306,7 +306,7 @@ describe("antigravity draft session model and thinking features", () => {
     return null;
   }
 
-  it("keeps user-selected model and thinking in standard and team Antigravity drafts without persisting to global preferences", async () => {
+  it("keeps Team workflow selection in Antigravity drafts without duplicating model or thinking into featureValues", async () => {
     state.hostSupportsTeam = true;
     state.listProviderFeatures.mockResolvedValue({
       features: [agyWorkflow, agyModel, agyThinking],
@@ -319,23 +319,17 @@ describe("antigravity draft session model and thinking features", () => {
       );
     });
     await vi.waitFor(() =>
-      expect(result.features).toContainEqual(expect.objectContaining({ id: "model" })),
+      expect(result.features).toContainEqual(expect.objectContaining({ id: "workflow_mode" })),
     );
-    // Before explicit selection, no stale model/thinking override is sent.
     expect(result.featureValues).toBeUndefined();
     act(() => result.setFeatureValue("model", "claude-sonnet-4-6"));
     act(() => result.setFeatureValue("thinking", "low"));
-    expect(result.featureValues).toEqual({
-      model: "claude-sonnet-4-6",
-      thinking: "low",
-    });
+    expect(result.featureValues).toBeUndefined();
     expect(state.saved).toEqual({});
 
     act(() => result.setFeatureValue("workflow_mode", "team"));
     expect(result.featureValues).toEqual({
       workflow_mode: "team",
-      model: "claude-sonnet-4-6",
-      thinking: "low",
     });
   });
 });
@@ -561,10 +555,7 @@ describe("decoupled draft Team workflow and model speed readiness", () => {
   it("hides Team for Antigravity when only OMP supports Team and for child drafts", async () => {
     state.hostSupportsTeam = true;
     state.listProviderFeatures.mockImplementation(
-      async (
-        config: { provider: string },
-        options?: { scope?: string; allowTeam?: boolean },
-      ) => {
+      async (config: { provider: string }, options?: { scope?: string; allowTeam?: boolean }) => {
         if (config.provider === "antigravity") {
           return { features: [agyWorkflowWithoutTeam] };
         }

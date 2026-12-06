@@ -27,9 +27,24 @@ describe("workspace draft agent model validation", () => {
     expect(validate({})).toBeNull();
   });
 
-  test("allows a ready Antigravity draft with no models and rejects a missing CLI", () => {
-    const composerState = { ...baseComposerState, selectedProvider: "antigravity" };
-    const antigravityEntry = { provider: "antigravity", enabled: true, models: [], modes: [] };
+  test("validates ready Antigravity drafts with real models and rejects empty, unauthenticated, or missing CLI", () => {
+    const antigravityModel = {
+      provider: "antigravity",
+      id: "gemini-4-neon",
+      label: "Gemini 4 Neon",
+    };
+    const composerState = {
+      ...baseComposerState,
+      selectedProvider: "antigravity",
+      effectiveModelId: "gemini-4-neon",
+      availableModels: [antigravityModel],
+    };
+    const antigravityEntry = {
+      provider: "antigravity",
+      enabled: true,
+      models: [antigravityModel],
+      modes: [],
+    };
     expect(
       validate({
         composerState: {
@@ -42,7 +57,32 @@ describe("workspace draft agent model validation", () => {
       validate({
         composerState: {
           ...composerState,
-          allProviderEntries: [{ ...antigravityEntry, status: "unavailable" }],
+          effectiveModelId: "",
+          availableModels: [],
+          allProviderEntries: [{ ...antigravityEntry, status: "ready", models: [] }],
+        },
+      }),
+    ).toContain("agy acp --login");
+    expect(
+      validate({
+        composerState: {
+          ...composerState,
+          allProviderEntries: [
+            {
+              ...antigravityEntry,
+              status: "error",
+              models: [],
+              error: "Sign in to Antigravity by running `agy acp --login`.",
+            },
+          ],
+        },
+      }),
+    ).toContain("agy acp --login");
+    expect(
+      validate({
+        composerState: {
+          ...composerState,
+          allProviderEntries: [{ ...antigravityEntry, status: "unavailable", models: [] }],
         },
       }),
     ).toContain("Antigravity CLI (agy) was not found");

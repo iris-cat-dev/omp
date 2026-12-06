@@ -371,7 +371,6 @@ export function useDraftAgentFeatures(input: {
       if (
         input.persistPreferences === false ||
         !provider ||
-        normalizedProvider === "antigravity" ||
         !shouldPersistAgentFeatureValue(featureId)
       ) {
         return;
@@ -391,7 +390,6 @@ export function useDraftAgentFeatures(input: {
       });
     },
     [
-      normalizedProvider,
       provider,
       updatePreferences,
       input.persistPreferences,
@@ -489,14 +487,6 @@ function resolveEffectiveDraftFeatureValues(
     if (Object.hasOwn(localizedFeatureValues, TEAM_SETUP_FEATURE_ID)) {
       next[TEAM_SETUP_FEATURE_ID] = localizedFeatureValues[TEAM_SETUP_FEATURE_ID];
     }
-  }
-  const agyModel = localizedFeatureValues.model;
-  if (typeof agyModel === "string" && agyModel.trim().length > 0) {
-    next.model = agyModel;
-  }
-  const agyThinking = localizedFeatureValues.thinking;
-  if (typeof agyThinking === "string" && agyThinking.trim().length > 0) {
-    next.thinking = agyThinking;
   }
   return Object.keys(next).length > 0 ? next : undefined;
 }

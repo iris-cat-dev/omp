@@ -360,14 +360,19 @@ export const en = {
       select: "Select agent provider",
     },
     antigravity: {
-      defaultModel: "Antigravity CLI default",
       checking: "Checking for Antigravity on this host…",
       installed: "Antigravity CLI detected on this host.",
+      readyWithModels: "Antigravity CLI detected on this host ({{count}} models available).",
       unavailable: "Antigravity is unavailable on this host.",
       notInstalled:
         "Antigravity CLI (agy) was not found. Install it on this host and make sure agy is on the daemon’s PATH.",
+      noModels:
+        "Antigravity CLI did not return any available models. Run {{command}} on this host or check your proxy settings, then try again.",
+      modelFallback:
+        "Previously selected model {{missing}} is no longer available; switched to {{fallback}}.",
       officialInstall: "Official Antigravity CLI setup",
-      signIn: "To sign in, run {{command}} in a terminal on this same host and follow Google’s prompts.",
+      signIn:
+        "To sign in, run {{command}} in a terminal on this same host and follow Google’s prompts.",
       refresh: "Check again",
     },
     thinking: {

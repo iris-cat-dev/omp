@@ -230,6 +230,7 @@ export class ProviderSnapshotManager {
   private providerRegistry: Record<AgentProvider, ProviderDefinition>;
   private providerClients: Record<AgentProvider, AgentClient>;
   private readonly ownedClients = new Set<AgentClient>();
+  private readonly catalogUnsubscribers = new Map<AgentClient, () => void>();
   private ompProviderManagementRead: Promise<OmpProviderManagement> | null = null;
   private proxyPolicyUpdates: Promise<void> = Promise.resolve();
 
@@ -251,7 +252,10 @@ export class ProviderSnapshotManager {
     );
     this.providerRegistry = this.buildRegistry();
     this.providerClients = { ...this.extraClients } as Record<AgentProvider, AgentClient>;
-    for (const client of Object.values(this.providerClients)) this.ownedClients.add(client);
+    for (const [provider, client] of Object.entries(this.providerClients)) {
+      this.ownedClients.add(client);
+      this.subscribeClientCatalogUpdates(provider, client);
+    }
   }
 
   getSnapshot(): ProviderSnapshotEntry[] {
@@ -299,7 +303,10 @@ export class ProviderSnapshotManager {
   }
 
   getOmpRuntimeSettings() {
-    return mergeRuntimeSettings(this.runtimeSettings?.omp, toRuntimeSettings(this.providerOverrides?.omp));
+    return mergeRuntimeSettings(
+      this.runtimeSettings?.omp,
+      toRuntimeSettings(this.providerOverrides?.omp),
+    );
   }
 
   getAgentManagerProviderState(): AgentManagerProviderState {
@@ -328,12 +335,45 @@ export class ProviderSnapshotManager {
   private ensureClient(provider: AgentProvider, definition: ProviderDefinition): AgentClient {
     const existing = this.providerClients[provider];
     if (existing) {
+      this.subscribeClientCatalogUpdates(provider, existing);
       return existing;
     }
     const client = definition.createClient(this.logger);
     this.providerClients[provider] = client;
     this.ownedClients.add(client);
+    this.subscribeClientCatalogUpdates(provider, client);
     return client;
+  }
+
+  private subscribeClientCatalogUpdates(provider: AgentProvider, client: AgentClient): void {
+    if (!client.onCatalogUpdated || this.catalogUnsubscribers.has(client)) {
+      return;
+    }
+    const unsubscribe = client.onCatalogUpdated((catalog) => {
+      if (this.destroyed || this.providerClients[provider] !== client) {
+        return;
+      }
+      const definition = this.providerRegistry[provider];
+      if (!definition?.enabled) {
+        return;
+      }
+      const snapshot = this.getOrCreateSnapshot(GLOBAL_PROVIDER_SNAPSHOT_KEY);
+      snapshot.set(provider, {
+        provider,
+        source: this.getProviderSource(provider),
+        label: definition.label,
+        description: definition.description,
+        defaultModeId:
+          catalog.defaultModeId === undefined ? definition.defaultModeId : catalog.defaultModeId,
+        status: "ready",
+        enabled: true,
+        models: catalog.models,
+        modes: catalog.modes,
+        fetchedAt: new Date().toISOString(),
+      });
+      this.emitChange(GLOBAL_PROVIDER_SNAPSHOT_KEY);
+    });
+    this.catalogUnsubscribers.set(client, unsubscribe);
   }
 
   async listProviders(input: ProviderSnapshotReadOptions = {}): Promise<ProviderSnapshotEntry[]> {
@@ -866,21 +906,25 @@ export class ProviderSnapshotManager {
           const clients = new Set([...this.ownedClients, ...Object.values(this.providerClients)]);
           const policies = this.providerOverrides;
           const hostPolicy = policies?.omp?.proxyPolicy ?? this.runtimeSettings?.omp?.proxyPolicy;
-          this.proxyPolicyUpdates = this.proxyPolicyUpdates.catch(() => undefined).then(async () => {
-            await Promise.all(
-              Array.from(clients, async (client) => {
-                if (!client.setDefaultProxyPolicy) return;
-                const policy =
-                  client.provider === "antigravity"
-                    ? hostPolicy
-                    : (policies?.[client.provider]?.proxyPolicy ?? policies?.omp?.proxyPolicy);
-                await client.setDefaultProxyPolicy(policy ?? { enabled: false });
-              }),
-            );
-            return undefined;
-          });
+          this.proxyPolicyUpdates = this.proxyPolicyUpdates
+            .catch(() => undefined)
+            .then(async () => {
+              await Promise.all(
+                Array.from(clients, async (client) => {
+                  if (!client.setDefaultProxyPolicy) return;
+                  const policy =
+                    client.provider === "antigravity"
+                      ? hostPolicy
+                      : (policies?.[client.provider]?.proxyPolicy ?? policies?.omp?.proxyPolicy);
+                  await client.setDefaultProxyPolicy(policy ?? { enabled: false });
+                }),
+              );
+              return undefined;
+            });
           // Errors stay observable by the mutation response and do not become unhandled rejections.
-          void this.proxyPolicyUpdates.catch((error) => this.logger.error({ error }, "Failed to apply proxy policy"));
+          void this.proxyPolicyUpdates.catch((error) =>
+            this.logger.error({ error }, "Failed to apply proxy policy"),
+          );
           for (const cwd of snapshotCwds) {
             this.emitChange(cwd);
             const target = createGlobalSnapshotTarget();
@@ -954,6 +998,10 @@ export class ProviderSnapshotManager {
 
   destroy(): void {
     this.destroyed = true;
+    for (const unsubscribe of this.catalogUnsubscribers.values()) {
+      unsubscribe();
+    }
+    this.catalogUnsubscribers.clear();
     this.events.removeAllListeners();
     this.snapshots.clear();
     this.providerLoads.clear();
@@ -1315,7 +1363,10 @@ export class ProviderSnapshotManager {
           if (!available) {
             return null;
           }
-
+          await raceProviderRefreshAbort(
+            context.signal,
+            this.proxyPolicyUpdates.catch(() => undefined),
+          );
           return await definition.fetchCatalog(
             { scope: catalogScope.scope, force },
             client,

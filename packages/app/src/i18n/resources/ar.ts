@@ -250,12 +250,15 @@ export const ar: TranslationResources = {
       select: "حدد مزود الوكيل",
     },
     antigravity: {
-      defaultModel: "النموذج الافتراضي لـ Antigravity CLI",
       checking: "جارٍ التحقق من وجود Antigravity على هذا المضيف…",
       installed: "تم العثور على Antigravity CLI على هذا المضيف.",
+      readyWithModels: "تم العثور على Antigravity CLI على هذا المضيف ({{count}} نموذجًا متاحًا).",
       unavailable: "Antigravity غير متاح على هذا المضيف.",
       notInstalled:
         "لم يتم العثور على Antigravity CLI ‏(agy). ثبّته على هذا المضيف وتأكد من وجود agy في متغير PATH لخدمة الخلفية.",
+      noModels:
+        "لم يُرجع Antigravity CLI أي نماذج متاحة. شغّل {{command}} على هذا المضيف أو تحقّق من إعدادات الوكيل ثم أعد المحاولة.",
+      modelFallback: "النموذج المحدد سابقًا {{missing}} لم يعد متاحًا؛ تم التبديل إلى {{fallback}}.",
       officialInstall: "دليل إعداد Antigravity CLI الرسمي",
       signIn: "لتسجيل الدخول، شغّل {{command}} في طرفية على هذا المضيف نفسه واتبع تعليمات Google.",
       refresh: "التحقق مجددًا",

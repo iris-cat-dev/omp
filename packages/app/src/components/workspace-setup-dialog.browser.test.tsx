@@ -152,6 +152,9 @@ vi.mock("@/hooks/use-agent-form-state", () => ({
     initialServerId: string | null;
     initialValues?: { workingDir?: string };
   }) => {
+    const selectedEntry = providerSnapshot.entries.find(
+      (entry) => entry.provider === providerSnapshot.selected,
+    );
     return {
       selectedServerId: initialServerId,
       selectedProvider: providerSnapshot.selected,
@@ -159,7 +162,7 @@ vi.mock("@/hooks/use-agent-form-state", () => ({
       selectedModel: "",
       selectedMode: "",
       selectedThinkingOptionId: "",
-      availableModels: [],
+      availableModels: selectedEntry?.models ?? [],
       modeOptions: [],
       workingDir: initialValues?.workingDir ?? "",
     };
@@ -619,7 +622,28 @@ describe("WorkspaceSetupDialog accepted draft snapshots", () => {
     async (status) => {
       providerSnapshot.selected = "antigravity";
       providerSnapshot.entries = [
-        { provider: "antigravity", enabled: true, status, models: [], modes: [] },
+        {
+          provider: "antigravity",
+          enabled: true,
+          status,
+          models:
+            status === "ready"
+              ? [
+                  {
+                    provider: "antigravity",
+                    id: "gemini-4-neon",
+                    label: "Gemini 4 Neon",
+                    isDefault: true,
+                    thinkingOptions: [
+                      { id: "low", label: "Low" },
+                      { id: "high", label: "High", isDefault: true },
+                    ],
+                    defaultThinkingOptionId: "high",
+                  },
+                ]
+              : [],
+          modes: [],
+        },
       ];
       client.createAgent.mockResolvedValue({ ...createdAgent, provider: "antigravity" });
       useWorkspaceSetupStore.getState().beginWorkspaceSetup({ serverId, sourceDirectory: cwd });
@@ -634,9 +658,12 @@ describe("WorkspaceSetupDialog accepted draft snapshots", () => {
         return;
       }
       const request = client.createAgent.mock.calls[0]?.[0];
-      expect(request).toMatchObject({ provider: "antigravity", initialPrompt: "Hello Antigravity" });
-      expect(request).not.toHaveProperty("model");
-      expect(request).not.toHaveProperty("thinkingOptionId");
+      expect(request).toMatchObject({
+        provider: "antigravity",
+        model: "gemini-4-neon",
+        thinkingOptionId: "high",
+        initialPrompt: "Hello Antigravity",
+      });
     },
   );
 });

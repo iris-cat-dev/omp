@@ -92,6 +92,7 @@ import {
   getAgentControlHintKey,
   isComposerFeatureVisible,
   resolveAgentModelSelection,
+  resolveLiveAntigravityModels,
 } from "@/composer/agent-controls/utils";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { readMeasuredWidth } from "@/hooks/use-container-width";
@@ -413,6 +414,7 @@ type AgentControlsSlice = {
   provider: string;
   cwd: string | null;
   runtimeModelId: string | null;
+  runtimeThinkingOptionId: string | null;
   model: string | null | undefined;
   features: AgentFeature[] | undefined;
   thinkingOptionId: string | null | undefined;
@@ -436,6 +438,7 @@ function selectAgentControlsSlice(
     provider: currentAgent.provider,
     cwd: currentAgent.cwd,
     runtimeModelId: currentAgent.runtimeInfo?.model ?? null,
+    runtimeThinkingOptionId: currentAgent.runtimeInfo?.thinkingOptionId ?? null,
     model: currentAgent.model,
     features: currentAgent.features,
     thinkingOptionId: currentAgent.thinkingOptionId,
@@ -817,11 +820,12 @@ function ControlledAgentControls({
     },
     [markModelSelection, onSelectModel, onSelectProvider, onSelectProviderAndModel, provider],
   );
+  const showContextControl = provider === "omp" || selectedContextWindowMaxTokens !== undefined;
   const hasModelSettings =
     featureMetadataStatus !== undefined ||
     canSelectThinking ||
     partitionedFeatures.fastMode !== null ||
-    normalizedSelectedModelId.length > 0;
+    (showContextControl && normalizedSelectedModelId.length > 0);
   /* Memoized panels are intentionally passed through the shared model-selector shell. */
   /* eslint-disable react-perf/jsx-no-jsx-as-prop */
   const desktopModelSettings = hasModelSettings ? (
@@ -833,14 +837,16 @@ function ControlledAgentControls({
       featureMetadataStatus={featureMetadataStatus}
       onSetFeature={handleModelFeatureChange}
       contextControl={
-        <ModelContextWindowControl
-          serverId={modelSelectorServerId}
-          provider={provider}
-          modelId={normalizedSelectedModelId}
-          catalogContextWindowMaxTokens={selectedContextWindowMaxTokens}
-          enabled={modelSelectorOpen}
-          disabled={disabled || modelSelectionPending || modelSettingsPending || restoring}
-        />
+        showContextControl ? (
+          <ModelContextWindowControl
+            serverId={modelSelectorServerId}
+            provider={provider}
+            modelId={normalizedSelectedModelId}
+            catalogContextWindowMaxTokens={selectedContextWindowMaxTokens}
+            enabled={modelSelectorOpen}
+            disabled={disabled || modelSelectionPending || modelSettingsPending || restoring}
+          />
+        ) : null
       }
       disabled={disabled}
       pending={modelSelectionPending || modelSettingsPending || restoring}
@@ -855,15 +861,17 @@ function ControlledAgentControls({
       featureMetadataStatus={featureMetadataStatus}
       onSetFeature={handleModelFeatureChange}
       contextControl={
-        <ModelContextWindowControl
-          serverId={modelSelectorServerId}
-          provider={provider}
-          modelId={normalizedSelectedModelId}
-          catalogContextWindowMaxTokens={selectedContextWindowMaxTokens}
-          enabled={modelSelectorOpen}
-          disabled={disabled || modelSelectionPending || modelSettingsPending || restoring}
-          compact
-        />
+        showContextControl ? (
+          <ModelContextWindowControl
+            serverId={modelSelectorServerId}
+            provider={provider}
+            modelId={normalizedSelectedModelId}
+            catalogContextWindowMaxTokens={selectedContextWindowMaxTokens}
+            enabled={modelSelectorOpen}
+            disabled={disabled || modelSelectionPending || modelSettingsPending || restoring}
+            compact
+          />
+        ) : null
       }
       disabled={disabled}
       pending={modelSelectionPending || modelSettingsPending || restoring}
@@ -1845,11 +1853,19 @@ export const AgentControls = memo(function AgentControls({
     [snapshotEntries, agent?.provider],
   );
 
-  const usesSessionModelControls = agent?.provider === "antigravity";
-  const models = usesSessionModelControls
-    ? null
-    : filterSelectableModels(snapshotSelectedEntry?.models ?? null);
-  const selectedProviderIsLoading = snapshotSelectedEntry?.status === "loading";
+  const snapshotModels = useMemo(
+    () => filterSelectableModels(snapshotSelectedEntry?.models ?? null),
+    [snapshotSelectedEntry?.models],
+  );
+  const models = useMemo(
+    () =>
+      agent?.provider === "antigravity"
+        ? resolveLiveAntigravityModels(snapshotModels, agent.features)
+        : snapshotModels,
+    [agent?.features, agent?.provider, snapshotModels],
+  );
+  const selectedProviderIsLoading =
+    snapshotSelectedEntry?.status === "loading" && (!models || models.length === 0);
 
   const agentProviderDefinitions = useMemo(
     () => buildAgentProviderDefinitions(agent?.provider, snapshotEntries),
@@ -1862,26 +1878,47 @@ export const AgentControls = memo(function AgentControls({
     [agent?.provider, models],
   );
   const agentModelSelectorProviders = useMemo(() => {
-    if (usesSessionModelControls) return [];
+    if (agent?.provider === "antigravity" && models && models.length > 0) {
+      const entry: Parameters<typeof buildSelectableProviderSelectorProviders>[0] = [
+        snapshotSelectedEntry
+          ? {
+              ...snapshotSelectedEntry,
+              status: snapshotSelectedEntry.status === "error" ? "error" : "ready",
+              models,
+            }
+          : {
+              provider: "antigravity",
+              label: agentProviderDefinitions[0]?.label ?? "Antigravity CLI",
+              status: "ready",
+              enabled: true,
+              models,
+              modes: [],
+            },
+      ];
+      return buildSelectableProviderSelectorProviders(entry, { includeAntigravity: true });
+    }
     if (snapshotSelectedEntry) {
-      return buildSelectableProviderSelectorProviders([snapshotSelectedEntry]);
+      return buildSelectableProviderSelectorProviders([snapshotSelectedEntry], {
+        includeAntigravity: agent?.provider === "antigravity",
+      });
     }
     return buildProviderSelectorProviders({
       providerDefinitions: agentProviderDefinitions,
       modelsByProvider: agentProviderModels,
     });
   }, [
+    agent?.provider,
     agentProviderDefinitions,
     agentProviderModels,
+    models,
     snapshotSelectedEntry,
-    usesSessionModelControls,
   ]);
 
   const modelSelection = resolveAgentModelSelection({
     models,
     runtimeModelId: agent?.runtimeModelId,
     configuredModelId: agent?.model,
-    explicitThinkingOptionId: agent?.thinkingOptionId,
+    explicitThinkingOptionId: agent?.runtimeThinkingOptionId ?? agent?.thinkingOptionId,
   });
 
   const modelOptions = useMemo<AgentControlOption[]>(() => {
@@ -1988,7 +2025,7 @@ export const AgentControls = memo(function AgentControls({
         } else {
           await client.setAgentFeature(agentId, featureId, value);
         }
-        if (agentProvider === "antigravity" || !shouldPersistAgentFeatureValue(featureId)) {
+        if (!shouldPersistAgentFeatureValue(featureId)) {
           return;
         }
         await updatePreferences((current) =>
@@ -2034,7 +2071,9 @@ export const AgentControls = memo(function AgentControls({
             };
       const config = {
         modelId: selection.modelId,
-        thinkingOptionId: selection.thinkingOptionId,
+        ...(selection.thinkingOptionId !== null || agentProvider === "omp"
+          ? { thinkingOptionId: selection.thinkingOptionId }
+          : {}),
         featureValues,
       };
       if (supportsConfigApply) {
@@ -2042,8 +2081,10 @@ export const AgentControls = memo(function AgentControls({
         showProviderNoticeToast(toast, notice);
       } else {
         await client.setAgentModel(agentId, selection.modelId);
-        const notice = await client.setAgentThinkingOption(agentId, selection.thinkingOptionId);
-        showProviderNoticeToast(toast, notice);
+        if (selection.thinkingOptionId !== null || agentProvider === "omp") {
+          const notice = await client.setAgentThinkingOption(agentId, selection.thinkingOptionId);
+          showProviderNoticeToast(toast, notice);
+        }
         if (featureValues) {
           await client.setAgentFeature(
             agentId,
@@ -2058,7 +2099,13 @@ export const AgentControls = memo(function AgentControls({
           provider: selection.provider,
           updates: {
             model: selection.modelId,
-            thinkingByModel: { [selection.modelId]: selection.thinkingOptionId ?? "default" },
+            ...(selection.thinkingOptionId !== null || agentProvider === "omp"
+              ? {
+                  thinkingByModel: {
+                    [selection.modelId]: selection.thinkingOptionId ?? "default",
+                  },
+                }
+              : {}),
             ...(featureValues ? { featureValues } : {}),
           },
         }),
@@ -2141,13 +2188,11 @@ export const AgentControls = memo(function AgentControls({
         modelSelectorProviders={agentModelSelectorProviders}
         modelOptions={modelOptions}
         selectedModelId={modelSelection.activeModelId ?? undefined}
-        onSelectModel={usesSessionModelControls ? undefined : handleSelectModel}
+        onSelectModel={handleSelectModel}
         thinkingOptions={thinkingOptions.length > 0 ? thinkingOptions : undefined}
         selectedThinkingOptionId={modelSelection.selectedThinkingId ?? undefined}
-        onSelectThinkingOption={usesSessionModelControls ? undefined : handleSelectThinkingOption}
-        onApplyModelConfiguration={
-          usesSessionModelControls ? undefined : handleApplyModelConfiguration
-        }
+        onSelectThinkingOption={handleSelectThinkingOption}
+        onApplyModelConfiguration={handleApplyModelConfiguration}
         features={features}
         teamSetup={canUseTeam ? teamSetup : undefined}
         teamSetupKey={`${serverId}:${agentId}`}

@@ -1426,14 +1426,12 @@ export class AgentManager {
     const normalizedConfig = await this.normalizeConfig(config, { resolveDefaultModel: false });
     const client = this.requireClient(normalizedConfig.provider);
     if (normalizedConfig.provider === "antigravity") {
-      const baseFeatures = await this.findLatestAntigravitySessionFeatures(normalizedConfig.cwd);
       const teamAvailable = this.canUseDraftTeamWorkflow(normalizedConfig, options);
       return [
         createAntigravityWorkflowFeature(
           normalizedConfig.featureValues?.[OMP_WORKFLOW_FEATURE_ID],
           teamAvailable,
         ),
-        ...baseFeatures,
       ];
     }
     if (scope === "base") {
@@ -1463,57 +1461,6 @@ export class AgentManager {
     throw new Error(
       `Feature metadata is unavailable for ${normalizedConfig.provider}. Start or resume a session explicitly to refresh capabilities.`,
     );
-  }
-
-  private async findLatestAntigravitySessionFeatures(cwd: string): Promise<AgentFeature[]> {
-    interface Candidate {
-      features: AgentFeature[];
-      hasModel: boolean;
-      sameCwd: boolean;
-      updatedAtMs: number;
-    }
-    let best: Candidate | null = null;
-    const consider = (
-      candidateCwd: string,
-      rawFeatures: readonly AgentFeature[] | undefined,
-      updatedAtMs: number,
-    ): void => {
-      if (!rawFeatures?.length) return;
-      const selectable = rawFeatures.filter(
-        (feature) =>
-          (feature.id === "model" || feature.id === "thinking") &&
-          feature.type === "select" &&
-          feature.options.length > 0,
-      );
-      if (selectable.length === 0) return;
-      const candidate: Candidate = {
-        features: selectable,
-        hasModel: selectable.some((feature) => feature.id === "model"),
-        sameCwd: candidateCwd === cwd,
-        updatedAtMs: Number.isFinite(updatedAtMs) ? updatedAtMs : 0,
-      };
-      if (
-        !best ||
-        Number(candidate.hasModel) > Number(best.hasModel) ||
-        (candidate.hasModel === best.hasModel &&
-          (Number(candidate.sameCwd) > Number(best.sameCwd) ||
-            (candidate.sameCwd === best.sameCwd && candidate.updatedAtMs > best.updatedAtMs)))
-      ) {
-        best = candidate;
-      }
-    };
-
-    for (const agent of this.agents.values()) {
-      if (agent.provider !== "antigravity" || agent.config.internal) continue;
-      consider(agent.config.cwd, agent.features, agent.updatedAt.getTime());
-    }
-    if (this.registry) {
-      for (const record of await this.registry.list()) {
-        if (record.internal || record.provider !== "antigravity") continue;
-        consider(record.cwd, record.features, Date.parse(record.updatedAt));
-      }
-    }
-    return best ? structuredClone((best as Candidate).features) : [];
   }
 
   private async findStoredInspection(

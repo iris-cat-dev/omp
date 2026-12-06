@@ -97,13 +97,17 @@ export type AgentFormAction =
       availableModels: AgentModelDefinition[] | null;
       providerPrefs: ProviderPrefs | undefined;
     }
+  | {
+      type: "RECONCILE_UNAVAILABLE_MODEL";
+      availableModels: AgentModelDefinition[];
+      providerPrefs: ProviderPrefs | undefined;
+    }
   | { type: "CLEAR_PROVIDER_SELECTION_FROM_USER" }
   | { type: "SET_THINKING_OPTION_FROM_USER"; thinkingOptionId: string }
   | { type: "SET_WORKING_DIR"; value: string }
   | { type: "SET_WORKING_DIR_FROM_USER"; value: string }
   | { type: "AUTO_SELECT_SERVER"; candidateServerId: string }
   | { type: "RESET" };
-
 type CompleteResolutionAction = Extract<AgentFormAction, { type: "COMPLETE_RESOLUTION" }>;
 
 export function normalizeSelectedModelId(modelId: string | null | undefined): string {
@@ -128,6 +132,36 @@ function resolveCanonicalModelId(
   const normalizedModelId = normalizeSelectedModelId(modelId);
   if (!normalizedModelId || !availableModels) return normalizedModelId;
   return findModelByReference(availableModels, normalizedModelId)?.id ?? "";
+}
+
+export interface ModelFallbackNotice {
+  provider: AgentProvider;
+  missingModelId: string;
+  fallbackModelId: string;
+  fallbackModelLabel: string;
+}
+
+export function detectPreferredModelFallback(input: {
+  provider: AgentProvider | null;
+  requestedModelId: string | null | undefined;
+  availableModels: AgentModelDefinition[] | null;
+}): ModelFallbackNotice | null {
+  const { provider, availableModels } = input;
+  const missingModelId = normalizeSelectedModelId(input.requestedModelId);
+  if (!provider || !missingModelId || !availableModels || availableModels.length === 0) {
+    return null;
+  }
+  if (findModelByReference(availableModels, missingModelId)) {
+    return null;
+  }
+  const fallback = resolveDefaultModel(availableModels);
+  if (!fallback) return null;
+  return {
+    provider,
+    missingModelId,
+    fallbackModelId: fallback.id,
+    fallbackModelLabel: fallback.label,
+  };
 }
 
 export function resolveEffectiveModel(
@@ -660,7 +694,31 @@ export function resolveAgentForm(
       };
     }
 
-    case "CLEAR_PROVIDER_SELECTION_FROM_USER":
+    case "RECONCILE_UNAVAILABLE_MODEL":
+      {
+        const currentModel = normalizeSelectedModelId(state.form.model);
+        if (!currentModel || findModelByReference(action.availableModels, currentModel)) {
+          return state;
+        }
+        const nextModelId = resolveDefaultModelId(action.availableModels);
+        if (!nextModelId) return state;
+        const nextThinkingOptionId = pickNextThinkingOptionForTarget({
+          availableModels: action.availableModels,
+          modelId: nextModelId,
+          providerPrefs: action.providerPrefs,
+          currentModelId: state.form.model,
+          currentThinkingOptionId: state.form.thinkingOptionId,
+          isSameProvider: true,
+        });
+        return {
+          ...state,
+          form: {
+            ...state.form,
+            model: nextModelId,
+            thinkingOptionId: nextThinkingOptionId,
+          },
+        };
+      }
       return {
         ...state,
         form: {

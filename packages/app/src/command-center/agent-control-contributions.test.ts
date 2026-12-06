@@ -134,48 +134,61 @@ const CLAUDE_MODES: AgentMode[] = [
 ];
 
 describe("Command Center agent-control contributions", () => {
-  it("offers only advertised Antigravity session choices and sets the native feature IDs", () => {
-    const changed: unknown[][] = [];
+  it("uses the unified model and thinking controls for Antigravity just like other providers", () => {
+    const selectedModels: unknown[][] = [];
+    const selectedThinking: string[] = [];
     const source = makeSource({
       provider: "antigravity",
-      models: { providers: [provider({ id: "omp", label: "OMP" })] },
-      thinking: { options: THINKING_OPTIONS },
-      features: {
-        set: (id, value) => {
-          changed.push([id, value]);
+      models: {
+        providers: [
+          {
+            id: "antigravity",
+            label: "Antigravity CLI",
+            modelSelection: {
+              kind: "models",
+              rows: [
+                {
+                  favoriteKey: "antigravity:gemini-4-neon",
+                  provider: "antigravity",
+                  providerLabel: "Antigravity CLI",
+                  modelId: "gemini-4-neon",
+                  modelLabel: "Gemini 4 Neon",
+                },
+                {
+                  favoriteKey: "antigravity:claude-sonnet-5-5",
+                  provider: "antigravity",
+                  providerLabel: "Antigravity CLI",
+                  modelId: "claude-sonnet-5-5",
+                  modelLabel: "Claude Sonnet 5.5",
+                },
+              ],
+            },
+          },
+        ],
+        selectedProvider: "antigravity",
+        selectedModelId: "gemini-4-neon",
+        select: (providerId, modelId) => {
+          selectedModels.push([providerId, modelId]);
+        },
+      },
+      thinking: {
+        options: THINKING_OPTIONS.slice(0, 2),
+        selectedId: "low",
+        select: (id) => {
+          selectedThinking.push(id);
         },
       },
     });
-    expect(buildAgentControlContributions(source)).toEqual([]);
-
-    source.features.list = [
-      {
-        type: "select",
-        id: "model",
-        label: "Model",
-        value: "gemini-1",
-        options: [
-          { id: "gemini-1", label: "Gemini 1" },
-          { id: "gemini-2", label: "Gemini 2" },
-        ],
-      },
-      {
-        type: "select",
-        id: "thinking",
-        label: "Thinking",
-        value: "low",
-        options: THINKING_OPTIONS.slice(0, 2),
-      },
-    ];
     const choices = buildAgentControlContributions(source);
     expect(choices.map((choice) => [choice.id, selected(choice)])).toEqual([
-      ["models:gemini-1", true],
-      ["models:gemini-2", false],
+      ["models:antigravity:gemini-4-neon", true],
+      ["models:antigravity:claude-sonnet-5-5", false],
       ["thinking:low", true],
       ["thinking:high", false],
     ]);
     for (const choice of choices) choice.run();
-    expect(changed).toEqual([["model", "gemini-2"], ["thinking", "high"]]);
+    expect(selectedModels).toEqual([["antigravity", "claude-sonnet-5-5"]]);
+    expect(selectedThinking).toEqual(["high"]);
   });
 
   it("omits mode-derived choices when no mode control is available", () => {

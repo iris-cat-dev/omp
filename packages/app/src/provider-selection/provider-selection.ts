@@ -177,14 +177,15 @@ export function buildProviderSelectorProviders(input: {
 
 export function buildSelectableProviderSelectorProviders(
   entries: ProviderSnapshotEntry[] | undefined,
-  options?: { forNewConversation: boolean },
+  options?: { forNewConversation?: boolean; includeAntigravity?: boolean },
 ): ProviderSelectorProvider[] {
   return (entries ?? [])
     .filter(
       (entry) =>
         entry.enabled &&
         (entry.provider !== "antigravity" ||
-          (options?.forNewConversation && entry.status === "ready")) &&
+          options?.includeAntigravity ||
+          (options?.forNewConversation && entry.status !== "unavailable")) &&
         (isCreateCapableProvider(entry.provider) || (entry.modes?.length ?? 0) > 0),
     )
     .map((entry) => {
@@ -192,19 +193,7 @@ export function buildSelectableProviderSelectorProviders(
       return {
         id: entry.provider,
         label,
-        modelSelection:
-          entry.provider === "antigravity"
-            ? {
-                kind: "models",
-                // Empty ID starts the CLI with its own default, not a catalog model.
-                rows: [
-                  {
-                    ...buildSyntheticDefaultRow(entry.provider, label),
-                    modelLabel: i18n.t("agentControls.antigravity.defaultModel"),
-                  },
-                ],
-              }
-            : buildEntryModelSelection(entry, label),
+        modelSelection: buildEntryModelSelection(entry, label),
       };
     });
 }
@@ -215,7 +204,9 @@ export function resolveAntigravityCreateError(
   if (!entry?.enabled) return i18n.t("agentControls.antigravity.unavailable");
   switch (entry.status) {
     case "ready":
-      return null;
+      return (filterSelectableModels(entry.models ?? null)?.length ?? 0) > 0
+        ? null
+        : i18n.t("agentControls.antigravity.noModels", { command: "agy acp --login" });
     case "loading":
       return i18n.t("agentControls.antigravity.checking");
     case "unavailable":
@@ -418,14 +409,13 @@ export function resolveSubmissionReadiness(input: {
       input.allProviderEntries?.find((entry) => entry.provider === provider),
     );
     if (reason) return { ok: false, reason };
-  } else {
-    if (input.selection.isModelLoading) {
-      return { ok: false, reason: i18n.t("providerSelection.readiness.modelDefaultsLoading") };
-    }
-    const hasSelectedModel = Boolean(input.autoSubmitConfig?.model ?? input.selection.modelId);
-    if (!hasSelectedModel && input.selection.availableModels.length > 0) {
-      return { ok: false, reason: i18n.t("providerSelection.readiness.noModelAvailable") };
-    }
+  }
+  if (input.selection.isModelLoading) {
+    return { ok: false, reason: i18n.t("providerSelection.readiness.modelDefaultsLoading") };
+  }
+  const hasSelectedModel = Boolean(input.autoSubmitConfig?.model ?? input.selection.modelId);
+  if (!hasSelectedModel && input.selection.availableModels.length > 0) {
+    return { ok: false, reason: i18n.t("providerSelection.readiness.noModelAvailable") };
   }
   if (!input.workspaceDirectory) {
     return { ok: false, reason: i18n.t("providerSelection.readiness.workspaceDirectoryNotFound") };

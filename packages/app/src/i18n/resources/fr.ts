@@ -252,12 +252,17 @@ export const fr: TranslationResources = {
       select: "Sélectionnez le fournisseur d'agent",
     },
     antigravity: {
-      defaultModel: "Modèle par défaut d’Antigravity CLI",
       checking: "Recherche d’Antigravity sur cet hôte…",
       installed: "Antigravity CLI a été détecté sur cet hôte.",
+      readyWithModels:
+        "Antigravity CLI a été détecté sur cet hôte ({{count}} modèles disponibles).",
       unavailable: "Antigravity n’est pas disponible sur cet hôte.",
       notInstalled:
         "La CLI Antigravity (agy) est introuvable. Installez-la sur cet hôte et vérifiez qu’agy figure dans le PATH du service.",
+      noModels:
+        "Antigravity CLI n’a renvoyé aucun modèle disponible. Exécutez {{command}} sur cet hôte ou vérifiez les paramètres de proxy, puis réessayez.",
+      modelFallback:
+        "Le modèle précédemment sélectionné ({{missing}}) n’est plus disponible ; passage à {{fallback}}.",
       officialInstall: "Guide officiel d’installation de la CLI Antigravity",
       signIn:
         "Pour vous connecter, lancez {{command}} dans un terminal sur ce même hôte et suivez les instructions de Google.",

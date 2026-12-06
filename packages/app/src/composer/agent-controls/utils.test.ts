@@ -5,7 +5,9 @@ import {
   getAgentControlHintKey,
   normalizeModelId,
   isComposerFeatureVisible,
+  partitionModelFeatures,
   resolveAgentModelSelection,
+  resolveLiveAntigravityModels,
 } from "./utils";
 
 describe("getAgentControlHintKey", () => {
@@ -55,10 +57,74 @@ describe("feature metadata helpers", () => {
     ).toBe("Fast: Off");
   });
 
-  it("hides OAuth account selection from composer feature controls", () => {
+  it("hides OAuth account, model, and thinking features from standalone composer toolbar controls", () => {
     expect(isComposerFeatureVisible({ id: "oauth_account_credential" })).toBe(false);
+    expect(isComposerFeatureVisible({ id: "model" })).toBe(false);
+    expect(isComposerFeatureVisible({ id: "thinking" })).toBe(false);
     expect(isComposerFeatureVisible({ id: "workflow_mode" })).toBe(true);
     expect(isComposerFeatureVisible({ id: "fast_mode" })).toBe(true);
+    const partitioned = partitionModelFeatures([
+      { type: "select", id: "workflow_mode", label: "Workflow", value: "standard", options: [] },
+      { type: "select", id: "model", label: "Model", value: "gemini-4-neon", options: [] },
+      { type: "select", id: "thinking", label: "Thinking", value: "high", options: [] },
+    ]);
+    expect(partitioned.remaining.map((feature) => feature.id)).toEqual(["workflow_mode"]);
+  });
+
+  it("merges authoritative live Antigravity session model and thinking options with catalog models", () => {
+    const merged = resolveLiveAntigravityModels(
+      [
+        {
+          provider: "antigravity",
+          id: "gemini-4-neon",
+          aliases: ["gemini-4-neon-high", "gemini-4-neon-low"],
+          label: "Gemini 4 Neon",
+          thinkingOptions: [
+            { id: "low", label: "Low" },
+            { id: "high", label: "High", isDefault: true },
+          ],
+          defaultThinkingOptionId: "high",
+        },
+      ],
+      [
+        {
+          type: "select",
+          id: "model",
+          label: "Model",
+          value: "gemini-4-neon",
+          options: [
+            { id: "gemini-4-neon", label: "Gemini 4 Neon" },
+            { id: "claude-opus-5-5", label: "Claude Opus 5.5" },
+          ],
+        },
+        {
+          type: "select",
+          id: "thinking",
+          label: "Thinking",
+          value: "xhigh",
+          options: [
+            { id: "medium", label: "Medium" },
+            { id: "xhigh", label: "XHigh" },
+          ],
+        },
+      ],
+    );
+    expect(merged).toEqual([
+      expect.objectContaining({
+        id: "gemini-4-neon",
+        label: "Gemini 4 Neon",
+        isDefault: true,
+        defaultThinkingOptionId: "xhigh",
+        thinkingOptions: [
+          { id: "medium", label: "Medium" },
+          { id: "xhigh", label: "XHigh", isDefault: true },
+        ],
+      }),
+      expect.objectContaining({
+        id: "claude-opus-5-5",
+        label: "Claude Opus 5.5",
+      }),
+    ]);
   });
 
   it("maps feature highlight colors by feature id", () => {

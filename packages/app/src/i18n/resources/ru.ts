@@ -251,12 +251,16 @@ export const ru: TranslationResources = {
       select: "Выбрать провайдера агента",
     },
     antigravity: {
-      defaultModel: "Модель Antigravity CLI по умолчанию",
       checking: "Проверяем наличие Antigravity на этом хосте…",
       installed: "На этом хосте обнаружен Antigravity CLI.",
+      readyWithModels: "На этом хосте обнаружен Antigravity CLI (доступно моделей: {{count}}).",
       unavailable: "Antigravity недоступен на этом хосте.",
       notInstalled:
         "Antigravity CLI (agy) не найден. Установите его на этом хосте и убедитесь, что agy доступен через PATH службы.",
+      noModels:
+        "Antigravity CLI не вернул доступных моделей. Выполните {{command}} на этом хосте или проверьте настройки прокси и повторите попытку.",
+      modelFallback:
+        "Ранее выбранная модель {{missing}} больше недоступна; переключено на {{fallback}}.",
       officialInstall: "Официальное руководство по установке Antigravity CLI",
       signIn:
         "Чтобы войти, запустите {{command}} в терминале на этом же хосте и следуйте инструкциям Google.",

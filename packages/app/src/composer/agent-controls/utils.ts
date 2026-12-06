@@ -32,6 +32,9 @@ export function partitionModelFeatures(
   for (const feature of features ?? []) {
     if (feature.id === FAST_MODE_FEATURE_ID) {
       fastMode = feature;
+    } else if (feature.id === "model" || feature.id === "thinking") {
+      // Model and thinking belong to the unified model selector and ModelSettingsPanel.
+      continue;
     } else {
       remaining.push(feature);
     }
@@ -95,7 +98,9 @@ export function getFeatureTooltip(
 }
 
 export function isComposerFeatureVisible(feature: Pick<AgentFeature, "id">): boolean {
-  return feature.id !== "oauth_account_credential";
+  return (
+    feature.id !== "oauth_account_credential" && feature.id !== "model" && feature.id !== "thinking"
+  );
 }
 
 export function getFeatureHighlightColor(featureId: string): FeatureHighlightColor {
@@ -242,4 +247,123 @@ export function resolveAgentModelSelection(input: {
     selectedThinkingId,
     displayThinking,
   };
+}
+
+type SelectAgentFeature = Extract<AgentFeature, { type: "select" }>;
+
+function findSelectFeature(
+  features: AgentFeature[] | undefined,
+  id: string,
+): SelectAgentFeature | undefined {
+  return features?.find(
+    (feature): feature is SelectAgentFeature => feature.type === "select" && feature.id === id,
+  );
+}
+
+function buildLiveThinkingOptions(
+  thinkingFeature: SelectAgentFeature | undefined,
+): AgentModelDefinition["thinkingOptions"] {
+  if (!thinkingFeature || thinkingFeature.options.length === 0) return undefined;
+  const result: NonNullable<AgentModelDefinition["thinkingOptions"]> = [];
+  for (const option of thinkingFeature.options) {
+    const entry: NonNullable<AgentModelDefinition["thinkingOptions"]>[number] = {
+      id: option.id,
+      label: option.label,
+    };
+    if (option.description) entry.description = option.description;
+    if (option.id === thinkingFeature.value) entry.isDefault = true;
+    result.push(entry);
+  }
+  return result;
+}
+
+function isMatchingLiveAntigravityOption(
+  activeValue: string | null,
+  optionId: string,
+  catalogModel: AgentModelDefinition | null,
+): boolean {
+  if (!activeValue) return false;
+  if (activeValue === optionId) return true;
+  if (!catalogModel) return false;
+  return catalogModel.id === activeValue || catalogModel.aliases?.includes(activeValue) === true;
+}
+
+function resolveLiveAntigravityThinking(input: {
+  catalogModel: AgentModelDefinition | null;
+  isActive: boolean;
+  liveThinkingOptions: AgentModelDefinition["thinkingOptions"];
+  liveThinkingValue: string | null | undefined;
+}): Pick<AgentModelDefinition, "thinkingOptions" | "defaultThinkingOptionId"> {
+  const { catalogModel, isActive, liveThinkingOptions, liveThinkingValue } = input;
+  if (isActive && liveThinkingOptions) {
+    return {
+      thinkingOptions: liveThinkingOptions,
+      defaultThinkingOptionId: liveThinkingValue ?? catalogModel?.defaultThinkingOptionId,
+    };
+  }
+  return {
+    thinkingOptions: catalogModel?.thinkingOptions,
+    defaultThinkingOptionId: catalogModel?.defaultThinkingOptionId,
+  };
+}
+
+function buildLiveAntigravityModelDefinition(input: {
+  option: SelectAgentFeature["options"][number];
+  catalogModel: AgentModelDefinition | null;
+  isActive: boolean;
+  liveThinkingOptions: AgentModelDefinition["thinkingOptions"];
+  liveThinkingValue: string | null | undefined;
+}): AgentModelDefinition {
+  const { option, catalogModel, isActive } = input;
+  const canonicalId = catalogModel?.id ?? option.id;
+  const model: AgentModelDefinition = {
+    provider: "antigravity",
+    id: canonicalId,
+    label: catalogModel?.label ?? option.label,
+  };
+  const aliases = new Set<string>(catalogModel?.aliases);
+  if (option.id !== canonicalId) aliases.add(option.id);
+  if (aliases.size > 0) model.aliases = [...aliases];
+
+  const description = option.description ?? catalogModel?.description;
+  if (description) model.description = description;
+  if (isActive) model.isDefault = true;
+
+  const { thinkingOptions, defaultThinkingOptionId } = resolveLiveAntigravityThinking(input);
+  if (thinkingOptions) model.thinkingOptions = thinkingOptions;
+  if (defaultThinkingOptionId) model.defaultThinkingOptionId = defaultThinkingOptionId;
+  if (catalogModel?.metadata) model.metadata = catalogModel.metadata;
+  return model;
+}
+
+export function resolveLiveAntigravityModels(
+  snapshotModels: AgentModelDefinition[] | null,
+  features: AgentFeature[] | undefined,
+): AgentModelDefinition[] | null {
+  const modelFeature = findSelectFeature(features, "model");
+  if (!modelFeature || modelFeature.options.length === 0) {
+    return snapshotModels;
+  }
+  const thinkingFeature = findSelectFeature(features, "thinking");
+  const liveThinkingOptions = buildLiveThinkingOptions(thinkingFeature);
+  const resolved: AgentModelDefinition[] = [];
+  const seenIds = new Set<string>();
+
+  for (const option of modelFeature.options) {
+    const catalogModel = findModelById(snapshotModels, option.id);
+    const canonicalId = catalogModel?.id ?? option.id;
+    if (seenIds.has(canonicalId)) continue;
+    seenIds.add(canonicalId);
+    resolved.push(
+      buildLiveAntigravityModelDefinition({
+        option,
+        catalogModel,
+        isActive: isMatchingLiveAntigravityOption(modelFeature.value, option.id, catalogModel),
+        liveThinkingOptions,
+        liveThinkingValue: thinkingFeature?.value,
+      }),
+    );
+  }
+
+  return resolved;
 }

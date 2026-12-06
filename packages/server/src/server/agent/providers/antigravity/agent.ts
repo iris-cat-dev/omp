@@ -42,6 +42,7 @@ import type {
   AgentFeature,
   AgentLaunchContext,
   AgentMode,
+  AgentModelDefinition,
   AgentPermissionRequest,
   AgentPermissionResponse,
   AgentPersistenceHandle,
@@ -55,10 +56,30 @@ import type {
   AgentSlashCommand,
   AgentStreamEvent,
   AgentTimelineItem,
+  FetchCatalogOptions,
   ProviderCatalog,
+  ProviderRefreshContext,
 } from "../../agent-sdk-types.js";
 import { captureLocalSubmission } from "../../prompt-attachments.js";
-import { openAcpProcess, resolveAgyExecutable, type AcpProcess } from "./acp-process.js";
+import {
+  listAgyModels,
+  openAcpProcess,
+  resolveAgyExecutable,
+  type AcpProcess,
+} from "./acp-process.js";
+import {
+  ANTIGRAVITY_MISSING_CLI_MESSAGE,
+  ANTIGRAVITY_MODELS_EMPTY_MESSAGE,
+  ANTIGRAVITY_SIGN_IN_MESSAGE,
+  classifyAgyModelsFailure,
+  inferThinkingFromModelOption,
+  mergeSessionConfigOptionsIntoCatalog,
+  parseAgyModelsOutput,
+  parseEffortSuffix,
+  resolveAcpModelSelection,
+  resolveAcpModelVariantForThinking,
+  resolveAcpThinkingChoice,
+} from "./catalog.js";
 import {
   applyToolUpdate,
   configSelect,
@@ -80,17 +101,15 @@ import {
 const PROVIDER = "antigravity";
 const CONTROL_TIMEOUT_MS = 25_000;
 const CANCEL_TIMEOUT_MS = 3_000;
+const CATALOG_CACHE_TTL_MS = 5 * 60_000;
 const AUTH_REQUIRED = -32000;
 const FAST_MODEL_CATALOG_RETRY_THRESHOLD_MS = 5_000;
 const LEADING_MODEL_CATALOG_ERROR =
   /^\s*⚠\s*(?:failed to construct executor|agent executor error):[^\n]*unknown model key\s+\S+:\s*model not found\b/i;
 const ANY_MODEL_CATALOG_ERROR =
   /⚠\s*(?:failed to construct executor|agent executor error):[^\n]*unknown model key\s+\S+:\s*model not found\b/i;
-const SIGN_IN =
-  "Sign in to Antigravity on this host by running `agy acp --login` in its terminal, then retry. Desktop does not handle the OAuth code or credentials.";
-const MISSING_CLI =
-  "Install the official Google Antigravity CLI on this host and ensure `agy` is on the daemon's PATH, or set OMP_AGY_PATH to its absolute executable path.";
-
+const SIGN_IN = ANTIGRAVITY_SIGN_IN_MESSAGE;
+const MISSING_CLI = ANTIGRAVITY_MISSING_CLI_MESSAGE;
 function controlDeadline() {
   return {
     cancellationSignal: AbortSignal.timeout(CONTROL_TIMEOUT_MS),
@@ -144,16 +163,52 @@ export class AntigravityAgentClient implements AgentClient {
   readonly provider = PROVIDER;
   readonly capabilities = CAPABILITIES;
   readonly #sessions = new Set<AntigravitySession>();
+  readonly #catalogListeners = new Set<(catalog: ProviderCatalog) => void>();
+  #cachedModels: AgentModelDefinition[] | null = null;
+  #cachedAtMs: number | null = null;
+  #catalogVersion = 0;
+  #inFlightCatalog: Promise<AgentModelDefinition[]> | null = null;
   private proxyPolicy: ProxyPolicy | undefined;
 
   constructor(proxyPolicy?: ProxyPolicy) {
     this.proxyPolicy = proxyPolicy;
   }
 
+  onCatalogUpdated(listener: (catalog: ProviderCatalog) => void): () => void {
+    this.#catalogListeners.add(listener);
+    return () => this.#catalogListeners.delete(listener);
+  }
+
+  #notifyCatalogUpdated(models: AgentModelDefinition[]): void {
+    const catalog: ProviderCatalog = {
+      models: structuredClone(models),
+      modes: [],
+      defaultModeId: null,
+    };
+    for (const listener of this.#catalogListeners) {
+      listener(catalog);
+    }
+  }
+
+  #syncCatalogFromSessionOptions(options: readonly SessionConfigOption[]): void {
+    const merged = mergeSessionConfigOptionsIntoCatalog(this.#cachedModels ?? [], options);
+    if (merged.length === 0) return;
+    const changed = !equal(this.#cachedModels, merged);
+    this.#cachedModels = merged;
+    this.#cachedAtMs = Date.now();
+    if (changed) {
+      this.#notifyCatalogUpdated(merged);
+    }
+  }
+
   async setDefaultProxyPolicy(policy: ProxyPolicy): Promise<void> {
     const changed = !equal(this.proxyPolicy, policy);
     this.proxyPolicy = policy;
     if (!changed) return;
+    this.#catalogVersion += 1;
+    this.#cachedModels = null;
+    this.#cachedAtMs = null;
+    this.#inFlightCatalog = null;
     await Promise.allSettled(
       Array.from(this.#sessions, (session) => session.handleProxyPolicyChanged()),
     );
@@ -171,10 +226,76 @@ export class AntigravityAgentClient implements AgentClient {
     };
   }
 
-  async fetchCatalog(): Promise<ProviderCatalog> {
-    // Discovery must not open OAuth, consume a native session, or guess what
-    // models the CLI will advertise to this client and account.
-    return { models: [], modes: [], defaultModeId: null };
+  async fetchCatalog(
+    options?: FetchCatalogOptions,
+    context?: ProviderRefreshContext,
+  ): Promise<ProviderCatalog> {
+    const executable = await resolveAgyExecutable();
+    if (!executable) {
+      throw new Error(MISSING_CLI);
+    }
+    const force = options?.force === true;
+    if (
+      !force &&
+      this.#cachedModels &&
+      this.#cachedModels.length > 0 &&
+      this.#cachedAtMs !== null &&
+      Date.now() - this.#cachedAtMs < CATALOG_CACHE_TTL_MS
+    ) {
+      return { models: structuredClone(this.#cachedModels), modes: [], defaultModeId: null };
+    }
+
+    const models = await this.#loadModelsFromCli(executable, force, context);
+    return { models: structuredClone(models), modes: [], defaultModeId: null };
+  }
+
+  async #loadModelsFromCli(
+    executable: string,
+    force: boolean,
+    context?: ProviderRefreshContext,
+  ): Promise<AgentModelDefinition[]> {
+    if (!force && this.#inFlightCatalog && !context?.signal) {
+      return this.#inFlightCatalog;
+    }
+    const version = this.#catalogVersion;
+    const run = async (): Promise<AgentModelDefinition[]> => {
+      const result = context
+        ? await context.runActivity("models", () =>
+            listAgyModels({
+              executable,
+              proxyPolicy: this.proxyPolicy,
+              signal: context.signal,
+            }),
+          )
+        : await listAgyModels({
+            executable,
+            proxyPolicy: this.proxyPolicy,
+          });
+      if (result.exitCode !== 0) {
+        throw classifyAgyModelsFailure(result.stderr, result.exitCode);
+      }
+      const parsed = parseAgyModelsOutput(result.stdout);
+      if (parsed.length === 0) {
+        throw new Error(ANTIGRAVITY_MODELS_EMPTY_MESSAGE);
+      }
+      if (this.#catalogVersion === version) {
+        this.#cachedModels = parsed;
+        this.#cachedAtMs = Date.now();
+      }
+      return parsed;
+    };
+
+    const promise = run();
+    if (!context?.signal) {
+      this.#inFlightCatalog = promise;
+      const clearInFlight = () => {
+        if (this.#inFlightCatalog === promise) {
+          this.#inFlightCatalog = null;
+        }
+      };
+      void promise.then(clearInFlight, clearInFlight);
+    }
+    return promise;
   }
 
   async listFeatures(config: AgentSessionConfig): Promise<AgentFeature[]> {
@@ -194,6 +315,7 @@ export class AntigravityAgentClient implements AgentClient {
       false,
       launchContext?.desktopTeam,
       () => this.#sessions.delete(session),
+      (options) => this.#syncCatalogFromSessionOptions(options),
     );
     this.#sessions.add(session);
     try {
@@ -222,6 +344,7 @@ export class AntigravityAgentClient implements AgentClient {
       options?.purpose === "history",
       launchContext?.desktopTeam,
       () => this.#sessions.delete(session),
+      (sessionOptions) => this.#syncCatalogFromSessionOptions(sessionOptions),
     );
     this.#sessions.add(session);
     try {
@@ -254,6 +377,7 @@ class AntigravitySession implements AgentSession {
   #proxyDirty = false;
   #commands: AgentSlashCommand[] = [];
   #history: TimelineEvent[] = [];
+  #pendingNotifications: Array<{ message: string; level: "info" | "warning" | "error" }> = [];
   #closing: Promise<void> | undefined;
 
   constructor(
@@ -263,6 +387,7 @@ class AntigravitySession implements AgentSession {
     historyOnly = false,
     desktopTeam?: AgentLaunchContext["desktopTeam"],
     private readonly onClose?: () => void,
+    private readonly onOptionsObserved?: (options: readonly SessionConfigOption[]) => void,
   ) {
     if (config.sandbox)
       throw new Error("Desktop-managed sandboxes are not supported by Antigravity.");
@@ -382,6 +507,7 @@ class AntigravitySession implements AgentSession {
       if (!existingId) {
         await this.#applyInitialOptions(process);
       }
+      this.#notifyObservedOptions();
       this.#process = process;
       return process;
     } catch (error) {
@@ -390,13 +516,73 @@ class AntigravitySession implements AgentSession {
     }
   }
 
-  async #applyInitialOptions(process: AcpProcess): Promise<void> {
-    const model = this.#config.featureValues?.model ?? this.#config.model;
-    const thinking = this.#config.featureValues?.thinking ?? this.#config.thinkingOptionId;
-    if (typeof model === "string") await this.#setOption(process, "model", model);
-    if (typeof thinking === "string") await this.#setOption(process, "thinking", thinking);
+  #notifyObservedOptions(): void {
+    if (hasSelectableConfigOptions(this.#options)) {
+      this.onOptionsObserved?.(this.#options);
+    }
   }
 
+  async #applyInitialOptions(process: AcpProcess): Promise<void> {
+    const rawModel = this.#config.model ?? this.#config.featureValues?.model;
+    const rawThinking = this.#config.thinkingOptionId ?? this.#config.featureValues?.thinking;
+    const requestedModel =
+      typeof rawModel === "string" && rawModel.trim().length > 0 ? rawModel.trim() : undefined;
+    const explicitThinking =
+      typeof rawThinking === "string" && rawThinking.trim().length > 0
+        ? rawThinking.trim()
+        : undefined;
+
+    const modelOutcome = requestedModel
+      ? await this.#applyInitialModel(process, requestedModel, explicitThinking)
+      : { fellBack: false, inferredThinking: undefined };
+    const targetThinking = explicitThinking ?? modelOutcome.inferredThinking;
+    if (targetThinking && !modelOutcome.fellBack) {
+      await this.#applyInitialThinking(process, targetThinking);
+    }
+  }
+
+  async #applyInitialModel(
+    process: AcpProcess,
+    requestedModel: string,
+    requestedThinking: string | undefined,
+  ): Promise<{ fellBack: boolean; inferredThinking?: string }> {
+    const modelOption = configSelect(this.#options, "model");
+    if (!modelOption) {
+      return { fellBack: false };
+    }
+    const resolved = resolveAcpModelSelection(modelOption, requestedModel, requestedThinking);
+    if (resolved) {
+      await this.#setOption(process, "model", resolved.value);
+      return { fellBack: false, inferredThinking: resolved.inferredThinking };
+    }
+    const activeChoice = selectFeature("model", modelOption).options.find(
+      (choice) => choice.id === modelOption.currentValue,
+    );
+    const fallbackLabel = activeChoice?.label ?? modelOption.currentValue;
+    this.#pendingNotifications.push({
+      level: "warning",
+      message: `Antigravity model '${requestedModel}' is no longer available; switched to ${fallbackLabel}.`,
+    });
+    return { fellBack: true };
+  }
+
+  async #applyInitialThinking(process: AcpProcess, requestedThinking: string): Promise<void> {
+    const thinkingOption = configSelect(this.#options, "thinking");
+    if (thinkingOption) {
+      const resolvedThinking = resolveAcpThinkingChoice(thinkingOption, requestedThinking);
+      if (resolvedThinking) {
+        await this.#setOption(process, "thinking", resolvedThinking);
+      }
+      return;
+    }
+    const modelOption = configSelect(this.#options, "model");
+    const currentModel = modelOption?.currentValue;
+    if (!modelOption || !currentModel) return;
+    const variant = resolveAcpModelVariantForThinking(modelOption, currentModel, requestedThinking);
+    if (variant && variant !== currentModel) {
+      await this.#setOption(process, "model", variant);
+    }
+  }
   async #resolveSessionMcpServers(): Promise<NewSessionRequest["mcpServers"]> {
     const attachTeamMcp =
       this.#isTeamReviewerWorker || (this.#workflowMode === "team" && this.#teamAvailableForLead);
@@ -732,6 +918,16 @@ class AntigravitySession implements AgentSession {
     };
     this.#turn = turn;
     this.#emit({ type: "turn_started", provider: PROVIDER, turnId: turn.id });
+    if (this.#pendingNotifications.length > 0) {
+      const queued = this.#pendingNotifications.splice(0);
+      for (const notice of queued) {
+        this.#timeline(turn, {
+          type: "extension_notification",
+          level: notice.level,
+          message: notice.message,
+        });
+      }
+    }
     this.#timeline(turn, {
       ...captureLocalSubmission(prompt, options?.clientMessageId ?? null),
       sourceKind: options?.sourceKind,
@@ -914,11 +1110,13 @@ class AntigravitySession implements AgentSession {
   }
 
   #runtimeInfo(): AgentRuntimeInfo {
+    const modelOption = configSelect(this.#options, "model");
+    const thinkingOption = configSelect(this.#options, "thinking");
     return {
       provider: PROVIDER,
       sessionId: this.#id,
-      model: configSelect(this.#options, "model")?.currentValue ?? null,
-      thinkingOptionId: configSelect(this.#options, "thinking")?.currentValue ?? null,
+      model: modelOption?.currentValue ?? null,
+      thinkingOptionId: thinkingOption?.currentValue ?? inferThinkingFromModelOption(modelOption),
       modeId: null,
     };
   }
@@ -927,6 +1125,7 @@ class AntigravitySession implements AgentSession {
     const before = this.#runtimeInfo();
     this.#options = options;
     const after = this.#runtimeInfo();
+    this.#notifyObservedOptions();
     if (after.model !== before.model)
       this.#emit({ type: "model_changed", provider: PROVIDER, runtimeInfo: after });
     if (after.thinkingOptionId !== before.thinkingOptionId)
@@ -937,7 +1136,6 @@ class AntigravitySession implements AgentSession {
       });
     this.#emit({ type: "features_changed", provider: PROVIDER });
   }
-
   async #setOption(process: AcpProcess, id: "model" | "thinking", value: string): Promise<void> {
     const option = configSelect(this.#options, id);
     if (!option || !selectFeature(id, option).options.some((choice) => choice.id === value)) {
@@ -1016,21 +1214,94 @@ class AntigravitySession implements AgentSession {
       this.#emit({ type: "features_changed", provider: PROVIDER });
       return;
     }
-    if ((id !== "model" && id !== "thinking") || typeof value !== "string") {
+    if (id === "model") {
+      if (typeof value !== "string") {
+        throw new Error(
+          "Antigravity supports only the model and thinking options advertised by agy.",
+        );
+      }
+      await this.setModel(value);
+      return;
+    }
+    if (id === "thinking") {
+      if (typeof value !== "string") {
+        throw new Error(
+          "Antigravity supports only the model and thinking options advertised by agy.",
+        );
+      }
+      await this.setThinkingOption(value);
+      return;
+    }
+    throw new Error("Antigravity supports only the model and thinking options advertised by agy.");
+  }
+
+  async setModel(value: string | null): Promise<void> {
+    if (typeof value !== "string" || value.trim().length === 0) {
       throw new Error(
         "Antigravity supports only the model and thinking options advertised by agy.",
       );
     }
-    if (this.#turn)
+    if (this.#turn) {
       throw new Error("Wait for the current Antigravity turn to finish before changing options.");
-    await this.#setOption(await this.#connect(), id, value);
+    }
+    const process = await this.#connect();
+    const modelOption = configSelect(this.#options, "model");
+    if (!modelOption) {
+      throw new Error("This Antigravity model option is no longer available.");
+    }
+    const currentThinking = this.#runtimeInfo().thinkingOptionId;
+    const resolved = resolveAcpModelSelection(modelOption, value, currentThinking);
+    if (!resolved) {
+      throw new Error("This Antigravity model option is no longer available.");
+    }
+    await this.#setOption(process, "model", resolved.value);
+    if (resolved.inferredThinking) {
+      const thinkingOption = configSelect(this.#options, "thinking");
+      const resolvedThinking = thinkingOption
+        ? resolveAcpThinkingChoice(thinkingOption, resolved.inferredThinking)
+        : null;
+      if (resolvedThinking && thinkingOption?.currentValue !== resolvedThinking) {
+        await this.#setOption(process, "thinking", resolvedThinking);
+      }
+    }
   }
 
-  async setModel(value: string | null): Promise<void> {
-    await this.setFeature("model", value);
-  }
   async setThinkingOption(value: string | null): Promise<void> {
-    await this.setFeature("thinking", value);
+    if (value === null) {
+      return;
+    }
+    if (typeof value !== "string" || value.trim().length === 0) {
+      throw new Error(
+        "Antigravity supports only the model and thinking options advertised by agy.",
+      );
+    }
+    if (this.#turn) {
+      throw new Error("Wait for the current Antigravity turn to finish before changing options.");
+    }
+    const process = await this.#connect();
+    const thinkingOption = configSelect(this.#options, "thinking");
+    if (thinkingOption) {
+      const resolved = resolveAcpThinkingChoice(thinkingOption, value);
+      if (!resolved) {
+        throw new Error("This Antigravity thinking option is no longer available.");
+      }
+      await this.#setOption(process, "thinking", resolved);
+      return;
+    }
+    const modelOption = configSelect(this.#options, "model");
+    const currentModel = modelOption?.currentValue;
+    if (modelOption && currentModel) {
+      const variant = resolveAcpModelVariantForThinking(modelOption, currentModel, value);
+      if (variant) {
+        await this.#setOption(process, "model", variant);
+        return;
+      }
+      const parsedCurrent = parseEffortSuffix(currentModel);
+      if (parsedCurrent && parsedCurrent.effort === value.trim().toLowerCase()) {
+        return;
+      }
+    }
+    throw new Error("This Antigravity thinking option is no longer available.");
   }
   async getAvailableModes(): Promise<AgentMode[]> {
     return [];

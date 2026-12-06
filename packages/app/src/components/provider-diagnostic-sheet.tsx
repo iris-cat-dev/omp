@@ -2389,9 +2389,17 @@ function AntigravityConnectionCard({ serverId }: { serverId: string }) {
   } else if (checking) {
     status = t("agentControls.antigravity.checking");
   } else {
+    const modelCount =
+      entry?.status === "ready"
+        ? (entry.models?.filter((model) => model.isSelectable !== false).length ?? 0)
+        : 0;
     status =
-      refreshError ?? error ?? resolveAntigravityCreateError(entry) ??
-      t("agentControls.antigravity.installed");
+      refreshError ??
+      error ??
+      resolveAntigravityCreateError(entry) ??
+      (modelCount > 0
+        ? t("agentControls.antigravity.readyWithModels", { count: modelCount })
+        : t("agentControls.antigravity.installed"));
   }
   const toggle = useCallback(() => setExpanded((current) => !current), []);
   const checkAgain = useCallback(() => {

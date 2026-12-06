@@ -198,17 +198,85 @@ describe("combined model selector data", () => {
     ).toEqual(["omp"]);
   });
 
-  it("offers the Antigravity CLI default only for new conversations on a ready host", () => {
-    const antigravity = snapshotEntry({ provider: "antigravity", models: [] });
+  it("exposes real Antigravity models and sign-in errors without a synthetic default placeholder", () => {
+    const antigravityModels = [
+      {
+        provider: "antigravity",
+        id: "gemini-4-neon",
+        label: "Gemini 4 Neon",
+        isDefault: true,
+        thinkingOptions: [
+          { id: "low", label: "Low" },
+          { id: "high", label: "High", isDefault: true },
+        ],
+        defaultThinkingOptionId: "high",
+      },
+    ];
+    const antigravity = snapshotEntry({
+      provider: "antigravity",
+      label: "Antigravity CLI",
+      models: antigravityModels,
+    });
+    // Excluded from non-conversation selectors such as metadata generation.
     expect(buildSelectableProviderSelectorProviders([antigravity])).toEqual([]);
+    // New conversations receive real models only (never a synthetic empty-ID default row).
     expect(
       getAllProviderModelRows(
         buildSelectableProviderSelectorProviders([antigravity], { forNewConversation: true }),
       ),
-    ).toMatchObject([{ provider: "antigravity", modelId: "", isDefault: true }]);
+    ).toEqual([
+      expect.objectContaining({
+        provider: "antigravity",
+        modelId: "gemini-4-neon",
+        modelLabel: "Gemini 4 Neon",
+      }),
+    ]);
+    // Live Antigravity sessions also receive the unified model selector entries.
+    expect(
+      getAllProviderModelRows(
+        buildSelectableProviderSelectorProviders([antigravity], { includeAntigravity: true }),
+      ),
+    ).toEqual([
+      expect.objectContaining({
+        provider: "antigravity",
+        modelId: "gemini-4-neon",
+      }),
+    ]);
+    // Empty ready catalog produces no synthetic placeholder row.
+    expect(
+      getAllProviderModelRows(
+        buildSelectableProviderSelectorProviders([{ ...antigravity, models: [] }], {
+          forNewConversation: true,
+        }),
+      ),
+    ).toEqual([]);
+    // Installed-but-unauthenticated CLI surfaces an error selection with sign-in guidance.
     expect(
       buildSelectableProviderSelectorProviders(
-        [{ ...antigravity, status: "unavailable" }],
+        [
+          {
+            ...antigravity,
+            status: "error",
+            models: [],
+            error: "Sign in to Antigravity by running `agy acp --login`.",
+          },
+        ],
+        { forNewConversation: true },
+      ),
+    ).toEqual([
+      {
+        id: "antigravity",
+        label: "Antigravity CLI",
+        modelSelection: {
+          kind: "error",
+          message: "Sign in to Antigravity by running `agy acp --login`.",
+        },
+      },
+    ]);
+    // Uninstalled CLI remains hidden from new-conversation pickers.
+    expect(
+      buildSelectableProviderSelectorProviders(
+        [{ ...antigravity, status: "unavailable", models: [] }],
         { forNewConversation: true },
       ),
     ).toEqual([]);

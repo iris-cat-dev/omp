@@ -62,7 +62,33 @@ const entries: ProviderSnapshotEntry[] = [
       defaultThinkingOptionId: "low",
     })),
   },
-  { provider: "antigravity", status: "ready", enabled: true, models: [], modes: [] },
+  {
+    provider: "antigravity",
+    status: "ready",
+    enabled: true,
+    models: [
+      {
+        provider: "antigravity",
+        id: "gemini-4-neon",
+        label: "Gemini 4 Neon",
+        isDefault: true,
+        thinkingOptions: [
+          { id: "low", label: "Low" },
+          { id: "high", label: "High", isDefault: true },
+          { id: "xhigh", label: "XHigh" },
+        ],
+        defaultThinkingOptionId: "high",
+      },
+      {
+        provider: "antigravity",
+        id: "claude-sonnet-5-5",
+        label: "Claude Sonnet 5.5",
+        thinkingOptions: [{ id: "high", label: "High", isDefault: true }],
+        defaultThinkingOptionId: "high",
+      },
+    ],
+    modes: [],
+  },
 ];
 vi.mock("@/hooks/use-providers-snapshot", () => ({
   useProvidersSnapshot: () => ({
@@ -98,7 +124,7 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-it("reuses a sidebar-selected Antigravity CLI supplier for the next draft", async () => {
+it("remembers selected Antigravity CLI model and thinking level for the next draft and falls back with notice when retired", async () => {
   let form: ReturnType<typeof useAgentFormState> | undefined;
   function Probe() {
     form = useAgentFormState({ initialServerId: "pet-host" });
@@ -107,13 +133,38 @@ it("reuses a sidebar-selected Antigravity CLI supplier for the next draft", asyn
 
   await act(async () => root.render(<Probe key="first" />));
   expect(form).toMatchObject({ selectedProvider: "omp", selectedModel: "normal" });
-  await act(async () => form!.setProviderAndModelFromUser("antigravity", ""));
+  await act(async () => form!.setProviderAndModelFromUser("antigravity", "gemini-4-neon"));
+  await act(async () => form!.setThinkingOptionFromUser("xhigh"));
 
   await act(async () => root.render(<Probe key="next" />));
   expect(form).toMatchObject({
     selectedProvider: "antigravity",
-    selectedModel: "",
-    selectedThinkingOptionId: "",
+    selectedModel: "gemini-4-neon",
+    selectedThinkingOptionId: "xhigh",
+    modelFallbackNotice: null,
+  });
+
+  // Simulate a cached Antigravity model that has been retired on the server.
+  state.preferences = {
+    provider: "antigravity",
+    providerPreferences: {
+      antigravity: {
+        model: "retired-gemini-old",
+        thinkingByModel: { "retired-gemini-old": "xhigh" },
+      },
+    },
+  };
+  await act(async () => root.render(<Probe key="fallback" />));
+  expect(form).toMatchObject({
+    selectedProvider: "antigravity",
+    selectedModel: "gemini-4-neon",
+    selectedThinkingOptionId: "high",
+    modelFallbackNotice: {
+      provider: "antigravity",
+      missingModelId: "retired-gemini-old",
+      fallbackModelId: "gemini-4-neon",
+      fallbackModelLabel: "Gemini 4 Neon",
+    },
   });
 });
 

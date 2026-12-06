@@ -917,6 +917,8 @@ export interface AgentClient {
     options: FetchCatalogOptions,
     context?: ProviderRefreshContext,
   ): Promise<ProviderCatalog>;
+  /** Optional push subscription when a live session observes fresher catalog models. */
+  onCatalogUpdated?(listener: (catalog: ProviderCatalog) => void): () => void;
   /** Apply provider-owned defaults to a model supplied through provider configuration. */
   resolveConfiguredModel?(model: AgentModelDefinition): AgentModelDefinition;
   resolveDefaultModeId?(input: ResolveAgentDefaultModeInput): Promise<string | undefined>;

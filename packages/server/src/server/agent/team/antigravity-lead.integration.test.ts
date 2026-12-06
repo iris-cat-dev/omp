@@ -27,6 +27,7 @@ import type { OmpModel } from "../providers/omp/rpc-types.js";
 import { ompHistoryRuntimeSettings } from "../providers/omp/test-utils/history-sdk.js";
 
 vi.mock("../providers/antigravity/acp-process.js", () => ({
+  listAgyModels: vi.fn(),
   openAcpProcess: vi.fn(),
   resolveAgyExecutable: vi.fn(),
 }));

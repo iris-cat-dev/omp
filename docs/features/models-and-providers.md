@@ -23,7 +23,7 @@ Use the connection method shown for your host: browser sign-in opens the provide
 
 Use **Model connections** to connect and manage providers. To start a chat, open a new conversation in your project and choose a model in the composer.
 
-**Antigravity CLI** is listed separately in **Model connections** and the provider directory. It uses Google's official `agy` on the conversation host, not OMP credentials or `models.yml`. Use its entry to find installation and sign-in instructions and recheck detection, then select it in the new conversation's sidebar. See [Antigravity conversations](conversations.md#antigravity-conversations).
+**Antigravity CLI** is listed separately in **Model connections** and the provider directory. It uses Google's official `agy` on the conversation host (discovering real models via `agy models` without touching OAuth tokens or `models.yml`). Use its entry to check detected models, view installation or `agy acp --login` instructions, and recheck detection, then select its models in the sidebar or conversation model picker. See [Antigravity conversations](conversations.md#antigravity-conversations).
 
 Fresh configurations can list built-in sign-in providers without API keys or custom providers. If OMP exits with `No models available` or `No default model selected`, Desktop retries RPC startup with an internal keyless bootstrap model while preserving existing provider settings and YAML comments. That hidden entry is excluded from provider settings, the YAML editor, and selectable catalogs; it cannot run conversations.
 

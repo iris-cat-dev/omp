@@ -251,14 +251,19 @@ export const ko: TranslationResources = {
       select: "에이전트 프로바이더 선택",
     },
     antigravity: {
-      defaultModel: "Antigravity CLI 기본 모델",
       checking: "이 호스트에서 Antigravity를 확인하는 중…",
       installed: "이 호스트에서 Antigravity CLI를 찾았습니다.",
+      readyWithModels: "이 호스트에서 Antigravity CLI를 찾았습니다(사용 가능한 모델 {{count}}개).",
       unavailable: "이 호스트에서는 Antigravity를 사용할 수 없습니다.",
       notInstalled:
         "Antigravity CLI(agy)를 찾을 수 없습니다. 이 호스트에 설치하고 데몬의 PATH에 agy가 있는지 확인하세요.",
+      noModels:
+        "Antigravity CLI에서 사용 가능한 모델을 불러오지 못했습니다. 이 호스트에서 {{command}}을(를) 실행해 로그인하거나 프록시 설정을 확인한 뒤 다시 시도하세요.",
+      modelFallback:
+        "이전에 선택한 모델 {{missing}}을(를) 더 이상 사용할 수 없어 {{fallback}}(으)로 전환했습니다.",
       officialInstall: "Antigravity CLI 공식 설치 안내",
-      signIn: "로그인하려면 같은 호스트의 터미널에서 {{command}}를 실행하고 Google의 안내를 따르세요.",
+      signIn:
+        "로그인하려면 같은 호스트의 터미널에서 {{command}}를 실행하고 Google의 안내를 따르세요.",
       refresh: "다시 확인",
     },
     thinking: {

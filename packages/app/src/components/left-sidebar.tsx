@@ -858,8 +858,15 @@ function useSidebarProviderModel(controls: AgentControlCommandCenterSource) {
   const selectedProvider = providers.find((provider) => provider.id === selectedProviderId) ?? null;
   const rememberedModelByProviderRef = useRef(new Map<string, string>());
   const providerOptions = useMemo<ComboboxOption[]>(
-    () => providers.map((provider) => ({ id: provider.id, label: provider.label })),
-    [providers],
+    () =>
+      providers
+        .filter(
+          (provider) =>
+            provider.id === selectedProviderId ||
+            (provider.modelSelection.kind === "models" && provider.modelSelection.rows.length > 0),
+        )
+        .map((provider) => ({ id: provider.id, label: provider.label })),
+    [providers, selectedProviderId],
   );
   useEffect(() => {
     if (!selectedProvider || !selectedModelId) return;

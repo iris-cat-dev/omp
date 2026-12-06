@@ -465,7 +465,11 @@ export function TeamSetupEditor({
 
   const antigravityEntry = providers.find(({ id }) => id === "antigravity");
   const antigravityAvailable =
-    source.antigravityAvailable ?? Boolean(antigravityEntry?.modelSelection.kind === "models");
+    source.antigravityAvailable ??
+    Boolean(
+      antigravityEntry?.modelSelection.kind === "models" &&
+      antigravityEntry.modelSelection.rows.length > 0,
+    );
   const externalWorkersSupported =
     source.externalWorkersSupported ??
     (client?.getLastServerInfoMessage?.()?.features?.ompTeamExternalWorkers === true ||
@@ -522,7 +526,15 @@ export function TeamSetupEditor({
       })
     : undefined;
 
-  const agyModelOptions = live?.liveAntigravityModelOptions ?? draft?.antigravityModelOptions;
+  const fallbackAgyModelOptions = useMemo(() => {
+    if (antigravityEntry?.modelSelection.kind !== "models") return undefined;
+    const rows = antigravityEntry.modelSelection.rows.filter((row) => Boolean(row.modelId));
+    return rows.length > 0
+      ? rows.map((row) => ({ id: row.modelId, label: row.modelLabel }))
+      : undefined;
+  }, [antigravityEntry]);
+  const agyModelOptions =
+    live?.liveAntigravityModelOptions ?? draft?.antigravityModelOptions ?? fallbackAgyModelOptions;
   const agyThinkingOptions =
     live?.liveAntigravityThinkingOptions ?? draft?.antigravityThinkingOptions;
   const catalog = providers.find(({ id }) => id === "omp");

@@ -15,10 +15,16 @@ import { createTestLogger } from "../../test-utils/test-logger.js";
 import { ensureAgentLoaded } from "./agent-loading.js";
 import { AgentManager } from "./agent-manager.js";
 import { AgentStorage } from "./agent-storage.js";
-import { openAcpProcess, resolveAgyExecutable } from "./providers/antigravity/acp-process.js";
+import {
+  listAgyModels,
+  openAcpProcess,
+  resolveAgyExecutable,
+} from "./providers/antigravity/acp-process.js";
 import { AntigravityAgentClient } from "./providers/antigravity/agent.js";
+import { ProviderSnapshotManager } from "./provider-snapshot-manager.js";
 
 vi.mock("./providers/antigravity/acp-process.js", () => ({
+  listAgyModels: vi.fn(),
   openAcpProcess: vi.fn(),
   resolveAgyExecutable: vi.fn(),
 }));
@@ -60,6 +66,16 @@ beforeEach(async () => {
   root = await mkdtemp(join(tmpdir(), "agent-manager-antigravity-"));
   openManager();
   vi.mocked(resolveAgyExecutable).mockResolvedValue(join(root, "unused-agy-executable"));
+  vi.mocked(listAgyModels).mockResolvedValue({
+    stdout: [
+      "gemini-4-neon-high\tGemini 4 Neon (High)",
+      "gemini-4-neon-xhigh\tGemini 4 Neon (XHigh)",
+      "gemini-4-neon-low\tGemini 4 Neon (Low)",
+      "claude-sonnet-5-5-high\tClaude Sonnet 5.5 (High)",
+    ].join("\n"),
+    stderr: "Fetching available models...\n",
+    exitCode: 0,
+  });
   vi.mocked(openAcpProcess).mockImplementation(async ({ app }) => {
     const peer = agent()
       .onRequest("initialize", () => ({
@@ -717,17 +733,58 @@ test("reloads idle Antigravity sessions missing models when host proxy policy ch
   }
 });
 
-test("listDraftFeatures returns cached Antigravity model/thinking across workspaces and ignores broken model-less records", async () => {
-  const healthyOptions: SessionConfigOption[] = [
+test("fetchCatalog runs official agy models, caches results, invalidates on proxy change, and surfaces sign-in errors", async () => {
+  const client = new AntigravityAgentClient({ enabled: false });
+
+  const first = await client.fetchCatalog({ scope: "global", force: false });
+  expect(listAgyModels).toHaveBeenCalledTimes(1);
+  expect(first.models.map((model) => model.id)).toEqual(["gemini-4-neon", "claude-sonnet-5-5"]);
+  expect(first.models[0]?.thinkingOptions?.map((option) => option.id)).toEqual([
+    "low",
+    "high",
+    "xhigh",
+  ]);
+
+  // Second non-forced read hits in-memory cache.
+  await client.fetchCatalog({ scope: "global", force: false });
+  expect(listAgyModels).toHaveBeenCalledTimes(1);
+
+  // Proxy policy change invalidates the cached catalog.
+  await client.setDefaultProxyPolicy({
+    enabled: true,
+    default: { mode: "proxy", url: "http://127.0.0.1:7890" },
+  });
+  await client.fetchCatalog({ scope: "global", force: false });
+  expect(listAgyModels).toHaveBeenCalledTimes(2);
+  expect(vi.mocked(listAgyModels).mock.calls[1]?.[0].proxyPolicy).toEqual({
+    enabled: true,
+    default: { mode: "proxy", url: "http://127.0.0.1:7890" },
+  });
+
+  // Unauthenticated CLI surfaces a clear agy acp --login instruction without raw stderr leakage.
+  vi.mocked(listAgyModels).mockResolvedValueOnce({
+    stdout: "",
+    stderr:
+      "Fetching available models...\nError: Please sign in to view available models. Launch the CLI without arguments to sign in.\n",
+    exitCode: 1,
+  });
+  await expect(client.fetchCatalog({ scope: "global", force: true })).rejects.toThrow(
+    /agy acp --login/,
+  );
+});
+
+test("applies draft model and thinking on session/new, syncs authoritative configOptions into ProviderSnapshotManager, and falls back gracefully when cached model is retired", async () => {
+  const setConfigCalls: Array<{ configId: string; value: string }> = [];
+  const liveOptions = (model: string, thinking: string): SessionConfigOption[] => [
     {
       id: "model",
       category: "model",
       name: "Model",
       type: "select",
-      currentValue: "gemini-4-neon",
+      currentValue: model,
       options: [
         { value: "gemini-4-neon", name: "Gemini 4 Neon" },
-        { value: "claude-sonnet-4-6", name: "Claude Sonnet 4.6" },
+        { value: "claude-sonnet-5-5", name: "Claude Sonnet 5.5" },
       ],
     },
     {
@@ -735,30 +792,41 @@ test("listDraftFeatures returns cached Antigravity model/thinking across workspa
       category: "thought_level",
       name: "Thinking",
       type: "select",
-      currentValue: "high",
-      options: [{ value: "high", name: "High" }],
+      currentValue: thinking,
+      options: [
+        { value: "low", name: "Low" },
+        { value: "high", name: "High" },
+        { value: "xhigh", name: "XHigh" },
+      ],
     },
   ];
-  let sessionCount = 0;
   vi.mocked(openAcpProcess).mockImplementation(async ({ app }) => {
-    const index = ++sessionCount;
+    let currentModel = "gemini-4-neon";
+    let currentThinking = "high";
     const peer = agent()
       .onRequest("initialize", () => ({
         protocolVersion: PROTOCOL_VERSION,
         agentCapabilities: { loadSession: true },
       }))
       .onRequest("session/new", () => ({
-        sessionId: `${NATIVE_SESSION_ID}-${index}`,
-        configOptions: index === 1 ? healthyOptions : [],
+        sessionId: NATIVE_SESSION_ID,
+        configOptions: liveOptions(currentModel, currentThinking),
       }))
       .onRequest("session/set_config_option", ({ params }) => {
-        const updated: SessionConfigOption[] = [];
-        for (const opt of healthyOptions) {
-          updated.push(
-            opt.id === params.configId ? { ...opt, currentValue: String(params.value) } : opt,
-          );
-        }
-        return { configOptions: updated };
+        setConfigCalls.push({ configId: String(params.configId), value: String(params.value) });
+        if (params.configId === "model") currentModel = String(params.value);
+        if (params.configId === "thought_level") currentThinking = String(params.value);
+        return { configOptions: liveOptions(currentModel, currentThinking) };
+      })
+      .onRequest("session/prompt", async ({ params, client }) => {
+        await client.notify("session/update", {
+          sessionId: params.sessionId,
+          update: {
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: "ok" },
+          },
+        });
+        return { stopReason: "end_turn" as const };
       });
     const connection = app.connect(peer);
     const initialization = await connection.agent.request("initialize", {
@@ -767,42 +835,79 @@ test("listDraftFeatures returns cached Antigravity model/thinking across workspa
     return { connection, initialization, close: async () => connection.close() };
   });
 
-  // Session 1 has models and selects a specific model.
-  await agentManager.createAgent(
-    { provider: "antigravity", cwd: root, model: "claude-sonnet-4-6" },
-    AGENT_ID,
-    WORKSPACE,
-  );
-  await closeAgentAndFlush();
-
-  // Session 2 is newer in the same cwd, but failed to load models.
-  const brokenId = "00000000-0000-4000-8000-000000000312";
-  await agentManager.createAgent({ provider: "antigravity", cwd: root }, brokenId, {
-    workspaceId: "workspace-antigravity-2",
+  const agyClient = new AntigravityAgentClient();
+  const snapshotManager = new ProviderSnapshotManager({
+    logger,
+    runtimeSettings: {
+      omp: { ompBackend: "cli" },
+      pi: { ompBackend: "cli" },
+      codex: { ompBackend: "cli" },
+    },
+    providerOverrides: {
+      omp: { enabled: false },
+      pi: { enabled: false },
+      codex: { enabled: false },
+    },
+    extraClients: { antigravity: agyClient },
   });
-  await agentManager.closeAgent(brokenId);
-  await agentManager.flush();
-  await agentStorage.flush();
+  try {
+    // Selected draft model and thinking level are applied immediately on session/new.
+    const session = await agyClient.createSession({
+      provider: "antigravity",
+      cwd: root,
+      model: "claude-sonnet-5-5",
+      thinkingOptionId: "xhigh",
+    });
+    try {
+      expect(setConfigCalls).toEqual([
+        { configId: "model", value: "claude-sonnet-5-5" },
+        { configId: "thought_level", value: "xhigh" },
+      ]);
+      expect(await session.getRuntimeInfo()).toMatchObject({
+        model: "claude-sonnet-5-5",
+        thinkingOptionId: "xhigh",
+      });
+      // Snapshot manager received the authoritative catalog pushed from the live session.
+      const entry = await snapshotManager.getProvider({ provider: "antigravity", wait: false });
+      expect(entry.status).toBe("ready");
+      expect(entry.models?.map((model) => model.id)).toEqual([
+        "gemini-4-neon",
+        "claude-sonnet-5-5",
+      ]);
+    } finally {
+      await session.close();
+    }
 
-  openManager();
-  // Draft in a brand-new workspace cwd still gets the cached Antigravity model/thinking catalog.
-  const otherCwd = join(root, "other-workspace");
-  await mkdir(otherCwd, { recursive: true });
-  const draftFeatures = await agentManager.listDraftFeatures({
-    provider: "antigravity",
-    cwd: otherCwd,
-  });
-  expect(draftFeatures).toEqual(
-    expect.arrayContaining([
-      expect.objectContaining({ id: "workflow_mode" }),
-      expect.objectContaining({
-        id: "model",
-        options: expect.arrayContaining([
-          expect.objectContaining({ id: "gemini-4-neon" }),
-          expect.objectContaining({ id: "claude-sonnet-4-6" }),
-        ]),
-      }),
-      expect.objectContaining({ id: "thinking" }),
-    ]),
-  );
+    // Stale/retired cached model falls back gracefully to ACP default and emits a warning notification.
+    const fallbackSession = await agyClient.createSession({
+      provider: "antigravity",
+      cwd: root,
+      model: "retired-gemini-1",
+      thinkingOptionId: "xhigh",
+    });
+    const notifications: Array<{ type: string; level?: string; message?: string }> = [];
+    fallbackSession.subscribe((event) => {
+      if (event.type === "timeline" && event.item.type === "extension_notification") {
+        notifications.push(event.item);
+      }
+    });
+    try {
+      expect(await fallbackSession.getRuntimeInfo()).toMatchObject({
+        model: "gemini-4-neon",
+        thinkingOptionId: "high",
+      });
+      await fallbackSession.run("hello");
+      expect(notifications).toEqual([
+        expect.objectContaining({
+          type: "extension_notification",
+          level: "warning",
+          message: expect.stringContaining("retired-gemini-1"),
+        }),
+      ]);
+    } finally {
+      await fallbackSession.close();
+    }
+  } finally {
+    snapshotManager.destroy();
+  }
 });

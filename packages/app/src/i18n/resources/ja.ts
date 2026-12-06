@@ -251,12 +251,17 @@ export const ja: TranslationResources = {
       select: "エージェントプロバイダーを選択",
     },
     antigravity: {
-      defaultModel: "Antigravity CLI のデフォルトモデル",
       checking: "このホストで Antigravity を確認しています…",
       installed: "このホストで Antigravity CLI が見つかりました。",
+      readyWithModels:
+        "このホストで Antigravity CLI が見つかりました（利用可能なモデル: {{count}} 件）。",
       unavailable: "このホストでは Antigravity を利用できません。",
       notInstalled:
         "Antigravity CLI（agy）が見つかりません。このホストにインストールし、デーモンの PATH で agy を利用できるようにしてください。",
+      noModels:
+        "Antigravity CLI から利用可能なモデルを取得できませんでした。このホストで {{command}} を実行してログインするか、プロキシ設定を確認して再試行してください。",
+      modelFallback:
+        "前回選択したモデル {{missing}} は利用できなくなったため、{{fallback}} に切り替えました。",
       officialInstall: "Antigravity CLI の公式セットアップガイド",
       signIn:
         "ログインするには、同じホストのターミナルで {{command}} を実行し、Google の案内に従ってください。",

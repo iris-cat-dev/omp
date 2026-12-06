@@ -1374,8 +1374,7 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
         teamPhase !== "stopped"));
   const showTeamTrack =
     teamHistorySupported && (teamSelected || (canBeTeamLead && Boolean(team.view?.cycle)));
-  const canShowDockedTeamColumn =
-    !compactFormFactor && paneWidth >= TEAM_WORKBENCH_MIN_PANE_WIDTH;
+  const canShowDockedTeamColumn = !compactFormFactor && paneWidth >= TEAM_WORKBENCH_MIN_PANE_WIDTH;
   const [teamWorkbenchPreference, setTeamWorkbenchPreference] = useState<boolean | null>(null);
   const [teamWorkbenchTab, setTeamWorkbenchTab] = useState<TeamWorkbenchTab>("tasks");
   const autoOpenTeamWorkbench = showTeamTrack && teamSelected && canShowDockedTeamColumn;
@@ -1415,13 +1414,14 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
       }),
     [providerSnapshotEntries],
   );
-  const antigravityAvailable = useMemo(
-    () =>
-      providerSnapshotEntries?.some(
-        (entry) =>
-          entry.provider === "antigravity" && entry.enabled && entry.status === "ready",
-      ) === true,
+  const antigravitySnapshotEntry = useMemo(
+    () => providerSnapshotEntries?.find((entry) => entry.provider === "antigravity"),
     [providerSnapshotEntries],
+  );
+  const antigravityAvailable = Boolean(
+    antigravitySnapshotEntry?.enabled &&
+    antigravitySnapshotEntry.status === "ready" &&
+    (antigravitySnapshotEntry.models?.length ?? 0) > 0,
   );
   const teamMembers = useStoreWithEqualityFn(
     useSessionStore,
@@ -1456,23 +1456,37 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
   const leadThinkingOptionId =
     effectiveAgent.runtimeInfo?.thinkingOptionId ?? effectiveAgent.thinkingOptionId ?? null;
   const liveAntigravityModelOptions = useMemo(() => {
-    if (leadProvider !== "antigravity") return undefined;
-    const feature = effectiveAgent.features?.find(
-      (item) => item.type === "select" && item.id === "model",
-    );
-    return feature?.type === "select"
-      ? feature.options.map((opt) => ({ id: opt.id, label: opt.label }))
-      : undefined;
-  }, [effectiveAgent.features, leadProvider]);
+    const feature =
+      leadProvider === "antigravity"
+        ? effectiveAgent.features?.find((item) => item.type === "select" && item.id === "model")
+        : undefined;
+    if (feature?.type === "select" && feature.options.length > 0) {
+      return feature.options.map((opt) => ({ id: opt.id, label: opt.label }));
+    }
+    const models = antigravitySnapshotEntry?.models;
+    if (!models?.length) return undefined;
+    return models
+      .filter((model) => model.isSelectable !== false)
+      .map((model) => ({ id: model.id, label: model.label }));
+  }, [antigravitySnapshotEntry?.models, effectiveAgent.features, leadProvider]);
   const liveAntigravityThinkingOptions = useMemo(() => {
-    if (leadProvider !== "antigravity") return undefined;
-    const feature = effectiveAgent.features?.find(
-      (item) => item.type === "select" && item.id === "thinking",
-    );
-    return feature?.type === "select"
-      ? feature.options.map((opt) => ({ id: opt.id, label: opt.label }))
-      : undefined;
-  }, [effectiveAgent.features, leadProvider]);
+    const feature =
+      leadProvider === "antigravity"
+        ? effectiveAgent.features?.find((item) => item.type === "select" && item.id === "thinking")
+        : undefined;
+    if (feature?.type === "select" && feature.options.length > 0) {
+      return feature.options.map((opt) => ({ id: opt.id, label: opt.label }));
+    }
+    const models = antigravitySnapshotEntry?.models;
+    if (!models?.length) return undefined;
+    const seen = new Map<string, string>();
+    for (const model of models) {
+      for (const opt of model.thinkingOptions ?? []) {
+        if (!seen.has(opt.id)) seen.set(opt.id, opt.label);
+      }
+    }
+    return seen.size > 0 ? [...seen.entries()].map(([id, label]) => ({ id, label })) : undefined;
+  }, [antigravitySnapshotEntry?.models, effectiveAgent.features, leadProvider]);
   const handleSelectLeadModel = useCallback(
     async (selection: TeamModelSelectionValue) => {
       if (!client) return;
@@ -1481,10 +1495,7 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
           if (selection.modelId && selection.modelId !== leadModelId) {
             await client.setAgentModel(agentId, selection.modelId);
           }
-          if (
-            selection.thinkingOptionId &&
-            selection.thinkingOptionId !== leadThinkingOptionId
-          ) {
+          if (selection.thinkingOptionId && selection.thinkingOptionId !== leadThinkingOptionId) {
             await client.setAgentThinkingOption(agentId, selection.thinkingOptionId);
           }
           return;

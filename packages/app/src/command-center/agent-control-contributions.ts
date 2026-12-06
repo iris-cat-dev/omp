@@ -207,32 +207,6 @@ function buildThinkingGroup(source: AgentControlContributionSource): CommandCent
   };
 }
 
-function buildSessionConfigGroup(
-  source: AgentControlContributionSource,
-  featureId: "model" | "thinking",
-): CommandCenterChoiceGroup {
-  const feature = source.features.list.find((entry) => entry.id === featureId);
-  const isModel = featureId === "model";
-  return {
-    id: isModel ? "models" : "thinking",
-    rank: isModel ? GROUP_RANK.models : GROUP_RANK.thinking,
-    label: source.labels[featureId],
-    keywords: [isModel ? source.labels.modelKeywords : source.labels.thinkingKeywords],
-    choices:
-      feature?.type === "select"
-        ? feature.options.map((option) => ({
-            id: option.id,
-            path: [option.label],
-            keywords: [option.id],
-            icon: source.icons.feature(feature),
-            selected: feature.value === option.id,
-            testId: `command-center-${featureId}-${source.serverId}:${source.ownerKey}:${option.id}`,
-            select: () => source.features.set(featureId, option.id),
-          }))
-        : [],
-  };
-}
-
 function buildModeGroup(source: AgentControlContributionSource): CommandCenterChoiceGroup {
   const modes = source.modes;
   const choices = modes
@@ -360,13 +334,6 @@ function buildFastModeGroup(source: AgentControlContributionSource): CommandCent
 export function buildAgentControlContributions(
   source: AgentControlContributionSource,
 ): CommandCenterContribution[] {
-  if (source.provider === "antigravity") {
-    return buildContributions([
-      buildSessionConfigGroup(source, "model"),
-      buildSessionConfigGroup(source, "thinking"),
-      buildModeGroup(source),
-    ]);
-  }
   const groups = [buildModelGroup(source)];
   if (source.provider) {
     groups.push(

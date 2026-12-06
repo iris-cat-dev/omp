@@ -355,12 +355,15 @@ export const zhCN: TranslationResources = {
       select: "选择 Agent 提供方",
     },
     antigravity: {
-      defaultModel: "Antigravity CLI 默认模型",
       checking: "正在检查此主机上的 Antigravity…",
       installed: "已在此主机检测到 Antigravity CLI。",
+      readyWithModels: "已在此主机检测到 Antigravity CLI（可用 {{count}} 个模型）。",
       unavailable: "此主机上的 Antigravity 不可用。",
       notInstalled:
         "未找到 Antigravity CLI（agy）。请将它安装到此主机，并确保守护进程的 PATH 包含 agy。",
+      noModels:
+        "Antigravity CLI 未返回可用模型。请在此主机运行 {{command}} 登录或检查代理设置后重试。",
+      modelFallback: "上次选择的模型 {{missing}} 已不可用，已自动切换为 {{fallback}}。",
       officialInstall: "Antigravity CLI 官方安装指南",
       signIn: "如需登录，请在同一主机的终端运行 {{command}}，并按 Google 的提示操作。",
       refresh: "重新检查",

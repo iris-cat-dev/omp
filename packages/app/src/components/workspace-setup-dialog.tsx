@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
@@ -85,30 +85,15 @@ function buildChatDraftComposerArgs({
   };
 }
 
-function resolveDraftModelAndThinking(
-  provider: CreateAgentRequestOptions["provider"],
-  composerState: {
-    effectiveModelId: string | null;
-    effectiveThinkingOptionId: string | null;
-    featureValues?: Record<string, unknown>;
-  },
-): { model?: string; thinkingOptionId?: string } {
-  if (provider !== "antigravity") {
-    return {
-      ...(composerState.effectiveModelId ? { model: composerState.effectiveModelId } : {}),
-      ...(composerState.effectiveThinkingOptionId
-        ? { thinkingOptionId: composerState.effectiveThinkingOptionId }
-        : {}),
-    };
-  }
-  const rawModel = composerState.featureValues?.model;
-  const rawThinking = composerState.featureValues?.thinking;
-  const model = typeof rawModel === "string" && rawModel.trim().length > 0 ? rawModel : undefined;
-  const thinkingOptionId =
-    typeof rawThinking === "string" && rawThinking.trim().length > 0 ? rawThinking : undefined;
+function resolveDraftModelAndThinking(composerState: {
+  effectiveModelId: string | null;
+  effectiveThinkingOptionId: string | null;
+}): { model?: string; thinkingOptionId?: string } {
   return {
-    ...(model ? { model } : {}),
-    ...(thinkingOptionId ? { thinkingOptionId } : {}),
+    ...(composerState.effectiveModelId ? { model: composerState.effectiveModelId } : {}),
+    ...(composerState.effectiveThinkingOptionId
+      ? { thinkingOptionId: composerState.effectiveThinkingOptionId }
+      : {}),
   };
 }
 
@@ -145,10 +130,8 @@ function buildCreateAgentOptions({
     ? composerState.selectedMode
     : (modeOptionIds[0] ?? "");
   const featureValues = composerState.featureValues;
-  const { model: resolvedModel, thinkingOptionId: resolvedThinking } = resolveDraftModelAndThinking(
-    provider,
-    composerState,
-  );
+  const { model: resolvedModel, thinkingOptionId: resolvedThinking } =
+    resolveDraftModelAndThinking(composerState);
   return {
     provider,
     cwd: workspaceDirectory,
@@ -214,6 +197,24 @@ export function WorkspaceSetupDialog() {
     setCreatedWorkspace(null);
     setPendingAction(null);
   }, [serverId, sourceDirectory]);
+  const lastFallbackToastKeyRef = useRef<string | null>(null);
+  const modelFallbackNotice = composerState?.modelFallbackNotice ?? null;
+  useEffect(() => {
+    if (!modelFallbackNotice) {
+      lastFallbackToastKeyRef.current = null;
+      return;
+    }
+    const key = `${modelFallbackNotice.provider}:${modelFallbackNotice.missingModelId}->${modelFallbackNotice.fallbackModelId}`;
+    if (lastFallbackToastKeyRef.current === key) return;
+    lastFallbackToastKeyRef.current = key;
+    toast.show(
+      t("agentControls.antigravity.modelFallback", {
+        missing: modelFallbackNotice.missingModelId,
+        fallback: modelFallbackNotice.fallbackModelLabel,
+      }),
+      { variant: "info" },
+    );
+  }, [modelFallbackNotice, t, toast]);
 
   const handleClose = useCallback(() => {
     clearWorkspaceSetup();

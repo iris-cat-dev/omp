@@ -14,6 +14,7 @@ import { StyleSheet } from "react-native-unistyles";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { useKeyboardShiftStyle } from "@/hooks/use-keyboard-shift-style";
 import { useContainerWidthBelow } from "@/hooks/use-container-width";
+import { useToast } from "@/contexts/toast-context";
 import invariant from "tiny-invariant";
 import { Composer } from "@/composer";
 import { GoalBar, type GoalControlAction } from "@/composer/goal-bar";
@@ -168,7 +169,6 @@ async function submitDraftCreateRequest(input: {
   workspaceId: string | null;
   callerAgentId?: string;
   autoSubmitConfig: AutoSubmitConfig | null;
-  antigravityLeadOverride?: { modelId: string | null; thinkingOptionId: string | null } | null;
   composerState: {
     selectedProvider: string | null;
     selectedMode: string;
@@ -216,19 +216,7 @@ async function submitDraftCreateRequest(input: {
   });
   let rawFeatureValues = autoSubmitConfig?.featureValues ?? composerState.featureValues;
   const parsedTeamSetup = TeamSetupSchema.safeParse(rawFeatureValues?.[TEAM_SETUP_FEATURE_ID]).data;
-  const draftAntigravityModel =
-    typeof rawFeatureValues?.model === "string" && rawFeatureValues.model.trim().length > 0
-      ? rawFeatureValues.model
-      : undefined;
-  const draftAntigravityThinking =
-    typeof rawFeatureValues?.thinking === "string" && rawFeatureValues.thinking.trim().length > 0
-      ? rawFeatureValues.thinking
-      : undefined;
-  const resolvedModel =
-    autoSubmitConfig?.model ??
-    (provider === "antigravity"
-      ? input.antigravityLeadOverride?.modelId || draftAntigravityModel || undefined
-      : composerState.effectiveModelId || undefined);
+  const resolvedModel = autoSubmitConfig?.model ?? (composerState.effectiveModelId || undefined);
   if (
     parsedTeamSetup?.leadAccountId &&
     (provider !== "omp" || !isTeamCodexModel(provider, resolvedModel))
@@ -237,18 +225,8 @@ async function submitDraftCreateRequest(input: {
     rawFeatureValues = { ...rawFeatureValues, [TEAM_SETUP_FEATURE_ID]: parsedTeamSetup };
   }
   const resolvedThinking =
-    autoSubmitConfig?.thinkingOptionId ??
-    (provider === "antigravity"
-      ? input.antigravityLeadOverride?.thinkingOptionId || draftAntigravityThinking || undefined
-      : composerState.effectiveThinkingOptionId || undefined);
-  const featureValues =
-    provider === "antigravity" && rawFeatureValues
-      ? {
-          ...rawFeatureValues,
-          ...(resolvedModel ? { model: resolvedModel } : {}),
-          ...(resolvedThinking ? { thinking: resolvedThinking } : {}),
-        }
-      : rawFeatureValues;
+    autoSubmitConfig?.thinkingOptionId ?? (composerState.effectiveThinkingOptionId || undefined);
+  const featureValues = rawFeatureValues;
   const config = buildWorkspaceDraftAgentConfig({
     provider,
     cwd,
@@ -405,6 +383,7 @@ export function WorkspaceDraftAgentTab({
   onOpenImportSheet,
 }: WorkspaceDraftAgentTabProps) {
   const { t } = useTranslation();
+  const toast = useToast();
   const insets = useSafeAreaInsets();
   const client = useHostRuntimeClient(serverId);
   const isConnected = useHostRuntimeIsConnected(serverId);
@@ -544,13 +523,24 @@ export function WorkspaceDraftAgentTab({
     },
     [isCompactFormFactor, serverId, workspaceId],
   );
-  const [draftAgyLeadOverride, setDraftAgyLeadOverride] = useState<{
-    modelId: string | null;
-    thinkingOptionId: string | null;
-  }>({ modelId: null, thinkingOptionId: null });
-  const draftAgyLeadOverrideRef = useRef(draftAgyLeadOverride);
-  draftAgyLeadOverrideRef.current = draftAgyLeadOverride;
-
+  const lastFallbackToastKeyRef = useRef<string | null>(null);
+  useEffect(() => {
+    const notice = composerState.modelFallbackNotice;
+    if (!notice) {
+      lastFallbackToastKeyRef.current = null;
+      return;
+    }
+    const key = `${notice.provider}:${notice.missingModelId}->${notice.fallbackModelId}`;
+    if (lastFallbackToastKeyRef.current === key) return;
+    lastFallbackToastKeyRef.current = key;
+    toast.show(
+      t("agentControls.antigravity.modelFallback", {
+        missing: notice.missingModelId,
+        fallback: notice.fallbackModelLabel,
+      }),
+      { variant: "info" },
+    );
+  }, [composerState.modelFallbackNotice, t, toast]);
   const {
     formErrorMessage,
     isSubmitting,
@@ -610,7 +600,6 @@ export function WorkspaceDraftAgentTab({
         workspaceId: workspaceFields?.id ?? null,
         callerAgentId,
         autoSubmitConfig,
-        antigravityLeadOverride: draftAgyLeadOverrideRef.current,
         composerState,
         hostDisconnectedMessage: t("workspace.terminal.hostDisconnected"),
         selectModelMessage: t("workspaceSetup.errors.selectModel"),
@@ -765,79 +754,58 @@ export function WorkspaceDraftAgentTab({
       }),
     [draftProviderEntries],
   );
-  const draftAntigravityAvailable = useMemo(
+  const antigravitySnapshotEntry = useMemo(
     () =>
-      draftProviderEntries?.some(
-        (entry) => entry.provider === "antigravity" && entry.enabled && entry.status === "ready",
-      ) === true,
-    [draftProviderEntries],
+      (draftProviderEntries ?? composerState.allProviderEntries)?.find(
+        (entry) => entry.provider === "antigravity",
+      ),
+    [composerState.allProviderEntries, draftProviderEntries],
+  );
+  const draftAntigravityAvailable = Boolean(
+    antigravitySnapshotEntry?.enabled &&
+    antigravitySnapshotEntry.status === "ready" &&
+    (antigravitySnapshotEntry.models?.length ?? 0) > 0,
   );
   const draftExternalWorkersSupported = useSessionStore(
     (state) => state.sessions[serverId]?.serverInfo?.features?.ompTeamExternalWorkers === true,
   );
   const draftLeadProvider: "omp" | "antigravity" =
     draftProvider === "antigravity" ? "antigravity" : "omp";
-  const draftAntigravityModelFeature = useMemo(
-    () => draftFeatures?.find((feature) => feature.type === "select" && feature.id === "model"),
-    [draftFeatures],
-  );
-  const draftAntigravityThinkingFeature = useMemo(
-    () => draftFeatures?.find((feature) => feature.type === "select" && feature.id === "thinking"),
-    [draftFeatures],
-  );
-  const draftAntigravityModelOptions = useMemo(
-    () =>
-      draftAntigravityModelFeature?.type === "select"
-        ? draftAntigravityModelFeature.options.map((option) => ({
-            id: option.id,
-            label: option.label,
-          }))
-        : undefined,
-    [draftAntigravityModelFeature],
-  );
-  const draftAntigravityThinkingOptions = useMemo(
-    () =>
-      draftAntigravityThinkingFeature?.type === "select"
-        ? draftAntigravityThinkingFeature.options.map((option) => ({
-            id: option.id,
-            label: option.label,
-          }))
-        : undefined,
-    [draftAntigravityThinkingFeature],
-  );
-  const draftFeatureModelId =
-    typeof composerState.featureValues?.model === "string"
-      ? composerState.featureValues.model
-      : null;
-  const draftFeatureThinkingId =
-    typeof composerState.featureValues?.thinking === "string"
-      ? composerState.featureValues.thinking
-      : null;
-  const draftLeadModelId =
-    draftLeadProvider === "antigravity"
-      ? (draftAgyLeadOverride.modelId ?? draftFeatureModelId)
-      : composerState.effectiveModelId || null;
-  const draftLeadThinkingOptionId =
-    draftLeadProvider === "antigravity"
-      ? (draftAgyLeadOverride.thinkingOptionId ?? draftFeatureThinkingId)
-      : composerState.effectiveThinkingOptionId || null;
+  const draftAntigravityModelOptions = useMemo(() => {
+    const models = antigravitySnapshotEntry?.models;
+    if (!models?.length) return undefined;
+    return models
+      .filter((model) => model.isSelectable !== false)
+      .map((model) => ({ id: model.id, label: model.label }));
+  }, [antigravitySnapshotEntry?.models]);
+  const draftAntigravityThinkingOptions = useMemo(() => {
+    const models = antigravitySnapshotEntry?.models;
+    if (!models?.length) return undefined;
+    const seen = new Map<string, string>();
+    for (const model of models) {
+      for (const option of model.thinkingOptions ?? []) {
+        if (!seen.has(option.id)) seen.set(option.id, option.label);
+      }
+    }
+    if (seen.size === 0) return undefined;
+    return [...seen.entries()].map(([id, label]) => ({ id, label }));
+  }, [antigravitySnapshotEntry?.models]);
+  const draftLeadModelId = composerState.effectiveModelId || null;
+  const draftLeadThinkingOptionId = composerState.effectiveThinkingOptionId || null;
   const draftSetProviderAndModel = composerState.setProviderAndModelFromUser;
+  const draftSetThinking = composerState.setThinkingOptionFromUser;
   const handleSelectDraftLeadModel = useCallback(
     (selection: TeamModelSelectionValue) => {
       if (selection.provider === "antigravity") {
-        setDraftAgyLeadOverride({
-          modelId: selection.modelId,
-          thinkingOptionId: selection.thinkingOptionId ?? null,
-        });
-        if (selection.modelId) draftOnSetFeature?.("model", selection.modelId);
-        if (selection.thinkingOptionId) draftOnSetFeature?.("thinking", selection.thinkingOptionId);
-        draftSetProviderAndModel("antigravity", "");
+        draftSetProviderAndModel("antigravity", selection.modelId ?? "");
+        if (selection.thinkingOptionId) {
+          draftSetThinking(selection.thinkingOptionId);
+        }
         return;
       }
-      setDraftAgyLeadOverride({ modelId: null, thinkingOptionId: null });
       draftSetProviderAndModel("omp", selection.modelId ?? "");
     },
-    [draftOnSetFeature, draftSetProviderAndModel],
+    [draftSetProviderAndModel, draftSetThinking],
   );
   const draftTeamSetupSource = useMemo(
     () =>
