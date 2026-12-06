@@ -47,6 +47,7 @@ import { resolveProviderDefinition } from "@/utils/provider-definitions";
 import { mergeProviderPreferences, useFormPreferences } from "@/hooks/use-form-preferences";
 import { shouldPersistAgentFeatureValue } from "@/create-agent-preferences/preferences";
 import {
+  hasSelectedTeamWorkflowOption,
   hasTeamWorkflowOption,
   withoutTeamWorkflowOption,
   WORKFLOW_LOCALE_FEATURE_ID,
@@ -60,6 +61,7 @@ import {
   type LiveTeamSetup,
   type TeamSetupSource,
 } from "@/team/team-setup-form";
+import { resolveTeamQuotaTargets, type TeamQuotaTarget } from "@/provider-usage/team-targets";
 import type { SupportedLocale } from "@/i18n/locales";
 import { Combobox, ComboboxItem, type ComboboxOption } from "@/components/ui/combobox";
 import {
@@ -212,6 +214,7 @@ export interface DraftAgentControlsProps {
   modelSelectorServerId?: string | null;
   isCompactLayout?: boolean;
   teamSetup?: DraftTeamSetup;
+  teamQuotaTargets?: readonly TeamQuotaTarget[];
 }
 
 interface AgentControlsProps {
@@ -582,10 +585,7 @@ function ControlledAgentControls({
   );
   const partitionedFeatures = useMemo(() => partitionModelFeatures(features), [features]);
   const teamSetupLabel =
-    teamSetup &&
-    features?.some((feature) => hasTeamWorkflowOption(feature) && feature.value === "team")
-      ? t("teamSetup.title")
-      : undefined;
+    teamSetup && features?.some(hasSelectedTeamWorkflowOption) ? t("teamSetup.title") : undefined;
 
   const hasAnyControl = resolveHasAnyControl({
     providerOptions,
@@ -2114,6 +2114,13 @@ export const AgentControls = memo(function AgentControls({
     [agentId, agentProvider, client, supportsConfigApply, t, toast, updatePreferences],
   );
 
+  const activeTeamSetup =
+    canUseTeam && features?.some(hasSelectedTeamWorkflowOption) ? teamSetup : undefined;
+  const teamQuotaTargets = useMemo(
+    () => (activeTeamSetup ? resolveTeamQuotaTargets(activeTeamSetup) : undefined),
+    [activeTeamSetup],
+  );
+
   const commandCenterControls = useMemo<AgentControlCommandCenterSource>(
     () => ({
       serverId,
@@ -2121,6 +2128,7 @@ export const AgentControls = memo(function AgentControls({
       provider: agentProvider,
       providerDefinitions: controlProviderDefinitions,
       isRunning: agent?.status === "running",
+      teamQuotaTargets,
       models: {
         providers: agentModelSelectorProviders,
         selectedProvider: agentProvider,
@@ -2153,6 +2161,7 @@ export const AgentControls = memo(function AgentControls({
       modelSelection.selectedThinkingId,
       modelSelection.thinkingOptions,
       serverId,
+      teamQuotaTargets,
     ],
   );
 
@@ -2243,6 +2252,7 @@ export function DraftAgentControls({
   modelSelectorServerId = null,
   isCompactLayout,
   teamSetup,
+  teamQuotaTargets,
 }: DraftAgentControlsProps) {
   const activeControlSourceId = useId();
   const { isActiveComposer } = useComposerKeyboardScope();
@@ -2298,6 +2308,7 @@ export function DraftAgentControls({
       ownerKey: activeControlSourceId,
       provider: selectedProvider,
       providerDefinitions,
+      teamQuotaTargets,
       models: {
         providers: modelSelectorProviders,
         selectedProvider,
@@ -2334,6 +2345,7 @@ export function DraftAgentControls({
       selectedModel,
       selectedProvider,
       selectedThinkingOptionId,
+      teamQuotaTargets,
       thinkingOptions,
     ],
   );

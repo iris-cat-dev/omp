@@ -12,7 +12,8 @@ import { CompactMetricRow } from "./compact-metric-row";
 import { OmpExtraUsageDetails } from "./extra-usage";
 import { formatProviderUsageLabel } from "./format";
 import type { ProviderUsage, ProviderUsageTone } from "./types";
-import { ProviderUsageWindowBar, windowNeedsAttention } from "./window-bar";
+import { windowNeedsAttention } from "./window-bar";
+import { ProviderUsageWindows } from "./windows";
 
 function isWarning(tone?: ProviderUsageTone) {
   return tone === "warning" || tone === "danger";
@@ -21,12 +22,14 @@ function isWarning(tone?: ProviderUsageTone) {
 export function CompactAccount({
   usage,
   showAccountLabel,
+  showAllWindows,
   notices,
   footer,
   children,
 }: {
   usage: ProviderUsage;
   showAccountLabel: boolean;
+  showAllWindows: boolean;
   notices: ReactNode;
   footer: string | null;
   children?: ReactNode;
@@ -64,7 +67,7 @@ export function CompactAccount({
   const primaryBalance = primaryWindow ? undefined : knownBalance ?? (!knownDetail ? balances[0] : undefined);
   const primaryDetail = !primaryWindow && !primaryBalance ? knownDetail ?? details[0] : undefined;
   const visibleWindows = windows.filter(
-    (window) => window === primaryWindow || windowNeedsAttention(window, now, stale),
+    (window) => showAllWindows || Boolean(window.group) || window === primaryWindow || windowNeedsAttention(window, now, stale),
   );
   const visibleBalances = balances.filter(
     (item) => item === primaryBalance || isWarning(item.balance.tone) ||
@@ -95,7 +98,7 @@ export function CompactAccount({
     windows.length !== visibleWindows.length ||
     balances.length !== visibleBalances.length ||
     details.length !== visibleDetails.length ||
-    visibleWindows.some((window) => window.resetsAt && Number.isFinite(Date.parse(window.resetsAt))) ||
+    visibleWindows.some((window) => !window.group && window.resetsAt && Number.isFinite(Date.parse(window.resetsAt))) ||
     visibleBalances.some(({ balance, resolved }) =>
       resolved.amountText !== resolved.summaryText ||
       (balance.resetsAt && Number.isFinite(Date.parse(balance.resetsAt))),
@@ -121,16 +124,13 @@ export function CompactAccount({
         <View style={styles.readings}>
           {shownWindows.length || shownBalances.length ? (
             <View testID="provider-usage-metrics" style={styles.metrics}>
-              {shownWindows.map((window) => (
-                <ProviderUsageWindowBar
-                  key={window.id}
-                  window={window}
-                  compact
-                  showReset={expanded}
-                  stale={stale}
-                  observationTime={now}
-                />
-              ))}
+              <ProviderUsageWindows
+                windows={shownWindows}
+                compact
+                showReset={expanded}
+                stale={stale}
+                observationTime={now}
+              />
               {shownBalances.map(({ balance, resolved }) => (
                 <ProviderUsageBalanceBar
                   key={balance.id}

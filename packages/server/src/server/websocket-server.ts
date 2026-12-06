@@ -653,6 +653,7 @@ export class PaseoWebSocketServer {
     this.providerUsageService = new ProviderUsageService({
       logger: this.logger,
       getEnv: () => ({ ...process.env, ...this.daemonConfigStore.get().providers.omp?.env }),
+      getProxyPolicy: () => this.daemonConfigStore.get().providers.omp?.proxyPolicy,
       fetchForProvider: (provider) =>
         createProxyFetch({
           getProxyPolicy: () => this.daemonConfigStore.get().providers.omp?.proxyPolicy,

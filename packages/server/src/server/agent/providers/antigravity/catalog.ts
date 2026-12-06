@@ -33,7 +33,7 @@ export class AntigravityAuthRequiredError extends Error {
 }
 
 const AUTH_REQUIRED_PATTERN =
-  /\b(?:please\s+sign\s+in|not\s+(?:signed|logged)\s+in|sign\s+in\s+to\s+view|unauthenticated|authentication\s+required|login\s+required)\b/i;
+  /\b(?:please\s+(?:sign|log)\s+in|not\s+(?:signed\s+in|logged\s+in|authenticated)|sign\s+in\s+to\s+view|unauthenticated|authentication[_\s]+required|login[_\s]+required)\b/i;
 
 const PROGRESS_LINE_PATTERN = /^fetching\s+available\s+models(?:\.\.\.|…)?$/i;
 
@@ -68,8 +68,12 @@ interface ParsedEffortSuffix {
   labelMatchedEffort: boolean;
 }
 
+export function isAgyAuthRequired(output: string): boolean {
+  return AUTH_REQUIRED_PATTERN.test(output);
+}
+
 export function classifyAgyModelsFailure(stderr: string, exitCode: number | null): Error {
-  if (AUTH_REQUIRED_PATTERN.test(stderr)) {
+  if (isAgyAuthRequired(stderr)) {
     return new AntigravityAuthRequiredError();
   }
   const detail = exitCode !== null ? ` (exit code ${exitCode})` : "";

@@ -1,6 +1,6 @@
 import { useCallback, useMemo, useState } from "react";
 import { Pressable, ScrollView, Text, View, useWindowDimensions } from "react-native";
-import { ChevronRight, TextSearch } from "lucide-react-native";
+import { ChevronRight, TextSearch, Wallet } from "lucide-react-native";
 import type { AgentUsage } from "@omp-desktop/protocol/agent-types";
 import Svg, { Circle } from "react-native-svg";
 import { StyleSheet, useUnistyles } from "react-native-unistyles";
@@ -9,6 +9,8 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { Button } from "@/components/ui/button";
 import { ProviderUsageTooltipSection } from "@/provider-usage/tooltip-section";
 import { useProviderUsage } from "@/provider-usage/use-provider-usage";
+import { ANTIGRAVITY_QUOTA_TARGETS, ProviderQuotaOverview } from "@/provider-usage/quota-overview";
+import type { TeamQuotaTarget } from "@/provider-usage/team-targets";
 import { useOmpProviderAccountQuota } from "@/hooks/use-omp-account-quota";
 import { useShowPersistentActions } from "@/hooks/use-fine-pointer";
 import {
@@ -33,6 +35,7 @@ interface ContextWindowMeterProps {
   serverId?: string;
   /** The active model's provider namespace, including configured OMP providers. */
   provider?: string | null;
+  teamQuotaTargets?: readonly TeamQuotaTarget[];
   accountCredentialId?: string | null;
   accountCredentialIds?: readonly string[];
   /** Reserve the meter footprint and show a loading ring while usage is pending. */
@@ -74,10 +77,15 @@ function getMeterGeometry(showPercentage: boolean, glyphSize?: number) {
 }
 
 export function ContextWindowMeter(props: ContextWindowMeterProps) {
-  if (props.provider === "anthropic") return <OmpClaudeQuotaEntry {...props} />;
+  const quotaTargets =
+    props.teamQuotaTargets ??
+    (props.provider === "antigravity" ? ANTIGRAVITY_QUOTA_TARGETS : undefined);
+  if (props.provider === "anthropic" && !quotaTargets) return <OmpClaudeQuotaEntry {...props} />;
   const reading = getContextWindowReading(props.usage);
-  if (!reading && !props.retained && !props.pending && !hasSessionCache(props.usage)) return null;
-  return <TokenContextWindowMeter {...props} reading={reading} />;
+  if (!quotaTargets && !reading && !props.retained && !props.pending && !hasSessionCache(props.usage)) {
+    return null;
+  }
+  return <TokenContextWindowMeter {...props} reading={reading} quotaTargets={quotaTargets} />;
 }
 
 function TokenContextWindowMeter({
@@ -89,20 +97,24 @@ function TokenContextWindowMeter({
   provider,
   accountCredentialId,
   accountCredentialIds,
+  quotaTargets,
   glyphSize,
   onOpenPromptAnalysis,
-}: ContextWindowMeterProps & { reading: ContextWindowReading | null }) {
+}: ContextWindowMeterProps & {
+  reading: ContextWindowReading | null;
+  quotaTargets?: readonly TeamQuotaTarget[];
+}) {
   const { theme } = useUnistyles();
   const { t } = useTranslation();
   const [isTooltipOpen, setIsTooltipOpen] = useState(false);
   const viewport = useWindowDimensions();
   const tooltipWidth = Math.min(320, viewport.width - 16);
   const showPersistentActions = useShowPersistentActions();
-  const quotaProviderId = provider === "openai-codex" ? provider : null;
-  const { view: baseUsageView, refresh: refreshProviderUsage } = useProviderUsage(
-    serverId ?? null,
-    { enabled: isTooltipOpen && !quotaProviderId, providerId: provider ?? undefined },
-  );
+  const quotaProviderId = !quotaTargets && provider === "openai-codex" ? provider : null;
+  const { view: baseUsageView } = useProviderUsage(serverId, {
+    enabled: isTooltipOpen && !quotaTargets && !quotaProviderId && Boolean(provider),
+    providerId: provider ?? undefined,
+  });
   const accountQuota = useOmpProviderAccountQuota(serverId, quotaProviderId, isTooltipOpen);
   const providerUsageView = useMemo(() => {
     if (!quotaProviderId) return baseUsageView;
@@ -124,15 +136,7 @@ function TokenContextWindowMeter({
       accountQuota.updatedAt,
     );
   }, [accountCredentialId, accountCredentialIds, accountQuota, baseUsageView, quotaProviderId, t]);
-  const handleTooltipOpenChange = useCallback(
-    (nextOpen: boolean) => {
-      setIsTooltipOpen(nextOpen);
-      if (nextOpen) {
-        if (!quotaProviderId) void refreshProviderUsage().catch(() => {});
-      }
-    },
-    [quotaProviderId, refreshProviderUsage],
-  );
+  const quotaOnly = Boolean(quotaTargets && !reading);
   const openPromptAnalysis = useCallback(() => {
     setIsTooltipOpen(false);
     onOpenPromptAnalysis?.();
@@ -142,7 +146,7 @@ function TokenContextWindowMeter({
 
   // Keep the loading ring for live sessions without stats. Unloaded conversations
   // have an actionable empty state instead of a loading placeholder.
-  if (!retained && !reading && !hasSessionCache(usage)) {
+  if (!quotaTargets && !retained && !reading && !hasSessionCache(usage)) {
     return (
       <View style={geometry.containerStyle}>
         <Svg
@@ -170,18 +174,24 @@ function TokenContextWindowMeter({
   const roundedPercentage = reading ? Math.round(reading.percentage) : null;
   const { svgSize, center, radius, strokeWidth, circumference, containerStyle } = geometry;
   const dashOffset = reading ? circumference * (1 - Math.min(reading.percentage, 100) / 100) : 0;
-  const usageLabel =
-    roundedPercentage === null
-      ? t(retained ? "contextWindow.noData" : "contextWindow.sessionUsage")
-      : t("contextWindow.accessibility", { percentage: roundedPercentage });
+  let usageLabel: string;
+  if (roundedPercentage !== null) {
+    usageLabel = t("contextWindow.accessibility", { percentage: roundedPercentage });
+  } else if (quotaOnly) {
+    usageLabel = t("providerUsage.title");
+  } else {
+    usageLabel = t(retained ? "contextWindow.noData" : "contextWindow.sessionUsage");
+  }
 
   return (
     <Tooltip
       open={isTooltipOpen}
-      onOpenChange={handleTooltipOpenChange}
+      onOpenChange={setIsTooltipOpen}
       delayDuration={0}
       interactive
-      openOnPress={retained && !showPersistentActions ? "open" : showPersistentActions}
+      openOnPress={
+        (quotaTargets || retained) && !showPersistentActions ? "open" : showPersistentActions
+      }
       enabledOnDesktop
       enabledOnMobile
     >
@@ -193,40 +203,44 @@ function TokenContextWindowMeter({
           accessibilityLabel={
             retained && reading ? `${t("contextWindow.lastUsage")}: ${usageLabel}` : usageLabel
           }
-          accessibilityHint={t("contextWindow.title")}
+          accessibilityHint={quotaOnly ? undefined : t("contextWindow.title")}
           hitSlop={showPersistentActions ? 6 : undefined}
         >
-          <Svg
-            width={svgSize}
-            height={svgSize}
-            viewBox={`0 0 ${svgSize} ${svgSize}`}
-            style={styles.svg}
-            accessibilityElementsHidden
-            importantForAccessibility="no-hide-descendants"
-          >
-            <Circle
-              cx={center}
-              cy={center}
-              r={radius}
-              fill="none"
-              stroke={theme.colors.surface3}
-              strokeWidth={strokeWidth}
-            />
-            {reading ? (
+          {quotaOnly ? (
+            <Wallet size={svgSize} color={theme.colors.foregroundMuted} aria-hidden />
+          ) : (
+            <Svg
+              width={svgSize}
+              height={svgSize}
+              viewBox={`0 0 ${svgSize} ${svgSize}`}
+              style={styles.svg}
+              accessibilityElementsHidden
+              importantForAccessibility="no-hide-descendants"
+            >
               <Circle
                 cx={center}
                 cy={center}
                 r={radius}
                 fill="none"
-                stroke={getContextProgressColor(reading.percentage, theme)}
+                stroke={theme.colors.surface3}
                 strokeWidth={strokeWidth}
-                strokeLinecap="round"
-                strokeDasharray={circumference}
-                strokeDashoffset={dashOffset}
               />
-            ) : null}
-          </Svg>
-          {showPercentage ? (
+              {reading ? (
+                <Circle
+                  cx={center}
+                  cy={center}
+                  r={radius}
+                  fill="none"
+                  stroke={getContextProgressColor(reading.percentage, theme)}
+                  strokeWidth={strokeWidth}
+                  strokeLinecap="round"
+                  strokeDasharray={circumference}
+                  strokeDashoffset={dashOffset}
+                />
+              ) : null}
+            </Svg>
+          )}
+          {!quotaOnly && showPercentage ? (
             <Text style={styles.percentageLabel}>
               {roundedPercentage === null ? "—" : `${roundedPercentage}%`}
             </Text>
@@ -247,7 +261,12 @@ function TokenContextWindowMeter({
           contentContainerStyle={styles.tooltipContent}
         >
           <ContextUsageDetails usage={usage} reading={reading} retained={retained} />
-          <ProviderUsageTooltipSection view={providerUsageView} activeProviderId={provider} />
+          {quotaTargets && isTooltipOpen ? (
+            <ProviderQuotaOverview serverId={serverId} targets={quotaTargets} />
+          ) : null}
+          {!quotaTargets && provider ? (
+            <ProviderUsageTooltipSection view={providerUsageView} activeProviderId={provider} />
+          ) : null}
           {onOpenPromptAnalysis ? (
             <View style={styles.tooltipAction}>
               <Button

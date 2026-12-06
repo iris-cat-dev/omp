@@ -55,6 +55,7 @@ import {
 } from "@omp-desktop/protocol/agent-team";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { buildSelectableProviderSelectorProviders } from "@/provider-selection/provider-selection";
+import { resolveTeamQuotaTargets } from "@/provider-usage/team-targets";
 import { TEAM_WORKBENCH_MIN_PANE_WIDTH, TeamWorkbench } from "@/team/team-workbench";
 import type { TeamModelSelectionValue } from "@/team/team-model-dropdown";
 import type { WorkspaceComposerAttachment } from "@/attachments/types";
@@ -610,36 +611,6 @@ export function WorkspaceDraftAgentTab({
       onCreated(result);
     },
   });
-  useAgentControlCommandCenterActions({
-    sourceId: `draft:${serverId}:${tabId}`,
-    enabled: isPaneFocused && !isSubmitting,
-    controls: {
-      serverId,
-      ownerKey: tabId,
-      provider: draftProvider,
-      providerDefinitions: draftProviderDefinitions,
-      models: {
-        providers: composerState.modelSelectorProviders,
-        selectedProvider: draftProvider,
-        selectedModelId: composerState.effectiveModelId,
-        select: composerState.setProviderAndModelFromUser,
-      },
-      thinking: {
-        options: draftThinkingOptions,
-        selectedId: draftSelectedThinkingId,
-        select: draftSetThinkingOption,
-      },
-      modes: {
-        options: draftModeOptions,
-        selectedId: draftSelectedMode,
-        select: draftSetMode,
-      },
-      features: {
-        list: draftFeatures,
-        set: draftOnSetFeature,
-      },
-    },
-  });
   const isReadyForPendingAutoSubmit = Boolean(
     pendingAutoSubmit &&
     draftInput.isHydrated &&
@@ -826,6 +797,7 @@ export function WorkspaceDraftAgentTab({
             antigravityThinkingOptions: draftAntigravityThinkingOptions,
             antigravityAvailable: draftAntigravityAvailable,
             externalWorkersSupported: draftExternalWorkersSupported,
+            quotaProviders: draftTeamProviders,
           }
         : undefined,
     [
@@ -839,6 +811,7 @@ export function WorkspaceDraftAgentTab({
       draftLeadProvider,
       draftLeadThinkingOptionId,
       draftOnSetFeature,
+      draftTeamProviders,
       draftTeamSetup,
       handleOpenDraftTeamSetup,
       handleSelectDraftLeadModel,
@@ -847,14 +820,60 @@ export function WorkspaceDraftAgentTab({
       workspaceDirectory,
     ],
   );
+  const quotaSetup =
+    draftTeamEnabled && (draftProvider === "omp" || draftProvider === "antigravity")
+      ? draftTeamSetupSource
+      : undefined;
+  const teamQuotaTargets = useMemo(
+    () => (quotaSetup ? resolveTeamQuotaTargets(quotaSetup) : undefined),
+    [quotaSetup],
+  );
+  useAgentControlCommandCenterActions({
+    sourceId: `draft:${serverId}:${tabId}`,
+    enabled: isPaneFocused && !isSubmitting,
+    controls: {
+      serverId,
+      ownerKey: tabId,
+      provider: draftProvider,
+      providerDefinitions: draftProviderDefinitions,
+      teamQuotaTargets,
+      models: {
+        providers: composerState.modelSelectorProviders,
+        selectedProvider: draftProvider,
+        selectedModelId: composerState.effectiveModelId,
+        select: composerState.setProviderAndModelFromUser,
+      },
+      thinking: {
+        options: draftThinkingOptions,
+        selectedId: draftSelectedThinkingId,
+        select: draftSetThinkingOption,
+      },
+      modes: {
+        options: draftModeOptions,
+        selectedId: draftSelectedMode,
+        select: draftSetMode,
+      },
+      features: {
+        list: draftFeatures,
+        set: draftOnSetFeature,
+      },
+    },
+  });
   const composerAgentControls = useMemo(
     () => ({
       ...composerState.agentControls,
       onDropdownClose: handleDropdownCloseFocus,
       disabled: isSubmitting,
       teamSetup: draftTeamSetupSource,
+      teamQuotaTargets,
     }),
-    [composerState.agentControls, draftTeamSetupSource, handleDropdownCloseFocus, isSubmitting],
+    [
+      composerState.agentControls,
+      draftTeamSetupSource,
+      handleDropdownCloseFocus,
+      isSubmitting,
+      teamQuotaTargets,
+    ],
   );
   let draftGoalEnabled = false;
   let draftGoalObjective = "";

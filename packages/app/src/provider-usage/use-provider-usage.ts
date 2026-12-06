@@ -68,11 +68,10 @@ export function useProviderUsage(
 
   const refresh = useCallback(async () => {
     if (!canFetch) return;
-    await queryClient.cancelQueries({ queryKey, exact: true });
     await queryClient.fetchQuery({
       queryKey,
       queryFn: () => fetchUsage(true),
-      staleTime: PROVIDER_USAGE_STALE_TIME_MS,
+      staleTime: 0,
     });
   }, [canFetch, fetchUsage, queryClient, queryKey]);
 

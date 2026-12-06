@@ -28,10 +28,10 @@ function resolveRemainingPct(window: ProviderUsageWindow): number | null {
   return null;
 }
 
-function windowTone(window: ProviderUsageWindow) {
+function windowTone(window: ProviderUsageWindow, showRemaining = window.percentageDisplay === "remaining") {
   return (
     window.tone ??
-    (window.percentageDisplay === "remaining"
+    (showRemaining
       ? deriveRemainingTone(resolveRemainingPct(window))
       : deriveTone(resolveUsedPct(window)))
   );
@@ -106,9 +106,9 @@ export function ProviderUsageWindowBar({
   const now = observationTime ?? clock;
   const usedPct = resolveUsedPct(window);
   const remainingPct = resolveRemainingPct(window);
-  const showRemaining = window.percentageDisplay === "remaining";
+  const showRemaining = window.percentageDisplay === "remaining" || Boolean(window.group);
   const displayedPct = showRemaining ? remainingPct : usedPct;
-  const tone = stale ? "default" : windowTone(window);
+  const tone = stale ? "default" : windowTone(window, showRemaining);
 
   const fillWidth = clampPct(displayedPct ?? 0);
   const fillStyle = useMemo<StyleProp<ViewStyle>>(
@@ -130,14 +130,14 @@ export function ProviderUsageWindowBar({
     showReset && (showRemaining || compact)
       ? formatOmpQuotaResetTime(window.resetsAt, i18n.language)
       : null;
-  const label = formatProviderUsageLabel(window.id, window.label, t);
+  const label = formatProviderUsageLabel(window.period ?? window.id, window.label, t);
   const value = formatWindowValue(
     window.limitReached === true,
     displayedPct,
     showRemaining,
     t,
     stale,
-    compact,
+    compact || Boolean(window.group),
   );
   // A normal countdown identifies the adjacent timestamp as a reset. Risk and
   // verification notices describe different events, so label the reset explicitly.

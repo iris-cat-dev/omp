@@ -132,6 +132,18 @@ function resetTime(value: unknown): string | null {
   return Number.isFinite(parsed.getTime()) && parsed.getTime() > 0 ? parsed.toISOString() : null;
 }
 
+export class ZhipuQuotaError extends Error {
+  constructor(
+    message:
+      | "Zhipu quota request failed"
+      | "Zhipu credential rejected or Coding Plan unavailable"
+      | "Invalid Zhipu quota response",
+  ) {
+    super(message);
+    this.name = "ZhipuQuotaError";
+  }
+}
+
 export class ZhipuQuotaProvider implements ProviderUsageFetcher {
   readonly providerId: string;
   readonly displayName: string;
@@ -170,13 +182,13 @@ export class ZhipuQuotaProvider implements ProviderUsageFetcher {
       body = await response.json();
     } catch {
       // Transport errors, including invalid JSON, can embed request headers or response bodies.
-      throw new Error("Zhipu quota request failed");
+      throw new ZhipuQuotaError("Zhipu quota request failed");
     }
 
     const parsed = QuotaResponseSchema.safeParse(body);
     if (parsed.success && parsed.data.success === false)
-      throw new Error("Zhipu credential rejected or Coding Plan unavailable");
-    if (!parsed.success || !parsed.data.data) throw new Error("Invalid Zhipu quota response");
+      throw new ZhipuQuotaError("Zhipu credential rejected or Coding Plan unavailable");
+    if (!parsed.success || !parsed.data.data) throw new ZhipuQuotaError("Invalid Zhipu quota response");
 
     const windows: ProviderUsageWindow[] = [];
     const seen = new Set<string>();

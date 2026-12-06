@@ -22,9 +22,9 @@ import { resolveDaemonVersion } from "../../../daemon-version.js";
 const execFileAsync = promisify(execFile);
 const SYSTEM_PROXY_TIMEOUT_MS = 1_500;
 const INITIALIZE_TIMEOUT_MS = 15_000;
-const MODELS_TIMEOUT_MS = 20_000;
-const MAX_MODELS_STDOUT_BYTES = 512 * 1024;
-const MAX_MODELS_STDERR_BYTES = 64 * 1024;
+const CLI_QUERY_TIMEOUT_MS = 20_000;
+const MAX_CLI_STDOUT_BYTES = 512 * 1024;
+const MAX_CLI_STDERR_BYTES = 64 * 1024;
 const GRACEFUL_SHUTDOWN_TIMEOUT_MS = 2_000;
 const FORCE_SHUTDOWN_TIMEOUT_MS = 1_000;
 const IS_WINDOWS = process.platform === "win32";
@@ -439,10 +439,26 @@ export async function openAcpProcess(options: {
   }
 }
 
-export interface AgyModelsCommandResult {
+interface AgyCommandResult {
   stdout: string;
   stderr: string;
   exitCode: number | null;
+}
+
+interface AgyCommandOptions {
+  executable: string;
+  proxyPolicy?: ProxyPolicy;
+  signal?: AbortSignal;
+  timeoutMs?: number;
+}
+
+export class AgyCommandTimeoutError extends Error {
+  constructor(command: "models" | "usage") {
+    super(
+      `Timed out loading ${command} from Antigravity CLI. Check network/proxy settings, then retry.`,
+    );
+    this.name = "AgyCommandTimeoutError";
+  }
 }
 
 function appendBoundedChunk(
@@ -458,21 +474,28 @@ function appendBoundedChunk(
   return currentBytes + slice.length;
 }
 
-export async function listAgyModels(options: {
-  executable: string;
-  proxyPolicy?: ProxyPolicy;
-  signal?: AbortSignal;
-  timeoutMs?: number;
-}): Promise<AgyModelsCommandResult> {
+export function listAgyModels(options: AgyCommandOptions): Promise<AgyCommandResult> {
+  return runAgyCommand("models", options);
+}
+
+export function queryAgyUsage(options: AgyCommandOptions): Promise<AgyCommandResult> {
+  return runAgyCommand("usage", options);
+}
+
+async function runAgyCommand(
+  command: "models" | "usage",
+  options: AgyCommandOptions,
+): Promise<AgyCommandResult> {
   const { executable, proxyPolicy, signal } = options;
-  const timeoutMs = options.timeoutMs ?? MODELS_TIMEOUT_MS;
+  const timeoutMs = options.timeoutMs ?? CLI_QUERY_TIMEOUT_MS;
   if (signal?.aborted) throw canceledError();
   if (!isDirectExecutablePath(executable)) throw new Error("Invalid Antigravity CLI path.");
 
   const envOverlay = await resolveAcpProxyEnvOverlay(proxyPolicy, process.env);
   if (signal?.aborted) throw canceledError();
 
-  const child = spawnProcess(resolve(executable), ["models"], {
+  const args = command === "usage" ? ["usage", "--json"] : ["models"];
+  const child = spawnProcess(resolve(executable), args, {
     shell: false,
     stdio: ["ignore", "pipe", "pipe"],
     envOverlay,
@@ -484,20 +507,21 @@ export async function listAgyModels(options: {
   let stderrBytes = 0;
   child.stdout?.on("data", (chunk: Buffer | string) => {
     const buf = typeof chunk === "string" ? Buffer.from(chunk) : chunk;
-    stdoutBytes = appendBoundedChunk(stdoutChunks, stdoutBytes, buf, MAX_MODELS_STDOUT_BYTES);
+    stdoutBytes = appendBoundedChunk(stdoutChunks, stdoutBytes, buf, MAX_CLI_STDOUT_BYTES);
   });
   child.stderr?.on("data", (chunk: Buffer | string) => {
     const buf = typeof chunk === "string" ? Buffer.from(chunk) : chunk;
-    stderrBytes = appendBoundedChunk(stderrChunks, stderrBytes, buf, MAX_MODELS_STDERR_BYTES);
+    stderrBytes = appendBoundedChunk(stderrChunks, stderrBytes, buf, MAX_CLI_STDERR_BYTES);
   });
 
-  const settled = Promise.withResolvers<AgyModelsCommandResult>();
+  const settled = Promise.withResolvers<AgyCommandResult>();
   let finished = false;
   let aborting: Promise<void> | undefined;
 
   const terminateAndReject = (reason: Error): void => {
     if (finished || aborting) return;
-    aborting = (async () => {
+    // Publish the timeout/cancel state before termination can deliver 'close'.
+    aborting = Promise.resolve().then(async () => {
       try {
         if (child.pid !== undefined) {
           await terminateWithTreeKill(child, {
@@ -515,27 +539,29 @@ export async function listAgyModels(options: {
           settled.reject(reason);
         }
       }
-    })();
+    });
   };
 
   const onAbort = () => terminateAndReject(canceledError());
   const timeout = setTimeout(() => {
-    terminateAndReject(
-      new Error(
-        "Timed out loading models from Antigravity CLI. Check network/proxy settings, then retry.",
-      ),
-    );
+    terminateAndReject(new AgyCommandTimeoutError(command));
   }, timeoutMs);
 
   signal?.addEventListener("abort", onAbort, { once: true });
 
   child.once("error", () => {
-    if (finished) return;
+    if (finished || aborting) return;
     finished = true;
-    settled.reject(new Error("Could not start Antigravity CLI to list available models."));
+    settled.reject(
+      new Error(
+        command === "models"
+          ? "Could not start Antigravity CLI to list available models."
+          : "Could not start Antigravity CLI to check usage.",
+      ),
+    );
   });
   child.once("close", (exitCode) => {
-    if (finished) return;
+    if (finished || aborting) return;
     finished = true;
     settled.resolve({
       stdout: Buffer.concat(stdoutChunks).toString("utf8"),

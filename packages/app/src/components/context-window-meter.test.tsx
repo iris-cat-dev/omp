@@ -5,7 +5,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { createInstance } from "i18next";
 import { I18nextProvider } from "react-i18next";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import type { OmpProviderManagement } from "@omp-desktop/protocol/messages";
+import type { OmpProviderManagement, ProviderUsageListResponseMessage } from "@omp-desktop/protocol/messages";
 import type { AgentUsage } from "@omp-desktop/protocol/agent-types";
 import { en } from "@/i18n/resources/en";
 import { ContextWindowMeter } from "./context-window-meter";
@@ -25,7 +25,12 @@ const runtime = vi.hoisted(() => {
       dispatchEvent: vi.fn(() => true),
     })),
   );
-  return { getManagement: vi.fn<() => Promise<OmpProviderManagement>>() };
+  return {
+    getManagement: vi.fn<() => Promise<OmpProviderManagement>>(),
+    listUsage: vi.fn<
+      (options: { providerId?: string; forceRefresh?: boolean }) => Promise<ProviderUsageListResponseMessage["payload"]>
+    >(),
+  };
 });
 vi.mock("@/stores/session-store", () => ({
   useSessionStore: (select: (state: unknown) => unknown) =>
@@ -33,14 +38,14 @@ vi.mock("@/stores/session-store", () => ({
       sessions: {
         "quota-host": {
           client: { getOmpProviderManagement: runtime.getManagement },
-          serverInfo: { features: { ompProviderManagement: true } },
+          serverInfo: { features: { ompProviderManagement: true, providerUsageList: true } },
         },
       },
     }),
 }));
 vi.mock("@/runtime/host-runtime", () => ({
-  useHostRuntimeClient: () => null,
-  useHostRuntimeIsConnected: () => false,
+  useHostRuntimeClient: () => ({ listProviderUsage: runtime.listUsage }),
+  useHostRuntimeIsConnected: () => true,
 }));
 vi.mock("@/hooks/use-daemon-config", () => ({
   useDaemonConfig: () => ({ config: { ompProviderAccountNotes: {} }, isLoading: false }),
@@ -57,6 +62,7 @@ afterEach(() => {
   cleanup();
   for (const client of clients.splice(0)) client.clear();
   runtime.getManagement.mockReset();
+  runtime.listUsage.mockReset();
   vi.unstubAllGlobals();
   document.getElementById("overlay-root")?.remove();
 });
@@ -163,6 +169,63 @@ test("opens the retained reading or an explicit empty state and switches to live
   view.rerender(meter({ contextWindowUsedTokens: 0, contextWindowMaxTokens: 100_000 }, false));
   expect(screen.getByRole("button", { name: "Context window 0% used" })).toBeTruthy();
   expect(screen.queryByText("Last context usage")).toBeNull();
+});
+
+test("opens a Team quota overview without context stats and refreshes only the selected provider", async () => {
+  const i18n = createInstance();
+  await i18n.init({ lng: "en", resources: { en: { translation: en } } });
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  clients.push(client);
+  runtime.listUsage.mockImplementation(async ({ providerId, forceRefresh }) => ({
+    requestId: "quota",
+    fetchedAt: new Date().toISOString(),
+    providers: providerId === "antigravity"
+      ? [{
+          providerId,
+          displayName: "Antigravity CLI",
+          status: "available",
+          planLabel: null,
+          windows: [
+            { id: "neon-week", group: "Gemini Models", label: "weekly", period: "weekly", remainingPct: 95 },
+            { id: "neon-5h", group: "Gemini Models", label: "5h", period: "five-hour", remainingPct: forceRefresh ? 70 : 82 },
+            { id: "other-5h", group: "Claude and GPT models", label: "5h", period: "five-hour", remainingPct: 100, resetsAt: null },
+          ],
+        }]
+      : [{
+          providerId: "openai",
+          displayName: "OpenAI",
+          status: "unavailable",
+          unsupportedReason: "openai_balance_credentials",
+          planLabel: null,
+          windows: [],
+        }],
+  }));
+  render(
+    <QueryClientProvider client={client}>
+      <I18nextProvider i18n={i18n}>
+        <ContextWindowMeter
+          usage={{}}
+          serverId="quota-host"
+          provider="antigravity"
+          teamQuotaTargets={[{ providerId: "antigravity" }, { providerId: "openai" }]}
+        />
+      </I18nextProvider>
+    </QueryClientProvider>,
+  );
+  expect(runtime.listUsage).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Plan usage" }));
+  expect(await screen.findByText("82% left")).toBeTruthy();
+  expect(screen.getByText("Gemini Models")).toBeTruthy();
+  expect(screen.getByText("Claude and GPT models")).toBeTruthy();
+  expect(screen.getByText("95% left")).toBeTruthy();
+  expect(await screen.findByRole("link", { name: "OpenAI billing" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Refresh: Antigravity CLI" }));
+  expect(await screen.findByText("70% left")).toBeTruthy();
+  expect(runtime.listUsage.mock.calls.map(([options]) => options)).toEqual([
+    { providerId: "antigravity" },
+    { providerId: "openai" },
+    { providerId: "antigravity", forceRefresh: true },
+  ]);
 });
 
 test("replaces session cache figures without treating missing writes or turn counters as session totals", async () => {

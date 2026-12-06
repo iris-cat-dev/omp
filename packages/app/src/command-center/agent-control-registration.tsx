@@ -15,6 +15,7 @@ import {
 } from "@/agent-controls/icons";
 import { getProviderIcon } from "@/components/provider-icons";
 import type { ProviderSelectorProvider } from "@/provider-selection/provider-selection";
+import type { TeamQuotaTarget } from "@/provider-usage/team-targets";
 import {
   buildAgentControlContributions,
   buildAgentControlContributionLabels,
@@ -29,6 +30,7 @@ export interface AgentControlCommandCenterSource {
   provider: string | null | undefined;
   providerDefinitions: AgentProviderDefinition[];
   isRunning?: boolean;
+  teamQuotaTargets?: readonly TeamQuotaTarget[];
   models: {
     providers: readonly ProviderSelectorProvider[];
     selectedProvider: string | null | undefined;

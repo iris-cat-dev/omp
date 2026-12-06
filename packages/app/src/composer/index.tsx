@@ -43,10 +43,15 @@ import type { LiveTeamSetup } from "@/team/team-setup-form";
 import { ContextWindowMeter } from "@/components/context-window-meter";
 import { QueuedMessageTrack } from "@/composer/queued-message-track";
 import { resolveModelBrowserProviderNamespaceId } from "@/composer/agent-controls/model-sheet-flow";
+import { resolveTeamQuotaTargets } from "@/provider-usage/team-targets";
 import { resolveOmpAccountFeatureSelection } from "@/components/omp-provider-accounts";
 import { useImageAttachmentPicker } from "@/hooks/use-image-attachment-picker";
 import { selectAgentTurnPresentation, useSessionStore } from "@/stores/session-store";
-import { WORKFLOW_LOCALE_FEATURE_ID, WORKFLOW_MODE_FEATURE_ID } from "@/hooks/feature-preferences";
+import {
+  hasSelectedTeamWorkflowOption,
+  WORKFLOW_LOCALE_FEATURE_ID,
+  WORKFLOW_MODE_FEATURE_ID,
+} from "@/hooks/feature-preferences";
 import { useFilePicker } from "@/hooks/use-file-picker";
 import { FileDropZone } from "@/components/file-drop/file-drop-zone";
 import { useFileDrop } from "@/components/file-drop/use-file-drop";
@@ -95,7 +100,7 @@ import {
   useHostRuntimeClient,
   useHostRuntimeIsConnected,
 } from "@/runtime/host-runtime";
-import { useHostFeature } from "@/runtime/host-features";
+import { hostSupportsFeature, useHostFeature } from "@/runtime/host-features";
 import { assertLocalModelBridgeReady } from "@/runtime/local-model-bridge-runtime";
 import {
   deleteAttachments,
@@ -120,6 +125,7 @@ import { areAttachmentsEqual } from "@/composer/draft/input-draft-core";
 import { isWeb, isNative } from "@/constants/platform";
 import { isElectronRuntime } from "@/desktop/host";
 import { useIsLocalDaemon } from "@/hooks/use-is-local-daemon";
+import { TEAM_WORKER_LABEL } from "@omp-desktop/protocol/agent-team";
 import type { AgentUsage } from "@omp-desktop/protocol/agent-types";
 import type { ForgeSearchItem } from "@omp-desktop/protocol/messages";
 import type {
@@ -279,6 +285,13 @@ function buildAgentStateSelector(serverId: string, agentId: string) {
             feature.type === "select" &&
             feature.value === "team",
         ) === true,
+      teamQuotaEnabled:
+        (agent?.provider === "omp" || agent?.provider === "antigravity") &&
+        Boolean(agent.workspaceId && !agent.archivedAt) &&
+        !agent.parentAgentId &&
+        !agent.labels?.[TEAM_WORKER_LABEL] &&
+        agent.features?.some(hasSelectedTeamWorkflowOption) === true,
+      hostSupportsTeam: hostSupportsFeature(session?.serverInfo, "ompTeamWorkflow"),
       canPrepareRuntime:
         agent?.provider === "omp" &&
         !agent.archivedAt &&
@@ -2210,23 +2223,34 @@ function ComposerContentImpl({
 
   const contextWindowPending = agentState.status === "initializing" || isAgentRunning;
   const contextWindowMeterGlyphSize = isCompactLayout ? ICON_SIZE.md : buttonIconSize;
+  const isDraft = agentControls !== undefined;
+  const draftProvider = agentControls?.selectedProvider;
+  const activeTeamSetup =
+    !isDraft && agentState.hostSupportsTeam && agentState.teamQuotaEnabled ? teamSetup : undefined;
+  const liveTeamQuotaTargets = useMemo(
+    () => (activeTeamSetup ? resolveTeamQuotaTargets(activeTeamSetup) : undefined),
+    [activeTeamSetup],
+  );
+  const teamQuotaTargets = isDraft ? agentControls.teamQuotaTargets : liveTeamQuotaTargets;
 
   const rightLeadingContent = useMemo(() => {
-    if (!hasAgent) return null;
-    const provider = agentState.provider
+    const liveProvider = agentState.provider
       ? resolveModelBrowserProviderNamespaceId(agentState.provider, agentState.model ?? undefined)
       : null;
+    const provider = draftProvider === "antigravity" ? draftProvider : liveProvider;
+    if (!hasAgent && !teamQuotaTargets && provider !== "antigravity") return null;
     const account = agentState.accountFeature;
+    const hasQuotaEntry =
+      teamQuotaTargets !== undefined || provider === "anthropic" || provider === "antigravity";
     return (
-      <View
-        style={[styles.contextWindowMeterSlot, provider === "anthropic" && styles.quotaEntrySlot]}
-      >
+      <View style={[styles.contextWindowMeterSlot, hasQuotaEntry && styles.quotaEntrySlot]}>
         <ContextWindowMeter
           usage={agentState.usage}
           retained={agentState.usageRetained}
           showPercentage
           serverId={serverId}
           provider={provider}
+          teamQuotaTargets={teamQuotaTargets}
           accountCredentialId={
             account?.type === "select"
               ? resolveOmpAccountFeatureSelection(account).effectiveValue
@@ -2243,6 +2267,8 @@ function ComposerContentImpl({
     );
   }, [
     hasAgent,
+    draftProvider,
+    teamQuotaTargets,
     agentState.usage,
     agentState.usageRetained,
     agentState.provider,

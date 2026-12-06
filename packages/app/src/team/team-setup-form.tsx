@@ -83,6 +83,7 @@ export interface LiveTeamSetup {
   liveAntigravityThinkingOptions?: readonly { id: string; label: string }[];
   antigravityAvailable?: boolean;
   externalWorkersSupported?: boolean;
+  quotaProviders?: readonly ProviderSelectorProvider[];
 }
 
 export interface DraftTeamSetup {
@@ -101,6 +102,7 @@ export interface DraftTeamSetup {
   antigravityThinkingOptions?: readonly { id: string; label: string }[];
   antigravityAvailable?: boolean;
   externalWorkersSupported?: boolean;
+  quotaProviders?: readonly ProviderSelectorProvider[];
 }
 export type TeamSetupSource = LiveTeamSetup | DraftTeamSetup;
 

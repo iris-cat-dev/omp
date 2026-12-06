@@ -65,7 +65,7 @@ export function HostUsagePage({ serverId }: { serverId: string }) {
   );
   const refreshAccountUsage = codex.refresh;
   const handleRefresh = useCallback(() => {
-    void Promise.all([refreshProviderUsage(), refreshAccountUsage()]);
+    void Promise.allSettled([refreshProviderUsage(), refreshAccountUsage()]);
   }, [refreshAccountUsage, refreshProviderUsage]);
 
   if (!hosts.some((host) => host.serverId === serverId)) {

@@ -7555,6 +7555,8 @@ export const ProviderUsageStatusSchema = z.enum(["available", "unavailable", "er
 export const ProviderUsageWindowSchema = z.object({
   id: z.string(),
   label: z.string(),
+  group: z.string().optional(),
+  period: z.enum(["five-hour", "weekly"]).optional(),
   usedPct: z.number().nullable().optional(),
   remainingPct: z.number().nullable().optional(),
   resetsAt: z.string().nullable().optional(),
@@ -7586,6 +7588,14 @@ export const ProviderUsageSchema = z.object({
   displayName: z.string(),
   status: ProviderUsageStatusSchema,
   unsupportedReason: z.enum(["openai_balance_credentials"]).optional(),
+  unavailableReason: z
+    .enum([
+      "antigravity_cli_missing",
+      "antigravity_login_required",
+      "antigravity_usage_timeout",
+      "antigravity_usage_failed",
+    ])
+    .optional(),
   planLabel: z.string().nullable(),
   sourceLabel: z.string().nullable().optional(),
   fetchedAt: z.string().nullable().optional(),

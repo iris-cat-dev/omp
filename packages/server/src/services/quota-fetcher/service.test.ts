@@ -1,3 +1,6 @@
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { Logger } from "pino";
 import { describe, expect, it, vi } from "vitest";
 import {
@@ -121,7 +124,7 @@ describe("ProviderUsageService", () => {
     const invalidated = await service.listUsage();
 
     expect(calls).toBe(3);
-    expect(cached).toBe(first);
+    expect(cached).toEqual(first);
     expect(refreshed.providers[0]?.windows[0]?.usedPct).toBe(2);
     expect(invalidated.providers[0]?.windows[0]?.usedPct).toBe(3);
   });
@@ -159,8 +162,114 @@ describe("ProviderUsageService", () => {
     });
 
     const [firstResult, secondResult] = await Promise.all([first, second]);
-    expect(firstResult).toBe(secondResult);
+    expect(firstResult).toEqual(secondResult);
     expect(calls).toBe(1);
+  });
+
+  it("shares an Antigravity flight between scoped and host-wide requests for five minutes", async () => {
+    let now = Date.parse("2026-12-06T00:00:00.000Z");
+    const agy = usageFetcher({
+      providerId: "antigravity",
+      displayName: "Antigravity CLI",
+      status: "available",
+      planLabel: null,
+      windows: [],
+    });
+    const cursor = usageFetcher({
+      providerId: "cursor",
+      displayName: "Cursor",
+      status: "available",
+      planLabel: null,
+      windows: [],
+    });
+    const deferred = Promise.withResolvers<ProviderUsage>();
+    const fetchAgy = vi.fn(agy.fetchUsage).mockReturnValueOnce(deferred.promise);
+    const fetchCursor = vi.fn(cursor.fetchUsage);
+    const service = new ProviderUsageService({
+      logger: createLogger(),
+      now: () => now,
+      fetchers: [
+        { ...agy, fetchUsage: fetchAgy },
+        { ...cursor, fetchUsage: fetchCursor },
+      ],
+    });
+
+    const scoped = service.listUsage({ providerId: "antigravity" });
+    expect(fetchAgy).toHaveBeenCalledTimes(1);
+    expect(fetchCursor).not.toHaveBeenCalled();
+
+    const host = service.listUsage();
+    expect(fetchAgy).toHaveBeenCalledTimes(1);
+    expect(fetchCursor).toHaveBeenCalledTimes(1);
+    deferred.resolve(await agy.fetchUsage());
+
+    const scopedResult = await scoped;
+    expect(scopedResult.providers.map((usage) => usage.providerId)).toEqual(["antigravity"]);
+    expect((await host).providers.map((usage) => usage.providerId)).toEqual(["antigravity", "cursor"]);
+
+    now += 5 * 60_000 - 1;
+    await expect(service.listUsage({ providerId: "antigravity" })).resolves.toEqual(scopedResult);
+    expect(fetchAgy).toHaveBeenCalledTimes(1);
+    now += 1;
+    await service.listUsage({ providerId: "antigravity" });
+    expect(fetchAgy).toHaveBeenCalledTimes(2);
+    expect(fetchCursor).toHaveBeenCalledTimes(1);
+  });
+
+  it("matches account families and exact accounts without querying unrelated providers", async () => {
+    const fetchers = ["cursor:1", "cursor:2", "zhipu-coding-plan:5", "zhipu-coding-plan:6"].map(
+      (providerId) => {
+        const fetcher = usageFetcher({
+          providerId,
+          displayName: providerId,
+          status: "available",
+          planLabel: null,
+          windows: [],
+        });
+        return Object.assign(fetcher, { fetchUsage: vi.fn(fetcher.fetchUsage) });
+      },
+    );
+    const service = new ProviderUsageService({ logger: createLogger(), fetchers });
+    const exact = await service.listUsage({ providerId: "zhipu-coding-plan:5" });
+    expect(exact.providers.map((usage) => usage.providerId)).toEqual(["zhipu-coding-plan:5"]);
+    expect(fetchers.map(({ fetchUsage }) => fetchUsage.mock.calls.length)).toEqual([0, 0, 1, 0]);
+    const family = await service.listUsage({ providerId: "CURSOR" });
+    expect(family.providers.map((usage) => usage.providerId)).toEqual(["cursor:1", "cursor:2"]);
+    expect(fetchers.map(({ fetchUsage }) => fetchUsage.mock.calls.length)).toEqual([1, 1, 1, 0]);
+    await expect(service.listUsage({ providerId: "unknown" })).resolves.toMatchObject({
+      providers: [],
+    });
+    expect(fetchers.map(({ fetchUsage }) => fetchUsage.mock.calls.length)).toEqual([1, 1, 1, 0]);
+  });
+
+  it("supersedes an ordinary read on force and coalesces overlapping forced scopes", async () => {
+    const older = Promise.withResolvers<ProviderUsage>();
+    const newer = Promise.withResolvers<ProviderUsage>();
+    const fetchUsage = vi.fn<ProviderUsageFetcher["fetchUsage"]>()
+      .mockReturnValueOnce(older.promise)
+      .mockReturnValueOnce(newer.promise);
+    const service = new ProviderUsageService({
+      logger: createLogger(),
+      fetchers: [{ providerId: "antigravity", displayName: "Antigravity CLI", fetchUsage }],
+    });
+    const ordinary = service.listUsage({ providerId: "antigravity" });
+    const forcedScoped = service.listUsage({ providerId: "antigravity", forceRefresh: true });
+    const forcedHost = service.listUsage({ forceRefresh: true });
+    expect(fetchUsage).toHaveBeenCalledTimes(2);
+
+    const fresh: ProviderUsage = {
+      providerId: "antigravity",
+      displayName: "Antigravity CLI",
+      status: "available",
+      planLabel: null,
+      windows: [{ id: "newer", label: "Newer" }],
+    };
+    newer.resolve(fresh);
+    await expect(forcedScoped).resolves.toMatchObject({ providers: [fresh] });
+    await expect(forcedHost).resolves.toMatchObject({ providers: [fresh] });
+    older.resolve({ ...fresh, windows: [{ id: "older", label: "Older" }] });
+    await ordinary;
+    await expect(service.listUsage()).resolves.toMatchObject({ providers: [fresh] });
   });
 
   it("prevents invalidated or superseded in-flight reads from poisoning the cache", async () => {
@@ -205,7 +314,7 @@ describe("ProviderUsageService", () => {
     await staleFlight;
 
     const cached = await service.listUsage();
-    expect(cached).toBe(freshResult);
+    expect(cached).toEqual(freshResult);
     expect(cached.providers[0]?.status).toBe("available");
 
     const forcedFlight = service.listUsage({ forceRefresh: true });
@@ -219,7 +328,7 @@ describe("ProviderUsageService", () => {
     });
     const forcedResult = await forcedFlight;
     expect(forcedResult.providers[0]?.windows[0]?.usedPct).toBe(35);
-    expect(await service.listUsage()).toBe(forcedResult);
+    expect(await service.listUsage()).toEqual(forcedResult);
   });
 
   it("isolates one provider error without dropping other providers", async () => {
@@ -255,7 +364,7 @@ describe("ProviderUsageService", () => {
           windows: [],
           balances: [],
           details: [],
-          error: "Claude auth expired",
+          error: "Provider usage request failed",
         },
         {
           providerId: "codex",
@@ -266,6 +375,26 @@ describe("ProviderUsageService", () => {
         },
       ],
     });
+  });
+
+  it("reads the current configured providers file without any provider probes", async () => {
+    const agentDir = await mkdtemp(join(tmpdir(), "provider-usage-config-"));
+    try {
+      const fetchForProvider = vi.fn();
+      const service = new ProviderUsageService({
+        logger: createLogger(),
+        fetchForProvider,
+        getEnv: () => ({ PI_CODING_AGENT_DIR: agentDir, OMP_PROFILE: "default" }),
+      });
+      await expect(service.readProviderConfig()).resolves.toBe("");
+      await writeFile(join(agentDir, "models.yaml"), "providers: {}");
+      await expect(service.readProviderConfig()).resolves.toBe("providers: {}");
+      await writeFile(join(agentDir, "models.yml"), "providers:\n  custom: {}");
+      await expect(service.readProviderConfig()).resolves.toBe("providers:\n  custom: {}");
+      expect(fetchForProvider).not.toHaveBeenCalled();
+    } finally {
+      await rm(agentDir, { recursive: true, force: true });
+    }
   });
 });
 

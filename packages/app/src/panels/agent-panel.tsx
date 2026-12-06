@@ -1538,6 +1538,7 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
             liveAntigravityThinkingOptions,
             antigravityAvailable,
             externalWorkersSupported: teamExternalWorkersSupported,
+            quotaProviders: teamModelSelectorProviders,
           }
         : undefined,
     [
@@ -1557,6 +1558,7 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
       team.onRetry,
       team.view,
       teamExternalWorkersSupported,
+      teamModelSelectorProviders,
       teamReady,
       teamSupported,
     ],

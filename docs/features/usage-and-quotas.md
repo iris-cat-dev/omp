@@ -9,6 +9,7 @@ Read native OMP totals separately from provider quotas and account credits. Conf
 - [Agent Speed local monitor](https://github.com/iris-cat-dev/omp-plugins/blob/main/agent-speed/README.md)
 - [Custom provider balances](#custom-provider-balances)
 - [Cursor accounts](#cursor-accounts)
+- [Antigravity CLI](#antigravity-cli)
 - [Zhipu Coding Plan](#zhipu-coding-plan)
 - [Claude official accounts](#claude-official-accounts)
 - [Codex accounts](#codex-accounts)
@@ -18,6 +19,8 @@ For the selected host, **Settings → Usage** includes native OMP `/stats`, prov
 ## Current conversation
 
 Open the percentage ring in the composer to see three things at a glance: how full the context window is, how often this session reused cached input, and how much quota the account has left. The gauge, cache, and wallet icons distinguish these readings. Select **Session cache** to see exact token reads and writes, the reported session cost, and compaction rounds. Select an account heading with a chevron for its additional quota windows, reset times, and full credit balance when available. Quota warnings stay visible without expanding anything. Claude's usage sheet uses the same summaries.
+
+In a **Team** draft or an active Team conversation, open the composer's quota popup or expand the sidebar's provider details. Both show a quota section for the Lead, configured Reviewer and Workers, and the providers of actual assignments (including score routing). Multiple roles using the same provider share a section. Pinned Codex credentials appear separately; when routing is automatic and the account is not known, eligible signed-in accounts are shown separately, not combined into one quota. A failed or unsupported lookup does not hide other providers. The wallet shortcut is available even before context-token counts arrive.
 
 For example, 250 tokens read from cache, 50 written, and 100 uncached input tokens give a hit rate of **62.5%** (`250 / 400`). Output tokens do not enter the calculation. A reported zero is shown as zero; a missing counter or a rate with no input is shown as `—`. If the host reports neither cache counter, the cache breakdown is omitted. The figures follow the SDK's restored session state, so switching branches or compacting can change them. They do not come from the last turn or the host-wide Usage page.
 
@@ -79,6 +82,12 @@ and genuine request failures remain distinct and credential-redacted.
 Cursor quota lookups discover credentials read-only from `CURSOR_ACCESS_TOKEN`/`CURSOR_TOKEN`, OMP's `agent.db` (`provider = 'cursor'`, trying non-expired tokens first and labeling multi-account entries individually), readable desktop `state.vscdb` tokens, and `~/.config/cursor/auth.json`. Encrypted Electron `safeStorage` payloads prefixed with `cursor-safe-` are ignored without triggering Keychain prompts or sending invalid Bearer requests, and read-only quota checks never rotate refresh tokens or write to `agent.db`.
 
 When a Cursor JWT provides a user subject, Desktop queries `https://cursor.com/api/usage-summary` first (supplemented by `GetPlanInfo` for unified weekly plans), falling back through `GetCurrentPeriodUsage`, `GetTeams`/`GetTeamSpend` (with `GetMe` email resolution), and `/auth/usage` when needed. When no usable token is available, the sidebar shows empty-state guidance instead of a generic load error.
+
+## Antigravity CLI
+
+The sidebar, composer quota popup, and **Host Settings → Usage** show the model pools returned by the official `agy usage --json` command on the conversation host. Each pool reports its remaining 5-hour and weekly allowances and their reset times when available. A window that has not started does not show a reset date. Results are cached for five minutes; **Refresh** requests a new reading.
+
+Install and sign in on the daemon host as described in [Antigravity conversations](conversations.md#antigravity-conversations). Usage uses the same executable and proxy policy as Antigravity conversations. A missing CLI, required login, or timeout is shown without interrupting chats. Desktop does not read or export Antigravity OAuth credentials or display raw CLI diagnostics.
 
 ## Zhipu Coding Plan
 

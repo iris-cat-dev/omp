@@ -392,17 +392,14 @@ describe("ProviderCatalogSession", () => {
         },
       ],
     }));
+    const getOmpProviderManagement = vi.fn();
     const { subsystem, emitted } = makeSubsystem({
-      snapshot: {
-        getOmpProviderManagement: async () => ({
-          configPath: "/tmp/models.yml",
-          configYaml:
-            "providers:\n  mintcat:\n    baseUrl: https://codex.mintcat.work\n    apiKey: secret\n",
-          providerModels: [],
-          loginProviders: [],
-        }),
+      snapshot: { getOmpProviderManagement },
+      usage: {
+        readProviderConfig: async () =>
+          "providers:\n  mintcat:\n    baseUrl: https://codex.mintcat.work\n    apiKey: secret\n",
+        fetchCustomUsage,
       },
-      usage: { fetchCustomUsage },
     });
 
     await subsystem.handleProviderUsageListRequest({
@@ -410,6 +407,8 @@ describe("ProviderCatalogSession", () => {
       requestId: "custom-usage",
       providerId: "mintcat",
     });
+
+    expect(getOmpProviderManagement).not.toHaveBeenCalled();
 
     expect(fetchCustomUsage).toHaveBeenCalledWith({
       providerId: "mintcat",
@@ -445,16 +444,12 @@ describe("ProviderCatalogSession", () => {
       details: [],
     }));
     const { subsystem, emitted } = makeSubsystem({
-      snapshot: {
-        getOmpProviderManagement: async () => ({
-          configPath: "/tmp/models.yml",
-          configYaml:
-            "providers:\n  glm-cn:\n    baseUrl: https://open.bigmodel.cn/api/anthropic\n    apiKey: key-a\n  team-glm:\n    baseUrl: https://open.bigmodel.cn/api/anthropic\n    apiKey: key-b\n  other:\n    baseUrl: https://other.example\n    apiKey: other-key\n",
-          providerModels: [],
-          loginProviders: [],
-        }),
+      usage: {
+        readProviderConfig: async () =>
+          "providers:\n  glm-cn:\n    baseUrl: https://open.bigmodel.cn/api/anthropic\n    apiKey: key-a\n  team-glm:\n    baseUrl: https://open.bigmodel.cn/api/anthropic\n    apiKey: key-b\n  other:\n    baseUrl: https://other.example\n    apiKey: other-key\n",
+        listUsage: async () => builtIn,
+        fetchCustomUsage,
       },
-      usage: { listUsage: async () => builtIn, fetchCustomUsage },
     });
 
     await subsystem.handleProviderUsageListRequest({
@@ -490,16 +485,9 @@ describe("ProviderCatalogSession", () => {
       };
     });
     const { subsystem, emitted } = makeSubsystem({
-      snapshot: {
-        getOmpProviderManagement: async () => ({
-          configPath: "/tmp/models.yml",
-          configYaml:
-            "providers:\n  bad-glm:\n    baseUrl: https://open.bigmodel.cn/api/anthropic\n    apiKey: secret-in-error\n  empty-glm:\n    baseUrl: https://open.bigmodel.cn/api/anthropic\n",
-          providerModels: [],
-          loginProviders: [],
-        }),
-      },
       usage: {
+        readProviderConfig: async () =>
+          "providers:\n  bad-glm:\n    baseUrl: https://open.bigmodel.cn/api/anthropic\n    apiKey: secret-in-error\n  empty-glm:\n    baseUrl: https://open.bigmodel.cn/api/anthropic\n",
         listUsage: async () => ({
           fetchedAt: "2026-06-19T00:00:00.000Z",
           providers: [
@@ -547,16 +535,12 @@ describe("ProviderCatalogSession", () => {
       details: [],
     }));
     const { subsystem, emitted } = makeSubsystem({
-      snapshot: {
-        getOmpProviderManagement: async () => ({
-          configPath: "/tmp/models.yml",
-          configYaml:
-            "providers:\n  glm-cn:\n    baseUrl: https://open.bigmodel.cn/api/anthropic\n",
-          providerModels: [],
-          loginProviders: [],
-        }),
+      usage: {
+        readProviderConfig: async () =>
+          "providers:\n  glm-cn:\n    baseUrl: https://open.bigmodel.cn/api/anthropic\n",
+        listUsage,
+        fetchCustomUsage,
       },
-      usage: { listUsage, fetchCustomUsage },
     });
     await subsystem.handleProviderUsageListRequest({
       type: "provider.usage.list.request",
@@ -577,15 +561,8 @@ describe("ProviderCatalogSession", () => {
 
   it("preserves Cursor usage when models.yml discovery fails and never reflects its contents", async () => {
     const { subsystem, emitted } = makeSubsystem({
-      snapshot: {
-        getOmpProviderManagement: async () => ({
-          configPath: "/tmp/models.yml",
-          configYaml: "providers:\n  bad-glm: [secret-from-config",
-          providerModels: [],
-          loginProviders: [],
-        }),
-      },
       usage: {
+        readProviderConfig: async () => "providers:\n  bad-glm: [secret-from-config",
         listUsage: async () => ({
           fetchedAt: "2026-06-19T00:00:00.000Z",
           providers: [
@@ -612,6 +589,66 @@ describe("ProviderCatalogSession", () => {
     ).toEqual(["cursor"]);
     expect(JSON.stringify(emitted)).not.toContain("secret-from-config");
     expect(findByType(emitted, "rpc_error")).toBeUndefined();
+  });
+
+  it("passes the Antigravity scope through without opening OMP configuration", async () => {
+    const readProviderConfig = vi.fn();
+    const fetchCustomUsage = vi.fn();
+    const listUsage = vi.fn(async () => ({
+      fetchedAt: "2026-12-06T00:00:00.000Z",
+      providers: [
+        {
+          providerId: "antigravity",
+          displayName: "Antigravity CLI",
+          planLabel: null,
+          status: "available" as const,
+          windows: [
+            { id: "gemini-5h", label: "Five Hour Limit Remaining", group: "Gemini Models" },
+          ],
+        },
+      ],
+    }));
+    const { subsystem, emitted } = makeSubsystem({
+      usage: { listUsage, readProviderConfig, fetchCustomUsage },
+    });
+
+    await subsystem.handleProviderUsageListRequest({
+      type: "provider.usage.list.request",
+      requestId: "agy",
+      providerId: "antigravity",
+    });
+
+    expect(listUsage).toHaveBeenCalledExactlyOnceWith({ providerId: "antigravity" });
+    expect(readProviderConfig).not.toHaveBeenCalled();
+    expect(fetchCustomUsage).not.toHaveBeenCalled();
+    expect(findByType(emitted, "provider.usage.list.response")?.payload.providers).toMatchObject([
+      { providerId: "antigravity", windows: [{ group: "Gemini Models" }] },
+    ]);
+  });
+
+  it("queries only the requested scope when no configured provider matches", async () => {
+    const listUsage = vi.fn(async () => ({
+      fetchedAt: "2026-12-06T00:00:00.000Z",
+      providers: [],
+    }));
+    const fetchCustomUsage = vi.fn();
+    const { subsystem, emitted } = makeSubsystem({
+      usage: {
+        listUsage,
+        fetchCustomUsage,
+        readProviderConfig: async () =>
+          "providers:\n  glm-cn:\n    baseUrl: https://open.bigmodel.cn/api/anthropic\n    apiKey: key",
+      },
+    });
+    await subsystem.handleProviderUsageListRequest({
+      type: "provider.usage.list.request",
+      requestId: "unknown",
+      providerId: "unknown-provider",
+    });
+
+    expect(listUsage).toHaveBeenCalledExactlyOnceWith({ providerId: "unknown-provider" });
+    expect(fetchCustomUsage).not.toHaveBeenCalled();
+    expect(findByType(emitted, "provider.usage.list.response")?.payload.providers).toEqual([]);
   });
 
   it("surfaces a usage-list failure as an rpc_error envelope", async () => {
@@ -658,7 +695,7 @@ describe("ProviderCatalogSession", () => {
       providerId: "cursor",
       forceRefresh: true,
     });
-    expect(listUsage).toHaveBeenCalledWith({ forceRefresh: true });
+    expect(listUsage).toHaveBeenCalledWith({ providerId: "cursor", forceRefresh: true });
 
     await subsystem.handleOmpProviderLogoutRequest({
       type: "omp.provider.logout.request",

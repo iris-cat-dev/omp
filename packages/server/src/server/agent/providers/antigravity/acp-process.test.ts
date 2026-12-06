@@ -1,5 +1,34 @@
-import { describe, expect, test } from "vitest";
-import { parseMacSystemProxy, parseWindowsSystemProxy, proxyEnvOverlay } from "./acp-process.js";
+import type { ChildProcess } from "node:child_process";
+import { EventEmitter } from "node:events";
+import { PassThrough } from "node:stream";
+import { describe, expect, test, vi } from "vitest";
+import { spawnProcess } from "../../../../utils/spawn.js";
+import type * as SpawnUtilities from "../../../../utils/spawn.js";
+import { terminateWithTreeKill } from "../../../../utils/tree-kill.js";
+import {
+  AgyCommandTimeoutError,
+  parseMacSystemProxy,
+  parseWindowsSystemProxy,
+  proxyEnvOverlay,
+  queryAgyUsage,
+} from "./acp-process.js";
+
+vi.mock("../../../../utils/spawn.js", async (importOriginal) => ({
+  ...(await importOriginal<typeof SpawnUtilities>()),
+  spawnProcess: vi.fn(),
+}));
+vi.mock("../../../../utils/tree-kill.js", () => ({ terminateWithTreeKill: vi.fn() }));
+
+function mockChild() {
+  const child = Object.assign(new EventEmitter(), {
+    pid: 123,
+    stdout: new PassThrough(),
+    stderr: new PassThrough(),
+  });
+  vi.mocked(spawnProcess).mockReturnValueOnce(child as unknown as ChildProcess);
+  return child;
+}
+
 const INHERITED_ENV: NodeJS.ProcessEnv = {
   PATH: "/usr/bin",
   HTTP_PROXY: "http://127.0.0.1:7890",
@@ -208,5 +237,35 @@ describe("parseMacSystemProxy", () => {
     expect(env.HTTP_PROXY).toBe("socks5://127.0.0.1:7891");
     expect(env.HTTPS_PROXY).toBe("socks5://127.0.0.1:7891");
     expect(env.ALL_PROXY).toBe("socks5://127.0.0.1:7891");
+  });
+});
+
+describe("queryAgyUsage", () => {
+  test("kills the process tree and keeps the timeout even when cleanup closes the child", async () => {
+    vi.useFakeTimers();
+    const child = mockChild();
+    vi.mocked(terminateWithTreeKill).mockImplementationOnce(async () => {
+      child.emit("close", 0);
+      return "terminated";
+    });
+    try {
+      const pending = queryAgyUsage({
+        executable: process.execPath,
+        proxyPolicy: { enabled: true, antigravity: { mode: "direct" } },
+        timeoutMs: 10,
+      });
+      const timedOut = expect(pending).rejects.toBeInstanceOf(AgyCommandTimeoutError);
+      await vi.advanceTimersByTimeAsync(0);
+      await vi.advanceTimersByTimeAsync(10);
+      await timedOut;
+      expect(terminateWithTreeKill).toHaveBeenCalledExactlyOnceWith(
+        child,
+        expect.objectContaining({ gracefulTimeoutMs: 2_000, forceTimeoutMs: 1_000 }),
+      );
+      expect(child.stdout.destroyed).toBe(true);
+      expect(child.stderr.destroyed).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

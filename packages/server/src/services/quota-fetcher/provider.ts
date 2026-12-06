@@ -1,3 +1,4 @@
+import type { ProxyPolicy } from "@omp-desktop/protocol/provider-config";
 import type { Logger } from "pino";
 import type { ProviderUsage } from "../../server/messages.js";
 
@@ -13,5 +14,6 @@ export interface ProviderUsageFetcherFactoryOptions {
   logger: Logger;
   fetch?: ProviderApiFetch;
   fetchForProvider?: (provider: string) => ProviderApiFetch;
+  getProxyPolicy?: () => ProxyPolicy | undefined;
   env?: NodeJS.ProcessEnv;
 }

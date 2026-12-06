@@ -109,6 +109,7 @@ import {
   readOmpImportMode,
   resolveOmpDiagnosticPaths,
   resolveOmpLaunchMode,
+  resolveOmpModelsConfigPath,
   resolveOmpApprovalMode,
   resolveOmpProviderParams,
   OMP_MODES,
@@ -8323,12 +8324,7 @@ export class OmpAgentClient implements AgentClient {
   }
 
   private resolveModelsConfigPath(): string {
-    const env = { ...process.env, ...this.runtimeSettings?.env };
-    const agentDir = resolveOmpDiagnosticPaths(env).agentDir;
-    const ymlPath = join(agentDir, "models.yml");
-    if (existsSync(ymlPath)) return ymlPath;
-    const yamlPath = join(agentDir, "models.yaml");
-    return existsSync(yamlPath) ? yamlPath : ymlPath;
+    return resolveOmpModelsConfigPath({ ...process.env, ...this.runtimeSettings?.env });
   }
 
   private resolveLaunchMode(modeId: string | undefined): {

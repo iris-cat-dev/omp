@@ -22,6 +22,10 @@ export function hasTeamWorkflowOption(feature: AgentFeature): boolean {
   );
 }
 
+export function hasSelectedTeamWorkflowOption(feature: AgentFeature): boolean {
+  return feature.type === "select" && feature.value === "team" && hasTeamWorkflowOption(feature);
+}
+
 export function withoutTeamWorkflowOption(features: AgentFeature[]): AgentFeature[] {
   if (!features.some(hasTeamWorkflowOption)) return features;
   return features.map((feature) =>

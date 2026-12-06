@@ -120,6 +120,12 @@ const en = {
     http: "Usage query failed (HTTP {{status}})",
     invalid_response: "Usage query returned an invalid response",
   },
+  antigravity: {
+    antigravity_cli_missing: "Install the official Antigravity CLI (agy) on this host, then refresh.",
+    antigravity_login_required: "Run `agy acp --login` on this host, then refresh.",
+    antigravity_usage_timeout: "Antigravity usage timed out. Check the host's network or proxy, then retry.",
+    antigravity_usage_failed: "Could not load Antigravity usage. Check the network or sign in with `agy acp --login`, then retry.",
+  },
   openaiBalance: {
     unsupported: "Balance query unsupported",
     explanation:
@@ -280,6 +286,12 @@ export const providerUsage = {
       http: "用量查询失败（HTTP {{status}}）",
       invalid_response: "用量查询响应无效",
     },
+    antigravity: {
+      antigravity_cli_missing: "请在此主机安装官方 Antigravity CLI（agy），然后刷新。",
+      antigravity_login_required: "请在此主机的终端运行 `agy acp --login`，然后刷新。",
+      antigravity_usage_timeout: "Antigravity 额度查询超时。请检查此主机的网络或代理，然后重试。",
+      antigravity_usage_failed: "无法加载 Antigravity 额度。请检查网络，或运行 `agy acp --login` 登录后重试。",
+    },
     openaiBalance: {
       unsupported: "不支持余额查询",
       explanation: "此凭据不支持查询账户余额，请到 OpenAI 账单页查看",
@@ -326,6 +338,12 @@ export const providerUsage = {
     ...en,
     modelWeekly: "{{model}} 週間",
     models: { opus: "Opus", sonnet: "Sonnet" },
+    antigravity: {
+      antigravity_cli_missing: "このホストに公式の Antigravity CLI（agy）をインストールしてから更新してください。",
+      antigravity_login_required: "このホストで `agy acp --login` を実行してから更新してください。",
+      antigravity_usage_timeout: "Antigravity の使用量照会がタイムアウトしました。ホストのネットワークまたはプロキシを確認して再試行してください。",
+      antigravity_usage_failed: "Antigravity の使用量を取得できませんでした。ネットワークを確認するか、`agy acp --login` でログインしてから再試行してください。",
+    },
     openaiBalance: {
       unsupported: "残高照会には非対応",
       explanation:
@@ -386,6 +404,12 @@ export const providerUsage = {
     ...en,
     modelWeekly: "{{model}} 주간",
     models: { opus: "Opus", sonnet: "Sonnet" },
+    antigravity: {
+      antigravity_cli_missing: "이 호스트에 공식 Antigravity CLI(agy)를 설치한 후 새로고침하세요.",
+      antigravity_login_required: "이 호스트에서 `agy acp --login`을 실행한 후 새로고침하세요.",
+      antigravity_usage_timeout: "Antigravity 사용량 조회 시간이 초과되었습니다. 호스트의 네트워크 또는 프록시를 확인한 후 다시 시도하세요.",
+      antigravity_usage_failed: "Antigravity 사용량을 불러올 수 없습니다. 네트워크를 확인하거나 `agy acp --login`으로 로그인한 후 다시 시도하세요.",
+    },
     openaiBalance: {
       unsupported: "잔액 조회 미지원",
       explanation:
@@ -446,6 +470,12 @@ export const providerUsage = {
     ...en,
     modelWeekly: "{{model}} hebdomadaire",
     models: { opus: "Opus", sonnet: "Sonnet" },
+    antigravity: {
+      antigravity_cli_missing: "Installez la CLI officielle Antigravity (agy) sur cet hôte, puis actualisez.",
+      antigravity_login_required: "Exécutez `agy acp --login` sur cet hôte, puis actualisez.",
+      antigravity_usage_timeout: "La consultation du quota Antigravity a expiré. Vérifiez le réseau ou le proxy de l’hôte, puis réessayez.",
+      antigravity_usage_failed: "Impossible de charger le quota Antigravity. Vérifiez le réseau ou connectez-vous via `agy acp --login`, puis réessayez.",
+    },
     openaiBalance: {
       unsupported: "Consultation du solde non prise en charge",
       explanation:
@@ -506,6 +536,12 @@ export const providerUsage = {
     ...en,
     modelWeekly: "{{model}} semanal",
     models: { opus: "Opus", sonnet: "Sonnet" },
+    antigravity: {
+      antigravity_cli_missing: "Instala la CLI oficial de Antigravity (agy) en este host y actualiza.",
+      antigravity_login_required: "Ejecuta `agy acp --login` en este host y actualiza.",
+      antigravity_usage_timeout: "Se agotó el tiempo de consulta de la cuota de Antigravity. Revisa la red o el proxy del host y vuelve a intentarlo.",
+      antigravity_usage_failed: "No se pudo cargar la cuota de Antigravity. Comprueba la red o inicia sesión con `agy acp --login` y vuelve a intentarlo.",
+    },
     openaiBalance: {
       unsupported: "Consulta de saldo no compatible",
       explanation:
@@ -566,6 +602,12 @@ export const providerUsage = {
     ...en,
     modelWeekly: "{{model}} semanal",
     models: { opus: "Opus", sonnet: "Sonnet" },
+    antigravity: {
+      antigravity_cli_missing: "Instale a CLI oficial do Antigravity (agy) neste host e atualize.",
+      antigravity_login_required: "Execute `agy acp --login` neste host e atualize.",
+      antigravity_usage_timeout: "A consulta da cota do Antigravity expirou. Verifique a rede ou o proxy do host e tente novamente.",
+      antigravity_usage_failed: "Não foi possível carregar a cota do Antigravity. Verifique a rede ou entre com `agy acp --login` e tente novamente.",
+    },
     openaiBalance: {
       unsupported: "Consulta de saldo não suportada",
       explanation:
@@ -626,6 +668,12 @@ export const providerUsage = {
     ...en,
     modelWeekly: "{{model}} за неделю",
     models: { opus: "Opus", sonnet: "Sonnet" },
+    antigravity: {
+      antigravity_cli_missing: "Установите официальный Antigravity CLI (agy) на этом хосте и обновите данные.",
+      antigravity_login_required: "Выполните `agy acp --login` на этом хосте и обновите данные.",
+      antigravity_usage_timeout: "Истекло время запроса квоты Antigravity. Проверьте сеть или прокси хоста и повторите попытку.",
+      antigravity_usage_failed: "Не удалось получить квоту Antigravity. Проверьте сеть или войдите через `agy acp --login`, затем повторите попытку.",
+    },
     openaiBalance: {
       unsupported: "Запрос баланса не поддерживается",
       explanation:
@@ -686,6 +734,12 @@ export const providerUsage = {
     ...en,
     modelWeekly: "{{model}} أسبوعيًا",
     models: { opus: "Opus", sonnet: "Sonnet" },
+    antigravity: {
+      antigravity_cli_missing: "ثبّت واجهة Antigravity الرسمية (agy) على هذا المضيف، ثم حدّث البيانات.",
+      antigravity_login_required: "شغّل `agy acp --login` على هذا المضيف، ثم حدّث البيانات.",
+      antigravity_usage_timeout: "انتهت مهلة الاستعلام عن حصة Antigravity. تحقّق من شبكة المضيف أو خادمه الوكيل ثم أعد المحاولة.",
+      antigravity_usage_failed: "تعذّر تحميل حصة Antigravity. تحقّق من الشبكة أو سجّل الدخول باستخدام `agy acp --login`، ثم أعد المحاولة.",
+    },
     openaiBalance: {
       unsupported: "الاستعلام عن الرصيد غير مدعوم",
       explanation:

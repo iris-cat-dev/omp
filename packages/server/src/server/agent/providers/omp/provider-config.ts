@@ -219,6 +219,14 @@ export function resolveOmpDiagnosticPaths(
   };
 }
 
+export function resolveOmpModelsConfigPath(env?: NodeJS.ProcessEnv): string {
+  const { agentDir } = resolveOmpDiagnosticPaths(env);
+  const ymlPath = join(agentDir, "models.yml");
+  if (existsSync(ymlPath)) return ymlPath;
+  const yamlPath = join(agentDir, "models.yaml");
+  return existsSync(yamlPath) ? yamlPath : ymlPath;
+}
+
 export function formatOmpVersionSupport(versionOutput: string): string {
   const match = versionOutput.match(/(\d+)\.(\d+)\.(\d+)\b/);
   if (!match) return `unknown (minimum ${MIN_SUPPORTED_OMP_VERSION})`;

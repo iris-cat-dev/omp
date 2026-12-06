@@ -1,12 +1,21 @@
+import { readFile } from "node:fs/promises";
 import type { Logger } from "pino";
 import type { ProviderUsage } from "../../server/messages.js";
-import { createProviderUsageFetchers } from "./manifest.js";
-import type { ProviderApiFetch, ProviderUsageFetcher } from "./provider.js";
+import { resolveOmpModelsConfigPath } from "../../server/agent/providers/omp/provider-config.js";
+import { createProviderUsageFetchers, matchesUsageScope } from "./manifest.js";
+import type {
+  ProviderApiFetch,
+  ProviderUsageFetcher,
+  ProviderUsageFetcherFactoryOptions,
+} from "./provider.js";
 import { CustomQuotaProvider, type CustomQuotaProviderOptions } from "./providers/custom.js";
-import { ZhipuQuotaProvider, isZhipuProviderBaseUrl } from "./providers/zhipu.js";
+import { ZhipuQuotaError, ZhipuQuotaProvider, isZhipuProviderBaseUrl } from "./providers/zhipu.js";
 import { unavailableUsage } from "./usage.js";
 
-export interface ProviderUsageServiceOptions {
+export interface ProviderUsageServiceOptions extends Pick<
+  ProviderUsageFetcherFactoryOptions,
+  "getProxyPolicy"
+> {
   logger: Logger;
   fetchers?: ProviderUsageFetcher[];
   fetch?: ProviderApiFetch;
@@ -21,6 +30,13 @@ export interface ProviderUsageListResult {
   providers: ProviderUsage[];
 }
 
+interface CachedUsage {
+  fetchedAtMs: number;
+  pending: boolean;
+  forced: boolean;
+  result: Promise<ProviderUsage>;
+}
+
 const DEFAULT_PROVIDER_USAGE_CACHE_TTL_MS = 5 * 60 * 1000;
 
 export class ProviderUsageService {
@@ -28,56 +44,71 @@ export class ProviderUsageService {
   private readonly fetchers: ProviderUsageFetcher[] | undefined;
   private readonly fetchApi: ProviderApiFetch | undefined;
   private readonly fetchForProvider?: (provider: string) => ProviderApiFetch;
+  private readonly getProxyPolicy: ProviderUsageServiceOptions["getProxyPolicy"];
   private readonly getEnv?: () => NodeJS.ProcessEnv;
   private readonly cacheTtlMs: number;
   private readonly now: () => number;
-  private cached: { fetchedAtMs: number; result: ProviderUsageListResult } | null = null;
-  private inFlight: Promise<ProviderUsageListResult> | null = null;
-  private generation = 0;
+  private readonly cache = new Map<string, CachedUsage>();
 
   constructor(options: ProviderUsageServiceOptions) {
     this.logger = options.logger.child({ module: "provider-usage-service" });
     this.fetchers = options.fetchers;
     this.fetchApi = options.fetch;
     this.fetchForProvider = options.fetchForProvider;
+    this.getProxyPolicy = options.getProxyPolicy;
     this.getEnv = options.getEnv;
     this.cacheTtlMs = options.cacheTtlMs ?? DEFAULT_PROVIDER_USAGE_CACHE_TTL_MS;
     this.now = options.now ?? Date.now;
   }
 
   invalidateCache(): void {
-    this.generation += 1;
-    this.cached = null;
-    this.inFlight = null;
+    this.cache.clear();
   }
 
-  async listUsage(options?: { forceRefresh?: boolean }): Promise<ProviderUsageListResult> {
-    const nowMs = this.now();
-    if (
-      !options?.forceRefresh &&
-      this.cached &&
-      nowMs - this.cached.fetchedAtMs < this.cacheTtlMs
-    ) {
-      return this.cached.result;
-    }
-
-    if (!options?.forceRefresh && this.inFlight) {
-      return this.inFlight;
-    }
-
-    if (options?.forceRefresh) {
-      this.generation += 1;
-    }
-    const generation = this.generation;
-    const request = this.fetchFreshUsage(nowMs, generation);
-    this.inFlight = request;
+  async readProviderConfig(): Promise<string> {
+    // Full provider management starts the OMP runtime and probes other providers' quota.
+    // Usage only needs the locally configured endpoint and key for the requested provider.
     try {
-      return await request;
-    } finally {
-      if (this.inFlight === request) {
-        this.inFlight = null;
-      }
+      return await readFile(resolveOmpModelsConfigPath(this.getEnv?.()), "utf8");
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return "";
+      throw error;
     }
+  }
+
+  async listUsage(options?: {
+    providerId?: string;
+    forceRefresh?: boolean;
+  }): Promise<ProviderUsageListResult> {
+    const nowMs = this.now();
+    const scope = options?.providerId?.toLowerCase();
+    const fetchers =
+      this.fetchers ??
+      createProviderUsageFetchers(
+        {
+          logger: this.logger,
+          fetch: this.fetchApi,
+          fetchForProvider: this.fetchForProvider,
+          getProxyPolicy: this.getProxyPolicy,
+          env: this.getEnv?.(),
+        },
+        scope,
+      );
+    for (const [id, entry] of this.cache) {
+      if (!entry.pending && nowMs - entry.fetchedAtMs >= this.cacheTtlMs) this.cache.delete(id);
+    }
+    const reads: Promise<ProviderUsage>[] = [];
+    let fetchedAtMs: number | undefined;
+    for (const fetcher of fetchers) {
+      if (scope && !matchesUsageScope(fetcher.providerId.toLowerCase(), scope)) continue;
+      const cached = this.readUsage(fetcher, nowMs, options?.forceRefresh === true);
+      fetchedAtMs = Math.max(fetchedAtMs ?? cached.fetchedAtMs, cached.fetchedAtMs);
+      reads.push(cached.result);
+    }
+    return {
+      fetchedAt: new Date(fetchedAtMs ?? nowMs).toISOString(),
+      providers: await Promise.all(reads),
+    };
   }
 
   async fetchCustomUsage(
@@ -110,40 +141,39 @@ export class ProviderUsageService {
     }
   }
 
-  private async fetchFreshUsage(
+  private readUsage(
+    fetcher: ProviderUsageFetcher,
     nowMs: number,
-    generation: number,
-  ): Promise<ProviderUsageListResult> {
-    // Discover login credentials on each refresh, not just at daemon startup.
-    const fetchers =
-      this.fetchers ??
-      createProviderUsageFetchers({
-        logger: this.logger,
-        fetch: this.fetchApi,
-        fetchForProvider: this.fetchForProvider,
-        env: this.getEnv?.(),
-      });
-    const settled = await Promise.allSettled(fetchers.map((fetcher) => fetcher.fetchUsage()));
-    const providers = settled.map((result, index) => {
-      const fetcher = fetchers[index];
-      if (result.status === "fulfilled") {
-        return result.value;
-      }
-      this.logger.debug(
-        { err: result.reason, providerId: fetcher.providerId },
-        "Provider usage fetch failed",
-      );
+    forceRefresh: boolean,
+  ): CachedUsage {
+    const { providerId } = fetcher;
+    const cached = this.cache.get(providerId);
+    if (cached && (!forceRefresh || (cached.pending && cached.forced))) return cached;
+
+    // Publish the new entry before completion. A force refresh or invalidation can
+    // detach it; an old flight still resolves for its callers but cannot replace the entry.
+    const entry: CachedUsage = {
+      fetchedAtMs: nowMs,
+      pending: true,
+      forced: forceRefresh,
+      result: this.fetchBuiltInUsage(fetcher).finally(() => {
+        entry.pending = false;
+      }),
+    };
+    this.cache.set(providerId, entry);
+    return entry;
+  }
+
+  private async fetchBuiltInUsage(fetcher: ProviderUsageFetcher): Promise<ProviderUsage> {
+    try {
+      return await fetcher.fetchUsage();
+    } catch (error) {
+      this.logger.debug({ providerId: fetcher.providerId }, "Provider usage fetch failed");
       return unavailableUsage({
         providerId: fetcher.providerId,
         displayName: fetcher.displayName,
-        error: result.reason instanceof Error ? result.reason.message : String(result.reason),
+        error: error instanceof ZhipuQuotaError ? error.message : "Provider usage request failed",
       });
-    });
-
-    const result = { fetchedAt: new Date(nowMs).toISOString(), providers };
-    if (this.generation === generation) {
-      this.cached = { fetchedAtMs: nowMs, result };
     }
-    return result;
   }
 }

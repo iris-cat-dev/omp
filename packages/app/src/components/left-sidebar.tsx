@@ -29,6 +29,7 @@ import {
 } from "react";
 import {
   Pressable,
+  ScrollView,
   StyleSheet as RNStyleSheet,
   Text,
   useWindowDimensions,
@@ -79,6 +80,7 @@ import { ProviderUsageBalanceBar } from "@/provider-usage/balance-bar";
 import { ProviderUsageCard } from "@/provider-usage/card";
 import { selectProviderUsages } from "@/provider-usage/login-usage";
 import { formatOmpModelQuotaLabel } from "@/provider-usage/omp-account";
+import { ANTIGRAVITY_QUOTA_TARGETS, ProviderQuotaOverview } from "@/provider-usage/quota-overview";
 import type { ProviderUsageView } from "@/provider-usage/types";
 import { useProviderUsage } from "@/provider-usage/use-provider-usage";
 import { ProviderUsageWindowBar } from "@/provider-usage/window-bar";
@@ -1010,11 +1012,12 @@ function useSidebarAccountModel({
     (isOmpProviderSelected &&
       selectedProviderUsageId !== "openai-codex" &&
       selectedProviderUsageId !== "anthropic");
+  const showStandaloneUsage = providerUsageEnabled && !controls.teamQuotaTargets;
   const { view: providerUsageView, canFetch: canFetchProviderUsage } = useProviderUsage(
     controls.serverId,
     {
-      enabled: providerUsageEnabled,
-      providerId: isOmpProviderSelected ? selectedProviderUsageId : undefined,
+      enabled: showStandaloneUsage,
+      providerId: selectedProviderUsageId || undefined,
     },
   );
   const selectableAccounts = useMemo(() => {
@@ -1026,7 +1029,7 @@ function useSidebarAccountModel({
     selectableAccountCount: selectableAccounts.length,
     canFetchProviderUsage,
     selectedProviderUsageId,
-    providerUsageEnabled,
+    providerUsageEnabled: showStandaloneUsage,
     providerUsageView,
   });
   const accountSelection =
@@ -1155,6 +1158,7 @@ function SidebarProviderAccountDetails({
   providerUsageView,
   showAccountLoading,
   showAccountSelector,
+  showSelectedAccountQuota,
   accountLocked,
   accountSwitchHint,
   accountAnchorRef,
@@ -1179,6 +1183,7 @@ function SidebarProviderAccountDetails({
   selectedProviderUsageId: string;
   providerUsageView: ProviderUsageView;
   showAccountLoading: boolean;
+  showSelectedAccountQuota: boolean;
   showAccountSelector: boolean;
   accountLocked: boolean;
   accountSwitchHint: string;
@@ -1285,7 +1290,7 @@ function SidebarProviderAccountDetails({
             desktopPlacement="top-start"
             desktopMinWidth={240}
           />
-          {selectedAccount ? (
+          {selectedAccount && showSelectedAccountQuota ? (
             <View style={styles.sidebarQuota}>
               {selectedProviderUsageId === "openai-codex" ? (
                 <OmpCodexQuotaNotices quota={selectedAccount.quota} />
@@ -1353,6 +1358,10 @@ function SidebarProviderAccountPanelContent({
     rememberedModelByProviderRef,
     providerOptions,
   } = useSidebarProviderModel(controls);
+  const quotaTargets =
+    controls.teamQuotaTargets ??
+    (selectedProviderUsageId === "antigravity" ? ANTIGRAVITY_QUOTA_TARGETS : undefined);
+  const { height: viewportHeight } = useWindowDimensions();
   const {
     accountFeature,
     loading,
@@ -1490,7 +1499,7 @@ function SidebarProviderAccountPanelContent({
 
   return (
     <View style={styles.sidebarFooterPanel} testID="sidebar-provider-account-panel">
-      {detailsExpanded && selector ? (
+      {detailsExpanded && (selector || quotaTargets) ? (
         <View style={styles.sidebarProviderCard}>
           {selector}
           <SidebarProviderAccountDetails
@@ -1499,6 +1508,7 @@ function SidebarProviderAccountPanelContent({
             selectedProviderUsageId={selectedProviderUsageId}
             providerUsageView={providerUsageView}
             showAccountLoading={showAccountLoading}
+            showSelectedAccountQuota={!controls.teamQuotaTargets}
             showAccountSelector={showAccountSelector}
             accountLocked={accountLocked}
             accountSwitchHint={accountSwitchHint}
@@ -1519,6 +1529,15 @@ function SidebarProviderAccountPanelContent({
             onAccountOpenChange={setAccountOpen}
             selectedAccount={selectedAccount}
           />
+          {quotaTargets ? (
+            <ScrollView
+              style={{ maxHeight: Math.min(400, viewportHeight * 0.42) }}
+              contentContainerStyle={styles.sidebarQuotaOverview}
+              testID="sidebar-quota-overview"
+            >
+              <ProviderQuotaOverview serverId={controls.serverId} targets={quotaTargets} />
+            </ScrollView>
+          ) : null}
         </View>
       ) : null}
       <View style={[styles.footerIconRow, styles.footerIconRowInPanel]}>
@@ -2199,6 +2218,10 @@ const styles = StyleSheet.create((theme) => ({
     padding: theme.spacing[1],
     borderBottomWidth: 1,
     borderBottomColor: theme.colors.border,
+  },
+  sidebarQuotaOverview: {
+    paddingHorizontal: theme.spacing[2],
+    gap: theme.spacing[2],
   },
   sidebarProviderTrigger: {
     minWidth: 0,

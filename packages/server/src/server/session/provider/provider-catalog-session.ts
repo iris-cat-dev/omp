@@ -23,6 +23,7 @@ import type {
   ProviderUsageListResult,
   ProviderUsageService,
 } from "../../../services/quota-fetcher/service.js";
+import { isStandaloneUsageScope } from "../../../services/quota-fetcher/manifest.js";
 import { isZhipuProviderBaseUrl } from "../../../services/quota-fetcher/providers/zhipu.js";
 import { expandTilde } from "../../../utils/path.js";
 import { discoverOmpProviderModels } from "./omp-model-discovery.js";
@@ -92,26 +93,28 @@ interface CustomProviderUsageConfig {
 function providerUsageConfig(
   providers: Record<string, { baseUrl?: unknown; apiKey?: unknown }>,
   providerId: string,
-  allowMissingKey = false,
+  zhipuOnly = false,
 ): CustomProviderUsageConfig | null {
   const provider = providers[providerId];
+  const baseUrl = typeof provider?.baseUrl === "string" ? provider.baseUrl.trim() : "";
+  const zhipu = isZhipuProviderBaseUrl(baseUrl);
   if (
     !provider ||
-    typeof provider.baseUrl !== "string" ||
-    !provider.baseUrl.trim() ||
-    (!allowMissingKey && (typeof provider.apiKey !== "string" || !provider.apiKey.trim()))
+    !baseUrl ||
+    (zhipuOnly && !zhipu) ||
+    (!zhipu && (typeof provider.apiKey !== "string" || !provider.apiKey.trim()))
   ) {
     return null;
   }
   return {
     providerId,
     displayName: providerId,
-    baseUrl: provider.baseUrl.trim(),
+    baseUrl,
     apiKey: typeof provider.apiKey === "string" ? provider.apiKey.trim() : "",
   };
 }
 
-export function resolveCustomProviderUsageConfig(
+function resolveCustomProviderUsageConfig(
   configYaml: string,
   providerId: string,
 ): CustomProviderUsageConfig | null {
@@ -125,10 +128,12 @@ function configuredZhipuProviders(configYaml: string): CustomProviderUsageConfig
   const config = parse(configYaml) as {
     providers?: Record<string, { baseUrl?: unknown; apiKey?: unknown }>;
   } | null;
-  if (!config?.providers || typeof config.providers !== "object") return [];
-  return Object.keys(config.providers).flatMap((providerId) => {
-    const provider = providerUsageConfig(config.providers!, providerId, true);
-    return provider && isZhipuProviderBaseUrl(provider.baseUrl) ? [provider] : [];
+  const providers = config?.providers;
+  if (!providers || typeof providers !== "object") return [];
+  return Object.keys(providers).flatMap((providerId) => {
+    if (isStandaloneUsageScope(providerId.toLowerCase())) return [];
+    const provider = providerUsageConfig(providers, providerId, true);
+    return provider ? [provider] : [];
   });
 }
 
@@ -1273,12 +1278,9 @@ export class ProviderCatalogSession {
   ): Promise<void> {
     try {
       let usage: ProviderUsageListResult | undefined;
-      if (msg.providerId && msg.providerId !== "cursor" && !msg.providerId.startsWith("cursor:")) {
-        const management = await this.providerSnapshotManager.getOmpProviderManagement();
-        const customProvider =
-          configuredZhipuProviders(management.configYaml).find(
-            (provider) => provider.providerId === msg.providerId,
-          ) ?? resolveCustomProviderUsageConfig(management.configYaml, msg.providerId);
+      if (msg.providerId && !isStandaloneUsageScope(msg.providerId.toLowerCase())) {
+        const configYaml = await this.providerUsageService.readProviderConfig();
+        const customProvider = resolveCustomProviderUsageConfig(configYaml, msg.providerId);
         if (customProvider) {
           const provider = await this.providerUsageService.fetchCustomUsage(customProvider);
           usage = {
@@ -1287,47 +1289,27 @@ export class ProviderCatalogSession {
           };
         }
       }
-      usage ??= await this.providerUsageService.listUsage(
-        msg.forceRefresh ? { forceRefresh: true } : undefined,
-      );
-      if (!msg.providerId) {
-        try {
-          const management = await this.providerSnapshotManager.getOmpProviderManagement();
-          const configured = configuredZhipuProviders(management.configYaml);
-          const zhipu = await Promise.all(
-            configured.map(async (provider) => {
-              try {
-                return await this.providerUsageService.fetchCustomUsage(provider);
-              } catch {
-                // A single provider failure must not hide the built-in providers.
-                return {
-                  providerId: provider.providerId,
-                  displayName: provider.displayName,
-                  status: "error" as const,
-                  planLabel: null,
-                  windows: [],
-                  balances: [],
-                  details: [],
-                  error: "Zhipu usage request failed",
-                };
-              }
-            }),
-          );
-          const builtInProviders = usage.providers;
-          usage = {
-            ...usage,
-            providers: [
-              ...builtInProviders,
-              ...zhipu.filter(
-                (provider) =>
-                  !builtInProviders.some((builtIn) => builtIn.providerId === provider.providerId),
-              ),
-            ],
-          };
-        } catch {
-          // Management/configuration may be unavailable independently of Cursor usage.
-          this.logger.debug("Failed to discover Zhipu usage configuration");
-        }
+      const options = {
+        ...(msg.providerId ? { providerId: msg.providerId } : {}),
+        ...(msg.forceRefresh ? { forceRefresh: true } : {}),
+      };
+      if (msg.providerId) {
+        usage ??= await this.providerUsageService.listUsage(options);
+      } else {
+        const [builtIn, configured] = await Promise.all([
+          this.providerUsageService.listUsage(msg.forceRefresh ? options : undefined),
+          this.listConfiguredZhipuUsage(),
+        ]);
+        usage = {
+          ...builtIn,
+          providers: [
+            ...builtIn.providers,
+            ...configured.filter(
+              (provider) =>
+                !builtIn.providers.some((entry) => entry.providerId === provider.providerId),
+            ),
+          ],
+        };
       }
       this.host.emit({
         type: "provider.usage.list.response",
@@ -1349,6 +1331,34 @@ export class ProviderCatalogSession {
           code: "provider_usage_list_failed",
         },
       });
+    }
+  }
+
+  private async listConfiguredZhipuUsage(): Promise<ProviderUsageListResult["providers"]> {
+    try {
+      const configYaml = await this.providerUsageService.readProviderConfig();
+      return await Promise.all(
+        configuredZhipuProviders(configYaml).map(async (provider) => {
+          try {
+            return await this.providerUsageService.fetchCustomUsage(provider);
+          } catch {
+            // A single provider failure must not hide the built-in providers.
+            return {
+              providerId: provider.providerId,
+              displayName: provider.displayName,
+              status: "error" as const,
+              planLabel: null,
+              windows: [],
+              balances: [],
+              details: [],
+              error: "Zhipu usage request failed",
+            };
+          }
+        }),
+      );
+    } catch {
+      this.logger.debug("Failed to discover Zhipu usage configuration");
+      return [];
     }
   }
 }

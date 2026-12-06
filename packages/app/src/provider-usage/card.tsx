@@ -10,7 +10,7 @@ import { ProviderUsageBalanceBar } from "./balance-bar";
 import { CompactAccount } from "./compact-account";
 import { formatAgo, formatProviderUsageLabel } from "./format";
 import type { ProviderUsage } from "./types";
-import { ProviderUsageWindowBar } from "./window-bar";
+import { ProviderUsageWindows } from "./windows";
 import { OmpExtraUsageDetails } from "./extra-usage";
 import { OmpClaudeQuotaNotices } from "@/components/omp-claude-quota-notices";
 import { OmpCodexQuotaNotices } from "@/components/omp-codex-quota-notices";
@@ -55,17 +55,22 @@ function footerText(usage: ProviderUsage, t: TFunction, compact: boolean): strin
 export function ProviderUsageCard({
   usage,
   compact = false,
+  showAllWindows = false,
   showAccountLabel = true,
   children,
 }: {
   usage: ProviderUsage;
   compact?: boolean;
+  showAllWindows?: boolean;
   showAccountLabel?: boolean;
   children?: ReactNode;
 }) {
   const { t } = useTranslation();
   const status = statusText(usage, t);
   const footer = footerText(usage, t, compact);
+  const error = usage.unavailableReason
+    ? t(`providerUsage.antigravity.${usage.unavailableReason}`)
+    : usage.error;
   let notices: ReactNode = null;
   if (
     usage.accountQuota &&
@@ -99,9 +104,9 @@ export function ProviderUsageCard({
     <>
       {notices}
       <ProviderUsageUnsupportedNotice usage={usage} />
-      {!usage.accountQuota && usage.error ? (
+      {!usage.accountQuota && error ? (
         <Text testID="provider-usage-error" style={styles.error} numberOfLines={compact ? undefined : 3}>
-          {usage.error}
+          {error}
         </Text>
       ) : null}
     </>
@@ -110,6 +115,7 @@ export function ProviderUsageCard({
     return (
       <CompactAccount
         usage={usage}
+        showAllWindows={showAllWindows}
         showAccountLabel={showAccountLabel}
         footer={footer}
         notices={<>{statusIndicator}{alerts}</>}
@@ -140,13 +146,7 @@ export function ProviderUsageCard({
 
       {usage.windows.length > 0 || balances.length > 0 ? (
         <View testID="provider-usage-metrics" style={styles.bars}>
-          {usage.windows.map((window) => (
-            <ProviderUsageWindowBar
-              key={window.id}
-              window={window}
-              stale={stale}
-            />
-          ))}
+          <ProviderUsageWindows windows={usage.windows} stale={stale} />
           {balances.map((balance) => (
             <ProviderUsageBalanceBar key={balance.id} balance={balance} />
           ))}
