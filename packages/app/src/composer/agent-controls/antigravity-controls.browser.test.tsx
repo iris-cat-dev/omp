@@ -149,6 +149,14 @@ const AGY_MODELS: AgentModelDefinition[] = [
   },
 ];
 
+const DRAFT_TEAM_SETUP = {
+  client: null,
+  serverId: "host-1",
+  ready: false,
+  setup: undefined,
+  onApply: vi.fn(),
+};
+
 describe("Antigravity unified draft and live controls", () => {
   let container: HTMLDivElement;
   let root: Root;
@@ -175,6 +183,7 @@ describe("Antigravity unified draft and live controls", () => {
     await act(async () => root.unmount());
     container.remove();
     useSessionStore.setState({ sessions: {} });
+    await page.viewport(1024, 768);
   });
 
   it("renders real Antigravity models and thinking in DraftAgentControls without any default placeholder", async () => {
@@ -237,6 +246,68 @@ describe("Antigravity unified draft and live controls", () => {
     await page.getByTestId("combined-model-selector").click();
     await expect.element(page.getByTestId("model-settings-thinking")).toBeVisible();
     await expect.element(page.getByText("Claude Sonnet 5.5")).toBeVisible();
+  });
+
+  it("opens Team workflow directly from the compact toolbar without opening the model picker", async () => {
+    await page.viewport(390, 844);
+    useSessionStore.getState().initializeSession("host-1", null);
+    useSessionStore.setState(({ sessions }) => ({
+      sessions: {
+        ...sessions,
+        "host-1": {
+          ...sessions["host-1"]!,
+          serverInfo: { features: { ompTeamWorkflow: true } } as never,
+        },
+      },
+    }));
+    const onSetFeature = vi.fn();
+    await act(async () => {
+      root.render(
+        <DraftAgentControls
+          providerDefinitions={[]}
+          selectedProvider="antigravity"
+          modeOptions={[]}
+          selectedMode=""
+          onSelectMode={vi.fn()}
+          models={AGY_MODELS}
+          selectedModel="gemini-4-neon"
+          onSelectModel={vi.fn()}
+          isModelLoading={false}
+          modelSelectorProviders={buildSelectableProviderSelectorProviders(
+            mockState.snapshotEntries,
+            { forNewConversation: true },
+          )}
+          isAllModelsLoading={false}
+          onSelectProviderAndModel={vi.fn()}
+          thinkingOptions={[]}
+          selectedThinkingOptionId=""
+          onSelectThinkingOption={vi.fn()}
+          features={[
+            {
+              type: "select",
+              id: "workflow_mode",
+              label: "Workflow",
+              value: "standard",
+              options: [
+                { id: "standard", label: "Standard" },
+                { id: "team", label: "Team" },
+              ],
+            },
+          ]}
+          onSetFeature={onSetFeature}
+          modelSelectorServerId="host-1"
+          isCompactLayout
+          teamSetup={DRAFT_TEAM_SETUP}
+        />,
+      );
+    });
+
+    await page.getByTestId("agent-feature-workflow_mode").click();
+    await page.getByTestId("agent-workflow-team").click();
+    expect(onSetFeature).toHaveBeenCalledWith("workflow_mode", "team");
+    await expect
+      .element(page.getByTestId("agent-controls-combined-sheet-controls"))
+      .not.toBeInTheDocument();
   });
 
   it("uses the same unified model selector and settings panel for live Antigravity sessions instead of standalone feature buttons", async () => {

@@ -144,7 +144,9 @@ describe("resolveNavigateToAgent", () => {
     select("missing-tab");
 
     const finalLayout = nav.store.getState().layoutByWorkspace[HOST_KEY];
-    expect(findPaneById(finalLayout.root, finalLayout.focusedPaneId)?.focusedTabId).toBe(overviewId);
+    expect(findPaneById(finalLayout.root, finalLayout.focusedPaneId)?.focusedTabId).toBe(
+      overviewId,
+    );
     expect(nav.readRequests).toEqual([
       { serverId: SERVER_ID, agentId: AGENT_ID },
       { serverId: SERVER_ID, agentId: AGENT_ID },
@@ -217,6 +219,45 @@ describe("resolveNavigateToAgent", () => {
     expect(nav.route()).toBe(`/h/${SERVER_ID}/workspace/${OTHER_ID}`);
     expect(nav.agentIds(OTHER_KEY)).toEqual([AGENT_ID]);
     expect(nav.store.getState().layoutByWorkspace[HOST_KEY]).toEqual(before);
+  });
+
+  it("round-trips a historical Team worker and its exact Lead without duplicating tabs", () => {
+    const nav = createNavigation(null);
+    const leadId = "team-lead";
+    const workerId = "archived-team-worker";
+    const leadTab = nav.openAgent(leadId, OWNER_ID);
+    nav.openAgent("another-team-lead", OWNER_ID);
+    // An archived member can be absent from the active directory; both roles share ownership.
+    const reveal = (agentId: string) =>
+      resolveNavigateToAgent(
+        {
+          serverId: SERVER_ID,
+          agentId,
+          workspaceId: OWNER_ID,
+          tabHost: { serverId: SERVER_ID, workspaceId: HOST_ID },
+        },
+        nav.deps,
+      );
+    const focusedTab = () => {
+      const layout = nav.store.getState().layoutByWorkspace[HOST_KEY];
+      return findPaneById(layout.root, layout.focusedPaneId)?.focusedTabId;
+    };
+
+    const route = `/h/${SERVER_ID}/workspace/${HOST_ID}`;
+    expect(reveal(workerId)).toBe(route);
+    const workerTab = focusedTab();
+    expect(
+      nav.store
+        .getState()
+        .getWorkspaceTabs(HOST_KEY)
+        .find((tab) => tab.tabId === workerTab),
+    ).toMatchObject({ target: { kind: "agent", agentId: workerId, workspaceId: OWNER_ID } });
+
+    expect(reveal(leadId)).toBe(route);
+    expect(focusedTab()).toBe(leadTab);
+    expect(reveal(workerId)).toBe(route);
+    expect(focusedTab()).toBe(workerTab);
+    expect(nav.agentIds()).toEqual([leadId, "another-team-lead", workerId]);
   });
 
   it("preserves draft-only hosts when a same-project notification arrives", () => {

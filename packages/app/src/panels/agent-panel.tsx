@@ -6,7 +6,7 @@ import { TEAM_WORKER_LABEL, TeamAgentIdSchema } from "@omp-desktop/protocol/agen
 import type { AgentHistoryUnavailable } from "@omp-desktop/protocol/messages";
 import type { TFunction } from "i18next";
 import equal from "fast-deep-equal";
-import { SquarePen } from "lucide-react-native";
+import { ArrowLeft, SquarePen } from "lucide-react-native";
 import React, {
   memo,
   useCallback,
@@ -124,7 +124,7 @@ import type { StreamItem, TodoEntry } from "@/types/stream";
 import { useArchiveFinishedSubagents, useSubagentsForParent } from "@/subagents";
 import type { LiveTeamSetup } from "@/team/team-setup-form";
 import type { TeamModelSelectionValue } from "@/team/team-model-dropdown";
-import type { TeamMemberPresentation, TeamTrackProps } from "@/team/team-track";
+import { TeamTrack, type TeamMemberPresentation, type TeamTrackProps } from "@/team/team-track";
 import {
   TEAM_WORKBENCH_MIN_PANE_WIDTH,
   TeamWorkbench,
@@ -1390,14 +1390,12 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
     prevHasTeamCycleRef.current = hasTeamCycle;
   }, [hasTeamCycle, teamSelected, teamWorkbenchTab]);
   const handleToggleTeamWorkbench = useCallback(() => {
-    setTeamWorkbenchPreference((current) => {
-      const isCurrentlyOpen = current ?? autoOpenTeamWorkbench;
-      if (!isCurrentlyOpen && !hasTeamCycle) {
-        setTeamWorkbenchTab("setup");
-      }
-      return !isCurrentlyOpen;
-    });
-  }, [autoOpenTeamWorkbench, hasTeamCycle]);
+    if (!teamWorkbenchOpen) {
+      if (!hasTeamCycle) setTeamWorkbenchTab("setup");
+      else if (compactFormFactor) setTeamWorkbenchTab("tasks");
+    }
+    setTeamWorkbenchPreference(!teamWorkbenchOpen);
+  }, [compactFormFactor, hasTeamCycle, teamWorkbenchOpen]);
   const handleOpenTeamSetup = useCallback(() => {
     setTeamWorkbenchTab("setup");
     setTeamWorkbenchPreference(true);
@@ -1622,6 +1620,7 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
         onToggleWorkbench: handleToggleTeamWorkbench,
       }
     : null;
+  const composerTeamTrack = compactFormFactor ? null : teamTrack;
   const invitedPermissionSources = useMemo(() => {
     if (!teamSupported || !teamSelected || !teamReady || agentState.archivedAt) return undefined;
     const waiting = team.view?.cycle?.workers.filter((worker) => worker.approvalStage === "human");
@@ -1639,8 +1638,29 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
   });
   const approvalStage = workerApprovalStage ?? (hasNativeWorkerPermission ? "human" : null);
   const { tabId, openTab, workspaceId: paneWorkspaceId } = usePaneContext();
+  const canSplitTeamWorker = supportsDesktopPaneSplits() && !compactFormFactor;
+  const handleBackToTeamLead = useCallback(() => {
+    if (!teamWorkerLeadId) return;
+    navigateToAgent({
+      serverId,
+      agentId: teamWorkerLeadId,
+      // Workers and their Lead share ownership, including when the Lead metadata is cold.
+      workspaceId: agentState.workspaceId,
+      tabHost: { serverId, workspaceId: paneWorkspaceId },
+    });
+  }, [agentState.workspaceId, paneWorkspaceId, serverId, teamWorkerLeadId]);
   const handleOpenTeamWorker = useCallback(
     (workerId: string) => {
+      if (compactFormFactor) {
+        handleCloseTeamWorkbench();
+        navigateToAgent({
+          serverId,
+          agentId: workerId,
+          workspaceId: agentState.workspaceId,
+          tabHost: { serverId, workspaceId: paneWorkspaceId },
+        });
+        return;
+      }
       const session = useSessionStore.getState().sessions[serverId];
       const targetAgent = session?.agents.get(workerId) ?? session?.agentDetails.get(workerId);
       const paneWorkspaceKey = resolveProjectLayoutKey({ serverId, workspaceId: paneWorkspaceId });
@@ -1649,8 +1669,7 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
         return;
       }
       if (
-        supportsDesktopPaneSplits() &&
-        !compactFormFactor &&
+        canSplitTeamWorker &&
         paneWorkspaceKey &&
         resolveProjectLayoutKey({ serverId, workspaceId: targetAgent.workspaceId }) ===
           paneWorkspaceKey
@@ -1664,7 +1683,15 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
         tabHost: { serverId, workspaceId: paneWorkspaceId },
       });
     },
-    [compactFormFactor, openTab, paneWorkspaceId, serverId],
+    [
+      agentState.workspaceId,
+      canSplitTeamWorker,
+      compactFormFactor,
+      handleCloseTeamWorkbench,
+      openTab,
+      paneWorkspaceId,
+      serverId,
+    ],
   );
   const handleOpenTeamWorkerSplit = useCallback(
     (workerId: string) => {
@@ -1676,8 +1703,7 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
       const layout = workspaceKey ? layoutStore.layoutByWorkspace[workspaceKey] : null;
       const pane = layout ? findPaneContainingTab(layout.root, tabId) : null;
       if (
-        !supportsDesktopPaneSplits() ||
-        compactFormFactor ||
+        !canSplitTeamWorker ||
         !workspaceKey ||
         !pane ||
         resolveProjectLayoutKey({ serverId, workspaceId: targetWorkspaceId }) !== workspaceKey
@@ -1709,7 +1735,7 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
         });
       }
     },
-    [compactFormFactor, handleOpenTeamWorker, paneWorkspaceId, serverId, tabId, workspaceId],
+    [canSplitTeamWorker, handleOpenTeamWorker, paneWorkspaceId, serverId, tabId, workspaceId],
   );
   const { config: daemonConfig } = useDaemonConfig(serverId);
   const quickAskModel = daemonConfig?.quickAsk?.providers?.[0];
@@ -1786,7 +1812,7 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
   const hasVisibleAgentTracks = hasAgentTracks({
     subagentRows,
     archiveFinishedStatus: archiveFinishedSubagents.status,
-    hasTeamTrack: teamTrack !== null,
+    hasTeamTrack: composerTeamTrack !== null,
   });
   const rawAgentInputDraft = useAgentInputDraft({
     draftKey: buildDraftStoreKey({
@@ -1906,13 +1932,13 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
             historyUnavailable ? t("agentPanel.states.historyUnavailableEmpty") : undefined
           }
           hasVisibleAgentTracks={hasVisibleAgentTracks}
-          hasTeamTrack={teamTrack !== null}
+          hasTeamTrack={composerTeamTrack !== null}
           hasVisibleBackgroundProcesses={hasVisibleBackgroundProcesses}
           toast={toastApi}
           onOpenWorkspaceFile={onOpenWorkspaceFile}
         />
       </RenderProfile>
-      {hasActiveComposer || teamTrack ? (
+      {hasActiveComposer || composerTeamTrack ? (
         <AgentTracks
           serverId={serverId}
           workspaceId={workspaceId}
@@ -1922,7 +1948,7 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
           subagentRows={subagentRows}
           archiveFinishedStatus={archiveFinishedSubagents.status}
           onArchiveFinished={archiveFinishedSubagents.archiveFinished}
-          teamTrack={teamTrack}
+          teamTrack={composerTeamTrack}
           teamOnly={!hasActiveComposer}
         />
       ) : null}
@@ -2026,6 +2052,22 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
     <RewindComposerRestoreProvider restoreDraftIfEmpty={agentInputDraft.restoreIfEmpty}>
       <View style={styles.root} onLayout={onPaneLayout}>
         <View style={styles.container}>
+          {compactFormFactor && (teamTrack || teamWorkerLeadId) ? (
+            <View style={styles.teamNavigationRail}>
+              {teamTrack ? (
+                <TeamTrack {...teamTrack} presentation="overview" />
+              ) : (
+                <Button
+                  variant="secondary"
+                  leftIcon={ArrowLeft}
+                  onPress={handleBackToTeamLead}
+                  testID="team-worker-back-to-lead"
+                >
+                  {t("teamTrack.backToLead")}
+                </Button>
+              )}
+            </View>
+          ) : null}
           <View style={styles.conversationBody}>
             {contentContainer}
             {taskPanelContent}
@@ -2119,7 +2161,7 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
             lead={leadPresentation}
             liveWorkers={liveWorkers}
             onOpenWorker={handleOpenTeamWorker}
-            onOpenWorkerSplit={handleOpenTeamWorkerSplit}
+            onOpenWorkerSplit={canSplitTeamWorker ? handleOpenTeamWorkerSplit : undefined}
             onControl={team.onControl}
             onCancelWorker={team.onCancelWorker}
             onReadCycle={team.onReadCycle}
@@ -2586,6 +2628,11 @@ const styles = StyleSheet.create((theme) => ({
     flex: 1,
     minWidth: 0,
     backgroundColor: theme.colors.surface0,
+  },
+  teamNavigationRail: {
+    alignItems: "flex-start",
+    paddingHorizontal: theme.spacing[4],
+    paddingVertical: theme.spacing[2],
   },
   conversationBody: {
     flex: 1,

@@ -1,4 +1,4 @@
-import React, { act, useState } from "react";
+import React, { act, useCallback, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { page } from "vitest/browser";
@@ -18,6 +18,7 @@ import {
 import type { DaemonClient } from "@omp-desktop/client/internal/daemon-client";
 import type * as Lucide from "lucide-react-native";
 import type * as Reanimated from "react-native-reanimated";
+import type * as BottomSheet from "@gorhom/bottom-sheet";
 import { i18n } from "@/i18n/i18next";
 import { TeamTrack } from "./team-track";
 import { TeamWorkbench, type TeamWorkbenchTab } from "./team-workbench";
@@ -68,12 +69,25 @@ vi.mock("@/hooks/use-omp-provider-account-notes", () => ({
   useOmpProviderAccountNotes: () => ({ notes: { "11": "Primary subscription" } }),
 }));
 
+vi.mock("@/constants/layout", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  useIsCompactFormFactor: () => window.innerWidth < 500,
+}));
+
+// The browser project stubs the native host. Render its children to exercise the real compact
+// AdaptiveModalSheet branch without depending on native sheet gestures in this test.
+vi.mock("@gorhom/bottom-sheet", async (importOriginal) => ({
+  ...(await importOriginal<typeof BottomSheet>()),
+  BottomSheetModal: ({ children }: { children: React.ReactNode }) => children,
+}));
+
 const queuedAssignment =
   "Inspect timeout handling in the Team client. Trace request ordering while the socket reconnects and describe how a delayed response is handled without replaying the operation.\n\n  Include the literal <retry> marker & the final outcome.";
 
 const LEAD_ID = "00000000-0000-4000-8000-000000000010";
 const SERVER_ID = "team-host";
 const PRESET_ID = "00000000-0000-4000-8000-000000000042";
+const NO_PROVIDERS: [] = [];
 
 function makeWorker(
   suffix: number,
@@ -654,6 +668,171 @@ it("toggles the parallel Team Workbench, inspects OMP and agy worker details, co
     container.remove();
     queryClient.clear();
     delete sessionState.sessions[SERVER_ID];
+    vi.unstubAllGlobals();
+  }
+});
+
+function createCompactTeamFixture() {
+  const waitingWorker = makeWorker(1, "Waiting Worker", "running", { approvalStage: "human" });
+  const doneWorker = makeWorker(2, "Finished Worker", "completed");
+  const archivedWorker = makeWorker(3, "Archived Worker", "completed", {
+    summary: "Archived worker output",
+  });
+  const view: TeamView = {
+    leadId: LEAD_ID,
+    revision: 2,
+    setup: defaultTeamSetup(),
+    availableCycles: [2, 1],
+    cycle: {
+      number: 2,
+      objective: "Current objective",
+      phase: "running",
+      error: null,
+      summary: null,
+      workers: [waitingWorker, doneWorker],
+      reviewGate: { state: "reviewing", required: 2, passed: 1 },
+    },
+  };
+  const history: TeamView = {
+    ...view,
+    cycle: {
+      number: 1,
+      objective: "Earlier objective",
+      phase: "completed",
+      error: null,
+      summary: "Done",
+      workers: [archivedWorker],
+    },
+  };
+  const member = { modelId: null, workingIntent: null, startedAt: null, canOpen: true };
+  return {
+    waitingWorker,
+    archivedWorker,
+    view,
+    member,
+    liveWorkers: new Map([[archivedWorker.id, member]]),
+    onReadCycle: async (cycle: number | null) => (cycle === 1 ? history : view),
+  };
+}
+
+function createApprovalClient() {
+  const respondToPermissionAndWait = vi.fn(async () => undefined);
+  return {
+    respondToPermissionAndWait,
+    client: { respondToPermissionAndWait } as unknown as DaemonClient,
+  };
+}
+
+it("opens the compact overview for progress, approval, and archived worker transcripts", async () => {
+  vi.stubGlobal("React", React);
+  await i18n.changeLanguage("en");
+  await page.viewport(390, 844);
+
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  const { waitingWorker, archivedWorker, view, member, liveWorkers, onReadCycle } =
+    createCompactTeamFixture();
+  const onOpenWorker = vi.fn();
+  const { respondToPermissionAndWait, client } = createApprovalClient();
+  const requestId = "worker-approval";
+  sessionState.sessions[SERVER_ID] = {
+    pendingPermissions: new Map([
+      [
+        requestId,
+        {
+          key: requestId,
+          agentId: waitingWorker.id,
+          request: { id: requestId, provider: "omp", name: "Review change", kind: "other" },
+        },
+      ],
+    ]),
+  };
+
+  function Harness() {
+    const [open, setOpen] = useState(false);
+    const [tab, setTab] = useState<TeamWorkbenchTab>("tasks");
+    const toggle = useCallback(() => setOpen((current) => !current), []);
+    const close = useCallback(() => setOpen(false), []);
+    const openWorker = useCallback(
+      (id: string) => {
+        close();
+        onOpenWorker(id);
+      },
+      [close],
+    );
+
+    return (
+      <>
+        <TeamTrack
+          view={view}
+          selected
+          compact
+          presentation="overview"
+          connection="ready"
+          lead={member}
+          workbenchOpen={open}
+          onToggleWorkbench={toggle}
+        />
+        <TeamWorkbench
+          mode="live"
+          presentation="sheet"
+          containerWidth={390}
+          open={open}
+          activeTab={tab}
+          onTabChange={setTab}
+          onClose={close}
+          providers={NO_PROVIDERS}
+          view={view}
+          selected
+          runtimeAvailable
+          connection="ready"
+          serverId={SERVER_ID}
+          client={client}
+          liveWorkers={liveWorkers}
+          onReadCycle={onReadCycle}
+          onOpenWorker={openWorker}
+        />
+      </>
+    );
+  }
+
+  try {
+    await act(async () => root.render(<Harness />));
+    const overview = page.getByRole("button", { name: /^Team overview, 1 of 2 tasks completed/ });
+    await expect.element(overview).toHaveTextContent("Team overview");
+    await expect.element(overview).toHaveTextContent("1/2");
+    await expect.element(overview.getByTestId("team-track-approval-badge")).toHaveTextContent("1");
+    await overview.click();
+    await expect.element(page.getByTestId("team-workbench-sheet")).toBeInTheDocument();
+    await expect
+      .element(page.getByText("Review gate: In review · 1 of 2 reviews passed"))
+      .toBeVisible();
+
+    const approval = page.getByTestId(`team-inline-approval-${requestId}`);
+    await approval.getByTestId("team-inline-approval-action-approve").click();
+    expect(respondToPermissionAndWait).toHaveBeenCalledWith(
+      waitingWorker.id,
+      requestId,
+      { behavior: "allow" },
+      15_000,
+    );
+
+    await page.getByTestId("team-workbench-history-toggle").click();
+    await page.getByTestId("team-history-cycle-1").click();
+    await expect.element(approval).not.toBeInTheDocument();
+    await page.getByTestId(`team-worker-inspect-${archivedWorker.id}`).click();
+    await expect
+      .element(page.getByTestId("team-worker-detail-summary"))
+      .toHaveTextContent("Archived worker output");
+    await page.getByRole("button", { name: "Open transcript", exact: true }).click();
+    expect(onOpenWorker).toHaveBeenCalledExactlyOnceWith(archivedWorker.id);
+    await expect.element(page.getByTestId("team-workbench-sheet")).not.toBeInTheDocument();
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    delete sessionState.sessions[SERVER_ID];
+    await page.viewport(1024, 768);
     vi.unstubAllGlobals();
   }
 });

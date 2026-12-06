@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
-import { Pressable, ScrollView, Text, View, useWindowDimensions } from "react-native";
+import { Keyboard, Pressable, ScrollView, Text, View, useWindowDimensions } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import {
@@ -1404,6 +1404,7 @@ export function TeamSetupControl({
       openWorkbenchSetup();
       return;
     }
+    Keyboard.dismiss();
     setSession((previous) => previous + 1);
     setVisible(true);
   }, [openWorkbenchSetup]);
@@ -1431,6 +1432,7 @@ export function TeamSetupControl({
             accessibilityState={{ expanded: visible }}
             aria-haspopup={openWorkbenchSetup ? undefined : "dialog"}
             showToolbarLabel={showLabel}
+            disabled={dialogProps.disabled}
             open={visible}
             onPress={open}
             testID="team-setup-trigger"
@@ -1447,6 +1449,7 @@ export function TeamSetupControl({
           visible={visible}
           onClose={close}
           testID="team-setup-dialog"
+          presentation="push"
           sizeContentToCurrentSnapPoint
         >
           <TeamSetupEditor

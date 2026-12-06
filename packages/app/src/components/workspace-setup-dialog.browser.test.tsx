@@ -1,11 +1,18 @@
-import React, { act, useMemo } from "react";
+import React, { act, useMemo, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { useSharedValue } from "react-native-reanimated";
 import type * as Reanimated from "react-native-reanimated";
 import { userEvent } from "vitest/browser";
+import { page } from "vitest/browser";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { DaemonClient } from "@omp-desktop/client/internal/daemon-client";
-import type { AgentProvider, ProviderSnapshotEntry } from "@omp-desktop/protocol/agent-types";
+import type {
+  AgentFeature,
+  AgentProvider,
+  ProviderSnapshotEntry,
+} from "@omp-desktop/protocol/agent-types";
+import { TEAM_SETUP_FEATURE_ID } from "@omp-desktop/protocol/agent-team";
 import type {
   AgentSnapshotPayload,
   WorkspaceDescriptorPayload,
@@ -27,17 +34,19 @@ import { useSessionStore } from "@/stores/session-store";
 import { useWorkspaceSetupStore } from "@/stores/workspace-setup-store";
 import { i18n } from "@/i18n/i18next";
 
-const { storage, client, toastError, router, providerSnapshot } = vi.hoisted(() => ({
+const { storage, client, toastError, router, providerSnapshot, teamSupport } = vi.hoisted(() => ({
   storage: new Map<string, string>(),
   client: {
     isConnected: true,
     directoryExists: vi.fn<DaemonClient["directoryExists"]>(),
     createWorkspace: vi.fn<DaemonClient["createWorkspace"]>(),
     createAgent: vi.fn<DaemonClient["createAgent"]>(),
+    requestAgentTeam: vi.fn<DaemonClient["requestAgentTeam"]>(),
   },
   toastError: vi.fn(),
   router: { navigate: vi.fn(), push: vi.fn(), replace: vi.fn(), back: vi.fn() },
   providerSnapshot: { entries: [] as ProviderSnapshotEntry[], selected: "omp" as AgentProvider },
+  teamSupport: { enabled: false },
 }));
 
 // Keep the production dialog callback, Composer, draft hook/store, text editor,
@@ -134,9 +143,15 @@ vi.mock("@/composer/github/auto-attach", () => ({
     markGithubAttachmentRemoved: () => {},
   }),
 }));
-vi.mock("@/composer/agent-controls", () => ({
-  AgentControls: () => null,
-  DraftAgentControls: () => null,
+vi.mock("@/command-center/agent-control-registration", () => ({
+  useAgentControlCommandCenterActions: () => undefined,
+}));
+vi.mock("@/command-center/provider", () => ({
+  useActiveAgentControlRegistration: () => undefined,
+}));
+vi.mock("@/hooks/use-omp-account-quota", () => ({
+  useOmpAccountQuota: () => ({ accounts: [], loading: false }),
+  useOmpProviderAccountQuota: () => ({ accounts: [], loading: false }),
 }));
 vi.mock("@/components/context-window-meter", () => ({ ContextWindowMeter: () => null }));
 vi.mock("@/components/attachment-lightbox", () => ({ AttachmentLightbox: () => null }));
@@ -169,7 +184,30 @@ vi.mock("@/hooks/use-agent-form-state", () => ({
   },
 }));
 vi.mock("@/hooks/use-draft-agent-features", () => ({
-  useDraftAgentFeatures: () => ({ features: [], metadataStatus: "ready" }),
+  useDraftAgentFeatures: () => {
+    const [featureValues, setValues] = useState<Record<string, unknown>>({});
+    const features: AgentFeature[] = teamSupport.enabled
+      ? [
+          {
+            type: "select",
+            id: "workflow_mode",
+            label: "Workflow",
+            value: String(featureValues.workflow_mode ?? "standard"),
+            options: [
+              { id: "standard", label: "Standard" },
+              { id: "team", label: "Team" },
+            ],
+          },
+        ]
+      : [];
+    return {
+      features,
+      featureValues,
+      metadataStatus: "ready",
+      setFeatureValue: (id: string, value: unknown) =>
+        setValues((previous) => ({ ...previous, [id]: value })),
+    };
+  },
 }));
 
 const serverId = "workspace-setup-acceptance-isolated-host";
@@ -221,15 +259,18 @@ let container: HTMLDivElement;
 let afterPaint: Set<() => void>;
 let previousLanguage: string;
 let settlePendingRequests: Array<() => void>;
+let queryClient: QueryClient;
 
 function Harness() {
   const shift = useSharedValue(0);
   const bottomInset = useSharedValue(0);
   const keyboardShift = useMemo(() => ({ shift, bottomInset }), [shift, bottomInset]);
   return (
-    <KeyboardShiftContext.Provider value={keyboardShift}>
-      <WorkspaceSetupDialog />
-    </KeyboardShiftContext.Provider>
+    <QueryClientProvider client={queryClient}>
+      <KeyboardShiftContext.Provider value={keyboardShift}>
+        <WorkspaceSetupDialog />
+      </KeyboardShiftContext.Provider>
+    </QueryClientProvider>
   );
 }
 function textarea(): HTMLTextAreaElement {
@@ -318,6 +359,11 @@ beforeEach(async () => {
   storage.clear();
   providerSnapshot.entries = [];
   providerSnapshot.selected = "omp";
+  teamSupport.enabled = false;
+  queryClient = new QueryClient();
+  client.requestAgentTeam
+    .mockReset()
+    .mockResolvedValue({ kind: "presets", revision: 0, presets: [] });
   client.directoryExists.mockReset().mockResolvedValue(true);
   client.createWorkspace.mockReset().mockResolvedValue({
     workspace,
@@ -376,6 +422,7 @@ afterEach(async () => {
     for (const settle of settlePendingRequests) settle();
   });
   container.remove();
+  queryClient.clear();
   resetWorkspaceAttachmentsStore();
   useDraftStore.setState({
     drafts: {},
@@ -615,6 +662,44 @@ describe("WorkspaceSetupDialog accepted draft snapshots", () => {
     expect(useDraftStore.getState().getDraftInput(draftKey())).toBeUndefined();
     publishAfterPaint();
     expect(useDraftStore.getState().getDraftInput(draftKey())).toBeUndefined();
+  });
+
+  it("creates a Team in the new project with the edited Worker configuration", async () => {
+    teamSupport.enabled = true;
+    useSessionStore.setState(({ sessions }) => ({
+      sessions: {
+        ...sessions,
+        [serverId]: {
+          ...sessions[serverId]!,
+          serverInfo: { features: { ompTeamWorkflow: true } } as never,
+        },
+      },
+    }));
+    await act(async () => {
+      useWorkspaceSetupStore.getState().beginWorkspaceSetup({ serverId, sourceDirectory: cwd });
+      root.render(<Harness />);
+    });
+    await page.getByTestId("agent-feature-workflow_mode").click();
+    await page.getByTestId("agent-workflow-team").click();
+    await page.getByTestId("team-setup-trigger").click();
+    await page.getByRole("textbox", { name: "Name for worker profile 1" }).fill("Research");
+    await page.getByRole("button", { name: "Apply to this conversation" }).click();
+    await expect
+      .element(page.getByTestId("team-setup-footer").getByRole("status"))
+      .toHaveTextContent("Applied to this conversation.");
+    await act(async () => {
+      edit("Start the Team");
+      enter();
+    });
+    expect(client.createAgent.mock.lastCall?.[0]).toMatchObject({
+      workspaceId: workspace.id,
+      featureValues: {
+        workflow_mode: "team",
+        [TEAM_SETUP_FEATURE_ID]: { workers: [{ name: "Research" }] },
+      },
+      initialPrompt: "Start the Team",
+    });
+    expect(useWorkspaceSetupStore.getState().pendingWorkspaceSetup).toBeNull();
   });
 
   it.each(["ready", "unavailable"] as const)(

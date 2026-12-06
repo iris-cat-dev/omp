@@ -25,6 +25,8 @@ npm run deploy:web
 
 [`scripts/deploy-webui.sh`](../scripts/deploy-webui.sh) builds the Web export and runs `wrangler pages deploy` against project `omp-desktop` on branch `main`. Authenticate Wrangler to the account that owns the Pages project before deploying; merging the fork does not update the hosted mobile site. Override with `CF_PAGES_PROJECT` / `CF_PAGES_BRANCH` if needed. SPA routes fall back through [`packages/app/public/_redirects`](../packages/app/public/_redirects). Pairing links should use the Pages origin as `app.baseUrl`.
 
+Before publishing a mobile Web update with Team changes, test the exported client at phone width against a compatible remote host: create a top-level Team with a customized Worker, open an existing Lead's **Team overview**, inspect current and saved tasks and review status, respond to a pending approval, then open a Worker transcript and return with **Back to team lead**. New Team setup requires the host to advertise `ompTeamWorkflow`; saved rounds remain available on hosts that advertise `ompTeamHistory`. Test the client and host versions together: a host update does not replace an older deployed Web client.
+
 ### Self-hosted relay and Web domains
 
 Deploy the [Paseo Relay OCI image](https://github.com/getpaseo/paseo-relay) pinned to a verified image digest, using Docker or Podman under a process supervisor. Serve the Web export as static files through your HTTPS reverse proxy. Forward `/ws` using HTTP/1.1 WebSocket upgrades with proxy buffering disabled. The relay machine does not need OMP or access to the daemon's private listening port.

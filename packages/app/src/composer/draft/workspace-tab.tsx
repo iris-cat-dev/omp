@@ -23,6 +23,8 @@ import { COMPOSER_PILL_CLEARANCE } from "@/composer/pill-styles";
 import { AgentStreamView } from "@/agent-stream/view";
 import { composerWorkspaceAttachment } from "@/composer/attachments/workspace";
 import { useAgentInputDraft } from "@/composer/draft/input-draft";
+import { resolveDraftTeamCreation } from "@/composer/draft/input-draft-core";
+import { useDraftTeamSetup } from "@/composer/draft/use-draft-team-setup";
 import type { CreateAgentInitialValues } from "@/hooks/use-agent-form-state";
 import { useDraftAgentCreateFlow, type DraftCreateAttempt } from "@/composer/draft/create-flow";
 import { resolveTurnPresentation, TURN_LIVENESS_IDLE } from "@/timeline/turn-liveness";
@@ -47,17 +49,8 @@ import {
 import type { AgentCapabilityFlags } from "@omp-desktop/protocol/agent-types";
 import type { AgentSnapshotPayload } from "@omp-desktop/protocol/messages";
 import type { DaemonClient } from "@omp-desktop/client/internal/daemon-client";
-import {
-  isTeamCodexModel,
-  TEAM_SETUP_FEATURE_ID,
-  TeamSetupSchema,
-  type TeamSetup,
-} from "@omp-desktop/protocol/agent-team";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
-import { buildSelectableProviderSelectorProviders } from "@/provider-selection/provider-selection";
-import { resolveTeamQuotaTargets } from "@/provider-usage/team-targets";
 import { TEAM_WORKBENCH_MIN_PANE_WIDTH, TeamWorkbench } from "@/team/team-workbench";
-import type { TeamModelSelectionValue } from "@/team/team-model-dropdown";
 import type { WorkspaceComposerAttachment } from "@/attachments/types";
 import {
   useDraftWorkspaceAttachmentScopeKey,
@@ -215,26 +208,21 @@ async function submitDraftCreateRequest(input: {
     modeOptionIds: composerState.modeOptions.map((mode) => mode.id),
     selectedMode: composerState.selectedMode,
   });
-  let rawFeatureValues = autoSubmitConfig?.featureValues ?? composerState.featureValues;
-  const parsedTeamSetup = TeamSetupSchema.safeParse(rawFeatureValues?.[TEAM_SETUP_FEATURE_ID]).data;
   const resolvedModel = autoSubmitConfig?.model ?? (composerState.effectiveModelId || undefined);
-  if (
-    parsedTeamSetup?.leadAccountId &&
-    (provider !== "omp" || !isTeamCodexModel(provider, resolvedModel))
-  ) {
-    delete parsedTeamSetup.leadAccountId;
-    rawFeatureValues = { ...rawFeatureValues, [TEAM_SETUP_FEATURE_ID]: parsedTeamSetup };
-  }
+  const { featureValues, title } = resolveDraftTeamCreation(
+    autoSubmitConfig?.featureValues ?? composerState.featureValues,
+    provider,
+    resolvedModel,
+  );
   const resolvedThinking =
     autoSubmitConfig?.thinkingOptionId ?? (composerState.effectiveThinkingOptionId || undefined);
-  const featureValues = rawFeatureValues;
   const config = buildWorkspaceDraftAgentConfig({
     provider,
     cwd,
     ...modeIdOverride,
     model: resolvedModel,
     thinkingOptionId: resolvedThinking,
-    title: parsedTeamSetup?.leadName,
+    title,
     featureValues,
   });
   const imagesData = await encodeImages(images);
@@ -689,17 +677,6 @@ export function WorkspaceDraftAgentTab({
     focusInputRef.current?.();
   }, []);
   const importPillPress = resolveImportPillPress(onOpenImportSheet, isSubmitting);
-  const draftTeamSetup = useMemo(
-    () => TeamSetupSchema.safeParse(composerState.featureValues?.[TEAM_SETUP_FEATURE_ID]).data,
-    [composerState.featureValues],
-  );
-  const applyDraftTeamSetup = useCallback(
-    (setup: TeamSetup) => draftOnSetFeature?.(TEAM_SETUP_FEATURE_ID, setup),
-    [draftOnSetFeature],
-  );
-  const draftTeamEnabled =
-    composerState.featureValues?.workflow_mode === "team" &&
-    Boolean(workspaceDirectory && draftOnSetFeature);
   const [draftPaneWidth, setDraftPaneWidth] = useState(0);
   const [draftWorkbenchPreference, setDraftWorkbenchPreference] = useState<boolean | null>(null);
   const handleDraftRootLayout = useCallback((event: LayoutChangeEvent) => {
@@ -708,126 +685,30 @@ export function WorkspaceDraftAgentTab({
   }, []);
   const canShowDockedDraftWorkbench =
     !isCompactFormFactor && draftPaneWidth >= TEAM_WORKBENCH_MIN_PANE_WIDTH;
-  const draftWorkbenchOpen =
-    draftTeamEnabled && (draftWorkbenchPreference ?? canShowDockedDraftWorkbench);
   const handleOpenDraftTeamSetup = useCallback(() => {
     setDraftWorkbenchPreference(true);
   }, []);
   const handleCloseDraftTeamSetup = useCallback(() => {
     setDraftWorkbenchPreference(false);
   }, []);
-  const { entries: draftProviderEntries, refetchIfStale: refetchDraftProviders } =
-    useProvidersSnapshot(serverId, { enabled: draftTeamEnabled });
-  const draftTeamProviders = useMemo(
-    () =>
-      buildSelectableProviderSelectorProviders(draftProviderEntries, {
-        forNewConversation: true,
-      }),
-    [draftProviderEntries],
-  );
-  const antigravitySnapshotEntry = useMemo(
-    () =>
-      (draftProviderEntries ?? composerState.allProviderEntries)?.find(
-        (entry) => entry.provider === "antigravity",
-      ),
-    [composerState.allProviderEntries, draftProviderEntries],
-  );
-  const draftAntigravityAvailable = Boolean(
-    antigravitySnapshotEntry?.enabled &&
-    antigravitySnapshotEntry.status === "ready" &&
-    (antigravitySnapshotEntry.models?.length ?? 0) > 0,
-  );
-  const draftExternalWorkersSupported = useSessionStore(
-    (state) => state.sessions[serverId]?.serverInfo?.features?.ompTeamExternalWorkers === true,
-  );
-  const draftLeadProvider: "omp" | "antigravity" =
-    draftProvider === "antigravity" ? "antigravity" : "omp";
-  const draftAntigravityModelOptions = useMemo(() => {
-    const models = antigravitySnapshotEntry?.models;
-    if (!models?.length) return undefined;
-    return models
-      .filter((model) => model.isSelectable !== false)
-      .map((model) => ({ id: model.id, label: model.label }));
-  }, [antigravitySnapshotEntry?.models]);
-  const draftAntigravityThinkingOptions = useMemo(() => {
-    const models = antigravitySnapshotEntry?.models;
-    if (!models?.length) return undefined;
-    const seen = new Map<string, string>();
-    for (const model of models) {
-      for (const option of model.thinkingOptions ?? []) {
-        if (!seen.has(option.id)) seen.set(option.id, option.label);
-      }
-    }
-    if (seen.size === 0) return undefined;
-    return [...seen.entries()].map(([id, label]) => ({ id, label }));
-  }, [antigravitySnapshotEntry?.models]);
-  const draftLeadModelId = composerState.effectiveModelId || null;
-  const draftLeadThinkingOptionId = composerState.effectiveThinkingOptionId || null;
-  const draftSetProviderAndModel = composerState.setProviderAndModelFromUser;
-  const draftSetThinking = composerState.setThinkingOptionFromUser;
-  const handleSelectDraftLeadModel = useCallback(
-    (selection: TeamModelSelectionValue) => {
-      if (selection.provider === "antigravity") {
-        draftSetProviderAndModel("antigravity", selection.modelId ?? "");
-        if (selection.thinkingOptionId) {
-          draftSetThinking(selection.thinkingOptionId);
-        }
-        return;
-      }
-      draftSetProviderAndModel("omp", selection.modelId ?? "");
-    },
-    [draftSetProviderAndModel, draftSetThinking],
-  );
-  const draftTeamSetupSource = useMemo(
-    () =>
-      workspaceDirectory && draftOnSetFeature
-        ? {
-            client,
-            serverId,
-            ready: isConnected,
-            setup: draftTeamSetup,
-            onApply: applyDraftTeamSetup,
-            onOpenWorkbenchSetup: handleOpenDraftTeamSetup,
-            leadProvider: draftLeadProvider,
-            leadModelId: draftLeadModelId,
-            leadThinkingOptionId: draftLeadThinkingOptionId,
-            leadName: draftTeamSetup?.leadName ?? null,
-            onSelectLeadModel: handleSelectDraftLeadModel,
-            antigravityModelOptions: draftAntigravityModelOptions,
-            antigravityThinkingOptions: draftAntigravityThinkingOptions,
-            antigravityAvailable: draftAntigravityAvailable,
-            externalWorkersSupported: draftExternalWorkersSupported,
-            quotaProviders: draftTeamProviders,
-          }
-        : undefined,
-    [
-      applyDraftTeamSetup,
-      client,
-      draftAntigravityAvailable,
-      draftAntigravityModelOptions,
-      draftAntigravityThinkingOptions,
-      draftExternalWorkersSupported,
-      draftLeadModelId,
-      draftLeadProvider,
-      draftLeadThinkingOptionId,
-      draftOnSetFeature,
-      draftTeamProviders,
-      draftTeamSetup,
-      handleOpenDraftTeamSetup,
-      handleSelectDraftLeadModel,
-      serverId,
-      isConnected,
-      workspaceDirectory,
-    ],
-  );
-  const quotaSetup =
-    draftTeamEnabled && (draftProvider === "omp" || draftProvider === "antigravity")
-      ? draftTeamSetupSource
-      : undefined;
-  const teamQuotaTargets = useMemo(
-    () => (quotaSetup ? resolveTeamQuotaTargets(quotaSetup) : undefined),
-    [quotaSetup],
-  );
+  const {
+    source: draftTeamSetupSource,
+    selected: draftTeamEnabled,
+    providers: draftTeamProviders,
+    quotaTargets: teamQuotaTargets,
+  } = useDraftTeamSetup({
+    composer: composerState,
+    client,
+    serverId,
+    ready: isConnected,
+    eligible: Boolean(workspaceDirectory) && callerAgentId === undefined,
+    onOpenWorkbenchSetup: handleOpenDraftTeamSetup,
+  });
+  const { refetchIfStale: refetchDraftProviders } = useProvidersSnapshot(serverId, {
+    enabled: draftTeamEnabled,
+  });
+  const draftWorkbenchOpen =
+    draftTeamEnabled && (draftWorkbenchPreference ?? canShowDockedDraftWorkbench);
   useAgentControlCommandCenterActions({
     sourceId: `draft:${serverId}:${tabId}`,
     enabled: isPaneFocused && !isSubmitting,

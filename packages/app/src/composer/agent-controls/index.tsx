@@ -537,11 +537,11 @@ function ControlledAgentControls({
 }: ControlledAgentControlsProps) {
   const { t } = useTranslation();
   const isCompactFormFactor = useIsCompactFormFactor();
-  // The compact sheet is opened by a catalog-model trigger. Session-only
-  // controls use the adaptive standalone feature pickers instead.
-  const isCompact = (isCompactLayout ?? isCompactFormFactor) && Boolean(onSelectModel);
-  // Changing a setting on iPad should not reopen the software keyboard.
-  const onDropdownClose = isIPadWeb() ? undefined : restoreComposerFocus;
+  const isCompact = isCompactLayout ?? isCompactFormFactor;
+  const canSelectModel = Boolean(onSelectModel);
+  const useCompactModelSheet = isCompact && canSelectModel;
+  // Changing a setting on a compact screen should not reopen the software keyboard.
+  const onDropdownClose = isCompact || isIPadWeb() ? undefined : restoreComposerFocus;
   const { fontScale } = useWindowDimensions();
   const [activeSheet, setActiveSheet] = useState<ActiveSheet>(null);
   const [openSelector, setOpenSelector] = useState<AgentControlSelector | null>(null);
@@ -564,7 +564,6 @@ function ControlledAgentControls({
   const canSelectProvider = Boolean(
     onSelectProvider && providerOptions && providerOptions.length > 0,
   );
-  const canSelectModel = Boolean(onSelectModel);
   const canSelectThinking = Boolean(
     onSelectThinkingOption && thinkingOptions && thinkingOptions.length > 1,
   );
@@ -584,6 +583,18 @@ function ControlledAgentControls({
     formattedThinkingOptions[0]?.label ?? t("agentControls.thinking.unknown"),
   );
   const partitionedFeatures = useMemo(() => partitionModelFeatures(features), [features]);
+  const compactWorkflow = isCompact
+    ? partitionedFeatures.remaining.find(
+        (feature) => feature.id === WORKFLOW_MODE_FEATURE_ID && isComposerFeatureVisible(feature),
+      )
+    : undefined;
+  const remainingFeatures = useMemo(
+    () =>
+      compactWorkflow
+        ? partitionedFeatures.remaining.filter((feature) => feature !== compactWorkflow)
+        : partitionedFeatures.remaining,
+    [compactWorkflow, partitionedFeatures.remaining],
+  );
   const teamSetupLabel =
     teamSetup && features?.some(hasSelectedTeamWorkflowOption) ? t("teamSetup.title") : undefined;
 
@@ -596,7 +607,7 @@ function ControlledAgentControls({
   });
   const featureControls = useMemo(
     () =>
-      partitionedFeatures.remaining.map((feature) => {
+      remainingFeatures.map((feature) => {
         if (feature.type === "toggle") return { type: "toggle" as const };
         const selectedOption = feature.options.find((option) => option.id === feature.value);
         return {
@@ -606,18 +617,18 @@ function ControlledAgentControls({
             : formatAgentFeatureLabel(feature),
         };
       }),
-    [partitionedFeatures.remaining, workflowQuotaAccounts],
+    [remainingFeatures, workflowQuotaAccounts],
   );
   const controlPresence = useMemo(
     () => ({
       hasModel: canSelectModel,
       hasThinking: false,
-      hasMode: !isCompact && modeControl !== null && modeControl !== undefined,
-      features: isCompact ? [] : featureControls,
+      hasMode: !useCompactModelSheet && modeControl !== null && modeControl !== undefined,
+      features: useCompactModelSheet ? [] : featureControls,
       teamSetupLabel,
       fontScale,
     }),
-    [canSelectModel, featureControls, fontScale, isCompact, modeControl, teamSetupLabel],
+    [canSelectModel, featureControls, fontScale, modeControl, teamSetupLabel, useCompactModelSheet],
   );
   const presentation = useMemo(() => resolveComposerControlPresentation(density), [density]);
   const layoutContextValue = useMemo(
@@ -658,8 +669,6 @@ function ControlledAgentControls({
     }
   }, [updateDensityForWidth]);
 
-  const modelDisabled = disabled || !provider;
-
   const comboboxProviderOptions = useMemo<ComboboxOption[]>(
     () => toComboboxOptions(providerOptions),
     [providerOptions],
@@ -673,6 +682,10 @@ function ControlledAgentControls({
     () => groupOmpModelsByProviderNamespace(rawModelSelectorProviders),
     [rawModelSelectorProviders],
   );
+  const choosingFirstProvider = !provider && Boolean(onSelectProviderAndModel);
+  const modelDisabled =
+    disabled ||
+    (!provider && (!choosingFirstProvider || effectiveModelSelectorProviders.length === 0));
   const normalizedSelectedModelId = selectedModelId ?? "";
   const selectedModelRow = getAllProviderModelRows(effectiveModelSelectorProviders).find(
     (row) => row.modelId === normalizedSelectedModelId,
@@ -887,13 +900,13 @@ function ControlledAgentControls({
   return (
     <ComposerControlLayoutProvider value={layoutContextValue}>
       <View style={styles.container} onLayout={handleLayout}>
-        {!isCompact ? (
+        {!useCompactModelSheet ? (
           <DesktopAgentControlsContent
             provider={provider}
             providerOptions={providerOptions}
             selectedProviderId={selectedProviderId}
             selectedModelId={selectedModelId}
-            features={partitionedFeatures.remaining}
+            features={remainingFeatures}
             onSetFeature={onSetFeature}
             onDropdownClose={handleModelSelectorClosed}
             onModelSelectorOpen={handleModelSelectorOpened}
@@ -935,7 +948,7 @@ function ControlledAgentControls({
           <SheetAgentControlsContent
             provider={provider}
             selectedModelId={selectedModelId}
-            features={partitionedFeatures.remaining}
+            features={remainingFeatures}
             oauthAccounts={workflowQuotaAccounts}
             onSetFeature={onSetFeature}
             onDropdownClose={handleModelSelectorClosed}
@@ -945,7 +958,6 @@ function ControlledAgentControls({
             disabled={disabled}
             accountSelectionDisabled={accountSelectionDisabled}
             isModelLoading={isModelLoading}
-            canSelectModel={canSelectModel}
             modelSelectorProviders={effectiveModelSelectorProviders}
             modelDisabled={modelDisabled}
             openSelector={openSelector}
@@ -957,9 +969,19 @@ function ControlledAgentControls({
             handleOpenChange={handleSheetOpenChange}
             modeControl={modeControl}
             modelSelectorServerId={modelSelectorServerId}
-            canSwitchProvider={false}
+            canSwitchProvider={choosingFirstProvider}
           />
         )}
+        {compactWorkflow ? (
+          <DesktopFeatureItem
+            feature={compactWorkflow}
+            disabled={disabled}
+            openSelector={openSelector}
+            handleOpenChange={handleOpenChange}
+            onSetFeature={onSetFeature}
+            compactToolbar
+          />
+        ) : null}
         {teamSetup && teamSetupLabel ? (
           <TeamSetupControl
             key={teamSetupKey}
@@ -968,7 +990,7 @@ function ControlledAgentControls({
             running={teamLeadRunning}
             disabled={disabled}
             onOpenModels={onModelSelectorOpen}
-            showLabel={presentation.showTeamSetupLabel}
+            showLabel={isCompact || presentation.showTeamSetupLabel}
           />
         ) : null}
       </View>
@@ -1142,7 +1164,7 @@ function DesktopAgentControlsContent(props: DesktopAgentControlsContentProps) {
                 selectedModel={selectedModelId ?? ""}
                 selectionDetail={modelSelectionDetail}
                 onSelect={handleDesktopModelSelect}
-                browseProviders={false}
+                browseProviders={!provider}
                 isLoading={isModelLoading}
                 disabled={modelDisabled}
                 onOpen={onModelSelectorOpen}
@@ -1270,7 +1292,6 @@ interface SheetAgentControlsContentProps {
   disabled: boolean;
   accountSelectionDisabled: boolean;
   isModelLoading: boolean;
-  canSelectModel: boolean;
   modelSelectorProviders: ProviderSelectorProvider[];
   modelDisabled: boolean;
   openSelector: AgentControlSelector | null;
@@ -1299,7 +1320,6 @@ function SheetAgentControlsContent(props: SheetAgentControlsContentProps) {
     disabled,
     accountSelectionDisabled,
     isModelLoading,
-    canSelectModel,
     modelSelectorProviders,
     modelDisabled,
     openSelector,
@@ -1334,7 +1354,7 @@ function SheetAgentControlsContent(props: SheetAgentControlsContentProps) {
     </View>
   );
 
-  return canSelectModel ? (
+  return (
     <CompactModelSheet
       providers={modelSelectorProviders}
       selectedProvider={provider}
@@ -1353,7 +1373,7 @@ function SheetAgentControlsContent(props: SheetAgentControlsContentProps) {
     >
       {sheetControls}
     </CompactModelSheet>
-  ) : null;
+  );
 }
 
 const WORKFLOW_OPTION_TRANSLATIONS = {
@@ -1473,6 +1493,7 @@ function DesktopFeatureItem({
   handleOpenChange,
   onSetFeature,
   onActionComplete,
+  compactToolbar = false,
 }: {
   feature: AgentFeature;
   disabled: boolean;
@@ -1481,6 +1502,7 @@ function DesktopFeatureItem({
   handleOpenChange: (selector: AgentControlSelector) => (nextOpen: boolean) => void;
   onSetFeature?: (featureId: string, value: unknown) => void;
   onActionComplete?: () => void;
+  compactToolbar?: boolean;
 }) {
   const { theme } = useUnistyles();
   const featureSelector: AgentControlSelector = `feature-${feature.id}`;
@@ -1613,7 +1635,7 @@ function DesktopFeatureItem({
               })}
               surface="toolbar"
               label={featureLabel}
-              value={toolbarValueLabel}
+              value={compactToolbar ? featureLabel : toolbarValueLabel}
               open={openSelector === featureSelector}
               disabled={disabled}
               onPress={handleSelectPress}
@@ -1632,6 +1654,8 @@ function DesktopFeatureItem({
           open={openSelector === featureSelector}
           onOpenChange={handleFeatureOpenChange}
           anchorRef={featureAnchorRef}
+          title={featureLabel}
+          presentation={compactToolbar ? "push" : undefined}
           desktopPlacement="top-start"
           searchable={false}
           renderOption={renderSelectOption}

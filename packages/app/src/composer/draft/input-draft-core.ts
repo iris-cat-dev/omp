@@ -2,6 +2,12 @@ import equal from "fast-deep-equal";
 import type { ComposerAttachment, UserComposerAttachment } from "@/attachments/types";
 import type { DraftAgentControlsProps } from "@/composer/agent-controls";
 import type { UseAgentFormStateResult } from "@/hooks/use-agent-form-state";
+import type { AgentProvider } from "@omp-desktop/protocol/agent-types";
+import {
+  isTeamCodexModel,
+  TEAM_SETUP_FEATURE_ID,
+  TeamSetupSchema,
+} from "@omp-desktop/protocol/agent-team";
 
 export interface DraftKeyContext {
   selectedServerId: string | null;
@@ -54,6 +60,25 @@ export function buildDraftAgentControls(input: {
     isRetryingModelProvider: formState.isProviderModelsRefreshing,
     modelSelectorServerId: formState.selectedServerId,
   };
+}
+
+export function resolveDraftTeamCreation(
+  featureValues: Record<string, unknown> | undefined,
+  provider: AgentProvider,
+  model: string | undefined,
+): { featureValues?: Record<string, unknown>; title?: string } {
+  const setupValue = featureValues?.[TEAM_SETUP_FEATURE_ID];
+  if (setupValue === undefined) return { featureValues };
+  const setup = TeamSetupSchema.safeParse(setupValue).data;
+  if (!setup) return { featureValues };
+  if (
+    setup.leadAccountId !== undefined &&
+    (provider !== "omp" || !isTeamCodexModel("omp", model))
+  ) {
+    delete setup.leadAccountId;
+    featureValues = { ...featureValues, [TEAM_SETUP_FEATURE_ID]: setup };
+  }
+  return { featureValues, title: setup.leadName };
 }
 
 export function hasDraftContent(input: {

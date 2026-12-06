@@ -52,6 +52,8 @@ const setupAdditionsEn = {
 };
 const trackAdditionsEn = {
   workbenchTitle: "Team workbench",
+  overview: "Team overview",
+  backToLead: "Back to team lead",
   openWorkbench: "Open team workbench",
   closeWorkbench: "Close team workbench",
   tabs: {
@@ -297,12 +299,9 @@ export const teamWorkflowStrings = {
       antigravityModelPlaceholder: "如 gemini-2.5-pro，留空则用默认",
       antigravityThinking: "思考档位",
       antigravityThinkingDefault: "CLI 默认",
-      antigravityHint:
-        "通过 Antigravity CLI 原生工具执行并自动回传结果给团队负责人。",
-      antigravityLeadHint:
-        "作为团队负责人运行，通过本地 omp_team MCP 桥接入团队调度工具。",
-      antigravityReviewerHint:
-        "作为独立审查员运行，通过本地 omp_team MCP 桥提交审查结论。",
+      antigravityHint: "通过 Antigravity CLI 原生工具执行并自动回传结果给团队负责人。",
+      antigravityLeadHint: "作为团队负责人运行，通过本地 omp_team MCP 桥接入团队调度工具。",
+      antigravityReviewerHint: "作为独立审查员运行，通过本地 omp_team MCP 桥提交审查结论。",
       reviewerLabel: "审查员",
       selectionModeDesc: {
         manual: "严格按各成员指定的模型派发任务，不启用评分自动选模。",
@@ -399,6 +398,8 @@ export const teamWorkflowStrings = {
       unavailable: "团队数据不可用",
       started: "于 {{time}} 开始",
       workbenchTitle: "团队工作台",
+      overview: "团队总览",
+      backToLead: "返回团队领队",
       openWorkbench: "展开团队工作台",
       closeWorkbench: "收起团队工作台",
       tabs: {
@@ -582,6 +583,8 @@ export const teamWorkflowStrings = {
       unavailable: "بيانات الفريق غير متاحة",
       started: "بدأ عند {{time}}",
       ...trackAdditionsEn,
+      overview: "نظرة عامة على الفريق",
+      backToLead: "العودة إلى قائد الفريق",
     },
   },
   es: {
@@ -723,6 +726,8 @@ export const teamWorkflowStrings = {
       unavailable: "Los datos del equipo no están disponibles",
       started: "Inicio: {{time}}",
       ...trackAdditionsEn,
+      overview: "Vista general del equipo",
+      backToLead: "Volver al líder del equipo",
     },
   },
   fr: {
@@ -857,6 +862,8 @@ export const teamWorkflowStrings = {
       unavailable: "Les données de l’équipe sont indisponibles",
       started: "Début à {{time}}",
       ...trackAdditionsEn,
+      overview: "Vue d’ensemble de l’équipe",
+      backToLead: "Retour au chef d’équipe",
     },
   },
   ja: {
@@ -988,6 +995,8 @@ export const teamWorkflowStrings = {
       unavailable: "チームデータを利用できません",
       started: "{{time}} に開始",
       ...trackAdditionsEn,
+      overview: "チームの概要",
+      backToLead: "チームリーダーに戻る",
     },
   },
   ko: {
@@ -1115,6 +1124,8 @@ export const teamWorkflowStrings = {
       unavailable: "팀 데이터를 사용할 수 없습니다",
       started: "{{time}}에 시작",
       ...trackAdditionsEn,
+      overview: "팀 개요",
+      backToLead: "팀 리더로 돌아가기",
     },
   },
   "pt-BR": {
@@ -1256,6 +1267,8 @@ export const teamWorkflowStrings = {
       unavailable: "Os dados da equipe não estão disponíveis",
       started: "Início às {{time}}",
       ...trackAdditionsEn,
+      overview: "Visão geral da equipe",
+      backToLead: "Voltar ao líder da equipe",
     },
   },
   ru: {
@@ -1393,6 +1406,8 @@ export const teamWorkflowStrings = {
       unavailable: "Данные команды недоступны",
       started: "Начало в {{time}}",
       ...trackAdditionsEn,
+      overview: "Обзор команды",
+      backToLead: "Вернуться к руководителю команды",
     },
   },
 };

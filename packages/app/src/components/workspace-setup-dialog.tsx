@@ -10,7 +10,8 @@ import { ProjectIconView } from "@/components/project-icon-view";
 import { ICON_SIZE } from "@/styles/theme";
 import { useToast } from "@/contexts/toast-context";
 import { useAgentInputDraft } from "@/composer/draft/input-draft";
-import { areAttachmentsEqual } from "@/composer/draft/input-draft-core";
+import { useDraftTeamSetup } from "@/composer/draft/use-draft-team-setup";
+import { areAttachmentsEqual, resolveDraftTeamCreation } from "@/composer/draft/input-draft-core";
 import { resolveAntigravityCreateError } from "@/provider-selection/provider-selection";
 import { useDraftStore } from "@/stores/draft-store";
 import { useProjectIcon } from "@/projects/icons";
@@ -118,7 +119,7 @@ function buildCreateAgentOptions({
   encodedImages: NonNullable<CreateAgentRequestOptions["images"]> | null;
   workspaceDirectory: string;
   workspaceId: string;
-  provider: CreateAgentRequestOptions["provider"];
+  provider: NonNullable<CreateAgentRequestOptions["provider"]>;
 }): CreateAgentRequestOptions {
   // Reconcile the selected mode against the discovered modes. The mode picker
   // shows modeOptions[0] when the stored mode isn't in the list (e.g. a stale
@@ -129,9 +130,13 @@ function buildCreateAgentOptions({
   const reconciledMode = modeOptionIds.includes(composerState.selectedMode)
     ? composerState.selectedMode
     : (modeOptionIds[0] ?? "");
-  const featureValues = composerState.featureValues;
   const { model: resolvedModel, thinkingOptionId: resolvedThinking } =
     resolveDraftModelAndThinking(composerState);
+  const { featureValues, title } = resolveDraftTeamCreation(
+    composerState.featureValues,
+    provider,
+    resolvedModel,
+  );
   return {
     provider,
     cwd: workspaceDirectory,
@@ -140,6 +145,7 @@ function buildCreateAgentOptions({
     ...(reconciledMode !== "" ? { modeId: reconciledMode } : {}),
     ...(resolvedModel ? { model: resolvedModel } : {}),
     ...(resolvedThinking ? { thinkingOptionId: resolvedThinking } : {}),
+    ...(title ? { title } : {}),
     ...(featureValues && Object.keys(featureValues).length > 0 ? { featureValues } : {}),
     ...(text.trim() ? { initialPrompt: text.trim() } : {}),
     ...(encodedImages && encodedImages.length > 0 ? { images: encodedImages } : {}),
@@ -182,6 +188,13 @@ export function WorkspaceSetupDialog() {
     }),
   });
   const composerState = chatDraft.composerState;
+  const { source: teamSetup, quotaTargets: teamQuotaTargets } = useDraftTeamSetup({
+    composer: composerState,
+    client,
+    serverId,
+    ready: isConnected,
+    eligible: Boolean(sourceDirectory),
+  });
   if (!composerState && pendingWorkspaceSetup) {
     throw new Error(t("workspaceSetup.errors.composerStateRequired"));
   }
@@ -428,9 +441,11 @@ export function WorkspaceSetupDialog() {
         ? {
             ...composerState.agentControls,
             disabled: pendingAction !== null,
+            teamSetup,
+            teamQuotaTargets,
           }
         : undefined,
-    [composerState, pendingAction],
+    [composerState, pendingAction, teamQuotaTargets, teamSetup],
   );
 
   const subtitleContent = useMemo(
