@@ -169,8 +169,8 @@ function reserveNativeEarlyProfile(env) {
       "v1.0",
       "powershell.exe",
     ),
-    ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script],
-    { env: probeEnv, encoding: "utf8", windowsHide: true, timeout: 20_000 },
+    ["-NoLogo", "-NoProfile", "-NonInteractive", "-InputFormat", "None", "-Command", script],
+    { env: probeEnv, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], windowsHide: true, timeout: 20_000 },
   );
   if (probe.error || probe.status !== 0) {
     throw new Error(
@@ -352,6 +352,8 @@ function nativeHelper({ script, request, label, evidence, control, env }) {
       "-NoLogo",
       "-NoProfile",
       "-NonInteractive",
+      "-InputFormat",
+      "None",
       "-ExecutionPolicy",
       "Bypass",
       "-File",
@@ -359,7 +361,7 @@ function nativeHelper({ script, request, label, evidence, control, env }) {
       "-RequestPath",
       requestPath,
     ],
-    { encoding: "utf8", env, windowsHide: true, timeout: 20_000 },
+    { encoding: "utf8", env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true, timeout: 20_000 },
   );
   if (result.error || result.status !== 0) {
     writeJson(path.join(evidence, `${label}-native-failure.json`), {
@@ -1450,8 +1452,8 @@ function cleanupOwnedProcesses(root, env) {
       "v1.0",
       "powershell.exe",
     ),
-    ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script],
-    { env, encoding: "utf8", timeout: 20_000, windowsHide: true },
+    ["-NoLogo", "-NoProfile", "-NonInteractive", "-InputFormat", "None", "-Command", script],
+    { env, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 20_000, windowsHide: true },
   );
   if (result.error || result.status !== 0)
     throw new Error(

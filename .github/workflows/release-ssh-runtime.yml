@@ -1,0 +1,267 @@
+name: Package SSH runtimes
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      upload_to_release:
+        description: Upload the four SSH runtime archives and manifest to the matching version Release (creates a draft if absent)
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: package-ssh-runtime-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  ELECTRON_SKIP_BINARY_DOWNLOAD: "0"
+  LEFTHOOK: "0"
+  EXPO_NO_TELEMETRY: "1"
+
+jobs:
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      release_tag: ${{ steps.targets.outputs.release_tag }}
+      upload_release: ${{ steps.targets.outputs.upload_release }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Validate version and upload target
+        id: targets
+        uses: actions/github-script@v7
+        env:
+          UPLOAD_REQUESTED: ${{ inputs.upload_to_release == true }}
+        with:
+          script: |
+            const fs = require('node:fs');
+            const root = JSON.parse(fs.readFileSync('package.json', 'utf8'));
+            const desktop = JSON.parse(fs.readFileSync('packages/desktop/package.json', 'utf8'));
+            if (root.version !== desktop.version) {
+              throw new Error('Root and desktop package versions must match');
+            }
+            if (context.ref.startsWith('refs/tags/') && context.ref !== `refs/tags/${desktop.version}`) {
+              throw new Error(`Release tag must be ${desktop.version}`);
+            }
+            const uploadRelease =
+              context.eventName === 'release' ||
+              context.ref.startsWith('refs/tags/') ||
+              process.env.UPLOAD_REQUESTED === 'true';
+            core.setOutput('release_tag', desktop.version);
+            core.setOutput('upload_release', String(uploadRelease));
+
+  remote-runtime:
+    name: Build and qualify SSH runtime (${{ matrix.target }})
+    needs: prepare
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-15-intel, target: darwin-x64, rustflags: '-C target-cpu=x86-64-v2' }
+          - { os: macos-15, target: darwin-arm64, rustflags: '' }
+          - { os: ubuntu-22.04, target: linux-x64, rustflags: '-C target-cpu=x86-64-v2' }
+          - { os: ubuntu-24.04-arm, target: linux-arm64, rustflags: '' }
+    env:
+      RUSTFLAGS: ${{ matrix.rustflags }}
+      PCRE2_SYS_STATIC: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          submodules: recursive
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.14.0'
+          cache: npm
+      - name: Verify native runner and identify the SDK
+        id: sdk-key
+        env:
+          SDK_TARGET: ${{ matrix.target }}
+        run: |
+          node -e 'if (`${process.platform}-${process.arch}` !== process.env.SDK_TARGET) throw new Error("SDK runner target mismatch")'
+          echo "commit=$(git -C omp-sdk rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Install SSH runtime build dependencies
+        run: |
+          npm install -g npm@11.17.0
+          # Keep the root build tools, but leave out the GUI workspace and its platform-specific runtime.
+          npm ci --ignore-scripts --include-workspace-root \
+            --workspace=@omp-desktop/highlight \
+            --workspace=@omp-desktop/protocol \
+            --workspace=@omp-desktop/relay \
+            --workspace=@omp-desktop/client \
+            --workspace=@omp-desktop/plugin \
+            --workspace=@omp-desktop/server \
+            --workspace=@omp-desktop/cli
+      - name: Cache the complete release SDK
+        id: stage-cache
+        uses: actions/cache@v4
+        with:
+          path: sdk-artifacts
+          key: omp-sdk-stage-v1-${{ matrix.os }}-${{ matrix.target }}-node24.14.0-bun1.4.4-${{ steps.sdk-key.outputs.commit }}-${{ hashFiles('scripts/build-omp-sdk.mjs', 'scripts/omp-sdk-build-config.mjs', 'scripts/packaging/sdk-artifact.mjs') }}
+      - name: Install Linux native build dependencies
+        if: runner.os == 'Linux' && steps.stage-cache.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libssl-dev clang libclang-dev cmake ninja-build
+      - name: Install macOS native build dependencies
+        if: runner.os == 'macOS' && steps.stage-cache.outputs.cache-hit != 'true'
+        run: brew install pkg-config cmake ninja
+      - uses: oven-sh/setup-bun@v2
+        if: steps.stage-cache.outputs.cache-hit != 'true'
+        with:
+          bun-version: '1.4.4'
+      - uses: dtolnay/rust-toolchain@master
+        if: steps.stage-cache.outputs.cache-hit != 'true'
+        with:
+          toolchain: nightly-2026-10-06
+      - uses: Swatinem/rust-cache@v2
+        if: steps.stage-cache.outputs.cache-hit != 'true'
+        with:
+          workspaces: omp-sdk -> target/desktop
+      - name: Cache the native addon and its content-validation receipt
+        if: steps.stage-cache.outputs.cache-hit != 'true'
+        uses: actions/cache@v4
+        with:
+          path: |
+            omp-sdk/packages/natives/native/desktop
+            .dev/omp-sdk-build-cache/*/native-release.json
+          key: omp-sdk-native-v1-${{ matrix.os }}-${{ matrix.target }}-node24.14.0-bun1.4.4-npm11.17.0-${{ hashFiles('omp-sdk/crates/**', 'omp-sdk/.cargo/**', 'omp-sdk/Cargo.toml', 'omp-sdk/Cargo.lock', 'omp-sdk/rust-toolchain.toml', 'omp-sdk/bun.lock', 'omp-sdk/bun.lockb', 'omp-sdk/packages/natives/package.json', 'omp-sdk/packages/natives/scripts/**', 'omp-sdk/scripts/host-detect.ts', 'omp-sdk/scripts/stamp-native-version.ts', 'scripts/build-omp-sdk.mjs', '.github/workflows/release-ssh-runtime.yml') }}
+      - name: Build and export target SDK on cache miss
+        if: steps.stage-cache.outputs.cache-hit != 'true'
+        run: |
+          npm run build:omp-sdk:release
+          node scripts/packaging/sdk-artifact.mjs create sdk-artifacts
+      - name: Exercise the exported SDK, including restored cache entries
+        run: node scripts/packaging/smoke-sdk-artifact.mjs sdk-artifacts
+      - uses: actions/upload-artifact@v4
+        if: matrix.target == 'darwin-arm64'
+        with:
+          name: OMP-SDK-darwin-arm64
+          path: sdk-artifacts/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+      - name: Build and smoke the archive with networking blocked
+        env:
+          OMP_DESKTOP_SDK_ARTIFACT: ${{ github.workspace }}/sdk-artifacts
+        run: node scripts/build-remote-runtime.mjs build --out remote-runtime-dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OMP-Remote-Runtime-${{ matrix.target }}
+          path: remote-runtime-dist/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+  remote-runtime-manifest:
+    name: Index the four qualified SSH runtimes
+    needs: [prepare, remote-runtime]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.14.0'
+          cache: npm
+      - run: npm ci --workspace=@omp-desktop/protocol --omit=dev --ignore-scripts
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: OMP-Remote-Runtime-*
+          path: remote-runtime-release
+          merge-multiple: true
+      - name: Require four exact archives and their smoke receipts
+        env:
+          RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
+        run: |
+          node scripts/build-remote-runtime.mjs index --in remote-runtime-release \
+            --out remote-runtime-release/remote-runtime-manifest.json \
+            --tag "$RELEASE_TAG" --repository "$GITHUB_REPOSITORY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OMP-Remote-Runtime-Manifest
+          path: remote-runtime-release/remote-runtime-manifest.json
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OMP-Remote-Runtime-Release
+          path: |
+            remote-runtime-release/*.tar.gz
+            remote-runtime-release/remote-runtime-manifest.json
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+  release:
+    if: >-
+      !cancelled() && needs.prepare.outputs.upload_release == 'true' &&
+      needs.prepare.result == 'success' && needs.remote-runtime-manifest.result == 'success'
+    needs: [prepare, remote-runtime-manifest]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: OMP-Remote-Runtime-Release
+          path: release-assets
+      - name: Upload SSH runtime assets
+        uses: actions/github-script@v7
+        env:
+          RELEASE_TAG: ${{ needs.prepare.outputs.release_tag }}
+        with:
+          script: |
+            const fs = require('node:fs');
+            const path = require('node:path');
+            const repo = context.repo;
+            const tag = process.env.RELEASE_TAG;
+            const publishedEvent = context.eventName === 'release' && context.payload.action === 'published';
+            const manualDispatch = context.eventName === 'workflow_dispatch';
+            const releases = await github.paginate(github.rest.repos.listReleases, { ...repo, per_page: 100 });
+            let release = releases.find(item => item.tag_name === tag);
+            if (!release) {
+              if (publishedEvent) throw new Error(`Published release ${tag} no longer exists`);
+              ({ data: release } = await github.rest.repos.createRelease({
+                ...repo, tag_name: tag, name: tag, draft: true,
+                prerelease: tag.includes('-')
+              }));
+            }
+            const existing = await github.paginate(github.rest.repos.listReleaseAssets, {
+              ...repo, release_id: release.id, per_page: 100
+            });
+            const isManifest = name => name === 'remote-runtime-manifest.json';
+            const names = fs.readdirSync('release-assets').sort((a, b) =>
+              Number(isManifest(a)) - Number(isManifest(b)) || a.localeCompare(b));
+            if (!release.draft && !manualDispatch) {
+              const collisions = names.filter(name => existing.some(asset => asset.name === name));
+              if (collisions.length === names.length) {
+                await core.summary.addLink('SSH runtime release assets already present; preserved unchanged', release.html_url).write();
+                return;
+              }
+              if (collisions.length > 0) {
+                throw new Error(`Release ${tag} already has part of this SSH runtime set (${collisions.join(', ')}); re-run manually to replace cleanly`);
+              }
+            }
+            // Remove existing manifest first so clients never fetch a manifest referencing replaced archives.
+            for (const asset of existing.filter(asset => isManifest(asset.name))) {
+              await github.rest.repos.deleteReleaseAsset({ ...repo, asset_id: asset.id });
+            }
+            for (const name of names) {
+              const previous = existing.find(asset => asset.name === name && !isManifest(name));
+              if (previous) await github.rest.repos.deleteReleaseAsset({ ...repo, asset_id: previous.id });
+              await github.rest.repos.uploadReleaseAsset({
+                ...repo, release_id: release.id, name,
+                data: fs.readFileSync(path.join('release-assets', name))
+              });
+            }
+            await core.summary.addLink(release.draft ? 'Review draft release' : 'View release', release.html_url).write();

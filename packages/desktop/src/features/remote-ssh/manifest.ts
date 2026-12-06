@@ -21,6 +21,10 @@ export function remoteRuntimeAssetUrl(
   return `https://github.com/${repository}/releases/download/${encodeURIComponent(tag)}/${remoteRuntimeAssetName(version, target)}`;
 }
 
+export function remoteRuntimeManifestUrl(repository: string, tag: string): string {
+  return `https://github.com/${repository}/releases/download/${encodeURIComponent(tag)}/remote-runtime-manifest.json`;
+}
+
 export function remoteNodeAssetName(version: string, target: RemoteBackendTarget): string {
   return `node-v${version}-${target}.tar.gz`;
 }

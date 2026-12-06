@@ -3,8 +3,10 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { app } from "electron";
 import { sha256, writeRemoteBackendFixture, type RemoteBackendFixture } from "../../../test-utils/remote-backend.js";
 import { RemoteSshDeployment, type RemoteSshSession } from "./installer.js";
+import { remoteRuntimeManifestUrl } from "./manifest.js";
 import { MarkerBuffer } from "./marker-buffer.js";
 import type { RemoteSshEvent } from "./types.js";
 
@@ -29,6 +31,7 @@ beforeEach(async () => {
   directory = await mkdtemp(path.join(os.tmpdir(), "omp-ssh-lifecycle-"));
   fixture = await writeRemoteBackendFixture(directory);
   vi.stubEnv("PASEO_REMOTE_RUNTIME_ARCHIVE_DIR", "");
+  vi.stubEnv("PASEO_REMOTE_BACKEND_DIR", "");
 });
 afterEach(async () => {
   vi.unstubAllEnvs();
@@ -156,5 +159,63 @@ describe("remote SSH deployment lifecycle", () => {
     expect(createSession).not.toHaveBeenCalled();
     expect(fetcher).not.toHaveBeenCalled();
     expect(events.filter((event) => event.type === "failed")).toHaveLength(1);
+  });
+
+  it("fetches remote-runtime-manifest.json on demand when a packaged build omits an embedded manifest", async () => {
+    const { session, operationId, uploaded } = sessionFixture({ healthyNode: true });
+    const assets = fixture.manifest.targets[remoteTarget]!;
+    const runtimeBytes = fixture.runtimeByTarget[remoteTarget]!;
+    const manifestUrl = remoteRuntimeManifestUrl(
+      fixture.manifest.release.repository,
+      fixture.manifest.backendVersion,
+    );
+    const fetcher = vi.fn<typeof globalThis.fetch>(async (input) => {
+      if (String(input) === manifestUrl) {
+        return new Response(JSON.stringify(fixture.manifest), { status: 200 });
+      }
+      if (String(input) === assets.runtime.url) {
+        return new Response(new Uint8Array(runtimeBytes), { status: 200 });
+      }
+      throw new Error(`Unexpected fetch: ${input}`);
+    });
+    const emptyResources = path.join(directory, "packaged-resources");
+    await mkdir(emptyResources, { recursive: true });
+    const originalResourcesPath = Object.getOwnPropertyDescriptor(process, "resourcesPath");
+    const mockApp = app as unknown as { isPackaged?: boolean; getVersion?: () => string };
+    const originalIsPackaged = mockApp.isPackaged;
+    const originalGetVersion = mockApp.getVersion;
+    Object.defineProperty(process, "resourcesPath", {
+      value: emptyResources,
+      configurable: true,
+      writable: true,
+    });
+    mockApp.isPackaged = true;
+    mockApp.getVersion = () => fixture.manifest.backendVersion;
+    try {
+      const cacheDirectory = path.join(directory, "remote-cache");
+      const deployment = new RemoteSshDeployment(
+        { operationId, target: { host: "remote.example.test" }, expectedServerId },
+        () => {},
+        { cacheDirectory, fetch: fetcher, createSession: () => session },
+      );
+      await expect(deployment.run()).resolves.toMatchObject({
+        offerUrl: url,
+        hostname: "remote-host",
+        deployedVersion: fixture.manifest.backendVersion,
+      });
+      expect(fetcher.mock.calls.map(([assetUrl]) => String(assetUrl))).toEqual([
+        manifestUrl,
+        assets.runtime.url,
+      ]);
+      expect(uploaded.get("runtime.tar.gz")).toEqual(runtimeBytes);
+    } finally {
+      mockApp.isPackaged = originalIsPackaged;
+      mockApp.getVersion = originalGetVersion;
+      if (originalResourcesPath) {
+        Object.defineProperty(process, "resourcesPath", originalResourcesPath);
+      } else {
+        Reflect.deleteProperty(process, "resourcesPath");
+      }
+    }
   });
 });

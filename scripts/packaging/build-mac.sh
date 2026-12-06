@@ -12,7 +12,6 @@ app_only=false
 if [[ "${1:-}" == --app-only ]]; then
   app_only=true
   shift
-  export OMP_SKIP_REMOTE_BACKEND_MISSING=1
   set -- --dir "$@"
 fi
 

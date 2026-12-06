@@ -3,14 +3,17 @@ import { randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { REMOTE_RELEASE_REPOSITORY } from "./remote-runtime-config.mjs";
+import {
+  REMOTE_RELEASE_REPOSITORY,
+  remoteRuntimeManifestUrl,
+} from "./remote-runtime-config.mjs";
 import { parseRemoteRuntimeManifest, requireReleaseTargets } from "./remote-runtime-manifest.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const desktop = path.join(root, "packages", "desktop");
 const output = path.join(desktop, "remote-backend-dist", "manifest.json");
 const sdkSource = path.join(root, "omp-sdk");
-const help = "Set OMP_REMOTE_BACKEND_MANIFEST to the matching Actions manifest, set OMP_REMOTE_RUNTIME_RELEASE_TAG to an exact release tag, or use npm run build:mac:app for local testing.";
+const help = "Set OMP_REMOTE_BACKEND_MANIFEST to a matching Actions manifest or set OMP_REMOTE_RUNTIME_RELEASE_TAG to an exact release tag to embed a manifest at build time.";
 
 async function readJson(file) {
   return JSON.parse(await readFile(file, "utf8"));
@@ -46,7 +49,7 @@ async function fetchReleaseManifest(tag, { optional }) {
   if (!/^\d+\.\d+\.\d+(?:-[A-Za-z0-9.-]+)?(?:\+[A-Za-z0-9.-]+)?$/u.test(tag)) {
     throw new Error(`Remote runtime release tag must be an exact Desktop version: ${tag}`);
   }
-  const url = `https://github.com/${REMOTE_RELEASE_REPOSITORY}/releases/download/${encodeURIComponent(tag)}/remote-runtime-manifest.json`;
+  const url = remoteRuntimeManifestUrl(REMOTE_RELEASE_REPOSITORY, tag);
   let response;
   try {
     response = await fetch(url, { signal: AbortSignal.timeout(15_000) });
@@ -87,41 +90,40 @@ async function stageManifest(manifest) {
 }
 
 async function main() {
+  const optional = process.argv.slice(2).includes("--optional");
   const { version } = await readJson(path.join(root, "package.json"));
   if (version !== (await readJson(path.join(desktop, "package.json"))).version) {
     throw new Error("Root and Desktop package versions must match.");
   }
-  const unpacked = process.env.OMP_SKIP_REMOTE_BACKEND_MISSING === "1";
   const allowMismatch = process.env.OMP_REMOTE_BACKEND_ALLOW_MISMATCH === "1";
   const explicit = process.env.OMP_REMOTE_BACKEND_MANIFEST?.trim();
   const tag = process.env.OMP_REMOTE_RUNTIME_RELEASE_TAG?.trim();
-  const validate = (value) => validateRemoteBackendManifest(value, { version, unpacked, allowMismatch });
+  if (optional && !explicit && !tag) {
+    await rm(output, { force: true });
+    console.log(
+      "No bundled SSH runtime manifest requested; packaged app will fetch remote-runtime-manifest.json on demand.",
+    );
+    return;
+  }
+  const validate = (value) => validateRemoteBackendManifest(value, { version, unpacked: false, allowMismatch });
   try {
     let manifest;
     if (explicit) {
       if (!path.isAbsolute(explicit)) throw new Error("OMP_REMOTE_BACKEND_MANIFEST must be an absolute file path.");
       manifest = await validate(await readJson(explicit));
-    } else if (tag || !unpacked) {
+    } else {
       const downloaded = await fetchReleaseManifest(tag ?? version, { optional: !tag });
       if (downloaded) manifest = await validate(downloaded);
     }
     if (!manifest) {
       const cached = await readOptional(output);
       if (cached !== undefined) {
-        try {
-          manifest = await validate(JSON.parse(cached));
-          console.log(`Reusing remote runtime manifest for ${manifest.release.repository}@${manifest.release.tag}.`);
-        } catch (error) {
-          if (!unpacked) throw error;
-          console.warn(`Ignoring the cached remote runtime manifest: ${error.message}`);
-        }
+        manifest = await validate(JSON.parse(cached));
+        console.log(`Reusing remote runtime manifest for ${manifest.release.repository}@${manifest.release.tag}.`);
       }
     }
     if (manifest) {
       await stageManifest(manifest);
-    } else if (unpacked) {
-      await rm(output, { force: true });
-      console.log("No matching remote runtime manifest; local .app can use PASEO_REMOTE_BACKEND_DIR for SSH testing.");
     } else {
       throw new Error(`No remote runtime manifest for Desktop ${version}.`);
     }

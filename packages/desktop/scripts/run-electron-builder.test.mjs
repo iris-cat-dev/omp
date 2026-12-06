@@ -342,23 +342,24 @@ function createPackagingFixture(
   };
 }
 
-test("only an actual directory build may omit the SSH runtime manifest", async () => {
-  const fixture = createPackagingFixture("darwin");
-  try {
-    rmSync(path.join(fixture.directory, "remote-backend-dist/manifest.json"));
-    vi.stubEnv("OMP_SKIP_REMOTE_BACKEND_MISSING", "1");
-    const qualify = (args) => createQualifiedPackager(
-      fixture.runtimeDist, fixture.runtime, args, fixture.directory,
-    );
-    await expect(qualify(fixture.args)).rejects.toThrow("Required remote runtime manifest is missing");
-    await expect(qualify(["--mac", "dmg", "--arm64", "--dir"])).rejects.toThrow(
-      "Required remote runtime manifest is missing",
-    );
-    const packager = await qualify([...fixture.args, "--dir"]);
-    expect(packager.config.extraResources.some(({ to }) => to?.startsWith("remote-backend/"))).toBe(false);
-  } finally {
-    vi.unstubAllEnvs();
-    fixture.dispose();
+test("allows full installers and directory builds without an embedded SSH runtime manifest", async () => {
+  for (const platform of ["darwin", "win32"]) {
+    const fixture = createPackagingFixture(platform);
+    try {
+      rmSync(path.join(fixture.directory, "remote-backend-dist/manifest.json"));
+      const qualify = (args) =>
+        createQualifiedPackager(fixture.runtimeDist, fixture.runtime, args, fixture.directory);
+      const installerPackager = await qualify(fixture.args);
+      expect(
+        installerPackager.config.extraResources.some(({ to }) => to?.startsWith("remote-backend/")),
+      ).toBe(false);
+      const dirPackager = await qualify([...fixture.args, "--dir"]);
+      expect(
+        dirPackager.config.extraResources.some(({ to }) => to?.startsWith("remote-backend/")),
+      ).toBe(false);
+    } finally {
+      fixture.dispose();
+    }
   }
 });
 

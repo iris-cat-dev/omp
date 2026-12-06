@@ -64,7 +64,7 @@ packages/desktop/release/unbundled/mac-arm64/OMP Desktop.app
 
 For local testing, launch the `.app` directly or copy it to Downloads. The staged Desktop SDK loads its own native addon even when the checkout has a separate platform addon installed.
 
-This command uses the `OMP Desktop Local` signing identity. It reuses a matching staged SSH manifest when available, skips the implicit release download, and can build before a release exists. Use the explicit local runtime override below to test SSH provisioning from an unpublished build.
+This command uses the `OMP Desktop Local` signing identity and can build before a release exists. Desktop installers do not require an embedded SSH runtime manifest; use `PASEO_REMOTE_BACKEND_DIR` below to test local unpublished SSH runtimes.
 
 For local installer builds, pass `--publish never` to avoid uploading release artifacts.
 
@@ -83,20 +83,19 @@ These checks cover SDK artifact validation, relocated Sharp dependency confineme
 
 ## GitHub Actions release packaging
 
-The [`Package release`](../.github/workflows/release.yml) workflow builds **Windows x64 packages** by default: a Windows runner builds and smoke-tests the native SDK, then a Mac runner imports that artifact and produces the Windows NSIS installer, ZIP, blockmaps, and update YAML. A second Windows runner extracts that exact ZIP and runs the full packaged-application smoke in isolated profiles; missing interactive-desktop access or a failed native check blocks Release uploads. The `OMP-Windows-Acceptance` Actions artifact retains its evidence. The workflow runs on **Release publication** (`release.published`, including pre-releases) or through **Actions → Package release → Run workflow**. Saving a draft or pushing a tag alone does not start packaging.
+Desktop installers and SSH remote runtimes are packaged by two independent workflows so installer releases and SSH runtime builds never block each other or clash on archive hashes:
 
-Four matching native runners build and qualify the SSH backend archives for macOS x64/arm64 and glibc Linux x64/arm64. All four must pass offline smoke before the workflow builds installers. The manifest and archives ship on the same Release; only the manifest goes inside the installers. The macOS app build reuses the SDK already qualified on the arm64 runner.
+- [`Package release`](../.github/workflows/release.yml) builds **Windows x64 packages** by default (and optional unsigned **macOS arm64** packages): a Windows runner builds and smoke-tests the native SDK, then a Mac runner imports that artifact and produces the Windows NSIS installer, ZIP, blockmaps, and update YAML. A second Windows runner extracts that exact ZIP and runs the full packaged-application smoke in isolated profiles; missing interactive-desktop access or a failed native check blocks Desktop Release uploads. The `OMP-Windows-Acceptance` Actions artifact retains its evidence.
+- [`Package SSH runtimes`](../.github/workflows/release-ssh-runtime.yml) runs four native runners for macOS x64/arm64 and glibc Linux x64/arm64, passes offline smoke on each archive, indexes `remote-runtime-manifest.json`, and uploads the four `omp-remote-runtime-<version>-<target>.tar.gz` archives followed by `remote-runtime-manifest.json` directly to the matching `<version>` GitHub Release without touching Desktop installers.
 
-- The root and desktop package versions must match. A tag build also requires the exact tag `<packages/desktop/package.json version>` without a `v` prefix; the workflow does not bump versions.
-- Each successful build uploads an Actions artifact named `OMP-Desktop-Setup-<version>-x64` or optional `OMP-Desktop-<version>-arm64`, retained for 14 days. Its outer ZIP contains original installers, package ZIPs, blockmaps, and update YAML, not unpacked apps or builder diagnostics. Publish those files, not the Actions wrapper; installer names and update references are unchanged.
-- The SDK job separately uploads `OMP-SDK-win32-x64`, retained for 14 days. It contains `manifest.json`, `omp-sdk.tgz`, and `provenance.json`, and is available as soon as the SDK job succeeds, even if later packaging fails. It is an Actions artifact, not a public Release asset, and can also be used for local Mac-to-Windows builds.
-- After acceptance, the workflow uploads the four runtime archives and installer payloads, then the remote runtime manifest and update YAML. A complete public asset set is preserved; a partial overlap fails rather than mixing builds.
-- A manual branch run creates Actions artifacts only. A manual tag run creates or updates its draft. **skip_desktop** builds only the four remote runtimes and their manifest. To sign a local installer, use the manifest from that run and attach installers to the same draft without rebuilding or replacing the remote archives.
-- Review the complete set before publishing a draft. A publication-triggered run leaves the release visible while building. Never publish a draft containing only the remote runtime archives if that tag also needs Desktop installers.
+Both workflows run on **Release publication** (`release.published`, including pre-releases) or manually through **Actions → Run workflow**. Saving a draft or pushing a tag alone does not start packaging.
 
-For example, after committing matching package versions and the workflow for `0.7.0`, open **Releases → Draft a new release**, choose tag `0.7.0` and a target commit containing the workflow, and save the release notes. **Publish release** starts the automatic packaging run; saving the draft does not. Follow the run under **Actions → Package release** until all selected builds and the asset upload finish.
+- The root and desktop package versions must match. A tag build also requires the exact tag `<packages/desktop/package.json version>` without a `v` prefix; neither workflow bumps versions.
+- `Package release` uploads Actions artifacts named `OMP-Desktop-Setup-<version>-x64` or optional `OMP-Desktop-<version>-arm64` (retained 14 days), plus `OMP-SDK-win32-x64` for local Mac-to-Windows builds. `Package SSH runtimes` uploads `OMP-Remote-Runtime-Release`, `OMP-Remote-Runtime-Manifest`, per-target `OMP-Remote-Runtime-<target>` archives, and `OMP-SDK-darwin-arm64`.
+- `Package release` uploads only Desktop payloads and update YAML; `Package SSH runtimes` uploads only the four `.tar.gz` archives and `remote-runtime-manifest.json` (deleting any stale manifest first and uploading the new manifest last). Manual `workflow_dispatch` runs can opt into uploading directly to the `<version>` Release via `upload_to_release` (default `true` for SSH runtimes, `false` for Desktop installers on branch runs).
+- Because packaged Desktop apps fetch and verify `remote-runtime-manifest.json` on demand at SSH deployment time, you can build or re-upload Desktop installers and SSH runtimes in any order without rebuilding installers when SSH archives are refreshed.
 
-The workflow uses the repository's `GITHUB_TOKEN`; no personal access token is required. Repository or organization policy must permit the release job's `contents: write` permission. Windows artifacts are unsigned, so Windows may display SmartScreen warnings.
+The workflows use the repository's `GITHUB_TOKEN`; no personal access token is required. Repository or organization policy must permit the release jobs' `contents: write` permission. Windows artifacts are unsigned, so Windows may display SmartScreen warnings.
 
 ### Enable macOS CI packaging
 
@@ -487,9 +486,9 @@ The old `download:omp`, `build:windows:no-omp`, executable-preservation installe
 
 ### Remote runtime archives
 
-The **Package release** workflow builds `omp-remote-runtime-<version>-<target>.tar.gz` for four native targets, using `desktop/core` SDK binaries built from the recorded `omp-sdk` submodule commit. The offline smoke runs the installed command, daemon, pairing RPC, SDK and native modules with IP egress blocked. The workflow publishes `remote-runtime-manifest.json` next to those archives and the Desktop installers. No separate SDK release or `sdk/node-release.json` change is needed for Desktop.
+The **Package SSH runtimes** workflow builds `omp-remote-runtime-<version>-<target>.tar.gz` for four native targets, using `desktop/core` SDK binaries built from the recorded `omp-sdk` submodule commit. The offline smoke runs the installed command, daemon, pairing RPC, SDK and native modules with IP egress blocked. The workflow publishes the four archives and `remote-runtime-manifest.json` to the matching `<version>` GitHub Release independently of Desktop installers. No separate SDK release or `sdk/node-release.json` change is needed for Desktop.
 
-Full installer builds require a four-target manifest for the same Desktop version and SDK commit. Use an absolute `OMP_REMOTE_BACKEND_MANIFEST` path for an Actions artifact, or set `OMP_REMOTE_RUNTIME_RELEASE_TAG` to an exact matching published tag. Without either, the packager looks for the current version's manifest and can reuse a matching staged one if that release is unavailable. Asset downloads happen on demand in Desktop, not during installer packaging.
+Desktop installer builds (`npm run build:mac`, `npm run build:windows`) do not require an embedded SSH manifest: at SSH deployment time, Desktop fetches `https://github.com/iris-cat-dev/omp/releases/download/<version>/remote-runtime-manifest.json`, validates schema v3, repository identity, exact version match, and `bundleHash`, caches the validated copy for offline fallback, and verifies every downloaded archive's exact size and SHA-256. To embed a manifest offline at build time instead, pass an absolute `OMP_REMOTE_BACKEND_MANIFEST` path or set `OMP_REMOTE_RUNTIME_RELEASE_TAG` to an exact matching release tag.
 
 On a matching macOS or glibc Linux build host, create a single-target runtime and manifest:
 

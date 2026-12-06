@@ -12,6 +12,7 @@ export {
   bundleHashFor,
   remoteRuntimeAssetName,
   remoteRuntimeAssetUrl,
+  remoteRuntimeManifestUrl,
 } from "../packages/desktop/src/features/remote-ssh/manifest.ts";
 
 // Official SHASUMS256.txt and exact Content-Length for the named .tar.gz assets.

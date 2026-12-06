@@ -140,10 +140,9 @@ function configureSdk(config, projectDir, runtime) {
 
 async function configureRemoteBackend(config, projectDir, version, targets) {
   const stage = path.join(projectDir, "remote-backend-dist");
-  const unpacked = process.env.OMP_SKIP_REMOTE_BACKEND_MISSING === "1" &&
-    [...targets.values()].every((arches) => [...arches.values()].every(
-      (types) => types.length === 1 && types[0] === DIR_TARGET,
-    ));
+  const unpacked = [...targets.values()].every((arches) =>
+    [...arches.values()].every((types) => types.length === 1 && types[0] === DIR_TARGET),
+  );
   const appDir = path.resolve(projectDir, config.directories?.app ?? ".");
   const relativeStage = path.relative(appDir, stage).replaceAll("\\", "/");
   if (!relativeStage.startsWith("../") && !path.isAbsolute(relativeStage)) {
@@ -155,11 +154,10 @@ async function configureRemoteBackend(config, projectDir, version, targets) {
   }
   const file = path.join(stage, "manifest.json");
   if (!existsSync(file)) {
-    if (unpacked) {
-      console.log("Local unpacked build does not embed an SSH runtime manifest.");
-      return;
-    }
-    throw new Error("Required remote runtime manifest is missing. Run npm run build:remote-backend:manifest or set OMP_REMOTE_BACKEND_MANIFEST to the matching Actions manifest.");
+    console.log(
+      "No embedded SSH runtime manifest; packaged app will fetch remote-runtime-manifest.json on demand.",
+    );
+    return;
   }
   await validateRemoteBackendManifest(JSON.parse(readFileSync(file, "utf8")), {
     version, unpacked, allowMismatch: process.env.OMP_REMOTE_BACKEND_ALLOW_MISMATCH === "1",

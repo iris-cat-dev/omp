@@ -6,7 +6,7 @@ import { app, net } from "electron";
 import { parseConnectionOfferFromUrl } from "@omp-desktop/protocol/connection-offer";
 import { buildRemoteInstallScript } from "./bootstrap-script.js";
 import {
-  loadRemoteBackendManifest,
+  resolveRemoteBackendManifest,
   selectRemoteBackendBundle,
   type RemoteBackendBundle,
 } from "./bundle.js";
@@ -29,6 +29,8 @@ export interface RemoteSshSession {
 export interface RemoteSshDeploymentOptions {
   bundleDirectory?: string;
   cacheDirectory?: string;
+  backendVersion?: string;
+  repository?: string;
   fetch?: typeof globalThis.fetch;
   createSession?: (options: SshPtySessionOptions) => RemoteSshSession;
 }
@@ -38,15 +40,6 @@ interface RemoteUploadFile {
   source: Buffer | string;
   size: number;
   sha256: string;
-}
-
-function resolveBundleDirectory(): string {
-  if (process.env.PASEO_REMOTE_BACKEND_DIR?.trim()) {
-    return path.resolve(process.env.PASEO_REMOTE_BACKEND_DIR.trim());
-  }
-  return app.isPackaged
-    ? path.join(process.resourcesPath, "remote-backend")
-    : path.resolve(__dirname, "..", "..", "..", "remote-backend-dist");
 }
 
 function decodeBase64(value: string): string {
@@ -108,9 +101,9 @@ export class RemoteSshDeployment {
       const commandShell =
         process.platform === "win32" ? "/bin/sh -c 'cat | /bin/sh'" : "/bin/sh -i";
       const bootstrapCommand = `stty -echo; umask 077; OMP_ROOT="$HOME/.omp-desktop/remote-runtime"; OMP_UPLOAD="$OMP_ROOT/uploads/${token}"; export OMP_ROOT OMP_UPLOAD; printf '\\n__OMP_READY_%s__%s|%s|%s|%s\\n' '${token}' "$(uname -s)" "$(uname -m)" "$(printf '%s' "$HOME" | base64 | tr -d '\\n')" "$(if [ "$(uname -s)" = Linux ]; then getconf GNU_LIBC_VERSION 2>/dev/null || printf unknown; else printf none; fi)"; exec ${commandShell}`;
-      const manifest = await loadRemoteBackendManifest(
-        this.options.bundleDirectory ?? resolveBundleDirectory(),
-      );
+      const fetch =
+        this.options.fetch ?? ((input: string, init?: RequestInit) => net.fetch(input, init));
+      const manifest = await this.loadManifest(fetch);
       this.assertNotCancelled();
       const createSession = this.options.createSession ?? ((options) => new SshPtySession(options));
       const session = createSession({
@@ -136,9 +129,9 @@ export class RemoteSshDeployment {
       if (reused) return reused;
 
       const installNode = !(await this.hasHealthyRemoteNode(target, bundle.nodeVersion));
-      const cacheRoot = this.options.cacheDirectory ?? path.join(app.getPath("userData"), "remote-runtime-cache");
+      const cacheRoot =
+        this.options.cacheDirectory ?? path.join(app.getPath("userData"), "remote-runtime-cache");
       const overrideRoot = process.env.PASEO_REMOTE_RUNTIME_ARCHIVE_DIR?.trim();
-      const fetch = this.options.fetch ?? net.fetch.bind(net);
       const downloads = [
         ...(installNode ? [{ name: "node.tar.gz", directory: "node", label: "Node.js", asset: bundle.node } as const] : []),
         { name: "runtime.tar.gz", directory: "runtimes", label: "remote runtime", asset: bundle.runtime } as const,
@@ -279,6 +272,30 @@ export class RemoteSshDeployment {
       this.session?.close();
       this.session = null;
     }
+  }
+
+  private loadManifest(fetch: (url: string, init?: RequestInit) => Promise<Response>) {
+    const explicitBundleDirectory =
+      this.options.bundleDirectory ?? (process.env.PASEO_REMOTE_BACKEND_DIR?.trim() || undefined);
+    let cacheDirectory = this.options.cacheDirectory;
+    if (!explicitBundleDirectory && !cacheDirectory && typeof app.getPath === "function") {
+      cacheDirectory = path.join(app.getPath("userData"), "remote-runtime-cache");
+    }
+    const defaultBundleDirectory = app.isPackaged
+      ? path.join(process.resourcesPath, "remote-backend")
+      : path.resolve(__dirname, "..", "..", "..", "remote-backend-dist");
+    const backendVersion =
+      this.options.backendVersion ??
+      (typeof app.getVersion === "function" ? app.getVersion() : undefined);
+    return resolveRemoteBackendManifest({
+      explicitBundleDirectory,
+      defaultBundleDirectory,
+      cacheDirectory,
+      backendVersion,
+      repository: this.options.repository,
+      fetch,
+      signal: this.abortController.signal,
+    });
   }
 
   private async hasHealthyRemoteNode(target: RemoteTargetInfo, nodeVersion: string): Promise<boolean> {

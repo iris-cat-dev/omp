@@ -8,7 +8,7 @@
   "main": "dist/main.js",
   "scripts": {
     "clean": "node ../../scripts/clean-package-dist.mjs",
-    "build": "npm --prefix ../.. run build:remote-backend:manifest && npm --prefix ../.. run build:server:clean && npm run build:main:compiled && node scripts/stage-windows-native.mjs && node scripts/run-electron-builder.mjs",
+    "build": "node ../../scripts/build-remote-backend.mjs --optional && npm --prefix ../.. run build:server:clean && npm run build:main:compiled && node scripts/stage-windows-native.mjs && node scripts/run-electron-builder.mjs",
     "build:main": "npm --prefix ../.. run build:plugin && npm run build:main:compiled",
     "build:main:compiled": "npm run clean && tsc -p tsconfig.json --incremental false",
     "dev": "./scripts/dev.sh",
