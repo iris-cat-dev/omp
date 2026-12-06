@@ -332,9 +332,12 @@ export const fr: TranslationResources = {
       title: "Mode",
       searchPlaceholder: "Modes de recherche...",
       selectWithValue: "Sélectionnez le mode agent ({{value}})",
+      antigravityAutoApprovalDescription: "Ignorer les demandes dans ce chat",
+      antigravityCliPermissionsDescription: "Suivre les règles d’agy",
       options: {
         alwaysAsk: "Toujours demander",
         autoApproval: "Approbation automatique",
+        cliPermissions: "Autorisations CLI",
         fullAccess: "Accès total",
         auto: "Automatique",
         plan: "Plan",

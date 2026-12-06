@@ -36,7 +36,10 @@ function translateKnownMode(compactValue: string): string | null {
     case "alwaysask":
       return i18n.t("agentControls.mode.options.alwaysAsk");
     case "full":
+    case "autoapproval":
       return i18n.t("agentControls.mode.options.autoApproval");
+    case "clipermissions":
+      return i18n.t("agentControls.mode.options.cliPermissions");
     case "fullaccess":
       return i18n.t("agentControls.mode.options.fullAccess");
     case "auto":

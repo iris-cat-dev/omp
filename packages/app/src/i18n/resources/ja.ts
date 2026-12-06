@@ -330,9 +330,12 @@ export const ja: TranslationResources = {
       title: "モード",
       searchPlaceholder: "モードを検索...",
       selectWithValue: "エージェントモードを選択（{{value}}）",
+      antigravityAutoApprovalDescription: "この会話の確認を省略",
+      antigravityCliPermissionsDescription: "agy のルールに従う",
       options: {
         alwaysAsk: "常に確認",
         autoApproval: "自動承認",
+        cliPermissions: "CLI の権限",
         fullAccess: "フルアクセス",
         auto: "自動",
         plan: "計画",

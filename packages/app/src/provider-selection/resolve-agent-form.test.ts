@@ -16,7 +16,12 @@ import {
   type UserModifiedFields,
 } from "./resolve-agent-form";
 import { buildProviderDefinitions } from "@/utils/provider-definitions";
-import type { AgentProviderDefinition } from "@omp-desktop/protocol/provider-manifest";
+import {
+  ANTIGRAVITY_AUTO_APPROVAL_MODE,
+  ANTIGRAVITY_DEFAULT_MODE,
+  ANTIGRAVITY_MODES,
+  type AgentProviderDefinition,
+} from "@omp-desktop/protocol/provider-manifest";
 import type {
   AgentModelDefinition,
   AgentProvider,
@@ -1294,5 +1299,42 @@ describe("resolveAgentForm", () => {
       );
       expect(resolved).toMatchObject({ provider, model: "", modeId: "", thinkingOptionId: "" });
     });
+
+    it.each([
+      ["stored preference only", undefined, ANTIGRAVITY_DEFAULT_MODE],
+      [
+        "explicit conversation selection",
+        ANTIGRAVITY_AUTO_APPROVAL_MODE,
+        ANTIGRAVITY_AUTO_APPROVAL_MODE,
+      ],
+    ] as const)(
+      "scopes Antigravity approval mode to the conversation: %s",
+      (_case, modeId, expected) => {
+        const entries: ProviderSnapshotEntry[] = [
+          {
+            provider: "antigravity",
+            enabled: true,
+            status: "ready",
+            models: [],
+            modes: ANTIGRAVITY_MODES,
+            defaultModeId: ANTIGRAVITY_DEFAULT_MODE,
+          },
+        ];
+        const definitions = buildProviderDefinitionMap(buildProviderDefinitions(entries));
+        const preferences = {
+          provider: "antigravity",
+          providerPreferences: { antigravity: { mode: ANTIGRAVITY_AUTO_APPROVAL_MODE } },
+        };
+        const result = resolveFormState(
+          { provider: "antigravity", modeId },
+          preferences,
+          [],
+          INITIAL_USER_MODIFIED,
+          makeState().form,
+          definitions,
+        );
+        expect(result.modeId).toBe(expected);
+      },
+    );
   });
 });

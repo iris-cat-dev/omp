@@ -447,9 +447,12 @@ export const en = {
       title: "Mode",
       searchPlaceholder: "Search modes...",
       selectWithValue: "Select agent mode ({{value}})",
+      antigravityAutoApprovalDescription: "Skip prompts in this chat",
+      antigravityCliPermissionsDescription: "Follow agy rules",
       options: {
         alwaysAsk: "Always ask",
         autoApproval: "Auto approval",
+        cliPermissions: "CLI permissions",
         fullAccess: "Full access",
         auto: "Auto",
         plan: "Plan",

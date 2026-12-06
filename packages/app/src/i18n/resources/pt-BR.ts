@@ -329,9 +329,12 @@ export const ptBR: TranslationResources = {
       title: "Modo",
       searchPlaceholder: "Buscar modos...",
       selectWithValue: "Selecionar modo do agente ({{value}})",
+      antigravityAutoApprovalDescription: "Pular confirmações neste chat",
+      antigravityCliPermissionsDescription: "Seguir as regras do agy",
       options: {
         alwaysAsk: "Sempre perguntar",
         autoApproval: "Aprovação automática",
+        cliPermissions: "Permissões da CLI",
         fullAccess: "Acesso total",
         auto: "Automático",
         plan: "Plano",

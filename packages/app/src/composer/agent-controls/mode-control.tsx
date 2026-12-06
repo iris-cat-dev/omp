@@ -25,7 +25,12 @@ import { useToast } from "@/contexts/toast-context";
 import { toErrorMessage } from "@/utils/error-messages";
 import { showProviderNoticeToast } from "@/utils/provider-notice-toast";
 import type { AgentMode } from "@omp-desktop/protocol/agent-types";
-import type { AgentProviderDefinition } from "@omp-desktop/protocol/provider-manifest";
+import { TEAM_WORKER_LABEL } from "@omp-desktop/protocol/agent-team";
+import {
+  ANTIGRAVITY_AUTO_APPROVAL_MODE,
+  ANTIGRAVITY_DEFAULT_MODE,
+  type AgentProviderDefinition,
+} from "@omp-desktop/protocol/provider-manifest";
 import { getAgentModeIcon, getAgentModeOptionIcon } from "@/agent-controls/icons";
 interface ModeComboboxOptionProps {
   option: ComboboxOption;
@@ -54,6 +59,7 @@ function ModeComboboxOption({
   return (
     <ComboboxItem
       label={option.label}
+      description={option.description}
       selected={selected}
       active={active}
       onPress={onPress}
@@ -101,8 +107,17 @@ export function AgentModeControl({
   const selectedModeLabel = selectedMode ? formatAgentModeLabel(selectedMode) : "";
 
   const allOptions = useMemo<ComboboxOption[]>(
-    () => modeOptions.map((m) => ({ id: m.id, label: formatAgentModeLabel(m) })),
-    [modeOptions, t],
+    () =>
+      modeOptions.map((mode) => ({
+        id: mode.id,
+        label: formatAgentModeLabel(mode),
+        ...(provider === "antigravity" && mode.id === ANTIGRAVITY_AUTO_APPROVAL_MODE
+          ? { description: t("agentControls.mode.antigravityAutoApprovalDescription") }
+          : provider === "antigravity" && mode.id === ANTIGRAVITY_DEFAULT_MODE
+            ? { description: t("agentControls.mode.antigravityCliPermissionsDescription") }
+            : {}),
+      })),
+    [modeOptions, provider, t],
   );
 
   const handleOpenChange = useCallback(
@@ -228,7 +243,9 @@ export function useLiveAgentModeControl(
     useShallow((state) => {
       const session = state.sessions[serverId];
       const agent = session?.agents.get(agentId) ?? session?.agentDetails.get(agentId);
-      if (!agent) return null;
+      if (!agent || (agent.provider === "antigravity" && agent.labels?.[TEAM_WORKER_LABEL])) {
+        return null;
+      }
       return {
         provider: agent.provider,
         cwd: agent.cwd,
@@ -261,15 +278,17 @@ export function useLiveAgentModeControl(
   const handleSelectMode = useCallback(
     (modeId: string) => {
       if (!client || !slice?.provider) return;
-      void updatePreferences((current) =>
-        mergeProviderPreferences({
-          preferences: current,
-          provider: slice.provider,
-          updates: { mode: modeId || undefined },
-        }),
-      ).catch((error) => {
-        console.warn("[AgentModeControl] persist mode preference failed", error);
-      });
+      if (slice.provider !== "antigravity") {
+        void updatePreferences((current) =>
+          mergeProviderPreferences({
+            preferences: current,
+            provider: slice.provider,
+            updates: { mode: modeId || undefined },
+          }),
+        ).catch((error) => {
+          console.warn("[AgentModeControl] persist mode preference failed", error);
+        });
+      }
       void client
         .setAgentMode(agentId, modeId)
         .then((notice) => showProviderNoticeToast(toast, notice))

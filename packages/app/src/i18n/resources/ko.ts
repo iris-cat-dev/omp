@@ -328,9 +328,12 @@ export const ko: TranslationResources = {
       title: "모드",
       searchPlaceholder: "모드 검색...",
       selectWithValue: "에이전트 모드 선택 ({{value}})",
+      antigravityAutoApprovalDescription: "이 대화에서만 확인 생략",
+      antigravityCliPermissionsDescription: "agy 규칙 따르기",
       options: {
         alwaysAsk: "항상 묻기",
         autoApproval: "자동 승인",
+        cliPermissions: "CLI 권한",
         fullAccess: "전체 접근",
         auto: "자동",
         plan: "계획",

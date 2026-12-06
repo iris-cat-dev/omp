@@ -49,6 +49,25 @@ export const OMP_MODES: AgentProviderModeDefinition[] = [
   },
 ];
 
+export const ANTIGRAVITY_AUTO_APPROVAL_MODE = "auto-approval";
+export const ANTIGRAVITY_DEFAULT_MODE = "cli-permissions";
+export const ANTIGRAVITY_MODES: AgentProviderModeDefinition[] = [
+  {
+    id: ANTIGRAVITY_DEFAULT_MODE,
+    label: "CLI permissions",
+    description: "Follow the permission rules configured in Antigravity CLI.",
+    icon: "ShieldCheck",
+    colorTier: "safe",
+  },
+  {
+    id: ANTIGRAVITY_AUTO_APPROVAL_MODE,
+    label: "Auto approval",
+    description: "Skip Antigravity tool approval prompts for this conversation only.",
+    icon: "ShieldOff",
+    colorTier: "dangerous",
+  },
+];
+
 export const AGENT_PROVIDER_DEFINITIONS: AgentProviderDefinition[] = [
   {
     id: "omp",
@@ -63,8 +82,8 @@ export const AGENT_PROVIDER_DEFINITIONS: AgentProviderDefinition[] = [
     label: "Antigravity CLI",
     description: "Google Antigravity as an external agent via the official agy CLI",
     enabledByDefault: true,
-    defaultModeId: null,
-    modes: [],
+    defaultModeId: ANTIGRAVITY_DEFAULT_MODE,
+    modes: ANTIGRAVITY_MODES,
   },
   // Import-only providers: they run sessions on the OMP runtime but list and
   // import external transcripts (pi / Codex). No creation modes — the UI

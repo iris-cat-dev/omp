@@ -29,11 +29,13 @@ In a new conversation, select **Antigravity CLI** from the sidebar provider sele
 
 When a new Antigravity session starts with an explicit model or thinking level, Desktop applies it on `session/new` and keeps the CLI-confirmed selection rather than replacing it with an earlier startup default.
 
-Tool calls, edit diffs, and approval choices appear in the conversation. Desktop sends the exact option you choose to Antigravity. The rules configured in `agy` still determine which actions prompt for approval. **Stop** cancels the active turn; if the CLI does not respond, Desktop terminates its ACP process before continuing. Reopening and sending another message continues the same native Antigravity session.
+Use the approval menu beside the model picker to choose **CLI permissions** or **Auto approval**. **CLI permissions** is the default for each new conversation: `agy` decides which tools prompt, and Desktop sends back the exact option you choose. **Auto approval** starts this conversation's ACP process with [`--dangerously-skip-permissions`](https://antigravity.google/docs/ide/extensions/acp/#permissions) to skip tool confirmation prompts, including Team leader MCP prompts. Use it only in a trusted, sandboxed or disposable workspace. The selection is saved with this conversation; it does not modify `agy` settings, set a default for new conversations, or change Team Workers' permissions.
+
+You can switch approval modes between turns. The next message reconnects to the same native Antigravity session with the new mode. Tool calls and edit diffs remain visible. **Stop** cancels the active turn; if the CLI does not respond, Desktop terminates its ACP process before continuing.
 
 After a daemon restart, opening a saved Antigravity conversation loads its history from the original CLI session. The first open can take longer because it starts the CLI; it does not send another message.
 
-Antigravity runs its own tools and context. OMP account selection, Goal workflow, model fallback, and OMP rewind do not apply. Leave `daemon.mcp.injectIntoAgents` enabled for OMP's desktop tools and Team; Desktop skips its general internal MCP server for ordinary Antigravity sessions, and attaches only the local `omp_team` stdio MCP bridge when an Antigravity conversation is running as a **Team** leader. To add external MCP servers or change tool permissions, configure `agy` on the conversation host. Antigravity rejects user-supplied MCP servers passed through Desktop session settings.
+Antigravity runs its own tools and context. OMP account selection, Goal workflow, model fallback, and OMP rewind do not apply. Leave `daemon.mcp.injectIntoAgents` enabled for OMP's desktop tools and Team; Desktop skips its general internal MCP server for ordinary Antigravity sessions, and attaches only the local `omp_team` stdio MCP bridge when an Antigravity conversation is running as a **Team** leader. To add external MCP servers or manage fine-grained permission rules, configure `agy` on the conversation host. Antigravity rejects user-supplied MCP servers passed through Desktop session settings.
 
 ## Completion and failures
 
@@ -142,9 +144,10 @@ Native prompts that need your input can be approved or answered directly inside 
 Image generation is not a Team tool. Desktop defers its image settings refresh while a conversation is in Team, including for subscription-backed image generation. Ordinary workflows apply the current settings again on the next message.
 
 If **Team** is missing, check that the connected host is running a compatible Desktop build and that **Enable OMP Desktop tools** is on in the host's **Orchestration** settings (for OMP leaders/Workers) or `agy` is available on the host (for Antigravity CLI leaders/Workers). Team leaders require a top-level workspace conversation.
+
 ### Approval changes during a session
 
-Desktop offers **Always ask** and **Auto approval**. New conversations default to Auto approval (`yolo` in the SDK); an explicitly selected or saved Always ask preference is retained. The former Full access selection keeps its `full` ID and now displays as Auto approval. Retired Write approval preferences and stored conversations migrate to Always ask, without granting execution permission; imported native `write` settings also select Always ask.
+OMP SDK conversations offer **Always ask** and **Auto approval**. New OMP SDK conversations default to Auto approval (`yolo` in the SDK); an explicitly selected or saved Always ask preference is retained. The former Full access selection keeps its `full` ID and now displays as Auto approval. Retired Write approval preferences and stored conversations migrate to Always ask, without granting execution permission; imported native `write` settings also select Always ask.
 
 Both modes can be changed in either direction while an OMP turn is running, including sessions launched with Auto approval. Desktop uses OMP's native `set_approval_mode` command; it does not restart the session, interrupt the turn, or synthesize approval responses. Desktop updates its runtime mode only after OMP accepts the update. A failed update leaves the current mode unchanged.
 

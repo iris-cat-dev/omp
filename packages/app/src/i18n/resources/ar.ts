@@ -325,9 +325,12 @@ export const ar: TranslationResources = {
       title: "وضع",
       searchPlaceholder: "أوضاع البحث...",
       selectWithValue: "حدد وضع الوكيل ({{value}})",
+      antigravityAutoApprovalDescription: "تخطي التأكيد في هذه المحادثة",
+      antigravityCliPermissionsDescription: "اتباع قواعد agy",
       options: {
         alwaysAsk: "اسأل دائمًا",
         autoApproval: "الموافقة التلقائية",
+        cliPermissions: "أذونات CLI",
         fullAccess: "وصول كامل",
         auto: "تلقائي",
         plan: "تخطيط",

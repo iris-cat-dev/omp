@@ -327,6 +327,7 @@ export async function openAcpProcess(options: {
   app: ClientApp;
   signal?: AbortSignal;
   executable: string;
+  autoApprove?: boolean;
   proxyPolicy?: ProxyPolicy;
 }): Promise<AcpProcess> {
   const { cwd, app, signal, executable } = options;
@@ -336,7 +337,8 @@ export async function openAcpProcess(options: {
   const version = resolveDaemonVersion();
   const envOverlay = await resolveAcpProxyEnvOverlay(options.proxyPolicy, process.env);
   // Stderr is not part of ACP and may contain sensitive diagnostics. Never capture it.
-  const child = spawnProcess(resolve(executable), ["acp"], {
+  const args = options.autoApprove ? ["acp", "--dangerously-skip-permissions"] : ["acp"];
+  const child = spawnProcess(resolve(executable), args, {
     cwd,
     shell: false,
     stdio: ["pipe", "pipe", "ignore"],

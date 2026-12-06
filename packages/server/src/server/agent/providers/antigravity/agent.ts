@@ -16,6 +16,11 @@ import type {
   ToolCallUpdate,
 } from "@agentclientprotocol/sdk";
 import type { ProxyPolicy } from "@omp-desktop/protocol/provider-config";
+import {
+  ANTIGRAVITY_AUTO_APPROVAL_MODE,
+  ANTIGRAVITY_DEFAULT_MODE,
+  ANTIGRAVITY_MODES,
+} from "@omp-desktop/protocol/provider-manifest";
 
 type AcpSdkModule = typeof import("@agentclientprotocol/sdk");
 let loadedAcpSdk: AcpSdkModule | null = null;
@@ -182,8 +187,8 @@ export class AntigravityAgentClient implements AgentClient {
   #notifyCatalogUpdated(models: AgentModelDefinition[]): void {
     const catalog: ProviderCatalog = {
       models: structuredClone(models),
-      modes: [],
-      defaultModeId: null,
+      modes: ANTIGRAVITY_MODES,
+      defaultModeId: ANTIGRAVITY_DEFAULT_MODE,
     };
     for (const listener of this.#catalogListeners) {
       listener(catalog);
@@ -242,11 +247,19 @@ export class AntigravityAgentClient implements AgentClient {
       this.#cachedAtMs !== null &&
       Date.now() - this.#cachedAtMs < CATALOG_CACHE_TTL_MS
     ) {
-      return { models: structuredClone(this.#cachedModels), modes: [], defaultModeId: null };
+      return {
+        models: structuredClone(this.#cachedModels),
+        modes: ANTIGRAVITY_MODES,
+        defaultModeId: ANTIGRAVITY_DEFAULT_MODE,
+      };
     }
 
     const models = await this.#loadModelsFromCli(executable, force, context);
-    return { models: structuredClone(models), modes: [], defaultModeId: null };
+    return {
+      models: structuredClone(models),
+      modes: ANTIGRAVITY_MODES,
+      defaultModeId: ANTIGRAVITY_DEFAULT_MODE,
+    };
   }
 
   async #loadModelsFromCli(
@@ -366,6 +379,7 @@ class AntigravitySession implements AgentSession {
   readonly #config: AgentSessionConfig;
   readonly #historyOnly: boolean;
   readonly #desktopTeam: AgentLaunchContext["desktopTeam"];
+  #modeId: typeof ANTIGRAVITY_DEFAULT_MODE | typeof ANTIGRAVITY_AUTO_APPROVAL_MODE;
   #workflowMode: "standard" | "team";
   #teamMcpBridge: AntigravityTeamMcpBridge | undefined;
   #id: string | null;
@@ -400,6 +414,10 @@ class AntigravitySession implements AgentSession {
     this.#id = id;
     this.#historyOnly = historyOnly;
     this.#desktopTeam = desktopTeam;
+    this.#modeId =
+      config.modeId === ANTIGRAVITY_AUTO_APPROVAL_MODE
+        ? ANTIGRAVITY_AUTO_APPROVAL_MODE
+        : ANTIGRAVITY_DEFAULT_MODE;
     this.#workflowMode =
       !historyOnly &&
       desktopTeam?.available === true &&
@@ -476,6 +494,7 @@ class AntigravitySession implements AgentSession {
       app,
       executable,
       proxyPolicy: this.getProxyPolicy(),
+      autoApprove: !this.#historyOnly && this.#modeId === ANTIGRAVITY_AUTO_APPROVAL_MODE,
       signal: this.#lifetime.signal,
     });
     try {
@@ -1117,7 +1136,7 @@ class AntigravitySession implements AgentSession {
       sessionId: this.#id,
       model: modelOption?.currentValue ?? null,
       thinkingOptionId: thinkingOption?.currentValue ?? inferThinkingFromModelOption(modelOption),
-      modeId: null,
+      modeId: this.#modeId,
     };
   }
 
@@ -1304,13 +1323,29 @@ class AntigravitySession implements AgentSession {
     throw new Error("This Antigravity thinking option is no longer available.");
   }
   async getAvailableModes(): Promise<AgentMode[]> {
-    return [];
+    return ANTIGRAVITY_MODES;
   }
-  async getCurrentMode(): Promise<null> {
-    return null;
+  async getCurrentMode(): Promise<string> {
+    return this.#modeId;
   }
-  async setMode(): Promise<void> {
-    throw new Error("Antigravity manages tool permissions in its own settings.");
+  async setMode(modeId: string): Promise<void> {
+    if (modeId !== ANTIGRAVITY_DEFAULT_MODE && modeId !== ANTIGRAVITY_AUTO_APPROVAL_MODE) {
+      throw new Error(`Unknown Antigravity approval mode '${modeId}'.`);
+    }
+    if (modeId === this.#modeId) return;
+    if (this.#turn || this.#opening) {
+      throw new Error(
+        "Wait for the current Antigravity turn to finish before changing approval mode.",
+      );
+    }
+    if (!this.capabilities.supportsSessionPersistence) {
+      throw new Error(
+        "This Antigravity CLI cannot resume the conversation to change approval mode.",
+      );
+    }
+    this.#modeId = modeId;
+    // The permission flag is process-scoped. The next turn resumes the same ACP session.
+    if (this.#process) await this.#resetProcess(this.#process);
   }
   async listCommands(): Promise<AgentSlashCommand[]> {
     return this.#commands;

@@ -338,9 +338,12 @@ export const ru: TranslationResources = {
       title: "Режим",
       searchPlaceholder: "Поиск режимов...",
       selectWithValue: "Выбрать режим агента ({{value}})",
+      antigravityAutoApprovalDescription: "Без запросов в этом чате",
+      antigravityCliPermissionsDescription: "Следовать правилам agy",
       options: {
         alwaysAsk: "Всегда спрашивать",
         autoApproval: "Автоматическое одобрение",
+        cliPermissions: "Разрешения CLI",
         fullAccess: "Полный доступ",
         auto: "Автоматически",
         plan: "План",

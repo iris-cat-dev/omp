@@ -440,9 +440,12 @@ export const zhCN: TranslationResources = {
       title: "模式",
       searchPlaceholder: "搜索模式...",
       selectWithValue: "选择 Agent 模式（{{value}}）",
+      antigravityAutoApprovalDescription: "跳过本会话的工具确认",
+      antigravityCliPermissionsDescription: "沿用 agy 权限规则",
       options: {
         alwaysAsk: "始终询问",
         autoApproval: "自动审批",
+        cliPermissions: "CLI 权限",
         fullAccess: "完全访问",
         auto: "自动",
         plan: "计划",

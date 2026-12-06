@@ -192,7 +192,7 @@ async function persistProviderPreferences(input: {
       provider,
       updates: {
         model: modelId || undefined,
-        mode: formState.modeId || undefined,
+        ...(provider !== "antigravity" ? { mode: formState.modeId || undefined } : {}),
         ...(modelId && formState.thinkingOptionId
           ? { thinkingByModel: { [modelId]: formState.thinkingOptionId } }
           : {}),
@@ -540,7 +540,7 @@ export function useAgentFormState(options: UseAgentFormStateOptions = {}): UseAg
     (modeId: string) => {
       dispatch({ type: "SET_MODE_FROM_USER", modeId });
       const provider = formState.provider;
-      if (provider) {
+      if (provider && provider !== "antigravity") {
         void updateCurrentPreferences((current) =>
           mergeSelectedComposerPreferences({
             preferences: current,

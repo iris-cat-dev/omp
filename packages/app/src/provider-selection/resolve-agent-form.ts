@@ -219,8 +219,11 @@ function resolvePreferredModeId(input: {
   const initialModeId = normalizeSelectedModeId(input.initialModeId);
   if (initialModeId) return initialModeId;
 
-  const preferredModeId = normalizeSelectedModeId(input.preferredModeId);
-  if (preferredModeId) return preferredModeId;
+  // Antigravity's no-prompt mode must be chosen for the current conversation.
+  if (input.providerDef?.id !== "antigravity") {
+    const preferredModeId = normalizeSelectedModeId(input.preferredModeId);
+    if (preferredModeId) return preferredModeId;
+  }
 
   const defaultModeId = input.providerDef?.defaultModeId;
   const modes = input.providerDef?.modes ?? [];
