@@ -2508,25 +2508,13 @@ test("draft inspection reads complete persisted command and feature snapshots wi
 test("OMP draft capabilities do not reuse persisted native evidence or revive its session", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-omp-capabilities-"));
   const storage = new AgentStorage(join(workdir, "agents"), logger);
-  const confirmed: AgentFeature[] = [
-    {
-      id: "fast_mode",
-      label: "Speed",
-      type: "select",
-      value: "ultrafast",
-      options: [
-        { id: "off", label: "Standard" },
-        { id: "on", label: "Fast" },
-        { id: "ultrafast", label: "Ultrafast" },
-      ],
-    },
-  ];
-  class CurrentCapabilityClient extends TestAgentClient {
+  const draftFeatures = [createOmpWorkflowFeature(undefined, true, false)];
+  class DraftMetadataClient extends TestAgentClient {
     async listFeatures(): Promise<AgentFeature[]> {
-      return confirmed;
+      return draftFeatures;
     }
   }
-  const client = new CurrentCapabilityClient("omp");
+  const client = new DraftMetadataClient("omp");
   const config: AgentSessionConfig = {
     provider: "omp",
     cwd: workdir,
@@ -2546,7 +2534,7 @@ test("OMP draft capabilities do not reuse persisted native evidence or revive it
   });
   const manager = new AgentManager({ clients: { omp: client }, registry: storage, logger });
   try {
-    await expect(manager.listDraftFeatures(config)).resolves.toEqual(confirmed);
+    await expect(manager.listDraftFeatures(config)).resolves.toEqual(draftFeatures);
     expect(client.createdConfigs).toEqual([]);
     expect(client.resumeOverrides).toEqual([]);
     expect(manager.listAgents()).toEqual([]);
@@ -2609,15 +2597,14 @@ test("listDraftFeatures uses explicit model config without default model fetchin
   ]);
 });
 
-test("listDraftFeatures base scope returns Team eligibility without waiting on or failing from OMP model probes", async () => {
+test("listDraftFeatures base scope returns Team eligibility without using full provider metadata", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-draft-base-scope-"));
   const storage = new AgentStorage(join(workdir, "agents"), logger);
   const teamStore = new TeamStore(join(workdir, "teams"), logger);
   const teamService = new TeamService(teamStore, async () => [], logger);
 
-  class SlowFailingOmpClient extends TestAgentClient {
+  class ScopedOmpClient extends TestAgentClient {
     listFeaturesCalls = 0;
-    mode: "hang" | "fail" = "hang";
     override readonly capabilities = {
       ...TestAgentClient.prototype.capabilities,
       supportsStreaming: true,
@@ -2646,17 +2633,14 @@ test("listDraftFeatures base scope returns Team eligibility without waiting on o
 
     async listFeatures(): Promise<AgentFeature[]> {
       this.listFeaturesCalls += 1;
-      if (this.mode === "fail") {
-        throw new Error("OMP native speed probe failed");
-      }
-      return await new Promise<AgentFeature[]>(() => {});
+      throw new Error("Full feature metadata unavailable");
     }
   }
 
-  const ompClient = new SlowFailingOmpClient();
+  const ompClient = new ScopedOmpClient();
   const agyClient = new TestAgentClient("antigravity");
   const codexClient = new TestAgentClient("codex");
-  const customOmpClient = new SlowFailingOmpClient();
+  const customOmpClient = new ScopedOmpClient();
   const manager = new AgentManager({
     clients: {
       omp: ompClient,
@@ -2737,17 +2721,14 @@ test("listDraftFeatures base scope returns Team eligibility without waiting on o
     expect(codexFeatures).toEqual([]);
     expect(ompClient.listFeaturesCalls).toBe(0);
 
-    // Full scope still runs the real model probe and surfaces its failure.
-    ompClient.mode = "fail";
     await expect(
       manager.listDraftFeatures(
         { provider: "omp", cwd: workdir, model: "openai-codex/gpt-6.2-sol" },
         { allowTeam: true },
       ),
-    ).rejects.toThrow("OMP native speed probe failed");
+    ).rejects.toThrow("Full feature metadata unavailable");
     expect(ompClient.listFeaturesCalls).toBe(1);
 
-    // Base scope still succeeds when the real model probe is failing.
     const baseDuringFailure = await manager.listDraftFeatures(
       { provider: "omp", cwd: workdir, model: "openai-codex/gpt-6.2-sol" },
       { allowTeam: true, scope: "base" },

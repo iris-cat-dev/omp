@@ -263,6 +263,11 @@ export class ProviderSnapshotManager {
     return this.getSnapshotForTarget(target);
   }
 
+  /** Read the current global entry without initializing or warming the catalog. */
+  getCachedProvider(provider: AgentProvider): ProviderSnapshotEntry | undefined {
+    return this.snapshots.get(GLOBAL_PROVIDER_SNAPSHOT_KEY)?.get(provider);
+  }
+
   async refreshSettingsSnapshot(options: ProviderSnapshotRefreshOptions = {}): Promise<void> {
     const target = createGlobalSnapshotTarget();
     const homeCwd = target.snapshotCwd;

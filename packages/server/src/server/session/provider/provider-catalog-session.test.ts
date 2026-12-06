@@ -14,6 +14,7 @@ import {
 import {
   OmpProviderLoginInputRequiredError,
   type AgentClient,
+  type AgentFeature,
   type ProviderSnapshotEntry,
 } from "../../agent/agent-sdk-types.js";
 import type { ProviderUsageService } from "../../../services/quota-fetcher/service.js";
@@ -131,6 +132,7 @@ describe("ProviderCatalogSession", () => {
       extraClients: {
         omp: createStub<AgentClient>({
           provider: "omp",
+          onCatalogUpdated: undefined,
           isAvailable: async () => true,
           fetchCatalog: async (options: { scope: string }) => ({
             models:
@@ -725,6 +727,75 @@ describe("ProviderCatalogSession", () => {
       error: null,
     });
   });
+
+  it("overlays speed from the current cached OMP model only for full feature requests", async () => {
+    const baseFeatures: AgentFeature[] = [
+      { id: "workflow_mode", type: "select", label: "Workflow", value: "standard", options: [] },
+    ];
+    const fast: AgentFeature = {
+      id: "fast_mode",
+      type: "select",
+      label: "Fast mode",
+      value: "off",
+      options: [
+        { id: "off", label: "Standard" },
+        { id: "on", label: "Fast" },
+        { id: "ultrafast", label: "Ultrafast" },
+      ],
+    };
+    const modelId = "openai-codex/gpt-6.2-sol";
+    const entry: ProviderSnapshotEntry = {
+      provider: "omp",
+      enabled: true,
+      status: "ready",
+      models: [
+        {
+          provider: "omp",
+          id: modelId,
+          label: "GPT Sol",
+          metadata: { draftFeatures: [fast] },
+        },
+        {
+          provider: "omp",
+          id: "openai-codex/no-fast",
+          label: "GPT without Fast",
+          metadata: { draftFeatures: [] },
+        },
+      ],
+    };
+    const getCachedProvider = vi.fn(() => entry);
+    const getSnapshot = vi.fn();
+    const { subsystem, emitted } = makeSubsystem({
+      host: { listDraftFeatures: async () => baseFeatures },
+      snapshot: { getCachedProvider, getSnapshot },
+    });
+    const config = {
+      provider: "omp" as const,
+      cwd: "/tmp/project",
+      model: modelId,
+      featureValues: { fast_mode: "ultrafast" },
+    };
+    const list = async (model: string, scope?: "all" | "base") => {
+      await subsystem.handleListProviderFeaturesRequest({
+        type: "list_provider_features_request",
+        requestId: "f-catalog",
+        scope,
+        draftConfig: { ...config, model },
+      });
+      const response = findByType(emitted.splice(0), "list_provider_features_response");
+      expect(response?.payload.error).toBeNull();
+      return response?.payload.features;
+    };
+    expect(await list(modelId, "base")).toEqual(baseFeatures);
+    expect(getCachedProvider).not.toHaveBeenCalled();
+    expect(await list(modelId)).toEqual([...baseFeatures, { ...fast, value: "ultrafast" }]);
+    expect(await list("openai-codex/no-fast", "all")).toEqual(baseFeatures);
+    expect(await list("openai-codex/unknown", "all")).toEqual(baseFeatures);
+    expect(getCachedProvider).toHaveBeenCalledWith("omp");
+    expect(getSnapshot).not.toHaveBeenCalled();
+    expect(fast.value).toBe("off");
+  });
+
   it("returns immediately when a Windows OMP Agent is using the executable", async () => {
     const installOmp = vi.fn();
     const getOmpInstallationStatus = vi.fn(async () => ({

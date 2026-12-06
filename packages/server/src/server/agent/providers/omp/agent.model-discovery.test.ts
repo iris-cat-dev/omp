@@ -117,7 +117,7 @@ describe("OMP native model discovery", () => {
     expect(h.runtime.setFastModeTierRequests).toEqual([]);
   });
 
-  test("hides unsupported native Ultrafast without demoting the tier", async () => {
+  test("shows ordinary Fast as off while an unsupported native Ultrafast preference is inactive", async () => {
     const h = await discoverySession();
     h.discover();
     await waitForImmediate();
@@ -126,7 +126,7 @@ describe("OMP native model discovery", () => {
     h.runtime.state = { ...h.runtime.state, ultrafastSupported: false, fastModeActive: false };
     h.runtime.emit({ type: "model_changed" });
     await waitForImmediate();
-    expect(h.fastMode()).toBeUndefined();
+    expect(h.fastMode()).toMatchObject({ type: "toggle", value: false });
     expect(h.runtime.state.fastModeTier).toBe("ultrafast");
     expect(h.runtime.setFastModeTierRequests).toEqual(["ultrafast"]);
     expect(h.events.map((event) => event.type)).toEqual(["features_changed", "model_changed"]);

@@ -196,9 +196,6 @@ export class OmpHarness {
   launchCount(): number {
     return this.omp.recordedLaunches.length;
   }
-  latestRuntimeClosed(): boolean {
-    return this.omp.latestSession().closed;
-  }
   recordedPrompts(): Array<{ message: string; imageCount: number }> {
     return [...this.omp.latestSession().prompts];
   }

@@ -21,7 +21,15 @@ class LoginRuntime extends FakeOmp {
     session.models = [
       { provider: "custom", id: "only", name: "Custom" },
       ...(this.authenticated
-        ? [{ provider: "openai-codex", id: "subscription", name: "Codex" }]
+        ? [
+            {
+              provider: "openai-codex",
+              id: "subscription",
+              name: "Codex",
+              api: "openai-codex-responses",
+              serviceTiers: ["priority", "ultrafast"],
+            },
+          ]
         : []),
     ];
     session.loginProviders = [
@@ -56,6 +64,7 @@ afterEach(async () => {
 async function createLogin() {
   const directory = await mkdtemp(join(tmpdir(), "omp-login-catalog-"));
   const runtime = new LoginRuntime();
+  runtime.setUltrafastSupported(true);
   const logger = createTestLogger();
   const client = new OmpAgentClient({
     logger,
@@ -121,9 +130,20 @@ describe("OMP login catalog lifecycle", () => {
 
     state.runtime.authorization.resolve();
 
-    await vi.waitFor(() => {
-      expect(state.modelIds()).toEqual(AUTHENTICATED_MODELS);
-    });
+    await vi.waitFor(() => expect(state.modelIds()).toEqual(AUTHENTICATED_MODELS));
+    const omp = state.manager.getSnapshot().find((entry) => entry.provider === "omp");
+    const codex = omp?.models?.find((model) => model.id === "openai-codex/subscription");
+    expect(codex?.metadata?.draftFeatures).toContainEqual(
+      expect.objectContaining({
+        id: "fast_mode",
+        type: "select",
+        options: [
+          expect.objectContaining({ id: "off" }),
+          expect.objectContaining({ id: "on" }),
+          expect.objectContaining({ id: "ultrafast" }),
+        ],
+      }),
+    );
     expect(
       state.messages.filter((message) => message.type === "omp.provider.login.completed"),
     ).toEqual([

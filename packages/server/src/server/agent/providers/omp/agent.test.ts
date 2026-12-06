@@ -201,13 +201,7 @@ describe("OMP agent client and session", () => {
     });
     await omp.start({ model: "openai-codex/gpt-5.6" });
 
-    expect(omp.features()).toEqual([
-      expect.objectContaining({ id: "workflow_mode" }),
-      expect.objectContaining({
-        id: "fast_mode",
-        type: "toggle",
-        value: false,
-      }),
+    expect(omp.features().find(({ id }) => id === "oauth_account_credential")).toEqual(
       expect.objectContaining({
         id: "oauth_account_credential",
         type: "select",
@@ -219,7 +213,7 @@ describe("OMP agent client and session", () => {
           { id: "42", label: "bob@example.com · org:team" },
         ],
       }),
-    ]);
+    );
     omp.runtime().queueStateReports([
       {
         ...omp.runtime().state,
@@ -443,7 +437,7 @@ describe("OMP agent client and session", () => {
     expect(omp.eventTypes()).toContain("features_changed");
   });
 
-  test("confirms draft speed without waiting for automatic account display", async () => {
+  test("lists draft OAuth choices without starting OMP or reading a session credential", async () => {
     let credentialReadCount = 0;
     const omp = new OmpHarness({
       oauthAccounts: [
@@ -458,7 +452,6 @@ describe("OMP agent client and session", () => {
     const features = await omp.listFeatures({ model: "openai-codex/gpt-5.6" });
     expect(features).toEqual(
       expect.arrayContaining([
-        expect.objectContaining({ id: "fast_mode", type: "toggle", value: false }),
         expect.objectContaining({
           id: "oauth_account_credential",
           value: "automatic",
@@ -467,7 +460,7 @@ describe("OMP agent client and session", () => {
       ]),
     );
     expect(credentialReadCount).toBe(0);
-    expect(omp.latestRuntimeClosed()).toBe(true);
+    expect(omp.launchCount()).toBe(0);
   });
 
   test("reports the effective OAuth account selected by the runtime", async () => {
@@ -778,29 +771,9 @@ describe("OMP agent client and session", () => {
       featureValues: { oauth_account_credential: "7" },
     });
 
-    expect(omp.features()).toEqual([
-      expect.objectContaining({ id: "workflow_mode" }),
-      expect.objectContaining({
-        id: "fast_mode",
-        type: "toggle",
-        value: false,
-      }),
-    ]);
+    expect(omp.features().find(({ id }) => id === "oauth_account_credential")).toBeUndefined();
     expect(omp.recordedPrompts()).toEqual([]);
   });
-
-  test.each([true, false])(
-    "confirms supported and unsupported draft speed and retires its probe (supported=%s)",
-    async (fastModeSupported) => {
-      const omp = new OmpHarness({ fastModeSupported });
-      const features = await omp.listFeatures({
-        model: "openai-codex/gpt-5.6",
-        featureValues: { fast_mode: true },
-      });
-      expect(features.some((feature) => feature.id === "fast_mode")).toBe(fastModeSupported);
-      expect(omp.latestRuntimeClosed()).toBe(true);
-    },
-  );
 
   test.each(["claude-opus-4-8", "claude-opus-5", "claude-opus-5-5"])(
     "offers fast mode for direct Anthropic %s after explicit session activation",
@@ -958,11 +931,17 @@ describe("OMP agent client and session", () => {
     expect(await omp.runtimeInfo()).toMatchObject({ thinkingOptionId: "high" });
   });
 
-  test.each(["openai-codex/gpt-5.6", "anthropic/claude-opus-5-5"])(
-    "records only successful fast-mode transitions as system notices for %s",
-    async (model) => {
-      const omp = new OmpHarness();
-      await omp.start({ model });
+  const fastModels = [
+    { provider: "openai-codex", id: "gpt-5.6", api: "openai-codex-responses" },
+    { provider: "anthropic", id: "claude-opus-5-5", api: "anthropic-messages" },
+  ] as const;
+
+  test.each(fastModels)(
+    "records only successful fast-mode transitions as system notices for $provider/$id",
+    async (initialModel) => {
+      const { provider, id } = initialModel;
+      const omp = new OmpHarness({ initialModel });
+      await omp.start({ model: `${provider}/${id}` });
 
       await omp.setFeature("fast_mode", true);
       expect(omp.features()).toEqual(
@@ -976,8 +955,7 @@ describe("OMP agent client and session", () => {
         expect.arrayContaining([expect.objectContaining({ id: "fast_mode" })]),
       );
 
-      const [provider, id] = model.split("/");
-      await omp.setModel(provider!, id!);
+      await omp.setModel(provider, id, initialModel);
       expect(omp.features()).toEqual(
         expect.arrayContaining([expect.objectContaining({ id: "fast_mode", value: true })]),
       );
@@ -993,12 +971,12 @@ describe("OMP agent client and session", () => {
     },
   );
 
-  test.each(["openai-codex/gpt-5.6", "anthropic/claude-opus-5-5"])(
-    "applies a persisted fast-mode preference without adding a switch notice for %s",
-    async (model) => {
-      const omp = new OmpHarness();
+  test.each(fastModels)(
+    "applies a persisted fast-mode preference without adding a switch notice for $provider/$id",
+    async (initialModel) => {
+      const omp = new OmpHarness({ initialModel });
       await omp.start({
-        model,
+        model: `${initialModel.provider}/${initialModel.id}`,
         featureValues: { fast_mode: true },
       });
 
@@ -1029,7 +1007,7 @@ describe("OMP agent client and session", () => {
     {
       ...apiUltrafastModel,
       baseUrl: "https://gateway.example/v1",
-      serviceTiers: ["ultrafast"],
+      serviceTiers: ["priority", "ultrafast"],
     },
   ];
 
@@ -1142,23 +1120,33 @@ describe("OMP agent client and session", () => {
   );
 
   test.each([
-    { model: ultrafastModel, supported: false },
-    { model: { ...ultrafastModel, serviceTiers: ["priority"] }, supported: true },
-    { model: apiUltrafastModel, supported: false },
-    { model: { ...apiUltrafastModel, serviceTiers: [] }, supported: true },
-    { model: { ...apiUltrafastModel, baseUrl: "https://gateway.example/v1" }, supported: true },
+    { model: ultrafastModel, supported: false, fast: true },
+    { model: { ...ultrafastModel, serviceTiers: ["priority"] }, supported: true, fast: true },
+    { model: apiUltrafastModel, supported: false, fast: true },
+    { model: { ...apiUltrafastModel, serviceTiers: [] }, supported: true, fast: false },
+    {
+      model: { ...apiUltrafastModel, baseUrl: "https://gateway.example/v1" },
+      supported: true,
+      fast: true,
+    },
   ])(
     "never aliases a saved Ultrafast preference to boolean Fast without both capabilities",
-    async ({ model, supported }) => {
+    async ({ model, supported, fast }) => {
       const omp = new OmpHarness({ initialModel: model, ultrafastSupported: supported });
       const config = {
         model: `${model.provider}/${model.id}`,
         featureValues: { fast_mode: "ultrafast" },
       };
       await omp.start(config);
-      expect(omp.features()).not.toEqual(
-        expect.arrayContaining([expect.objectContaining({ id: "fast_mode" })]),
-      );
+      const speed = omp.features().find((feature) => feature.id === "fast_mode");
+      if (fast) expect(speed).toMatchObject({ type: "toggle", value: false });
+      else expect(speed).toBeUndefined();
+      expect(omp.timeline()).toContainEqual({
+        type: "extension_notification",
+        level: "warning",
+        message:
+          "OMP Ultrafast is unavailable for this session. Your speed preference has been kept.",
+      });
       await expect(omp.setFeature("fast_mode", "ultrafast")).rejects.toThrow("unavailable");
       expect(omp.fastModeRequests()).toEqual([]);
       expect(omp.runtime().setFastModeTierRequests).toEqual([]);
@@ -1175,15 +1163,17 @@ describe("OMP agent client and session", () => {
         api: "openai-codex-responses",
         serviceTiers: ["priority"],
       });
-      expect(omp.features()).not.toEqual(
-        expect.arrayContaining([expect.objectContaining({ id: "fast_mode" })]),
+      expect(omp.features()).toContainEqual(
+        expect.objectContaining({ id: "fast_mode", type: "toggle", value: false }),
       );
       expect(omp.runtime().state.fastModeTier).toBe("ultrafast");
       expect(omp.runtime().state.fastModeActive).toBe(false);
-      await expect(omp.setFeature("fast_mode", true)).rejects.toThrow("unavailable");
+      expect(omp.timeline()).toContainEqual(
+        expect.objectContaining({ type: "extension_notification", level: "warning" }),
+      );
       await omp.setModel("anthropic", "claude-opus-5-5", { api: "anthropic-messages" });
-      expect(omp.features()).not.toEqual(
-        expect.arrayContaining([expect.objectContaining({ id: "fast_mode" })]),
+      expect(omp.features()).toContainEqual(
+        expect.objectContaining({ id: "fast_mode", type: "toggle", value: false }),
       );
       await omp.setModel(candidate.provider, candidate.id, candidate);
       expect(omp.features()).toEqual(
@@ -1195,6 +1185,27 @@ describe("OMP agent client and session", () => {
       expect(omp.fastModeRequests()).toEqual([]);
     },
   );
+
+  test("shows only the live native tiers when priority is not declared", async () => {
+    const model = { ...ultrafastModel, serviceTiers: ["ultrafast"] };
+    const omp = new OmpHarness({ initialModel: model, ultrafastSupported: true });
+    await omp.start({
+      model: `${model.provider}/${model.id}`,
+      featureValues: { fast_mode: "on" },
+    });
+    expect(omp.features().find((feature) => feature.id === "fast_mode")).toMatchObject({
+      type: "select",
+      value: "off",
+      options: [{ id: "off" }, { id: "ultrafast" }],
+    });
+    expect(omp.timeline()).toContainEqual(
+      expect.objectContaining({ type: "extension_notification", level: "warning" }),
+    );
+    await expect(omp.setFeature("fast_mode", "on")).rejects.toThrow("Fast is unavailable");
+    await omp.setFeature("fast_mode", "ultrafast");
+    expect(omp.runtime().setFastModeTierRequests).toEqual(["ultrafast"]);
+    expect(omp.fastModeRequests()).toEqual([]);
+  });
 
   test("keeps rejected and failed native tier selections out of values and notices", async () => {
     const omp = new OmpHarness({ initialModel: ultrafastModel, ultrafastSupported: true });
@@ -1257,7 +1268,7 @@ describe("OMP agent client and session", () => {
   ])(
     "rejects a boolean Fast RPC that acknowledges an unavailable tier: $enabled/$active",
     async (result) => {
-      const omp = new OmpHarness();
+      const omp = new OmpHarness({ initialModel: fastModels[0] });
       await omp.start({ model: "openai-codex/gpt-5.6" });
       const setter = vi.spyOn(omp.runtime(), "setFastMode").mockResolvedValueOnce(result);
       await expect(omp.setFeature("fast_mode", true)).rejects.toThrow("did not apply");
@@ -1289,8 +1300,8 @@ describe("OMP agent client and session", () => {
     held.resolve();
     await select;
     await switchModel;
-    expect(omp.features()).not.toEqual(
-      expect.arrayContaining([expect.objectContaining({ id: "fast_mode" })]),
+    expect(omp.features()).toContainEqual(
+      expect.objectContaining({ id: "fast_mode", type: "toggle", value: false }),
     );
     expect(omp.runtime().setFastModeTierRequests).toEqual(["ultrafast"]);
     expect(omp.fastModeRequests()).toEqual([]);

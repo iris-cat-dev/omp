@@ -107,6 +107,7 @@ import { resolveCreateAgentTitles } from "./create-agent-title.js";
 import { ensureAgentLoaded } from "./agent-loading.js";
 import { startAgentRun } from "./agent-prompt.js";
 import type { PaseoToolCatalogFactory } from "./tools/types.js";
+import { OMP_FAST_MODE_FEATURE_ID } from "./providers/omp/agent.js";
 import { isOmpRpcUiToolApproval } from "./providers/omp/rpc-ui-permission-mapper.js";
 import { inspectOmpSessionHistoryAvailability } from "./providers/omp/session-descriptor.js";
 import {
@@ -7136,6 +7137,9 @@ export class AgentManager {
 
     let nextValues: Record<string, unknown> | null = null;
     for (const feature of features) {
+      // OMP reports effective speed separately from the saved user preference.
+      // Only an explicit successful setAgentFeature should replace that preference.
+      if (agent.provider === "omp" && feature.id === OMP_FAST_MODE_FEATURE_ID) continue;
       if (
         !Object.prototype.hasOwnProperty.call(configuredValues, feature.id) ||
         Object.is(configuredValues[feature.id], feature.value)

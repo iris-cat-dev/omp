@@ -31,9 +31,7 @@ vi.mock("@/hooks/use-form-preferences", () => {
 });
 const hosts = [{ serverId: "pet-host" }];
 const client = {
-  listProviderFeatures: async () => ({
-    features: [{ type: "toggle", id: "fast", label: "Fast", value: false }],
-  }),
+  listProviderFeatures: async () => ({ features: [] }),
 };
 vi.mock("@/runtime/host-runtime", () => ({
   useHosts: () => hosts,
@@ -60,6 +58,9 @@ const entries: ProviderSnapshotEntry[] = [
         { id: "high", label: "High" },
       ],
       defaultThinkingOptionId: "low",
+      metadata: {
+        draftFeatures: [{ type: "toggle", id: "fast_mode", label: "Fast", value: false }],
+      },
     })),
   },
   {
@@ -111,7 +112,7 @@ beforeEach(() => {
         model: "normal",
         mode: "auto",
         thinkingByModel: { normal: "low" },
-        featureValues: { fast: false },
+        featureValues: { fast_mode: false },
       },
     },
   };
@@ -221,10 +222,10 @@ describe("pet authoring preference isolation", () => {
           </QueryClientProvider>,
         ),
       );
-      await vi.waitFor(() => expect(features?.features[0]?.id).toBe("fast"));
-      await act(async () => features!.setFeatureValue("fast", true));
-      expect(features?.featureValues?.fast).toBe(true);
-      expect(state.preferences.providerPreferences?.omp.featureValues?.fast).toBe(
+      await vi.waitFor(() => expect(features?.features[0]?.id).toBe("fast_mode"));
+      await act(async () => features!.setFeatureValue("fast_mode", true));
+      expect(features?.featureValues?.fast_mode).toBe(true);
+      expect(state.preferences.providerPreferences?.omp.featureValues?.fast_mode).toBe(
         persistPreferences,
       );
     },

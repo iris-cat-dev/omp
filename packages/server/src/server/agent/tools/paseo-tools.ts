@@ -55,6 +55,7 @@ import {
 } from "../mcp-shared.js";
 import { sendPromptToAgent, setupFinishNotification } from "../agent-prompt.js";
 import { respondToAgentPermission } from "../permission-response.js";
+import { withOmpCatalogSpeed } from "../providers/omp/agent.js";
 import {
   OMP_WORKFLOW_FEATURE_ID,
   OMP_WORKFLOW_RESUME_FROM,
@@ -2675,14 +2676,19 @@ export function createPaseoToolCatalog(options: PaseoToolHostDependencies): Pase
         throw new Error(entry.error ?? `Provider '${providerId}' is unavailable`);
       }
       const selectedModel = settings?.model ?? resolvedProviderModel.model;
-      const features = await agentManager.listDraftFeatures({
+      const config: AgentSessionConfig = {
         provider: providerId,
         cwd: resolvedCwd,
         ...(settings?.modeId ? { modeId: settings.modeId } : {}),
         ...(selectedModel ? { model: selectedModel } : {}),
         ...(settings?.thinkingOptionId ? { thinkingOptionId: settings.thinkingOptionId } : {}),
         ...(settings?.features ? { featureValues: settings.features } : {}),
-      });
+      };
+      const draftFeatures = await agentManager.listDraftFeatures(config);
+      const features =
+        providerId === "omp"
+          ? withOmpCatalogSpeed(draftFeatures, entry.models, config)
+          : draftFeatures;
       return {
         content: [],
         structuredContent: ensureValidJson({

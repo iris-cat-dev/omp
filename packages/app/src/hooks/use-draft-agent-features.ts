@@ -11,6 +11,7 @@ import {
   TEAM_SETUP_FEATURE_ID,
   TeamSetupSchema,
 } from "@omp-desktop/protocol/agent-team";
+import { FAST_MODE_FEATURE_ID } from "@/agent-controls/policy";
 import { useHostFeature } from "@/runtime/host-features";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { mergeProviderPreferences, useFormPreferences } from "./use-form-preferences";
@@ -31,7 +32,11 @@ import {
 } from "./feature-preferences";
 import type { SupportedLocale } from "@/i18n/locales";
 import { useProvidersSnapshot } from "./use-providers-snapshot";
-import { findModelByReference, getModelDraftFeatures } from "@/provider-selection/model-catalog";
+import {
+  findModelByReference,
+  getModelDraftFeatures,
+  getOmpModelDraftFeatures,
+} from "@/provider-selection/model-catalog";
 import {
   PROVIDER_FEATURES_GC_TIME_MS,
   PROVIDER_FEATURES_STALE_TIME_MS,
@@ -81,6 +86,7 @@ export function useDraftAgentFeatures(input: {
   const { preferences, updatePreferences } = useFormPreferences();
   const normalizedCwd = cwd?.trim() || "";
   const normalizedProvider = provider ?? null;
+  const isOmp = normalizedProvider === "omp";
   const previousProviderRef = useRef<AgentProvider | null>(normalizedProvider);
   const persistedFeatureValues = useMemo(
     () => (provider ? (preferences.providerPreferences?.[provider]?.featureValues ?? {}) : {}),
@@ -91,19 +97,39 @@ export function useDraftAgentFeatures(input: {
     persistedFeatureValues.oauth_account_credential ??
     "automatic";
 
-  const isTeamCapableProvider =
-    normalizedProvider === "omp" || normalizedProvider === "antigravity";
-  const baseDraftConfig = useMemo<Pick<DraftFeatureConfig, "provider" | "cwd"> | null>(() => {
-    if (!normalizedProvider || !normalizedCwd) {
-      return null;
-    }
+  // Subscribe to the form's existing catalog without initiating a refresh.
+  const { entries: providerEntries } = useProvidersSnapshot(serverId ?? null, { enabled: false });
+  const providerEntry = providerEntries?.find((entry) => entry.provider === provider);
+  const selectedModel = useMemo(
+    () => (modelId ? findModelByReference(providerEntry?.models ?? null, modelId) : null),
+    [modelId, providerEntry?.models],
+  );
+  const catalogFeatures = useMemo(
+    () => (isOmp ? getOmpModelDraftFeatures(selectedModel) : getModelDraftFeatures(selectedModel)),
+    [isOmp, selectedModel],
+  );
+  const ompBaseModel = isOmp ? (selectedModel?.id ?? modelId?.trim() ?? null) : null;
+  // For a canonical OMP catalog model, the base response varies by upstream
+  // provider (OAuth accounts), not by model within that provider.
+  const ompModelSeparator = selectedModel?.id.indexOf("/") ?? -1;
+  const ompBaseModelKey =
+    ompBaseModel && ompModelSeparator > 0
+      ? ["provider", ompBaseModel.slice(0, ompModelSeparator)]
+      : ["model", ompBaseModel];
+  const isTeamCapableProvider = isOmp || normalizedProvider === "antigravity";
+  const baseDraftConfig = useMemo<Pick<
+    DraftFeatureConfig,
+    "provider" | "cwd" | "model"
+  > | null>(() => {
+    if (!normalizedProvider || !normalizedCwd) return null;
     return {
       provider: normalizedProvider,
       cwd: normalizedCwd,
+      ...(ompBaseModel ? { model: ompBaseModel } : {}),
     };
-  }, [normalizedCwd, normalizedProvider]);
+  }, [normalizedCwd, normalizedProvider, ompBaseModel]);
   const draftConfig = useMemo<DraftFeatureConfig | null>(() => {
-    if (!normalizedProvider || !normalizedCwd) {
+    if (isOmp || !normalizedProvider || !normalizedCwd) {
       return null;
     }
     if (normalizedProvider === "antigravity") {
@@ -123,37 +149,28 @@ export function useDraftAgentFeatures(input: {
       ...(thinkingOptionId ? { thinkingOptionId } : {}),
       featureValues: { oauth_account_credential: account },
     };
-  }, [account, modeId, modelId, normalizedCwd, normalizedProvider, thinkingOptionId]);
+  }, [account, isOmp, modeId, modelId, normalizedCwd, normalizedProvider, thinkingOptionId]);
 
-  // Subscribe to the form's existing catalog without initiating a refresh.
-  const { entries: providerEntries } = useProvidersSnapshot(serverId ?? null, { enabled: false });
-  const selectedModel = useMemo(
-    () =>
-      modelId
-        ? findModelByReference(
-            providerEntries?.find((entry) => entry.provider === provider)?.models ?? null,
-            modelId,
-          )
-        : null,
-    [modelId, provider, providerEntries],
-  );
   const modelCapabilities = useMemo(
     () =>
-      JSON.stringify([
-        selectedModel?.metadata?.provider,
-        selectedModel?.metadata?.modelId,
-        selectedModel?.metadata?.serviceTiers,
-        getModelDraftFeatures(selectedModel)?.map((feature) => [
-          feature.id,
-          feature.type,
-          ...(feature.type === "select" ? [feature.options.map((option) => option.id)] : []),
-        ]),
-      ]),
-    [selectedModel],
+      isOmp
+        ? null
+        : JSON.stringify([
+            selectedModel?.metadata?.provider,
+            selectedModel?.metadata?.modelId,
+            selectedModel?.metadata?.serviceTiers,
+            catalogFeatures?.map((feature) => [
+              feature.id,
+              feature.type,
+              ...(feature.type === "select" ? [feature.options.map((option) => option.id)] : []),
+            ]),
+          ]),
+    [catalogFeatures, isOmp, selectedModel],
   );
 
   const useScopedDraftFeatures = hostSupportsDraftFeatureScopes;
-  const needsModelProbe = !(useScopedDraftFeatures && normalizedProvider === "antigravity");
+  const needsModelProbe =
+    !isOmp && !(useScopedDraftFeatures && normalizedProvider === "antigravity");
   const baseFeaturesQuery = useQuery({
     queryKey: [
       ...providerFeaturesQueryRoot(serverId ?? null, normalizedProvider ?? undefined),
@@ -161,6 +178,9 @@ export function useDraftAgentFeatures(input: {
       normalizedCwd || null,
       allowTeam,
       hostSupportsTeam,
+      // OAuth mutations publish a new snapshot even when model declarations
+      // did not change. Refresh only the base request when that happens.
+      ...(isOmp ? [ompBaseModelKey, providerEntry?.fetchedAt ?? null] : []),
     ],
     enabled: Boolean(
       useScopedDraftFeatures && serverId && client && isConnected && baseDraftConfig,
@@ -222,19 +242,29 @@ export function useDraftAgentFeatures(input: {
     [baseResponse, modelResponse],
   );
   const availableFeaturesRaw = useMemo(() => {
+    if (isOmp) {
+      const base = baseResponse?.filter((feature) => feature.id !== FAST_MODE_FEATURE_ID);
+      const catalog = catalogFeatures?.filter(
+        (feature) => feature.id === FAST_MODE_FEATURE_ID || feature.id === WORKFLOW_MODE_FEATURE_ID,
+      );
+      const features = mergeDraftFeatures(base, catalog && withoutTeamWorkflowOption(catalog));
+      return features && !hostCanTeam ? withoutTeamWorkflowOption(features) : features;
+    }
     if (mergedResponse !== undefined) {
       return hostCanTeam ? mergedResponse : withoutTeamWorkflowOption(mergedResponse);
     }
-    const fallback = getModelDraftFeatures(selectedModel);
-    return fallback ? withoutTeamWorkflowOption(fallback) : undefined;
-  }, [hostCanTeam, mergedResponse, selectedModel]);
+    return catalogFeatures ? withoutTeamWorkflowOption(catalogFeatures) : undefined;
+  }, [baseResponse, catalogFeatures, hostCanTeam, isOmp, mergedResponse]);
   const availableFeatures = useMemo(() => availableFeaturesRaw ?? [], [availableFeaturesRaw]);
   const supportsTeam = availableFeatures.some(hasTeamWorkflowOption);
   const teamMetadataConfirmed = baseResponse !== undefined || modelResponse !== undefined;
   const teamMetadataLoading =
     (useScopedDraftFeatures && (baseFeaturesQuery.isPending || baseFeaturesQuery.isFetching)) ||
     (needsModelProbe && (featuresQuery.isPending || featuresQuery.isFetching));
-  const teamMetadataPending = hostCanTeam && !teamMetadataConfirmed && teamMetadataLoading;
+  const teamMetadataPending =
+    hostCanTeam &&
+    !teamMetadataConfirmed &&
+    (teamMetadataLoading || (isOmp && useScopedDraftFeatures && baseFeaturesQuery.isError));
   const featureValues = useMemo(() => {
     const resolved =
       availableFeaturesRaw === undefined
@@ -265,15 +295,18 @@ export function useDraftAgentFeatures(input: {
   ]);
 
   const activeFullQuery = needsModelProbe ? featuresQuery : baseFeaturesQuery;
-  const modelProbeReady = isConnected && activeFullQuery.isSuccess && !activeFullQuery.isFetching;
+  const modelSpeedReady =
+    isOmp || (isConnected && activeFullQuery.isSuccess && !activeFullQuery.isFetching);
   const features = useMemo(() => {
     const applied = applyFeatureValues(availableFeatures, featureValues);
-    return modelProbeReady ? applied : applied.filter((feature) => feature.id !== "fast_mode");
-  }, [availableFeatures, featureValues, modelProbeReady]);
+    return modelSpeedReady
+      ? applied
+      : applied.filter((feature) => feature.id !== FAST_MODE_FEATURE_ID);
+  }, [availableFeatures, featureValues, modelSpeedReady]);
 
   const selectedNonCodexLead =
     normalizedProvider !== null &&
-    (normalizedProvider !== "omp" || (Boolean(modelId) && !isTeamCodexModel("omp", modelId)));
+    (!isOmp || (Boolean(ompBaseModel) && !isTeamCodexModel("omp", ompBaseModel)));
   useEffect(() => {
     const previousProvider = previousProviderRef.current;
     previousProviderRef.current = normalizedProvider;
@@ -354,8 +387,8 @@ export function useDraftAgentFeatures(input: {
         return;
       }
       if (
-        featureId === "fast_mode" &&
-        (!modelProbeReady || !features.some((feature) => feature.id === "fast_mode"))
+        featureId === FAST_MODE_FEATURE_ID &&
+        (!modelSpeedReady || !features.some((feature) => feature.id === FAST_MODE_FEATURE_ID))
       )
         return;
       setLocalFeatureValues((current) => {
@@ -396,7 +429,7 @@ export function useDraftAgentFeatures(input: {
       supportsTeam,
       teamMetadataPending,
       features,
-      modelProbeReady,
+      modelSpeedReady,
     ],
   );
   const refetchBaseMetadata = baseFeaturesQuery.refetch;
@@ -435,11 +468,21 @@ export function useDraftAgentFeatures(input: {
     useScopedDraftFeatures,
   ]);
   const metadataStatus = useMemo<DraftAgentFeaturesResult["metadataStatus"]>(() => {
+    // This status is used by the model settings UI for Speed. OMP's
+    // background workflow/account lookup cannot make catalog Speed unready.
+    if (isOmp) return selectedModel ? "ready" : "error";
     if (!isConnected) return "error";
     if (activeFullQuery.isFetching || activeFullQuery.isPending) return "loading";
     if (activeFullQuery.isError) return "error";
     return "ready";
-  }, [isConnected, activeFullQuery.isFetching, activeFullQuery.isPending, activeFullQuery.isError]);
+  }, [
+    isOmp,
+    selectedModel,
+    isConnected,
+    activeFullQuery.isFetching,
+    activeFullQuery.isPending,
+    activeFullQuery.isError,
+  ]);
 
   return {
     features,

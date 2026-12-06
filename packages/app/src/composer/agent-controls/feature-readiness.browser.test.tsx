@@ -58,14 +58,13 @@ interface FeaturePayload {
   error?: string;
 }
 interface PendingRequest {
-  model: string | undefined;
-  account: unknown;
+  config: { provider: string; cwd: string; model?: string };
+  options: { scope?: "all" | "base"; allowTeam?: boolean } | undefined;
   resolve: (payload: FeaturePayload) => void;
 }
 const runtime = vi.hoisted(() => ({
   connected: true,
   hostFeatures: {} as Record<string, boolean>,
-  baseFeatures: undefined as AgentFeature[] | undefined,
   requests: [] as PendingRequest[],
   preferences: {} as FormPreferences,
 }));
@@ -76,16 +75,13 @@ vi.mock("@/runtime/host-runtime", () => ({
   useHostRuntimeIsConnected: () => runtime.connected,
   useHostRuntimeClient: () => ({
     listProviderFeatures: (
-      config: { model?: string; featureValues?: Record<string, unknown> },
+      config: PendingRequest["config"],
       options?: { scope?: "all" | "base"; allowTeam?: boolean },
     ) => {
-      if (options?.scope === "base") {
-        return Promise.resolve({ features: runtime.baseFeatures ?? [] });
-      }
       const pending = Promise.withResolvers<FeaturePayload>();
       runtime.requests.push({
-        model: config.model,
-        account: config.featureValues?.oauth_account_credential,
+        config,
+        options,
         resolve: pending.resolve,
       });
       return pending.promise;
@@ -130,9 +126,9 @@ let query: QueryClient;
 let i18n: I18n;
 let draft: DraftAgentFeaturesResult;
 
-function catalog(models: AgentModelDefinition[]) {
+function catalog(models: AgentModelDefinition[], fetchedAt?: string) {
   query.setQueryData(providersSnapshotQueryKey("isolated-host"), {
-    entries: [{ provider: "omp", status: "ready", enabled: true, models }],
+    entries: [{ provider: "omp", status: "ready", enabled: true, models, fetchedAt }],
   });
 }
 function catalogModel(features: AgentFeature[] = [tierFeature]): AgentModelDefinition {
@@ -144,20 +140,34 @@ function catalogModel(features: AgentFeature[] = [tierFeature]): AgentModelDefin
   };
 }
 
-function DraftConsumer({ model }: { model: string }) {
+interface DraftContext {
+  model: string;
+  cwd?: string;
+  modeId?: string;
+  thinkingOptionId?: string;
+}
+
+function DraftConsumer({
+  model,
+  cwd = "/isolated",
+  modeId = "ask",
+  thinkingOptionId = "high",
+}: DraftContext) {
   draft = useDraftAgentFeatures({
     serverId: "isolated-host",
     provider: "omp",
-    cwd: "/isolated",
-    modeId: "ask",
+    cwd,
+    modeId,
     modelId: model,
-    thinkingOptionId: "high",
+    thinkingOptionId,
     persistPreferences: false,
   });
   return (
     <>
       <output data-testid="saved-speed">{String(draft.featureValues?.fast_mode)}</output>
-      <button onClick={draft.ensureMetadata}>Open model settings</button>
+      <button type="button" onClick={draft.ensureMetadata}>
+        Open model settings
+      </button>
       <ModelSettingsPanel
         thinkingOptions={[]}
         fastMode={partitionModelFeatures(draft.features).fastMode}
@@ -167,7 +177,7 @@ function DraftConsumer({ model }: { model: string }) {
     </>
   );
 }
-function Page({ model, live, draftKey }: { model: string; live?: boolean; draftKey?: string }) {
+function Page({ live, ...context }: DraftContext & { live?: boolean }) {
   return (
     <I18nextProvider i18n={i18n}>
       <QueryClientProvider client={query}>
@@ -178,7 +188,7 @@ function Page({ model, live, draftKey }: { model: string; live?: boolean; draftK
             featureMetadataStatus="ready"
           />
         ) : (
-          <DraftConsumer key={draftKey} model={model} />
+          <DraftConsumer {...context} />
         )}
       </QueryClientProvider>
     </I18nextProvider>
@@ -188,8 +198,7 @@ beforeEach(async () => {
   vi.stubGlobal("React", React);
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   runtime.connected = true;
-  runtime.hostFeatures = {};
-  runtime.baseFeatures = undefined;
+  runtime.hostFeatures = { draftFeatureScopes: true };
   runtime.requests = [];
   runtime.preferences = {
     providerPreferences: { omp: { featureValues: { fast_mode: "ultrafast" } } },
@@ -220,190 +229,133 @@ afterEach(() => {
 });
 
 describe("production draft Speed readiness", () => {
-  it("hides failed speed detection and restores the saved tier after a model change", async () => {
-    const view = render(<Page model="openai-codex/sol" />);
-    act(() => draft.setFeatureValue("fast_mode", "on"));
-    expect(screen.getByTestId("saved-speed").textContent).toBe("ultrafast");
-    await waitFor(() => expect(runtime.requests).toHaveLength(1));
-    act(() =>
-      runtime.requests[0]!.resolve({
-        features: [],
-        error: "Native capability endpoint unavailable",
-      }),
-    );
-    await waitFor(() => expect(draft.metadataStatus).toBe("error"));
-    expect(screen.queryByTestId("model-settings-panel")).toBeNull();
-    expect(screen.queryByText("Native capability endpoint unavailable")).toBeNull();
-    expect(screen.queryByRole("button", { name: "Retry speed detection" })).toBeNull();
-    act(() => draft.setFeatureValue("fast_mode", "on"));
-    expect(screen.getByTestId("saved-speed").textContent).toBe("ultrafast");
-    view.rerender(<Page model="openai-codex/next" />);
-    await waitFor(() => expect(runtime.requests).toHaveLength(2));
-    act(() => runtime.requests[1]!.resolve({ features: [tierFeature] }));
-    const selector = await screen.findByTestId("model-settings-fast-mode");
+  it("keeps catalog Speed interactive while scoped metadata is pending or fails", async () => {
+    catalog([{ ...catalogModel(), aliases: ["sol"] }]);
+    const view = render(<Page model="sol" />);
+    const selector = screen.getByTestId("model-settings-fast-mode");
     expect(selector.textContent).toContain("Ultrafast");
+    await waitFor(() => expect(runtime.requests).toHaveLength(1));
+    expect(runtime.requests[0]!.config).toEqual({
+      provider: "omp",
+      cwd: "/isolated",
+      model: "openai-codex/sol",
+    });
+    expect(runtime.requests[0]!.options).toEqual({ scope: "base", allowTeam: true });
+    expect(draft.isLoading).toBe(true);
     fireEvent.click(selector);
     fireEvent.click(await screen.findByText("Standard"));
-    await waitFor(() => expect(screen.getByTestId("saved-speed").textContent).toBe("off"));
-  });
+    expect(screen.getByTestId("saved-speed").textContent).toBe("off");
 
-  it("renders confirmed unsupported without discarding a saved Ultrafast preference", async () => {
-    render(<Page model="openai-codex/older" />);
-    await waitFor(() => expect(runtime.requests).toHaveLength(1));
-    act(() => runtime.requests[0]!.resolve({ features: [] }));
-    await screen.findByTestId("model-settings-fast-mode-unsupported");
-    expect(screen.getByTestId("saved-speed").textContent).toBe("ultrafast");
-    expect(screen.queryByTestId("model-settings-fast-mode")).toBeNull();
-  });
-
-  it("does not present saved Ultrafast as a legacy Fast toggle after confirmation", async () => {
-    render(<Page model="openai-codex/legacy-runtime" />);
-    await waitFor(() => expect(runtime.requests).toHaveLength(1));
-    act(() =>
-      runtime.requests[0]!.resolve({
-        features: [{ id: "fast_mode", label: "Fast", type: "toggle", value: false }],
-      }),
-    );
-    await screen.findByTestId("model-settings-fast-mode-unsupported");
-    expect(screen.getByTestId("saved-speed").textContent).toBe("ultrafast");
-    expect(screen.queryByTestId("model-settings-fast-mode")).toBeNull();
-  });
-
-  it("keeps confirmed Speed interactive when reopening settings and creating another draft", async () => {
-    const view = render(<Page model="openai-codex/sol" draftKey="one" />);
-    await waitFor(() => expect(runtime.requests).toHaveLength(1));
-    act(() => runtime.requests[0]!.resolve({ features: [tierFeature] }));
-    await screen.findByTestId("model-settings-fast-mode");
+    act(() => runtime.requests[0]!.resolve({ features: [accountFeature] }));
+    await waitFor(() => expect(draft.features).toContainEqual(accountFeature));
+    act(() => draft.setFeatureValue("oauth_account_credential", "42"));
+    expect(draft.featureValues?.oauth_account_credential).toBe("42");
+    view.rerender(<Page model="sol" modeId="full" thinkingOptionId="low" />);
     fireEvent.click(screen.getByText("Open model settings"));
-    fireEvent.click(screen.getByText("Open model settings"));
-    view.rerender(<Page model="openai-codex/sol" draftKey="two" />);
-    expect(screen.getByTestId("model-settings-fast-mode").textContent).toContain("Ultrafast");
-    expect(screen.queryByTestId("model-settings-fast-mode-loading")).toBeNull();
+    expect(screen.getByTestId("model-settings-fast-mode").textContent).toContain("Standard");
     expect(runtime.requests).toHaveLength(1);
-  });
 
-  it("reuses confirmation until the 30-minute boundary, then blocks Speed during the new check", async () => {
-    let now = Date.now();
-    vi.spyOn(Date, "now").mockImplementation(() => now);
-    const confirmedAt = now;
-    const view = render(<Page model="openai-codex/sol" draftKey="one" />);
-    await waitFor(() => expect(runtime.requests).toHaveLength(1));
-    act(() => runtime.requests[0]!.resolve({ features: [tierFeature] }));
-    await screen.findByTestId("model-settings-fast-mode");
-    now = confirmedAt + 30 * 60_000 - 1;
-    view.rerender(<Page model="openai-codex/sol" draftKey="before-expiry" />);
-    expect(screen.getByTestId("model-settings-fast-mode")).toBeDefined();
-    expect(runtime.requests).toHaveLength(1);
-    now += 1;
-    view.rerender(<Page model="openai-codex/sol" draftKey="at-expiry" />);
+    view.rerender(<Page model="sol" cwd="/other" />);
     await waitFor(() => expect(runtime.requests).toHaveLength(2));
-    expect(screen.queryByTestId("model-settings-fast-mode")).toBeNull();
-    act(() => runtime.requests[1]!.resolve({ features: [] }));
-    await screen.findByTestId("model-settings-fast-mode-unsupported");
-    expect(screen.getByTestId("saved-speed").textContent).toBe("ultrafast");
+    expect(screen.getByTestId("model-settings-fast-mode").textContent).toContain("Standard");
+    expect(runtime.requests[1]!.config).toEqual({
+      provider: "omp",
+      cwd: "/other",
+      model: "openai-codex/sol",
+    });
+    expect(runtime.requests[1]!.options?.scope).toBe("base");
+    act(() =>
+      runtime.requests[1]!.resolve({ features: [], error: "Account metadata unavailable" }),
+    );
+    await waitFor(() => expect(draft.isLoading).toBe(false));
+    expect(screen.getByTestId("model-settings-fast-mode").textContent).toContain("Standard");
+    expect(screen.queryByText("Account metadata unavailable")).toBeNull();
   });
 
-  it("ignores unchanged capabilities and unrelated model updates", async () => {
-    render(<Page model="openai-codex/sol" />);
+  it("restores local Ultrafast after unsupported and legacy models without a new request", async () => {
+    runtime.preferences = {};
+    const unsupported = { ...catalogModel([]), id: "openai-codex/unsupported" };
+    const legacy = { ...catalogModel(), id: "openai-codex/legacy", metadata: undefined };
+    catalog([catalogModel(), unsupported, legacy]);
+    const view = render(<Page model="openai-codex/sol" />);
     await waitFor(() => expect(runtime.requests).toHaveLength(1));
-    act(() => runtime.requests[0]!.resolve({ features: [tierFeature] }));
-    await screen.findByTestId("model-settings-fast-mode");
-    act(() =>
-      catalog([
-        { ...catalogModel(), label: "Renamed Sol" },
-        { ...catalogModel([]), id: "openai-codex/another" },
-      ]),
-    );
-    fireEvent.click(screen.getByText("Open model settings"));
+    fireEvent.click(screen.getByTestId("model-settings-fast-mode"));
+    fireEvent.click(await screen.findByText("Ultrafast"));
+    expect(screen.getByTestId("saved-speed").textContent).toBe("ultrafast");
+
+    for (const model of [unsupported, legacy]) {
+      view.rerender(<Page model={model.id} />);
+      expect(screen.getByTestId("model-settings-fast-mode-unsupported")).toBeDefined();
+      expect(screen.queryByTestId("model-settings-fast-mode")).toBeNull();
+      act(() => draft.setFeatureValue("fast_mode", "on"));
+      expect(screen.getByTestId("saved-speed").textContent).toBe("ultrafast");
+    }
+    view.rerender(<Page model="openai-codex/sol" />);
     expect(screen.getByTestId("model-settings-fast-mode").textContent).toContain("Ultrafast");
     expect(runtime.requests).toHaveLength(1);
   });
 
-  it("reconfirms a changed selected-model capability before exposing Speed", async () => {
+  it("updates Speed from the selected catalog entry, not the latest base response", async () => {
     render(<Page model="openai-codex/sol" />);
     await waitFor(() => expect(runtime.requests).toHaveLength(1));
-    act(() => runtime.requests[0]!.resolve({ features: [tierFeature] }));
-    await screen.findByTestId("model-settings-fast-mode");
     act(() => catalog([catalogModel([])]));
-    await waitFor(() => expect(runtime.requests).toHaveLength(2));
-    expect(screen.queryByTestId("model-settings-fast-mode")).toBeNull();
-    act(() => runtime.requests[1]!.resolve({ features: [] }));
     await screen.findByTestId("model-settings-fast-mode-unsupported");
+    act(() => runtime.requests[0]!.resolve({ features: [liveTierFeature, accountFeature] }));
+    await waitFor(() => expect(draft.features).toContainEqual(accountFeature));
+    expect(screen.queryByTestId("model-settings-fast-mode")).toBeNull();
     expect(screen.getByTestId("saved-speed").textContent).toBe("ultrafast");
-  });
-
-  it("retries failed detection on the next settings visit instead of caching unsupported", async () => {
-    render(<Page model="openai-codex/sol" />);
-    await waitFor(() => expect(runtime.requests).toHaveLength(1));
-    act(() => runtime.requests[0]!.resolve({ features: [], error: "Unavailable" }));
-    await waitFor(() => expect(draft.metadataStatus).toBe("error"));
-    expect(screen.queryByTestId("model-settings-fast-mode-unsupported")).toBeNull();
-    fireEvent.click(screen.getByText("Open model settings"));
-    await waitFor(() => expect(runtime.requests).toHaveLength(2));
-    act(() => runtime.requests[1]!.resolve({ features: [tierFeature] }));
+    act(() => catalog([catalogModel()]));
     expect((await screen.findByTestId("model-settings-fast-mode")).textContent).toContain(
       "Ultrafast",
     );
+    expect(runtime.requests).toHaveLength(1);
   });
 
-  it("reconfirms cached Speed after reconnecting to the host", async () => {
+  it("does not probe unscoped hosts even when opening settings while disconnected", () => {
+    runtime.hostFeatures = {};
     const view = render(<Page model="openai-codex/sol" />);
-    await waitFor(() => expect(runtime.requests).toHaveLength(1));
-    act(() => runtime.requests[0]!.resolve({ features: [tierFeature] }));
-    await screen.findByTestId("model-settings-fast-mode");
+    fireEvent.click(screen.getByText("Open model settings"));
+    expect(screen.getByTestId("model-settings-fast-mode").textContent).toContain("Ultrafast");
     runtime.connected = false;
     view.rerender(<Page model="openai-codex/sol" />);
-    expect(screen.queryByTestId("model-settings-fast-mode")).toBeNull();
+    fireEvent.click(screen.getByText("Open model settings"));
+    expect(screen.getByTestId("model-settings-fast-mode").textContent).toContain("Ultrafast");
+    expect(runtime.requests).toHaveLength(0);
+  });
+
+  it("refreshes base metadata without rechecking Speed after snapshot refresh and reconnect", async () => {
+    const models = [catalogModel()];
+    const view = render(<Page model="openai-codex/sol" />);
+    await waitFor(() => expect(runtime.requests).toHaveLength(1));
+    act(() => runtime.requests[0]!.resolve({ features: [] }));
+    await waitFor(() => expect(draft.isLoading).toBe(false));
+
+    act(() => catalog(models, "2026-12-06T01:00:00Z"));
+    await waitFor(() => expect(runtime.requests).toHaveLength(2));
+    expect(screen.getByTestId("model-settings-fast-mode").textContent).toContain("Ultrafast");
+    act(() => runtime.requests[1]!.resolve({ features: [accountFeature] }));
+    await waitFor(() => expect(draft.features).toContainEqual(accountFeature));
+
+    runtime.connected = false;
+    view.rerender(<Page model="openai-codex/sol" />);
+    expect(screen.getByTestId("model-settings-fast-mode").textContent).toContain("Ultrafast");
     act(() =>
       invalidateServerDataQueriesAfterReconnect({ queryClient: query, serverId: "isolated-host" }),
     );
     runtime.connected = true;
     view.rerender(<Page model="openai-codex/sol" />);
-    await waitFor(() => expect(runtime.requests).toHaveLength(2));
-    expect(screen.queryByTestId("model-settings-fast-mode")).toBeNull();
-    act(() => runtime.requests[1]!.resolve({ features: [] }));
-    await screen.findByTestId("model-settings-fast-mode-unsupported");
-  });
-
-  it("does not accept late responses from the previous model or overwrite live session features", async () => {
-    const view = render(<Page model="openai-codex/old" />);
-    await waitFor(() => expect(runtime.requests).toHaveLength(1));
-    view.rerender(<Page model="openai-codex/new" />);
-    await waitFor(() => expect(runtime.requests).toHaveLength(2));
-    act(() => runtime.requests[0]!.resolve({ features: [tierFeature] }));
-    expect(screen.queryByTestId("model-settings-fast-mode")).toBeNull();
-    view.rerender(<Page model="openai-codex/new" live />);
-    act(() => runtime.requests[1]!.resolve({ features: [] }));
-    await waitFor(() =>
-      expect(screen.getByTestId("model-settings-fast-mode").textContent).toContain("Fast"),
-    );
-    expect(screen.queryByTestId("model-settings-fast-mode-unsupported")).toBeNull();
-  });
-
-  it("reconfirms account changes and blocks stale cached speed while rechecking or failed", async () => {
-    render(<Page model="openai-codex/sol" />);
-    await waitFor(() => expect(runtime.requests).toHaveLength(1));
-    act(() => runtime.requests[0]!.resolve({ features: [tierFeature, accountFeature] }));
-    await screen.findByTestId("model-settings-fast-mode");
-    act(() => draft.setFeatureValue("oauth_account_credential", "42"));
-    await waitFor(() => expect(runtime.requests).toHaveLength(2));
-    expect(runtime.requests[1]!.account).toBe("42");
-    expect(screen.queryByTestId("model-settings-fast-mode")).toBeNull();
-    act(() => runtime.requests[1]!.resolve({ features: [tierFeature, accountFeature] }));
-    await screen.findByTestId("model-settings-fast-mode");
-    act(() => {
-      void query.invalidateQueries({ queryKey: ["providerFeatures"] });
-    });
     await waitFor(() => expect(runtime.requests).toHaveLength(3));
-    expect(screen.queryByTestId("model-settings-fast-mode")).toBeNull();
-    act(() =>
-      runtime.requests[2]!.resolve({ features: [], error: "Cannot read installed runtime" }),
-    );
-    await waitFor(() => expect(draft.metadataStatus).toBe("error"));
-    expect(screen.queryByTestId("model-settings-panel")).toBeNull();
-    expect(screen.queryByText("Cannot read installed runtime")).toBeNull();
-    act(() => draft.setFeatureValue("fast_mode", "on"));
-    expect(screen.getByTestId("saved-speed").textContent).toBe("ultrafast");
+    expect(screen.getByTestId("model-settings-fast-mode").textContent).toContain("Ultrafast");
+    expect(runtime.requests.every((request) => request.options?.scope === "base")).toBe(true);
+  });
+
+  it("does not overwrite the live session's Speed with catalog or a late base response", async () => {
+    const view = render(<Page model="openai-codex/sol" />);
+    await waitFor(() => expect(runtime.requests).toHaveLength(1));
+    view.rerender(<Page model="openai-codex/sol" live />);
+    act(() => runtime.requests[0]!.resolve({ features: [] }));
+    expect(screen.getByTestId("model-settings-fast-mode").textContent).toContain("Fast");
+    expect(screen.queryByTestId("model-settings-fast-mode-unsupported")).toBeNull();
   });
 
   it("makes the visible billing warning the Speed control's accessible description", () => {
@@ -414,7 +366,7 @@ describe("production draft Speed readiness", () => {
     );
   });
 
-  it("keeps Team workflow selectable while Speed detection is pending or fails", async () => {
+  it("keeps Team workflow selectable when a background base refresh fails", async () => {
     const workflowWithTeam: Extract<AgentFeature, { type: "select" }> = {
       id: "workflow_mode",
       label: "Workflow",
@@ -428,9 +380,11 @@ describe("production draft Speed readiness", () => {
       ],
     };
     runtime.hostFeatures = { ompTeamWorkflow: true, draftFeatureScopes: true };
-    runtime.baseFeatures = [workflowWithTeam];
-    render(<Page model="openai-codex/gpt-6.2-sol" />);
+    catalog([catalogModel([workflowWithTeam, tierFeature])]);
+    render(<Page model="openai-codex/sol" />);
     await waitFor(() => expect(runtime.requests).toHaveLength(1));
+    expect(screen.getByTestId("model-settings-fast-mode").textContent).toContain("Ultrafast");
+    act(() => runtime.requests[0]!.resolve({ features: [workflowWithTeam] }));
     await waitFor(() =>
       expect(draft.features).toContainEqual(
         expect.objectContaining({
@@ -439,14 +393,15 @@ describe("production draft Speed readiness", () => {
         }),
       ),
     );
-    await screen.findByTestId("model-settings-fast-mode-loading");
     act(() => draft.setFeatureValue("workflow_mode", "team"));
     expect(draft.featureValues?.workflow_mode).toBe("team");
-    act(() =>
-      runtime.requests[0]!.resolve({ features: [], error: "OMP capability detection timed out" }),
-    );
-    await waitFor(() => expect(draft.metadataStatus).toBe("error"));
-    expect(screen.queryByTestId("model-settings-panel")).toBeNull();
+    act(() => {
+      void query.invalidateQueries({ queryKey: ["providerFeatures"] });
+    });
+    await waitFor(() => expect(runtime.requests).toHaveLength(2));
+    act(() => runtime.requests[1]!.resolve({ features: [], error: "Base metadata unavailable" }));
+    await waitFor(() => expect(query.isFetching()).toBe(0));
+    expect(screen.getByTestId("model-settings-fast-mode").textContent).toContain("Ultrafast");
     expect(draft.featureValues?.workflow_mode).toBe("team");
   });
 });

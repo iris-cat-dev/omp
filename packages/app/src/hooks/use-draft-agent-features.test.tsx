@@ -100,7 +100,7 @@ async function render(
       </QueryClientProvider>,
     );
   });
-  await vi.waitFor(() => expect(result.metadataStatus).toBe("ready"));
+  await vi.waitFor(() => expect(result.isLoading).toBe(false));
 }
 function selectedSpeed() {
   return result.features.find((feature) => feature.id === "fast_mode");
@@ -111,7 +111,7 @@ beforeEach(() => {
   state.hostSupportsTeam = false;
   state.hostSupportsDraftFeatureScopes = true;
   state.listProviderFeatures.mockReset();
-  state.listProviderFeatures.mockResolvedValue({ features: [legacy] });
+  state.listProviderFeatures.mockResolvedValue({ features: [] });
   state.entries = [];
   root = createRoot(document.createElement("div"));
   queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -193,7 +193,7 @@ describe("draft catalog speed controls", () => {
   ] as const)("normalizes saved legacy %s for the supported selector", async (saved, value) => {
     state.saved = { fast_mode: saved };
     setModels([catalogModel("supported", [speed])]);
-    state.listProviderFeatures.mockResolvedValue({ features: [speed] });
+    state.listProviderFeatures.mockResolvedValue({ features: [legacy] });
     await render("supported");
     expect(selectedSpeed()).toMatchObject({ type: "select", value });
     expect(result.featureValues?.fast_mode).toBe(value);
@@ -201,8 +201,8 @@ describe("draft catalog speed controls", () => {
 
   it("keeps saved boolean Fast on a legacy two-state model", async () => {
     state.saved = { fast_mode: true };
-    setModels([catalogModel("legacy", [legacy])]);
-    await render("legacy");
+    setModels([catalogModel("openai-codex/legacy")]);
+    await render("openai-codex/legacy");
     expect(selectedSpeed()).toMatchObject({ type: "toggle", value: true });
     expect(result.featureValues?.fast_mode).toBe(true);
   });
@@ -213,11 +213,6 @@ describe("draft catalog speed controls", () => {
       catalogModel("unsupported", []),
       catalogModel("legacy", [legacy]),
     ]);
-    state.listProviderFeatures.mockImplementation(async (config: { model: string }) => {
-      if (config.model === "supported") return { features: [speed] };
-      if (config.model === "legacy") return { features: [legacy] };
-      return { features: [] };
-    });
     await render("supported", { fast_mode: "ultrafast" });
     expect(selectedSpeed()).toMatchObject({ type: "select", value: "ultrafast" });
     await render("unsupported");
@@ -231,34 +226,32 @@ describe("draft catalog speed controls", () => {
     expect(result.featureValues?.fast_mode).toBe("ultrafast");
   });
 
-  it("does not let an old catalog override native unsupported confirmation", async () => {
+  it("treats a valid catalog declaration that omits Speed as authoritative", async () => {
+    const workflow: AgentFeature = {
+      id: "workflow_mode",
+      label: "Workflow",
+      type: "select",
+      value: "standard",
+      options: [{ id: "standard", label: "Standard" }],
+    };
     state.saved = { fast_mode: "ultrafast" };
-    state.listProviderFeatures.mockResolvedValue({ features: [] });
-    setModels([catalogModel("same", [speed])]);
-    await render("same");
-    expect(selectedSpeed()).toBeUndefined();
+    state.listProviderFeatures.mockResolvedValue({ features: [speed] });
+    const id = "openai-codex/same";
+    setModels([catalogModel(id, [workflow])]);
+    await render(id);
+    expect(result.features).toEqual([workflow]);
     expect(result.featureValues?.fast_mode).toBe("ultrafast");
   });
 
-  it("blocks catalog Ultrafast after native detection fails", async () => {
+  it("keeps catalog Speed usable when the scoped base request fails", async () => {
     state.saved = { fast_mode: "ultrafast" };
-    state.listProviderFeatures.mockResolvedValue({
-      features: [],
-      error: "Native detection failed",
-    });
+    state.listProviderFeatures.mockResolvedValue({ features: [], error: "Base request failed" });
     setModels([catalogModel("same", [speed])]);
-    await act(async () => {
-      root.render(
-        <QueryClientProvider client={queryClient}>
-          <Probe modelId="same" />
-        </QueryClientProvider>,
-      );
-    });
-    await vi.waitFor(() => expect(result.metadataStatus).toBe("error"));
-    expect(selectedSpeed()).toBeUndefined();
-    expect(result.featureValues?.fast_mode).toBe("ultrafast");
+    await render("same");
+    expect(result.metadataStatus).toBe("ready");
+    expect(selectedSpeed()).toMatchObject({ type: "select", value: "ultrafast" });
     act(() => result.setFeatureValue("fast_mode", "on"));
-    expect(result.featureValues?.fast_mode).toBe("ultrafast");
+    expect(result.featureValues?.fast_mode).toBe("on");
   });
 });
 
@@ -403,108 +396,57 @@ describe("decoupled draft Team workflow and model speed readiness", () => {
     return feature?.type === "select" ? feature.options.map((option) => option.id) : [];
   }
 
-  it("offers Team immediately on supported GPT drafts while the model speed probe is delayed", async () => {
+  it("uses catalog workflow and Speed while resolving Team in the scoped request", async () => {
     state.hostSupportsTeam = true;
-    setModels([catalogModel("openai-codex/gpt-6.2-sol", [ompWorkflowWithoutTeam, speed])]);
-    const slowProbe = Promise.withResolvers<{ features: AgentFeature[] }>();
-    state.listProviderFeatures.mockImplementation(
-      async (_config: { provider: string; model?: string }, options?: { scope?: string }) => {
-        if (options?.scope === "base") {
-          return { features: [ompWorkflowWithTeam] };
-        }
-        return slowProbe.promise;
-      },
-    );
+    const model = "openai-codex/gpt-6.2-sol";
+    setModels([catalogModel(model, [ompWorkflowWithoutTeam, speed])]);
+    const pendingBase = Promise.withResolvers<{ features: AgentFeature[] }>();
+    state.listProviderFeatures.mockReturnValue(pendingBase.promise);
 
-    await renderProvider("omp", "openai-codex/gpt-6.2-sol");
-    await vi.waitFor(() => expect(workflowOptions()).toContain("team"));
-    // Speed remains loading and hidden until the real probe completes.
-    expect(result.metadataStatus).toBe("loading");
-    expect(selectedSpeed()).toBeUndefined();
-
-    const setup = defaultTeamSetup();
-    act(() => {
-      result.setFeatureValue("workflow_mode", "team");
-      result.setFeatureValue(TEAM_SETUP_FEATURE_ID, setup);
-    });
-    expect(result.featureValues?.workflow_mode).toBe("team");
-    expect(result.featureValues?.[TEAM_SETUP_FEATURE_ID]).toEqual(setup);
-    expect(result.features.find((feature) => feature.id === "workflow_mode")?.value).toBe("team");
-
-    // Once the slow probe resolves, Speed appears while Team configuration stays intact.
-    await act(async () => {
-      slowProbe.resolve({ features: [ompWorkflowWithTeam, speed] });
-    });
-    await vi.waitFor(() => expect(result.metadataStatus).toBe("ready"));
+    await renderProvider("omp", model);
+    expect(workflowOptions()).not.toContain("team");
     expect(selectedSpeed()).toMatchObject({ type: "select", value: "off" });
-    expect(result.featureValues?.workflow_mode).toBe("team");
-    expect(result.featureValues?.[TEAM_SETUP_FEATURE_ID]).toEqual(setup);
-  });
-
-  it("keeps Team selectable and retains Team configuration when the model speed probe fails", async () => {
-    state.hostSupportsTeam = true;
-    state.saved = { fast_mode: "ultrafast" };
-    setModels([catalogModel("openai-codex/gpt-6.2-sol", [ompWorkflowWithoutTeam, speed])]);
-    state.listProviderFeatures.mockImplementation(
-      async (_config: { provider: string }, options?: { scope?: string }) => {
-        if (options?.scope === "base") {
-          return { features: [ompWorkflowWithTeam] };
-        }
-        return { features: [], error: "OMP capability detection timed out" };
-      },
+    expect(result.metadataStatus).toBe("ready");
+    expect(result.isLoading).toBe(true);
+    expect(state.listProviderFeatures).toHaveBeenCalledExactlyOnceWith(
+      { provider: "omp", cwd: "/workspace", model },
+      { scope: "base", allowTeam: true },
     );
 
-    await renderProvider("omp", "openai-codex/gpt-6.2-sol");
-    await vi.waitFor(() => expect(result.metadataStatus).toBe("error"));
-    expect(workflowOptions()).toContain("team");
-    expect(selectedSpeed()).toBeUndefined();
-
-    const setup = defaultTeamSetup();
-    act(() => {
-      result.setFeatureValue("workflow_mode", "team");
-      result.setFeatureValue(TEAM_SETUP_FEATURE_ID, setup);
-    });
-    expect(result.featureValues?.workflow_mode).toBe("team");
-    expect(result.featureValues?.[TEAM_SETUP_FEATURE_ID]).toEqual(setup);
-    // Failed speed probe still blocks mutating fast_mode.
-    act(() => result.setFeatureValue("fast_mode", "on"));
-    expect(result.featureValues?.fast_mode).toBe("ultrafast");
+    await act(async () => pendingBase.resolve({ features: [ompWorkflowWithTeam] }));
+    await vi.waitFor(() => expect(workflowOptions()).toContain("team"));
+    expect(selectedSpeed()).toMatchObject({ type: "select", value: "off" });
   });
 
-  it("preserves selected Team across OMP model switches while the new model probe is pending or fails", async () => {
+  it("preserves selected Team while switching upstream providers and the new base request fails", async () => {
     state.hostSupportsTeam = true;
-    const secondProbe = Promise.withResolvers<{ features: AgentFeature[]; error?: string }>();
-    state.listProviderFeatures.mockImplementation(
-      async (config: { model?: string }, options?: { scope?: string }) => {
-        if (options?.scope === "base") {
-          return { features: [ompWorkflowWithTeam] };
-        }
-        if (config.model === "openai-codex/gpt-6.2-sol") {
-          return { features: [ompWorkflowWithTeam, speed] };
-        }
-        return secondProbe.promise;
-      },
-    );
+    const firstModel = "openai-codex/gpt-6.2-sol";
+    const secondModel = "openai/gpt-next";
+    setModels([
+      catalogModel(firstModel, [ompWorkflowWithoutTeam, speed]),
+      catalogModel(secondModel, [ompWorkflowWithoutTeam]),
+    ]);
+    const secondBase = Promise.withResolvers<{ features: AgentFeature[]; error?: string }>();
+    state.listProviderFeatures
+      .mockResolvedValueOnce({ features: [ompWorkflowWithTeam] })
+      .mockReturnValueOnce(secondBase.promise);
 
-    await renderProvider("omp", "openai-codex/gpt-6.2-sol");
-    await vi.waitFor(() => expect(result.metadataStatus).toBe("ready"));
+    await renderProvider("omp", firstModel);
+    await vi.waitFor(() => expect(workflowOptions()).toContain("team"));
     const setup = defaultTeamSetup();
     act(() => {
       result.setFeatureValue("workflow_mode", "team");
       result.setFeatureValue(TEAM_SETUP_FEATURE_ID, setup);
     });
 
-    await renderProvider("omp", "openai-codex/gpt-next");
-    expect(result.metadataStatus).toBe("loading");
-    expect(workflowOptions()).toContain("team");
+    await renderProvider("omp", secondModel);
+    expect(result.metadataStatus).toBe("ready");
+    expect(workflowOptions()).not.toContain("team");
     expect(result.featureValues?.workflow_mode).toBe("team");
     expect(result.featureValues?.[TEAM_SETUP_FEATURE_ID]).toEqual(setup);
 
-    await act(async () => {
-      secondProbe.resolve({ features: [], error: "Probe failed" });
-    });
-    await vi.waitFor(() => expect(result.metadataStatus).toBe("error"));
-    expect(workflowOptions()).toContain("team");
+    await act(async () => secondBase.resolve({ features: [], error: "Base request failed" }));
+    await vi.waitFor(() => expect(result.isLoading).toBe(false));
     expect(result.featureValues?.workflow_mode).toBe("team");
     expect(result.featureValues?.[TEAM_SETUP_FEATURE_ID]).toEqual(setup);
   });
@@ -512,18 +454,10 @@ describe("decoupled draft Team workflow and model speed readiness", () => {
   it("reflects per-engine Team support when switching between GPT and Antigravity without trusting host ompTeamWorkflow alone", async () => {
     // Host advertises ompTeamWorkflow because Antigravity supports Team, while OMP does not.
     state.hostSupportsTeam = true;
-    const hangingOmpProbe = new Promise<{ features: AgentFeature[] }>(() => {});
-    state.listProviderFeatures.mockImplementation(
-      async (config: { provider: string }, options?: { scope?: string }) => {
-        if (config.provider === "antigravity") {
-          return { features: [agyWorkflowWithTeam] };
-        }
-        if (options?.scope === "base") {
-          return { features: [ompWorkflowWithoutTeam] };
-        }
-        return hangingOmpProbe;
-      },
-    );
+    state.listProviderFeatures.mockImplementation(async (config: { provider: string }) => {
+      if (config.provider === "antigravity") return { features: [agyWorkflowWithTeam] };
+      return { features: config.provider === "omp" ? [ompWorkflowWithoutTeam] : [] };
+    });
 
     await renderProvider("antigravity", null);
     await vi.waitFor(() => expect(workflowOptions()).toContain("team"));
@@ -534,7 +468,7 @@ describe("decoupled draft Team workflow and model speed readiness", () => {
     });
     expect(result.featureValues?.workflow_mode).toBe("team");
 
-    // Switching to OMP immediately hides Team and clears stale Team state even while OMP speed probe hangs.
+    // A host-wide Team flag alone is not enough to enable Team for OMP.
     await renderProvider("omp", "openai-codex/gpt-6.2-sol");
     await vi.waitFor(() =>
       expect(workflowOptions()).toEqual(["standard", "chat", "enhanced", "plan", "goal"]),
@@ -564,7 +498,7 @@ describe("decoupled draft Team workflow and model speed readiness", () => {
             features: [options.allowTeam === false ? ompWorkflowWithoutTeam : ompWorkflowWithTeam],
           };
         }
-        return new Promise<{ features: AgentFeature[] }>(() => {});
+        return { features: [] };
       },
     );
 

@@ -18,6 +18,7 @@ import {
   type ProviderSnapshotEntry,
 } from "../../agent/agent-sdk-types.js";
 import type { ProviderAvailability } from "../../agent/agent-manager.js";
+import { withOmpCatalogSpeed } from "../../agent/providers/omp/agent.js";
 import type {
   ProviderUsageListResult,
   ProviderUsageService,
@@ -378,10 +379,16 @@ export class ProviderCatalogSession {
     const fetchedAt = new Date().toISOString();
     try {
       const sessionConfig = this.buildDraftAgentSessionConfig(msg.draftConfig);
-      const features = await this.host.listDraftFeatures(sessionConfig, {
+      let features = await this.host.listDraftFeatures(sessionConfig, {
         ...(msg.scope ? { scope: msg.scope } : {}),
         ...(msg.allowTeam !== undefined ? { allowTeam: msg.allowTeam } : {}),
       });
+      if (sessionConfig.provider === "omp" && msg.scope !== "base" && sessionConfig.model) {
+        const entry = this.providerSnapshotManager.getCachedProvider("omp");
+        if (entry?.enabled && entry.status === "ready") {
+          features = withOmpCatalogSpeed(features, entry.models, sessionConfig);
+        }
+      }
       this.host.emit({
         type: "list_provider_features_response",
         payload: {

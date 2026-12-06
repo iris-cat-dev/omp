@@ -88,7 +88,11 @@ import {
   type ResolvedProviderLaunch,
 } from "../../provider-launch-config.js";
 import { ProxyPolicySchema, type ProxyPolicy } from "@omp-desktop/protocol/provider-config";
-import { AgentGoalSnapshotSchema, AgentSandboxSchema } from "@omp-desktop/protocol/messages";
+import {
+  AgentFeatureSchema,
+  AgentGoalSnapshotSchema,
+  AgentSandboxSchema,
+} from "@omp-desktop/protocol/messages";
 import { renderPromptAttachmentAsText } from "../../prompt-attachments.js";
 import { composeSystemPromptParts } from "../../system-prompt.js";
 import {
@@ -113,7 +117,6 @@ import {
   type OmpRuntimeProviderParams,
 } from "./provider-config.js";
 import { prepareOmpProviderEnv } from "./provider-env.js";
-import { fingerprintOmpFeatureContext, matchesOmpFeatureModel } from "./feature-context.js";
 export { formatOmpVersionSupport, resolveOmpDiagnosticPaths } from "./provider-config.js";
 import { OmpSubagentCardTracker, type OmpSubagentCardScheduler } from "./subagent-card-tracker.js";
 import { mapOmpCustomAssistantMessage, shouldDisplayOmpCustomMessage } from "./custom-message.js";
@@ -850,7 +853,7 @@ interface OmpSlashCommandInvocation {
 }
 const OMP_OAUTH_ACCOUNT_FEATURE_ID = "oauth_account_credential";
 const OMP_OAUTH_ACCOUNT_AUTOMATIC_VALUE = "automatic";
-const OMP_FAST_MODE_FEATURE_ID = "fast_mode";
+export const OMP_FAST_MODE_FEATURE_ID = "fast_mode";
 const OMP_PLAN_APPROVAL_REQUEST_NAME = "OmpPlanApproval";
 export const OMP_CHAT_TOOL_NAMES = ["read", "glob", "grep"] as const;
 const OMP_TEAM_LEAD_TOOL_NAMES = [...OMP_CHAT_TOOL_NAMES, "ask"] as const;
@@ -902,27 +905,20 @@ function readOmpFastMode(state: OmpSessionState): OmpFastModeSelection {
 }
 
 interface OmpFastModeStatus {
-  supported: boolean;
-  eligible: boolean;
+  fast: boolean;
+  ultrafast: boolean;
   selection: OmpFastModeSelection;
-  ultrafastSupported: boolean;
   nativeTier?: string | null;
 }
 
-function createOmpFastFeature(
-  configured: unknown,
-  fastMode: OmpFastModeStatus | undefined,
-): AgentFeature | null {
-  if (!fastMode?.supported || !fastMode.eligible) return null;
+function createOmpFastFeature(fastMode: OmpFastModeStatus | undefined): AgentFeature | null {
+  if (!fastMode || (!fastMode.fast && !fastMode.ultrafast)) return null;
+  // Do not present an active native tier that this selector cannot represent as Standard.
   if (
-    !fastMode.ultrafastSupported &&
-    (normalizeOmpFastMode(configured) === "ultrafast" || fastMode.selection === "ultrafast")
-  )
-    return null;
-  if (
-    fastMode.ultrafastSupported &&
-    fastMode.nativeTier != null &&
-    !["auto", "default", "priority", "ultrafast"].includes(fastMode.nativeTier)
+    (fastMode.selection === "on" && !fastMode.fast) ||
+    (fastMode.selection === "ultrafast" && !fastMode.ultrafast) ||
+    (fastMode.nativeTier != null &&
+      !["auto", "default", "priority", "ultrafast"].includes(fastMode.nativeTier))
   )
     return null;
   const details = {
@@ -932,7 +928,7 @@ function createOmpFastFeature(
       "Requires provider access. Model capability does not guarantee account access or speed.",
     icon: "zap",
   };
-  if (!fastMode.ultrafastSupported) {
+  if (!fastMode.ultrafast) {
     return {
       ...details,
       type: "toggle",
@@ -943,12 +939,11 @@ function createOmpFastFeature(
   return {
     ...details,
     type: "select",
-    description:
-      "Choose Standard, Fast, or Ultrafast service. Faster tiers have higher usage costs.",
+    description: "Choose a service tier. Faster tiers have higher usage costs.",
     value: fastMode.selection,
     options: [
       { id: "off", label: "Standard" },
-      { id: "on", label: "Fast" },
+      ...(fastMode.fast ? [{ id: "on", label: "Fast" }] : []),
       { id: "ultrafast", label: "Ultrafast" },
     ],
   };
@@ -970,10 +965,7 @@ function createOmpFeatures(
     ),
   ];
   const modelProvider = parseModelReference(config.model ?? null)?.provider;
-  const fastFeature = createOmpFastFeature(
-    config.featureValues?.[OMP_FAST_MODE_FEATURE_ID],
-    fastMode,
-  );
+  const fastFeature = createOmpFastFeature(fastMode);
   if (fastFeature) features.push(fastFeature);
   const providerAccounts =
     modelProvider === "openai-codex"
@@ -1198,42 +1190,110 @@ export function createOmpDraftFeatures(input: {
   capabilities: OmpServiceTierCapabilities;
   nativePlanAvailable?: boolean;
 }): AgentFeature[] {
-  const modelId = `${input.model.provider}/${input.model.id}`;
-  const ultrafastSupported = input.capabilities.ultrafast && isOmpUltrafastModel(input.model);
   return createOmpFeatures(
-    { provider: "omp", cwd: "", model: modelId },
+    { provider: "omp", cwd: "" },
     [],
     {
-      supported: input.capabilities.fastMode,
-      eligible: ultrafastSupported || isOmpFastModeEligibleModel(input.model, modelId),
+      fast: input.capabilities.fastMode && isOmpPriorityModel(input.model, "catalog"),
       selection: "off",
-      ultrafastSupported,
+      ultrafast:
+        input.capabilities.fastMode &&
+        input.capabilities.ultrafast &&
+        isOmpDeclaredUltrafastModel(input.model),
     },
     undefined,
     input.nativePlanAvailable,
   );
 }
 
-function isOmpFastModeEligibleModel(
-  model: OmpModel | null | undefined,
-  configuredModel: string | null | undefined,
-): boolean {
-  const reference = model ?? parseModelReference(configuredModel ?? null);
-  if (!reference) return false;
-  const { provider, id } = reference;
-  if (provider === "openai" || provider === "openai-codex") return true;
+function isOmpPriorityModel(model: OmpModel, source: "catalog" | "session"): boolean {
+  const { provider, id, api, serviceTiers } = model;
   if (provider === "anthropic") {
-    if (model?.api && model.api !== "anthropic-messages") return false;
+    if (api && api !== "anthropic-messages") return false;
     // Direct Anthropic only: older Opus, Sonnet, and Haiku do not support fast mode.
-    return id === "claude-opus-4-8" || id === "claude-opus-5" || id === "claude-opus-5-5";
+    return (
+      (id === "claude-opus-4-8" || id === "claude-opus-5" || id === "claude-opus-5-5") &&
+      (serviceTiers === undefined || serviceTiers.includes("priority"))
+    );
   }
-  if (!model || provider === "fireworks" || provider === "github-copilot") return false;
-  const usesOpenAIWireApi =
-    model.api === "openai-completions" ||
-    model.api === "openai-responses" ||
-    model.api === "openai-codex-responses";
-  if (!usesOpenAIWireApi) return false;
-  return /\bgpt(?:\b|\d)/i.test(`${model.id} ${model.name ?? ""}`);
+  if (provider === "openrouter" || provider === "fireworks" || provider === "github-copilot")
+    return false;
+  const firstParty = provider === "openai" || provider === "openai-codex";
+  if (!firstParty && !isOmpCompatibleGptModel(model)) return false;
+  // Native Codex treats an empty tier list as unreported for priority, never for Ultra.
+  if (
+    serviceTiers !== undefined &&
+    !(firstParty && api === "openai-codex-responses" && !serviceTiers.length)
+  )
+    return serviceTiers.includes("priority");
+  // For draft metadata, a custom gateway without a declaration is not assumed
+  // compatible. Retain native Fast on legacy live GPT-compatible runtimes.
+  return firstParty || source === "session" || isOmpUltrafastModel(model);
+}
+
+function isOmpCompatibleGptModel(model: OmpModel): boolean {
+  const { api, id, identity, name } = model;
+  if (
+    api !== "openai-completions" &&
+    api !== "openai-responses" &&
+    api !== "openai-codex-responses"
+  )
+    return false;
+  const modelClass = isRecord(identity) ? identity.class : undefined;
+  if (modelClass !== undefined) return modelClass === "openai";
+  return /\bgpt(?:\b|\d)/i.test(`${id} ${name ?? ""}`);
+}
+
+function isOmpDeclaredUltrafastModel(model: OmpModel): boolean {
+  if (model.provider === "openai-codex" && !model.serviceTiers?.includes("ultrafast")) return false;
+  return (
+    (model.serviceTiers === undefined || model.serviceTiers.includes("ultrafast")) &&
+    isOmpUltrafastModel(model)
+  );
+}
+
+function readOmpSessionFastMode(state: OmpSessionState): OmpFastModeStatus | undefined {
+  const model = state.model;
+  if (!model || typeof state.fastModeEnabled !== "boolean") return undefined;
+  return {
+    fast: isOmpPriorityModel(model, "session"),
+    ultrafast: state.ultrafastSupported === true && isOmpDeclaredUltrafastModel(model),
+    // Native enabled is a family preference; active means it reaches this model.
+    selection: state.fastModeActive === false ? "off" : readOmpFastMode(state),
+    nativeTier: state.fastModeTier,
+  };
+}
+
+/** Overlay speed from a caller's current catalog without warming or fetching it. */
+export function withOmpCatalogSpeed(
+  features: AgentFeature[],
+  models: readonly AgentModelDefinition[] | undefined,
+  config: Pick<AgentSessionConfig, "model" | "featureValues">,
+): AgentFeature[] {
+  const reference = parseModelReference(config.model ?? null);
+  if (!reference?.provider) return features;
+  const modelId = `${reference.provider}/${reference.id}`;
+  const model = models?.find(
+    (candidate) =>
+      candidate.isSelectable !== false &&
+      (candidate.id === modelId || candidate.aliases?.includes(modelId)),
+  );
+  const draftFeatures = model?.metadata?.draftFeatures;
+  if (!Array.isArray(draftFeatures)) return features;
+  const parsed = AgentFeatureSchema.safeParse(
+    draftFeatures.find(
+      (feature: unknown) => isRecord(feature) && feature.id === OMP_FAST_MODE_FEATURE_ID,
+    ),
+  );
+  if (!parsed.success) return features;
+  const speed = parsed.data;
+  const preferred = normalizeOmpFastMode(config.featureValues?.[OMP_FAST_MODE_FEATURE_ID]);
+  if (speed.type === "toggle") {
+    if (preferred === "on" || preferred === "off") speed.value = preferred === "on";
+  } else if (preferred && speed.options.some((option) => option.id === preferred)) {
+    speed.value = preferred;
+  }
+  return [...features, speed];
 }
 
 function parsePersistenceMetadata(metadata: AgentMetadata | undefined): OmpPersistenceMetadata {
@@ -2090,20 +2150,10 @@ export class OmpAgentSession implements AgentSession {
     this.currentModeId = this.state.approvalMode
       ? mapOmpApprovalMode(this.state.approvalMode)
       : configuredModeId;
-    this.fastModeSupported = typeof options.initialState.fastModeEnabled === "boolean";
-    this.fastModeSelection = readOmpFastMode(options.initialState);
     this.features = createOmpFeatures(
       options.config,
       this.oauthAccounts,
-      {
-        supported: this.fastModeSupported,
-        eligible:
-          options.initialState.ultrafastSupported === true ||
-          isOmpFastModeEligibleModel(options.initialState.model, options.config.model),
-        selection: this.fastModeSelection,
-        ultrafastSupported: options.initialState.ultrafastSupported === true,
-        nativeTier: options.initialState.fastModeTier,
-      },
+      readOmpSessionFastMode(this.state),
       options.initialState.activeCredential,
       !!options.runtimeSession.plan && !options.config.sandbox,
       this.teamAvailableForLead,
@@ -2178,8 +2228,7 @@ export class OmpAgentSession implements AgentSession {
     providerId: string,
     sessionId: string,
   ) => number | undefined;
-  private readonly fastModeSupported: boolean;
-  private fastModeSelection: OmpFastModeSelection;
+  private pendingFastModeWarning?: Extract<AgentStreamEvent, { type: "timeline" }>;
   private modelControls = Promise.resolve();
   private modelControlRevision = 0;
 
@@ -2207,15 +2256,7 @@ export class OmpAgentSession implements AgentSession {
     const nextFeatures = createOmpFeatures(
       this.config,
       this.oauthAccounts,
-      {
-        eligible:
-          this.state.ultrafastSupported === true ||
-          isOmpFastModeEligibleModel(this.state.model, this.config.model),
-        supported: this.fastModeSupported,
-        selection: this.fastModeSelection,
-        ultrafastSupported: this.state.ultrafastSupported === true,
-        nativeTier: this.state.fastModeTier,
-      },
+      readOmpSessionFastMode(this.state),
       this.state.activeCredential,
       !!this.runtimeSession.plan && !this.config.sandbox,
       this.teamAvailableForLead,
@@ -2622,6 +2663,11 @@ export class OmpAgentSession implements AgentSession {
   subscribe(callback: (event: AgentStreamEvent) => void): () => void {
     this.subscribers.add(callback);
     if (this.sessionTitle) callback(this.sessionTitle);
+    if (this.pendingFastModeWarning) {
+      const warning = this.pendingFastModeWarning;
+      this.pendingFastModeWarning = undefined;
+      callback(warning);
+    }
     for (const event of this.queuedSubagentRuntimeEvents.splice(0)) {
       this.handleExtraRuntimeEvent(event);
     }
@@ -3202,9 +3248,17 @@ export class OmpAgentSession implements AgentSession {
     const feature = this.features.find((candidate) => candidate.id === OMP_FAST_MODE_FEATURE_ID);
     if (!feature) throw new Error("OMP fast mode is unavailable for the current model");
     const selection = normalizeOmpFastMode(value);
-    if (!selection || (feature.type === "toggle" && typeof value !== "boolean"))
+    if (!selection) throw new Error(`Invalid OMP fast mode '${String(value)}'`);
+    if (
+      (feature.type === "toggle" && selection === "ultrafast") ||
+      (feature.type === "select" && !feature.options.some((option) => option.id === selection))
+    ) {
+      const tier = selection === "on" ? "Fast" : "Ultrafast";
+      throw new Error(`OMP ${tier} is unavailable for the current model`);
+    }
+    if (feature.type === "toggle" && typeof value !== "boolean")
       throw new Error(`Invalid OMP fast mode '${String(value)}'`);
-    const previous = this.fastModeSelection;
+    const previous = readOmpFastMode(this.state);
     try {
       await this.updateNativeFastMode(selection);
     } catch (error) {
@@ -3217,8 +3271,7 @@ export class OmpAgentSession implements AgentSession {
       ...this.config.featureValues,
       [OMP_FAST_MODE_FEATURE_ID]: feature.type === "select" ? selection : selection === "on",
     };
-    this.refreshFeatures();
-    if (previous !== this.fastModeSelection) {
+    if (previous !== readOmpFastMode(this.state)) {
       const notice = selection === "on" ? "fast_mode_enabled" : "fast_mode_disabled";
       this.emit({
         type: "timeline",
@@ -3246,7 +3299,7 @@ export class OmpAgentSession implements AgentSession {
     const expectedTier = selectedTier === "off" ? null : selectedTier;
     if (
       result.enabled !== (selection !== "off") ||
-      (selection !== "off" && !result.active) ||
+      result.active !== (selection !== "off") ||
       (useNativeTier && result.tier !== expectedTier)
     )
       throw new Error("OMP did not apply the requested service tier");
@@ -3256,40 +3309,63 @@ export class OmpAgentSession implements AgentSession {
       fastModeActive: result.active,
       fastModeTier: result.tier,
     };
-    this.fastModeSelection = readOmpFastMode(this.state);
     this.refreshFeatures();
   }
 
   private async applyConfiguredFastMode(): Promise<void> {
-    if (!this.fastModeSupported) return;
-    if (
-      this.state.ultrafastSupported !== true &&
-      !isOmpFastModeEligibleModel(this.state.model, this.config.model)
-    )
-      return;
     const raw = this.config.featureValues?.[OMP_FAST_MODE_FEATURE_ID];
-    let configured = normalizeOmpFastMode(raw);
-    this.fastModeSelection = readOmpFastMode(this.state);
+    const native = readOmpFastMode(this.state);
     // Old boolean preferences cannot distinguish native Ultra from Fast.
-    if (raw === true && this.fastModeSelection === "ultrafast") configured = "ultrafast";
+    const configured = raw === true && native === "ultrafast" ? native : normalizeOmpFastMode(raw);
+    if (configured === undefined) return;
+    const feature = this.features.find((candidate) => candidate.id === OMP_FAST_MODE_FEATURE_ID);
+    const available =
+      feature?.type === "select"
+        ? feature.options.some((option) => option.id === configured)
+        : feature !== undefined && configured !== "ultrafast";
     if (
-      configured === undefined ||
-      (configured === "ultrafast" && this.state.ultrafastSupported !== true) ||
-      (this.state.ultrafastSupported &&
-        this.state.fastModeTier != null &&
-        !["auto", "default", "priority", "ultrafast"].includes(this.state.fastModeTier))
+      !available ||
+      (configured !== "off" && configured === native && this.state.fastModeActive === false)
     ) {
-      this.refreshFeatures();
+      if (configured !== "off")
+        this.warnConfiguredFastMode(configured, "is unavailable for this session");
       return;
     }
-    if (configured !== this.fastModeSelection) await this.updateNativeFastMode(configured);
-    if (this.state.ultrafastSupported) {
+    try {
+      if (configured !== native) await this.updateNativeFastMode(configured);
+    } catch (error) {
+      // A rejection may be a lost response after the native mutation succeeded.
+      await this.refreshState().catch(() => undefined);
+      this.logger.debug(
+        { err: error },
+        "OMP configured service tier update could not be confirmed",
+      );
+      this.warnConfiguredFastMode(configured, "could not be confirmed for this session");
+      return;
+    }
+    if (feature?.type === "select" && typeof raw === "boolean") {
       this.config.featureValues = {
         ...this.config.featureValues,
         [OMP_FAST_MODE_FEATURE_ID]: configured,
       };
     }
-    this.refreshFeatures();
+  }
+
+  private warnConfiguredFastMode(selection: OmpFastModeSelection, reason: string): void {
+    let tier = "Standard";
+    if (selection !== "off") tier = selection === "ultrafast" ? "Ultrafast" : "Fast";
+    const warning = {
+      type: "timeline",
+      provider: this.provider,
+      item: {
+        type: "extension_notification",
+        level: "warning",
+        message: `OMP ${tier} ${reason}. Your speed preference has been kept.`,
+      },
+    } as const;
+    // The manager attaches its subscription only after create/resume returns.
+    if (this.subscribers.size === 0) this.pendingFastModeWarning = warning;
+    else this.emit(warning);
   }
 
   private async pinOAuthAccount(account: StoredOmpOAuthAccount): Promise<void> {
@@ -3383,9 +3459,9 @@ export class OmpAgentSession implements AgentSession {
       (this.state.sessionName !== explicitTitle || this.state.titleSource !== "user")
     )
       await this.setTitle(explicitTitle);
-    await this.applyConfiguredFastMode();
     await this.pinInitialOAuthAccount();
     if (this.purpose !== "history") {
+      await this.applyConfiguredFastMode();
       const plan = this.runtimeSession.plan;
       if (this.resumedSession) {
         await this.restoreNativePlan(false);
@@ -4169,8 +4245,8 @@ export class OmpAgentSession implements AgentSession {
     }
     // OMP keeps independent fast-mode state per model family.
     await this.refreshState();
-    await this.applyConfiguredFastMode();
     await this.pinInitialOAuthAccount();
+    await this.applyConfiguredFastMode();
     if (this.hasConversationUserMessage && previousModelId !== selectedModelId) {
       this.emit({
         type: "timeline",
@@ -6223,8 +6299,6 @@ export class OmpAgentSession implements AgentSession {
     const previousFastMode = this.features.find(
       (feature) => feature.id === OMP_FAST_MODE_FEATURE_ID,
     );
-    const previousFastValue = previousFastMode?.value;
-    const previousFastType = previousFastMode?.type;
     const revision = this.modelControlRevision;
     const credentialRevision = this.credentialRevision;
     const titleRevision = this.titleRevision;
@@ -6236,18 +6310,13 @@ export class OmpAgentSession implements AgentSession {
       this.currentModeId = mapOmpApprovalMode(state.approvalMode);
       this.config.modeId = this.currentModeId;
     }
-    this.fastModeSelection = readOmpFastMode(this.state);
     this.refreshFeatures();
     const fastMode = this.features.find((feature) => feature.id === OMP_FAST_MODE_FEATURE_ID);
     const effectiveValue = findOmpOAuthAccountFeature(this.features)?.effectiveValue;
     if (effectiveValue) {
       this.stopAutomaticCredentialResolution();
     }
-    if (
-      effectiveValue !== previousEffectiveValue ||
-      fastMode?.value !== previousFastValue ||
-      fastMode?.type !== previousFastType
-    ) {
+    if (effectiveValue !== previousEffectiveValue || !equal(fastMode, previousFastMode)) {
       this.emit({ type: "features_changed", provider: this.provider });
     }
     return true;
@@ -6289,18 +6358,10 @@ export class OmpAgentClient implements AgentClient {
   private defaultProxyPolicy: ProxyPolicy;
   private defaultProxyPolicyApplied = true;
   private readonly proxySessions = new Set<OmpAgentSession>();
-  private readonly featureProbes = new Map<
-    string,
-    Promise<{ state: OmpSessionState; key: string }>
-  >();
-  private readonly featureEvidence = new Map<
-    string,
-    { state: OmpSessionState; expiresAt: number }
-  >();
-  private featureProbeQueue: Promise<void> = Promise.resolve();
-  private readonly featureProbeControllers = new Set<AbortController>();
-  private featureMetadataStopped = false;
-  private readonly featureProbeRetirements = new Map<OmpRuntimeRetirement, string>();
+  private commandProbeQueue = Promise.resolve();
+  private readonly commandProbeControllers = new Set<AbortController>();
+  private commandProbesStopped = false;
+  private readonly commandProbeRetirements = new Map<OmpRuntimeRetirement, string>();
 
   constructor(options: OmpAgentClientOptions) {
     const { runtimeProviderParams, modelRoleParams } = resolveOmpProviderParams(
@@ -7043,16 +7104,12 @@ export class OmpAgentClient implements AgentClient {
 
   async listCommands(config: AgentSessionConfig): Promise<AgentSlashCommand[]> {
     if (config.featureValues?.[OMP_WORKFLOW_FEATURE_ID] === "team") return [];
-    const pending = this.featureProbeQueue.then(async () => {
-      if (this.featureMetadataStopped) throw new Error("OMP provider is shutting down");
-      await this.retireFeatureProbes();
-      return this.probeDraftMetadata(config, async (session, signal) => {
-        const commands = await session.getCommands();
-        signal.throwIfAborted();
-        return mapOmpRuntimeSlashCommands(commands);
-      });
+    const pending = this.commandProbeQueue.then(async () => {
+      if (this.commandProbesStopped) throw new Error("OMP provider is shutting down");
+      await this.retireCommandProbes();
+      return this.probeDraftCommands(config);
     });
-    this.featureProbeQueue = pending.then(
+    this.commandProbeQueue = pending.then(
       () => undefined,
       () => undefined,
     );
@@ -7060,200 +7117,29 @@ export class OmpAgentClient implements AgentClient {
   }
 
   listBaseFeatures(config: AgentSessionConfig): AgentFeature[] {
-    return [
-      createOmpWorkflowFeature(
-        config.featureValues?.[OMP_WORKFLOW_FEATURE_ID],
-        this.runtime instanceof OmpSdkRuntime && !config.sandbox,
-        false,
-      ),
-    ];
-  }
-
-  async listFeatures(config: AgentSessionConfig): Promise<AgentFeature[]> {
-    const state = await this.readDraftFeatureState(config);
-    const accounts = this.readOAuthAccounts();
-    // Automatic account display is optional evidence, not a prerequisite for
-    // speed capability. In particular do not poll a no-session sticky record.
+    const accounts =
+      parseModelReference(config.model ?? null)?.provider === "openai-codex"
+        ? this.readOAuthAccounts()
+        : [];
+    // A draft has no active account; do not consult or poll a session credential.
     return createOmpFeatures(
       config,
       accounts,
-      {
-        supported: typeof state.fastModeEnabled === "boolean",
-        eligible:
-          state.ultrafastSupported === true ||
-          isOmpFastModeEligibleModel(state.model, config.model),
-        selection:
-          normalizeOmpFastMode(config.featureValues?.[OMP_FAST_MODE_FEATURE_ID]) ??
-          readOmpFastMode(state),
-        ultrafastSupported: state.ultrafastSupported === true,
-        nativeTier: state.fastModeTier,
-      },
+      undefined,
       undefined,
       this.runtime instanceof OmpSdkRuntime && !config.sandbox,
     );
   }
 
-  private async readDraftFeatureState(config: AgentSessionConfig): Promise<OmpSessionState> {
-    if (this.featureMetadataStopped) throw new Error("OMP provider is shutting down");
-    const startedAt = performance.now();
-    const modelProvider = parseModelReference(config.model ?? null)?.provider;
-    const fingerprint = async (verifyModel?: OmpModel | null) => {
-      const installation =
-        this.runtime instanceof OmpSdkRuntime ? await this.runtime.getInstallation() : undefined;
-      const launch = installation ? undefined : await this.resolveOmpLaunch();
-      const availability = launch ? await checkProviderLaunchAvailable(launch) : undefined;
-      let runtimeFiles: string[];
-      if (installation) {
-        runtimeFiles = [
-          installation.sdkEntry,
-          installation.rpcEntry,
-          join(installation.root, "package.json"),
-        ];
-      } else if (availability?.resolvedPath) {
-        runtimeFiles = [availability.resolvedPath];
-      } else {
-        runtimeFiles = [];
-      }
-      return fingerprintOmpFeatureContext({
-        config,
-        runtimeSettings: this.runtimeSettings,
-        desktopConfigDir: this.desktopConfigDir,
-        credentialEvidence: this.oauthAccountsOverride,
-        runtimeIdentity: installation ?? launch,
-        commandArgs: launch?.args,
-        modelProvider,
-        verifyModel,
-        runtimeFiles,
-      });
-    };
-    const initialContext = await fingerprint();
-    const key = initialContext.key;
-    // Startup may materialize the selected provider's first model-cache row.
-    // Keep one in-flight owner across that transition, but not across changes
-    // to the selected model, credentials, configuration or runtime.
-    const pendingKey = initialContext.configurationKey;
-    const contextMs = performance.now() - startedAt;
-    if (this.featureMetadataStopped) throw new Error("OMP provider is shutting down");
-    // Until a provider-qualified model is selected, native configuration owns
-    // model resolution. Re-read it each time instead of caching an assumed scope.
-    const cached = modelProvider ? this.featureEvidence.get(key) : undefined;
-    let state: OmpSessionState;
-    let source: "warm" | "shared" | "probe";
-    if (cached && cached.expiresAt > Date.now()) {
-      state = cached.state;
-      source = "warm";
-    } else {
-      let pending = this.featureProbes.get(pendingKey);
-      source = pending ? "shared" : "probe";
-      if (!pending) {
-        if (this.featureProbes.size >= 8) {
-          throw new Error(
-            "OMP capability detection is busy; retry after the pending checks finish",
-          );
-        }
-        const previous = this.featureProbeQueue;
-        pending = (async () => {
-          await previous;
-          if (this.featureMetadataStopped) throw new Error("OMP provider is shutting down");
-          await this.retireFeatureProbes();
-          // A queued request must still describe the context it observed.
-          // Only startup itself may materialize missing model evidence.
-          if ((await fingerprint()).key !== key) {
-            throw new Error("OMP capability context changed during detection; retry");
-          }
-          let authenticatedContext = initialContext;
-          const authenticate = async (phase: "ready" | "state", model?: OmpModel | null) => {
-            const readyContext = await fingerprint(model);
-            if (phase === "state") {
-              if (readyContext.key !== authenticatedContext.key) {
-                throw new Error("OMP capability context changed during detection; retry");
-              }
-              // Readiness does not imply that background discovery's new
-              // declarations were adopted by the active native model. Check
-              // cold retries too; a failed first probe must not warm stale state.
-              if (readyContext.modelEvidenceMatches === false) {
-                throw new Error(
-                  "OMP capability model declaration does not match native state; retry",
-                );
-              }
-              return readyContext.modelEvidenceMatches === null;
-            }
-            // Only first materialization may cross startup. Existing model
-            // declarations and all non-model evidence must remain unchanged.
-            if (
-              readyContext.configurationKey !== initialContext.configurationKey ||
-              (initialContext.hasModelEvidence && readyContext.key !== key)
-            ) {
-              throw new Error("OMP capability context changed during detection; retry");
-            }
-            authenticatedContext = readyContext;
-            return false;
-          };
-          const evidence = await this.probeDraftMetadata(config, async (session, signal) => {
-            await authenticate("ready");
-            signal.throwIfAborted();
-            return this.readFeatureProbeState(session, config, authenticate, signal);
-          });
-          // Certify the response against the model declarations observed after
-          // startup, before getState, including the entire retirement interval.
-          const settledContext = await fingerprint();
-          if (this.featureMetadataStopped) throw new Error("OMP provider is shutting down");
-          if (settledContext.key !== authenticatedContext.key) {
-            throw new Error("OMP capability context changed during detection; retry");
-          }
-          if (modelProvider)
-            this.featureEvidence.set(authenticatedContext.key, {
-              state: evidence,
-              expiresAt: Date.now() + 5 * 60_000,
-            });
-          while (this.featureEvidence.size > 32) {
-            this.featureEvidence.delete(this.featureEvidence.keys().next().value!);
-          }
-          return { state: evidence, key: authenticatedContext.key };
-        })();
-        // One owned probe process at a time; changing models rapidly cannot
-        // fan out unbounded native runtimes.
-        this.featureProbeQueue = pending.then(
-          () => undefined,
-          () => undefined,
-        );
-        this.featureProbes.set(pendingKey, pending);
-      }
-      try {
-        const evidence = await pending;
-        // A shared probe may span first materialization, but must not answer
-        // a caller that already observed a different model declaration.
-        if (
-          (initialContext.hasModelEvidence && evidence.key !== key) ||
-          (await fingerprint()).key !== evidence.key
-        ) {
-          throw new Error("OMP capability context changed during detection; retry");
-        }
-        state = evidence.state;
-      } finally {
-        if (this.featureProbes.get(pendingKey) === pending) this.featureProbes.delete(pendingKey);
-      }
-    }
-    if (this.featureMetadataStopped) throw new Error("OMP provider is shutting down");
-    this.logger.info(
-      {
-        source,
-        contextMs,
-        totalMs: performance.now() - startedAt,
-      },
-      "OMP draft feature metadata ready",
-    );
-    return state;
+  async listFeatures(config: AgentSessionConfig): Promise<AgentFeature[]> {
+    return this.listBaseFeatures(config);
   }
 
-  private async probeDraftMetadata<T>(
-    config: AgentSessionConfig,
-    read: (session: OmpRuntimeSession, signal: AbortSignal) => Promise<T>,
-  ): Promise<T> {
-    if (this.featureMetadataStopped) throw new Error("OMP provider is shutting down");
+  private async probeDraftCommands(config: AgentSessionConfig): Promise<AgentSlashCommand[]> {
+    if (this.commandProbesStopped) throw new Error("OMP provider is shutting down");
     const startedAt = performance.now();
     const controller = new AbortController();
-    this.featureProbeControllers.add(controller);
+    this.commandProbeControllers.add(controller);
     const timer = setTimeout(
       () => controller.abort(new Error("OMP capability detection timed out")),
       30_000,
@@ -7265,7 +7151,7 @@ export class OmpAgentClient implements AgentClient {
     let directory: string | undefined;
     const close = () => {
       if (!directory) return Promise.resolve();
-      closing ??= this.closeFeatureProbeHandles(directory);
+      closing ??= this.closeCommandProbeHandles(directory);
       return closing;
     };
     const abort = () => {
@@ -7273,7 +7159,7 @@ export class OmpAgentClient implements AgentClient {
     };
     controller.signal.addEventListener("abort", abort, { once: true });
     const timings: Record<string, number> = {};
-    let phase: "prepare" | "start" | "state" = "prepare";
+    let phase: "prepare" | "start" | "commands" = "prepare";
     let phaseStartedAt = startedAt;
     try {
       directory = await fs.mkdtemp(join(tmpdir(), "omp-capabilities-"));
@@ -7297,27 +7183,27 @@ export class OmpAgentClient implements AgentClient {
           proxyPolicy: config.proxyPolicy,
           signal: controller.signal,
           onRetirementCreated: (retirement) => {
-            this.featureProbeRetirements.set(retirement, probeDirectory);
+            this.commandProbeRetirements.set(retirement, probeDirectory);
           },
           onActivity: (stage, elapsedMs) => {
             timings[stage] = elapsedMs;
-            phase = stage === "prepareMs" ? "start" : "state";
+            phase = stage === "prepareMs" ? "start" : "commands";
             phaseStartedAt = performance.now();
           },
           env: { OMP_DESKTOP_SERVICE_OWNER: `desktop:capabilities:${randomUUID()}` },
         },
         false,
       );
-      this.featureProbeRetirements.set(session, directory);
+      this.commandProbeRetirements.set(session, directory);
       timings.launchMs = performance.now() - launchStartedAt;
       controller.signal.throwIfAborted();
-      const stateStartedAt = performance.now();
-      phase = "state";
-      phaseStartedAt = stateStartedAt;
-      const metadata = await read(session, controller.signal);
-      timings.stateMs = performance.now() - stateStartedAt;
+      const commandsStartedAt = performance.now();
+      phase = "commands";
+      phaseStartedAt = commandsStartedAt;
+      const commands = await session.getCommands();
       controller.signal.throwIfAborted();
-      return metadata;
+      timings.commandsMs = performance.now() - commandsStartedAt;
+      return mapOmpRuntimeSlashCommands(commands);
     } catch (error) {
       timings[`${phase}Ms`] = performance.now() - phaseStartedAt;
       this.logger.info(
@@ -7327,13 +7213,13 @@ export class OmpAgentClient implements AgentClient {
           status: "error",
           totalMs: performance.now() - startedAt,
         },
-        "OMP draft capability detection failed",
+        "OMP draft command detection failed",
       );
       throw error;
     } finally {
       clearTimeout(timer);
       controller.signal.removeEventListener("abort", abort);
-      this.featureProbeControllers.delete(controller);
+      this.commandProbeControllers.delete(controller);
       const closeStartedAt = performance.now();
       // Await actual process retirement, including timeout paths. Never race
       // cleanup against a timer or retain this probe as a conversation runtime.
@@ -7343,95 +7229,40 @@ export class OmpAgentClient implements AgentClient {
         const cleanupStartedAt = performance.now();
         if (directory) await fs.rm(directory, { recursive: true, force: true });
         timings.cleanupMs = performance.now() - cleanupStartedAt;
-        for (const [retirement, ownerDirectory] of this.featureProbeRetirements) {
-          if (ownerDirectory === directory) this.featureProbeRetirements.delete(retirement);
+        for (const [retirement, ownerDirectory] of this.commandProbeRetirements) {
+          if (ownerDirectory === directory) this.commandProbeRetirements.delete(retirement);
         }
       } finally {
         timings.closeMs ??= performance.now() - closeStartedAt;
         this.logger.info(
           {
             ...timings,
-            retired: ![...this.featureProbeRetirements.values()].includes(directory ?? ""),
+            retired: ![...this.commandProbeRetirements.values()].includes(directory ?? ""),
             totalMs: performance.now() - startedAt,
           },
-          "OMP draft capability probe retirement",
+          "OMP draft command probe retirement",
         );
       }
     }
   }
 
-  private async readFeatureProbeState(
-    session: OmpRuntimeSession,
-    config: AgentSessionConfig,
-    authenticate: (phase: "ready" | "state", model?: OmpModel | null) => Promise<boolean>,
-    signal: AbortSignal,
-  ): Promise<OmpSessionState> {
-    let state = await session.getState();
-    signal.throwIfAborted();
-    const expected = parseModelReference(config.model ?? null);
-    if (
-      expected &&
-      (!state.model ||
-        state.model.id !== expected.id ||
-        (expected.provider !== undefined && state.model.provider !== expected.provider))
-    ) {
-      throw new Error("OMP capability detection returned a different model");
-    }
-    const needsCatalog = await authenticate("state", state.model ?? null);
-    signal.throwIfAborted();
-    if (needsCatalog) {
-      // Only unidentified endpoint/account scopes pay for general discovery.
-      // The same owned runtime resolves its current account and enabled models;
-      // no database row from another scope can certify this active state.
-      const modelAtRead = state.model;
-      if (!modelAtRead) {
-        throw new Error("OMP capability model declaration does not match native state; retry");
-      }
-      const models = await session.getAvailableModels();
-      signal.throwIfAborted();
-      await authenticate("state", modelAtRead);
-      signal.throwIfAborted();
-      let declaration: OmpModel | undefined;
-      for (const model of models) {
-        if (model.provider !== modelAtRead.provider || model.id !== modelAtRead.id) continue;
-        if (declaration) {
-          throw new Error("OMP capability model declaration does not match native state; retry");
-        }
-        declaration = model;
-      }
-      if (!declaration) {
-        throw new Error("OMP capability model declaration does not match native state; retry");
-      }
-      // Discovery may rebind the model while the catalog read is pending.
-      // Read back active state, rather than synthesize capability flags.
-      state = await session.getState();
-      signal.throwIfAborted();
-      await authenticate("state", state.model ?? null);
-      signal.throwIfAborted();
-      if (!matchesOmpFeatureModel(declaration, state.model ?? null)) {
-        throw new Error("OMP capability model declaration does not match native state; retry");
-      }
-    }
-    return state;
-  }
-
-  private async retireFeatureProbes(): Promise<void> {
+  private async retireCommandProbes(): Promise<void> {
     // Unconfirmed exit retains ownership. A later request/shutdown retries it
     // before admitting another runtime instead of abandoning a failed close.
-    for (const directory of new Set(this.featureProbeRetirements.values())) {
-      await this.closeFeatureProbeHandles(directory);
+    for (const directory of new Set(this.commandProbeRetirements.values())) {
+      await this.closeCommandProbeHandles(directory);
       await fs.rm(directory, { recursive: true, force: true });
-      for (const [retirement, ownerDirectory] of this.featureProbeRetirements) {
-        if (ownerDirectory === directory) this.featureProbeRetirements.delete(retirement);
+      for (const [retirement, ownerDirectory] of this.commandProbeRetirements) {
+        if (ownerDirectory === directory) this.commandProbeRetirements.delete(retirement);
       }
     }
   }
 
-  private async closeFeatureProbeHandles(directory: string): Promise<void> {
+  private async closeCommandProbeHandles(directory: string): Promise<void> {
     // A CLI preflight and the eventual session share the overlay. Every child
     // must acknowledge retirement before the common configuration is removed.
     const results = await Promise.allSettled(
-      [...this.featureProbeRetirements]
+      [...this.commandProbeRetirements]
         .filter(([, owner]) => owner === directory)
         .map(([retirement]) => retirement.close()),
     );
@@ -8459,13 +8290,12 @@ export class OmpAgentClient implements AgentClient {
   }
 
   async shutdown(): Promise<void> {
-    this.featureMetadataStopped = true;
-    for (const controller of this.featureProbeControllers) {
+    this.commandProbesStopped = true;
+    for (const controller of this.commandProbeControllers) {
       controller.abort(new Error("OMP provider is shutting down"));
     }
-    await this.featureProbeQueue;
-    this.featureEvidence.clear();
-    const retirements = this.retireFeatureProbes();
+    await this.commandProbeQueue;
+    const retirements = this.retireCommandProbes();
     const flows = [...this.loginFlows.values()];
     this.loginFlows.clear();
     for (const flow of flows) {
