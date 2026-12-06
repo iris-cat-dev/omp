@@ -590,54 +590,72 @@ describe("direct image generation", () => {
     input: { prompt: "Draw an island", images: [] },
   };
   const config = {
-    enabled: true, provider: "openai", backend: "openai-api", model: "gpt-image-2",
-    apiKeyConfigured: true, apiKeySource: "config", apiKey: "private-test-key",
+    enabled: true,
+    provider: "openai",
+    backend: "openai-api",
+    model: "gpt-image-2",
+    apiKeyConfigured: true,
+    apiKeySource: "config",
+    apiKey: "private-test-key",
   } as const;
 
-  test.each(["cancel", "disconnect"])("aborts only the originating socket's image request on %s", async (ending) => {
-    const image = { data: "aGVsbG8=", mimeType: "image/png" } as const;
-    const output = Promise.withResolvers<typeof image>();
-    const adapter = vi.mocked(workflowImages.generateWorkflowImage);
-    adapter.mockReturnValueOnce(output.promise);
-    const source = {};
-    const otherSocket = {};
-    const messages: SessionOutboundMessage[] = [];
-    const targetedMessages: Array<{ source: object; message: SessionOutboundMessage }> = [];
-    const session = createSessionForTest({
-      messages,
-      targetedMessages,
-      daemonConfigStore: asDaemonConfigStore({ getImageGenerationRuntimeConfig: () => config }),
-    });
-    try {
-      const run = session.handleMessage(request, source);
-      expect(adapter).toHaveBeenLastCalledWith(request.input, config, expect.any(AbortSignal), {
-        runtimeSettings: undefined,
+  test.each(["cancel", "disconnect"])(
+    "aborts only the originating socket's image request on %s",
+    async (ending) => {
+      const image = { data: "aGVsbG8=", mimeType: "image/png" } as const;
+      const output = Promise.withResolvers<typeof image>();
+      const adapter = vi.mocked(workflowImages.generateWorkflowImage);
+      adapter.mockReturnValueOnce(output.promise);
+      const source = {};
+      const otherSocket = {};
+      const messages: SessionOutboundMessage[] = [];
+      const targetedMessages: Array<{ source: object; message: SessionOutboundMessage }> = [];
+      const session = createSessionForTest({
+        messages,
+        targetedMessages,
+        daemonConfigStore: asDaemonConfigStore({ getImageGenerationRuntimeConfig: () => config }),
       });
-      const signal = adapter.mock.calls.at(-1)![2];
-      const cancel = { type: "images.generate.cancel", requestId: request.requestId } as const;
-      await session.handleMessage(cancel, otherSocket);
-      expect(signal.aborted).toBe(false);
-      if (ending === "cancel") {
-        await session.handleMessage(cancel, source);
-      } else {
-        session.clearAgentTimelineSubscription(source);
+      try {
+        const run = session.handleMessage(request, source);
+        expect(adapter).toHaveBeenLastCalledWith(request.input, config, expect.any(AbortSignal), {
+          runtimeSettings: undefined,
+        });
+        const signal = adapter.mock.calls.at(-1)![2];
+        const cancel = { type: "images.generate.cancel", requestId: request.requestId } as const;
+        await session.handleMessage(cancel, otherSocket);
+        expect(signal.aborted).toBe(false);
+        if (ending === "cancel") {
+          await session.handleMessage(cancel, source);
+        } else {
+          session.clearAgentTimelineSubscription(source);
+        }
+        expect(signal.aborted).toBe(true);
+        output.resolve(image);
+        await run;
+        expect(targetedMessages).toEqual(
+          ending === "cancel"
+            ? [
+                {
+                  source,
+                  message: {
+                    type: "images.generate.response",
+                    payload: {
+                      requestId: request.requestId,
+                      ok: false,
+                      error: "Image generation was canceled",
+                    },
+                  },
+                },
+              ]
+            : [],
+        );
+        expect(messages).toEqual([]);
+      } finally {
+        output.resolve(image);
+        await session.cleanup();
       }
-      expect(signal.aborted).toBe(true);
-      output.resolve(image);
-      await run;
-      expect(targetedMessages).toEqual(ending === "cancel" ? [{
-        source,
-        message: {
-          type: "images.generate.response",
-          payload: { requestId: request.requestId, ok: false, error: "Image generation was canceled" },
-        },
-      }] : []);
-      expect(messages).toEqual([]);
-    } finally {
-      output.resolve(image);
-      await session.cleanup();
-    }
-  });
+    },
+  );
 
   test("requires enabled host settings and redacts unexpected upstream failures", async () => {
     let enabled = false;
@@ -653,15 +671,21 @@ describe("direct image generation", () => {
       const initialCalls = adapter.mock.calls.length;
       await session.handleMessage(request);
       expect(adapter).toHaveBeenCalledTimes(initialCalls);
-      expect(messages.at(-1)).toMatchObject({ payload: {
-        ok: false, error: "Enable and configure image generation on this host first",
-      } });
+      expect(messages.at(-1)).toMatchObject({
+        payload: {
+          ok: false,
+          error: "Enable and configure image generation on this host first",
+        },
+      });
       enabled = true;
       adapter.mockRejectedValueOnce(new Error(`Upstream included ${config.apiKey}`));
       await session.handleMessage(request);
-      expect(messages.at(-1)).toMatchObject({ payload: {
-        ok: false, error: "Image generation failed on this host",
-      } });
+      expect(messages.at(-1)).toMatchObject({
+        payload: {
+          ok: false,
+          error: "Image generation failed on this host",
+        },
+      });
       expect(JSON.stringify(messages)).not.toContain(config.apiKey);
     } finally {
       await session.cleanup();

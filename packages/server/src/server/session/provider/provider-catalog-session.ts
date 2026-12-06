@@ -1107,7 +1107,9 @@ export class ProviderCatalogSession {
           requestId: msg.requestId,
           requestType: msg.type,
           error: needsInput ? error.message : "Could not complete OMP login",
-          code: needsInput ? "omp_provider_login_input_required" : "omp_provider_login_finish_failed",
+          code: needsInput
+            ? "omp_provider_login_input_required"
+            : "omp_provider_login_finish_failed",
         },
       });
     }
@@ -1140,7 +1142,10 @@ export class ProviderCatalogSession {
   ): Promise<void> {
     let management: OmpProviderManagement;
     try {
-      management = await this.providerSnapshotManager.setOmpProviderApiKey(msg.providerId, msg.apiKey);
+      management = await this.providerSnapshotManager.setOmpProviderApiKey(
+        msg.providerId,
+        msg.apiKey,
+      );
     } catch {
       // This is a secret-bearing request. Never log or forward lower-layer errors.
       this.logger.warn("Could not save an OMP provider API key");
@@ -1195,7 +1200,9 @@ export class ProviderCatalogSession {
       this.providerUsageService.invalidateCache?.();
       await this.providerSnapshotManager.refreshSettingsSnapshot({ providers: ["omp"] });
     } catch {
-      this.logger.warn("Could not refresh the OMP settings catalog after importing a Codex account");
+      this.logger.warn(
+        "Could not refresh the OMP settings catalog after importing a Codex account",
+      );
     }
   }
 

@@ -455,7 +455,9 @@ const AgentModelDefinitionSchema = z.object({
   metadata: z.record(z.string(), z.unknown()).optional(),
   contextWindowMaxTokens: z.number().optional(),
   intelligenceScore: z.number().optional(),
-  pricing: z.object({ input: z.number().nonnegative(), output: z.number().nonnegative() }).optional(),
+  pricing: z
+    .object({ input: z.number().nonnegative(), output: z.number().nonnegative() })
+    .optional(),
   thinkingOptions: z.array(AgentSelectOptionSchema).optional(),
   defaultThinkingOptionId: z.string().optional(),
 }) satisfies z.ZodType<AgentModelDefinition>;

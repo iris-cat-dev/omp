@@ -2715,7 +2715,12 @@ test("listDraftFeatures base scope returns Team eligibility without waiting on o
       { allowTeam: true, scope: "base" },
     );
 
-    for (const features of [backgroundFeatures, internalFeatures, sandboxFeatures, customFeatures]) {
+    for (const features of [
+      backgroundFeatures,
+      internalFeatures,
+      sandboxFeatures,
+      customFeatures,
+    ]) {
       const workflow = features.find((feature) => feature.id === OMP_WORKFLOW_FEATURE_ID);
       expect(workflow?.type).toBe("select");
       expect(
@@ -2783,7 +2788,9 @@ test("listDraftFeatures base scope reports per-provider Team capability independ
       };
     }
     listBaseFeatures(config: AgentSessionConfig): AgentFeature[] {
-      return [createOmpWorkflowFeature(config.featureValues?.[OMP_WORKFLOW_FEATURE_ID], true, false)];
+      return [
+        createOmpWorkflowFeature(config.featureValues?.[OMP_WORKFLOW_FEATURE_ID], true, false),
+      ];
     }
   }
 
@@ -10837,137 +10844,141 @@ test("turn_failed surfaces provider code and diagnostic in system error message"
   expect(systemError?.text).toContain("No preset version installed for command claude");
 });
 
-test.each([
-  "turn_completed",
-  "turn_canceled",
-] as const)("distinguishes a choice from an approval and %s", async (terminalEvent) => {
-  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-attention-permission-"));
-  const storagePath = join(workdir, "agents");
-  const storage = new AgentStorage(storagePath, logger);
+test.each(["turn_completed", "turn_canceled"] as const)(
+  "distinguishes a choice from an approval and %s",
+  async (terminalEvent) => {
+    const workdir = mkdtempSync(join(tmpdir(), "agent-manager-attention-permission-"));
+    const storagePath = join(workdir, "agents");
+    const storage = new AgentStorage(storagePath, logger);
 
-  const releasePermissionResolution = deferred<void>();
+    const releasePermissionResolution = deferred<void>();
 
-  class PermissionSession extends TestAgentSession {
-    override async startTurn(): Promise<{ turnId: string }> {
-      const turnId = "turn-perm-1";
-      setTimeout(async () => {
-        this.pushEvent({ type: "turn_started", provider: this.provider, turnId });
-        this.pushEvent({
-          type: "permission_requested",
-          provider: this.provider,
-          request: {
-            id: "perm-1",
+    class PermissionSession extends TestAgentSession {
+      override async startTurn(): Promise<{ turnId: string }> {
+        const turnId = "turn-perm-1";
+        setTimeout(async () => {
+          this.pushEvent({ type: "turn_started", provider: this.provider, turnId });
+          this.pushEvent({
+            type: "permission_requested",
             provider: this.provider,
-            kind: "tool",
-            name: "Read file",
-          },
-          turnId,
-        });
-        this.pushEvent({
-          type: "permission_requested",
-          provider: this.provider,
-          request: {
-            id: "choice-1",
-            provider: this.provider,
-            kind: "question",
-            name: "OMP ask",
-            input: {
-              questions: [
-                { question: "Which option?", header: "Choice", options: [{ label: "A" }] },
-              ],
+            request: {
+              id: "perm-1",
+              provider: this.provider,
+              kind: "tool",
+              name: "Read file",
             },
-          },
-          turnId,
-        });
-        await releasePermissionResolution.promise;
-        this.pushEvent({
-          type: "permission_resolved",
-          provider: this.provider,
-          requestId: "perm-1",
-          resolution: { behavior: "allow" },
-          turnId,
-        });
-        this.pushEvent({
-          type: "permission_resolved",
-          provider: this.provider,
-          requestId: "choice-1",
-          resolution: { behavior: "allow" },
-          turnId,
-        });
-        this.pushEvent({ type: terminalEvent, provider: this.provider, turnId });
-      }, 0);
-      return { turnId };
+            turnId,
+          });
+          this.pushEvent({
+            type: "permission_requested",
+            provider: this.provider,
+            request: {
+              id: "choice-1",
+              provider: this.provider,
+              kind: "question",
+              name: "OMP ask",
+              input: {
+                questions: [
+                  { question: "Which option?", header: "Choice", options: [{ label: "A" }] },
+                ],
+              },
+            },
+            turnId,
+          });
+          await releasePermissionResolution.promise;
+          this.pushEvent({
+            type: "permission_resolved",
+            provider: this.provider,
+            requestId: "perm-1",
+            resolution: { behavior: "allow" },
+            turnId,
+          });
+          this.pushEvent({
+            type: "permission_resolved",
+            provider: this.provider,
+            requestId: "choice-1",
+            resolution: { behavior: "allow" },
+            turnId,
+          });
+          this.pushEvent({ type: terminalEvent, provider: this.provider, turnId });
+        }, 0);
+        return { turnId };
+      }
     }
-  }
 
-  class PermissionClient implements AgentClient {
-    readonly provider = "codex" as const;
-    readonly capabilities = TEST_CAPABILITIES;
+    class PermissionClient implements AgentClient {
+      readonly provider = "codex" as const;
+      readonly capabilities = TEST_CAPABILITIES;
 
-    async isAvailable(): Promise<boolean> {
-      return true;
+      async isAvailable(): Promise<boolean> {
+        return true;
+      }
+
+      async createSession(config: AgentSessionConfig): Promise<AgentSession> {
+        return new PermissionSession(config);
+      }
+
+      async resumeSession(config?: Partial<AgentSessionConfig>): Promise<AgentSession> {
+        return new PermissionSession({
+          provider: "codex",
+          cwd: config?.cwd ?? process.cwd(),
+        });
+      }
     }
 
-    async createSession(config: AgentSessionConfig): Promise<AgentSession> {
-      return new PermissionSession(config);
-    }
+    const attention = vi.fn();
+    const manager = new AgentManager({
+      clients: {
+        codex: new PermissionClient(),
+      },
+      registry: storage,
+      logger,
+      idFactory: () => "00000000-0000-4000-8000-000000000131",
+      onAgentAttention: attention,
+    });
 
-    async resumeSession(config?: Partial<AgentSessionConfig>): Promise<AgentSession> {
-      return new PermissionSession({
+    const agent = await manager.createAgent(
+      {
         provider: "codex",
-        cwd: config?.cwd ?? process.cwd(),
-      });
+        cwd: workdir,
+        title: "Permission transition test",
+      },
+      undefined,
+      { workspaceId: undefined },
+    );
+
+    const stream = manager.streamAgent(agent.id, "permission flow");
+    await stream.next(); // turn_started
+    await stream.next(); // permission_requested
+    await stream.next(); // second permission_requested
+
+    const withPermissionPending = manager.getAgent(agent.id);
+    expect(withPermissionPending?.pendingPermissions.size).toBe(2);
+    expect(withPermissionPending?.attention).toEqual({ requiresAttention: false });
+    expect(
+      attention.mock.calls.map(([event]) => [event.reason, event.windowsNotification]),
+    ).toEqual([
+      ["permission", undefined],
+      ["permission", "choice"],
+    ]);
+
+    // Release permission resolution and drain the rest of the stream
+    releasePermissionResolution.resolve();
+    while (!(await stream.next()).done) {
+      // no-op
     }
-  }
 
-  const attention = vi.fn();
-  const manager = new AgentManager({
-    clients: {
-      codex: new PermissionClient(),
-    },
-    registry: storage,
-    logger,
-    idFactory: () => "00000000-0000-4000-8000-000000000131",
-    onAgentAttention: attention,
-  });
-
-  const agent = await manager.createAgent(
-    {
-      provider: "codex",
-      cwd: workdir,
-      title: "Permission transition test",
-    },
-    undefined,
-    { workspaceId: undefined },
-  );
-
-  const stream = manager.streamAgent(agent.id, "permission flow");
-  await stream.next(); // turn_started
-  await stream.next(); // permission_requested
-  await stream.next(); // second permission_requested
-
-  const withPermissionPending = manager.getAgent(agent.id);
-  expect(withPermissionPending?.pendingPermissions.size).toBe(2);
-  expect(withPermissionPending?.attention).toEqual({ requiresAttention: false });
-  expect(attention.mock.calls.map(([event]) => [event.reason, event.windowsNotification])).toEqual([
-    ["permission", undefined],
-    ["permission", "choice"],
-  ]);
-
-  // Release permission resolution and drain the rest of the stream
-  releasePermissionResolution.resolve();
-  while (!(await stream.next()).done) {
-    // no-op
-  }
-
-  expect(attention.mock.calls.map(([event]) => [event.reason, event.windowsNotification])).toEqual([
-    ["permission", undefined],
-    ["permission", "choice"],
-    ["finished", terminalEvent === "turn_canceled" ? "skip" : undefined],
-  ]);
-  await manager.closeAgent(agent.id);
-  rmSync(workdir, { recursive: true, force: true });
-});
+    expect(
+      attention.mock.calls.map(([event]) => [event.reason, event.windowsNotification]),
+    ).toEqual([
+      ["permission", undefined],
+      ["permission", "choice"],
+      ["finished", terminalEvent === "turn_canceled" ? "skip" : undefined],
+    ]);
+    await manager.closeAgent(agent.id);
+    rmSync(workdir, { recursive: true, force: true });
+  },
+);
 
 test("respondToPermission updates currentModeId after plan approval", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-test-"));

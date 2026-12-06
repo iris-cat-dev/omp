@@ -362,8 +362,14 @@ describe("ProviderCatalogSession", () => {
       input: authorizationCode,
     });
     expect(emitted).toMatchObject([
-      { type: "rpc_error", payload: { requestId: "wait", code: "omp_provider_login_input_required" } },
-      { type: "rpc_error", payload: { requestId: "paste", code: "omp_provider_login_finish_failed" } },
+      {
+        type: "rpc_error",
+        payload: { requestId: "wait", code: "omp_provider_login_input_required" },
+      },
+      {
+        type: "rpc_error",
+        payload: { requestId: "paste", code: "omp_provider_login_finish_failed" },
+      },
     ]);
     expect(JSON.stringify(emitted)).not.toContain(authorizationCode);
   });

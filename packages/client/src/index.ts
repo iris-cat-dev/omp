@@ -57,7 +57,13 @@ import { createDesktopPluginActions, type DesktopPluginActions } from "./desktop
 import type { AgentPermissionResponse } from "@omp-desktop/protocol/agent-types";
 import type { GeneratedImage, ImageGenerationInput } from "@omp-desktop/protocol/image-generation";
 export type { GeneratedImage, ImageGenerationInput } from "@omp-desktop/protocol/image-generation";
-export type { DesktopPluginActions, PluginCatalogSnapshot, PluginConfigurationSnapshot, PluginApproval, PluginExpectedInstallation } from "./desktop-plugins.js";
+export type {
+  DesktopPluginActions,
+  PluginCatalogSnapshot,
+  PluginConfigurationSnapshot,
+  PluginApproval,
+  PluginExpectedInstallation,
+} from "./desktop-plugins.js";
 import type {
   FetchAgentsEntry,
   FetchAgentsOptions,
@@ -134,10 +140,7 @@ export interface OmpAgentListResult {
   pageInfo: FetchAgentsPageInfo;
   sync?: FetchAgentsResponseMessage["payload"]["sync"];
 }
-export type OmpWorkspaceListOptions = Omit<
-  FetchWorkspacesRequestMessage,
-  "type" | "requestId"
-> & {
+export type OmpWorkspaceListOptions = Omit<FetchWorkspacesRequestMessage, "type" | "requestId"> & {
   requestId?: string;
 };
 
@@ -197,10 +200,7 @@ export interface OmpWorkspaceHandle {
 export interface OmpWorkspaceActions {
   list(options?: OmpWorkspaceListOptions): Promise<OmpWorkspaceListResult>;
   ref(workspace: string | OmpWorkspace): OmpWorkspaceHandle;
-  open(
-    input: string | OmpWorkspaceOpenOptions,
-    requestId?: string,
-  ): Promise<OmpWorkspaceHandle>;
+  open(input: string | OmpWorkspaceOpenOptions, requestId?: string): Promise<OmpWorkspaceHandle>;
   create(options: OmpWorkspaceCreateOptions): Promise<OmpWorkspaceHandle>;
   archive(
     workspace: string | OmpWorkspaceHandle,
@@ -330,7 +330,11 @@ export interface OmpAgentTimelineHandle {
    */
   subscribe(handler: (event: OmpAgentStream) => void): () => void;
 }
-export interface OmpAgentObservation { snapshot:OmpAgent;timeline:FetchAgentTimelinePayload;unsubscribe:()=>void }
+export interface OmpAgentObservation {
+  snapshot: OmpAgent;
+  timeline: FetchAgentTimelinePayload;
+  unsubscribe: () => void;
+}
 
 export interface OmpAgentHandle {
   readonly id: string;
@@ -350,11 +354,11 @@ export interface OmpAgentHandle {
   archive(): Promise<{ archivedAt: string }>;
   detach(): Promise<void>;
   subscribe(handler: (update: OmpAgentUpdate) => void): () => void;
-  stop():Promise<void>;
-  compact():Promise<void>;
-  setModel(modelId:string|null):Promise<void>;
-  respondToPermission(requestId:string,response:AgentPermissionResponse):Promise<void>;
-  observe(handler:(stream:OmpAgentStream)=>void):Promise<OmpAgentObservation>;
+  stop(): Promise<void>;
+  compact(): Promise<void>;
+  setModel(modelId: string | null): Promise<void>;
+  respondToPermission(requestId: string, response: AgentPermissionResponse): Promise<void>;
+  observe(handler: (stream: OmpAgentStream) => void): Promise<OmpAgentObservation>;
 }
 
 export interface OmpAgentActions {
@@ -406,7 +410,9 @@ export interface OmpProviderWaitOptions extends OmpProviderListOptions {
 }
 
 export interface OmpProviderActions {
-  resolveCreateConfig(config: OmpProviderResolveCreateConfigInput): Promise<OmpProviderResolvedCreateConfig>;
+  resolveCreateConfig(
+    config: OmpProviderResolveCreateConfigInput,
+  ): Promise<OmpProviderResolvedCreateConfig>;
   listModels(
     provider: OmpAgentProvider,
     options?: OmpProviderListOptions,
@@ -583,7 +589,10 @@ export interface OmpForgeAuthActions {
 
 export interface OmpImageActions {
   /** Generates an image on this host. Aborting also cancels the host request. */
-  generate(input: ImageGenerationInput, options?: { signal?: AbortSignal }): Promise<GeneratedImage>;
+  generate(
+    input: ImageGenerationInput,
+    options?: { signal?: AbortSignal },
+  ): Promise<GeneratedImage>;
 }
 
 /** Files relative to a registered project root or workspace checkout on this host. */
@@ -601,9 +610,9 @@ export interface OmpWorkspaceFileActions {
 }
 
 export interface OmpApi {
-  readonly hostId:string;
+  readonly hostId: string;
   readonly host: { info(): Promise<ServerInfoStatusPayload> };
-  readonly plugins:DesktopPluginActions;
+  readonly plugins: DesktopPluginActions;
   readonly workspaces: OmpWorkspaceActions;
   readonly workspaceFiles: OmpWorkspaceFileActions;
   readonly agents: OmpAgentActions;
@@ -664,7 +673,11 @@ export function createOmpApi(daemonClient: DaemonClient): OmpApi {
   const createWorkspaceHandle = createWorkspaceHandleFactory(daemonClient, createAgent);
 
   return {
-    get hostId(){const host=daemonClient.getLastServerInfoMessage()?.serverId;if(!host)throw new Error("Selected daemon host is not connected");return host;},
+    get hostId() {
+      const host = daemonClient.getLastServerInfoMessage()?.serverId;
+      if (!host) throw new Error("Selected daemon host is not connected");
+      return host;
+    },
     host: {
       info: async () => {
         const info = daemonClient.getLastServerInfoMessage();
@@ -672,7 +685,7 @@ export function createOmpApi(daemonClient: DaemonClient): OmpApi {
         return info;
       },
     },
-    plugins:createDesktopPluginActions(daemonClient),
+    plugins: createDesktopPluginActions(daemonClient),
     workspaces: {
       list: (options) => daemonClient.fetchWorkspaces(options),
       ref: (workspace) => createWorkspaceHandle(workspace),
@@ -695,8 +708,11 @@ export function createOmpApi(daemonClient: DaemonClient): OmpApi {
     workspaceFiles: {
       list: (target) => daemonClient.listWorkspaceFiles(target),
       read: (target) => daemonClient.readWorkspaceFile(target),
-      mkdir: async (target) => { await daemonClient.createWorkspaceFileEntry(target, { kind: "directory" }); },
-      create: (input) => daemonClient.createWorkspaceFileEntry(input, { kind: "file", content: input.content }),
+      mkdir: async (target) => {
+        await daemonClient.createWorkspaceFileEntry(target, { kind: "directory" });
+      },
+      create: (input) =>
+        daemonClient.createWorkspaceFileEntry(input, { kind: "file", content: input.content }),
       write: (input) => daemonClient.writeWorkspaceFile(input),
     },
     agents: {
@@ -715,7 +731,11 @@ export function createOmpApi(daemonClient: DaemonClient): OmpApi {
     providers: {
       resolveCreateConfig: ({ provider: providerModel, model: requestedModel, ...config }) => {
         const { provider, model } = parseProviderModel(providerModel);
-        return daemonClient.resolveProviderCreateConfig({ ...config, provider, model: requestedModel ?? model });
+        return daemonClient.resolveProviderCreateConfig({
+          ...config,
+          provider,
+          model: requestedModel ?? model,
+        });
       },
       listModels: (provider, options) => daemonClient.listProviderModels(provider, options),
       listModes: (provider, options) => daemonClient.listProviderModes(provider, options),
@@ -743,7 +763,8 @@ export function createOmpApi(daemonClient: DaemonClient): OmpApi {
         install: (input) => daemonClient.installOmpPlugin(input),
         upgrade: (name, scope, cwd) => daemonClient.upgradeOmpPlugin(name, scope, cwd),
         remove: (name, scope, cwd) => daemonClient.removeOmpPlugin(name, scope, cwd),
-        setEnabled: (name, enabled, scope, cwd) => daemonClient.setOmpPluginEnabled(name, enabled, scope, cwd),
+        setEnabled: (name, enabled, scope, cwd) =>
+          daemonClient.setOmpPluginEnabled(name, enabled, scope, cwd),
         doctor: (fix, cwd) => daemonClient.runOmpPluginDoctor(fix, cwd),
         getManagement: (input) => daemonClient.getOmpPluginManagement(input),
         updateManagement: (input) => daemonClient.updateOmpPluginManagement(input),
@@ -966,10 +987,11 @@ function createAgentHandleFactory(daemonClient: DaemonClient): AgentHandleFactor
       detach: async () => {
         await daemonClient.detachAgent(id);
       },
-      stop:()=>daemonClient.cancelAgent(id),
-      compact:()=>daemonClient.sendAgentMessage(id,"/compact"),
-      setModel:modelId=>daemonClient.setAgentModel(id,modelId),
-      respondToPermission:(requestId,response)=>daemonClient.respondToPermission(id,requestId,response),
+      stop: () => daemonClient.cancelAgent(id),
+      compact: () => daemonClient.sendAgentMessage(id, "/compact"),
+      setModel: (modelId) => daemonClient.setAgentModel(id, modelId),
+      respondToPermission: (requestId, response) =>
+        daemonClient.respondToPermission(id, requestId, response),
       observe: async (handler) => {
         let ready = false;
         let disposed = false;
@@ -991,7 +1013,11 @@ function createAgentHandleFactory(daemonClient: DaemonClient): AgentHandleFactor
         };
         try {
           release = await daemonClient.acquireAgentTimelineSubscription(id);
-          const timeline = await daemonClient.fetchAgentTimeline(id, { direction: "tail", limit: 0, projection: "canonical" });
+          const timeline = await daemonClient.fetchAgentTimeline(id, {
+            direction: "tail",
+            limit: 0,
+            projection: "canonical",
+          });
           const fetched = await daemonClient.fetchAgent({ agentId: id });
           if (!fetched?.agent) throw new Error(`Agent is unavailable: ${id}`);
           current = fetched.agent;
@@ -1004,8 +1030,14 @@ function createAgentHandleFactory(daemonClient: DaemonClient): AgentHandleFactor
             ready = true;
             for (const event of buffered) {
               if (disposed) break;
-              if (event.seq !== undefined && boundary && event.epoch === boundary.epoch &&
-                  event.seq <= boundary.seq && (event.contentVersion ?? 0) <= contentVersion) continue;
+              if (
+                event.seq !== undefined &&
+                boundary &&
+                event.epoch === boundary.epoch &&
+                event.seq <= boundary.seq &&
+                (event.contentVersion ?? 0) <= contentVersion
+              )
+                continue;
               handler(event);
             }
             buffered.length = 0;
