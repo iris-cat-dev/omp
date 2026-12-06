@@ -1348,4 +1348,35 @@ describe("draft native feature readiness", () => {
     await expect(access(overlay)).rejects.toMatchObject({ code: "ENOENT" });
     await expect(client.listFeatures(config)).rejects.toThrow();
   });
+
+  it("lists base workflow features without spawning a temporary OMP runtime", () => {
+    const { client, runtime, config } = setup();
+    const features = client.listBaseFeatures(config);
+    expect(runtime.recordedLaunches).toEqual([]);
+    expect(features).toEqual([
+      expect.objectContaining({
+        id: "workflow_mode",
+        type: "select",
+        value: "standard",
+        options: expect.arrayContaining([
+          expect.objectContaining({ id: "standard" }),
+          expect.objectContaining({ id: "chat" }),
+          expect.objectContaining({ id: "enhanced" }),
+          expect.objectContaining({ id: "goal" }),
+        ]),
+      }),
+    ]);
+    expect(features.find((feature) => feature.id === "fast_mode")).toBeUndefined();
+
+    const sandboxFeatures = client.listBaseFeatures({
+      ...config,
+      sandbox: { root: config.cwd },
+    });
+    const sandboxWorkflow = sandboxFeatures.find((feature) => feature.id === "workflow_mode");
+    expect(
+      sandboxWorkflow?.type === "select" &&
+        sandboxWorkflow.options.some((option) => option.id === "plan"),
+    ).toBe(false);
+    expect(runtime.recordedLaunches).toEqual([]);
+  });
 });

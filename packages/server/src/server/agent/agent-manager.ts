@@ -1389,20 +1389,45 @@ export class AgentManager {
     );
   }
 
-  async listDraftFeatures(
+  private canUseDraftTeamWorkflow(
     config: AgentSessionConfig,
     options?: { allowTeam?: boolean },
+  ): boolean {
+    return Boolean(
+      options?.allowTeam &&
+      this.supportsTeamWorkflowForProvider(config.provider) &&
+      !config.sandbox &&
+      !config.internal,
+    );
+  }
+
+  private applyDraftTeamWorkflowFeature(
+    features: AgentFeature[],
+    config: AgentSessionConfig,
+    options?: { allowTeam?: boolean },
+  ): AgentFeature[] {
+    if (!this.canUseDraftTeamWorkflow(config, options)) return features;
+    return features.map((feature) =>
+      feature.type === "select" && feature.id === OMP_WORKFLOW_FEATURE_ID
+        ? createOmpWorkflowFeature(
+            config.featureValues?.[OMP_WORKFLOW_FEATURE_ID],
+            feature.options.some(({ id }) => id === "plan"),
+            true,
+          )
+        : feature,
+    );
+  }
+
+  async listDraftFeatures(
+    config: AgentSessionConfig,
+    options?: { allowTeam?: boolean; scope?: "all" | "base" },
   ): Promise<AgentFeature[]> {
+    const scope = options?.scope ?? "all";
     const normalizedConfig = await this.normalizeConfig(config, { resolveDefaultModel: false });
     const client = this.requireClient(normalizedConfig.provider);
     if (normalizedConfig.provider === "antigravity") {
       const baseFeatures = await this.findLatestAntigravitySessionFeatures(normalizedConfig.cwd);
-      const teamAvailable = Boolean(
-        options?.allowTeam &&
-        this.supportsAntigravityTeamWorkflow() &&
-        !normalizedConfig.sandbox &&
-        !normalizedConfig.internal,
-      );
+      const teamAvailable = this.canUseDraftTeamWorkflow(normalizedConfig, options);
       return [
         createAntigravityWorkflowFeature(
           normalizedConfig.featureValues?.[OMP_WORKFLOW_FEATURE_ID],
@@ -1411,28 +1436,29 @@ export class AgentManager {
         ...baseFeatures,
       ];
     }
+    if (scope === "base") {
+      if (client.listBaseFeatures) {
+        const baseFeatures = await client.listBaseFeatures(normalizedConfig);
+        return this.applyDraftTeamWorkflowFeature(baseFeatures, normalizedConfig, options);
+      }
+      if (normalizedConfig.provider === "omp") {
+        return [
+          createOmpWorkflowFeature(
+            normalizedConfig.featureValues?.[OMP_WORKFLOW_FEATURE_ID],
+            false,
+            this.canUseDraftTeamWorkflow(normalizedConfig, options),
+          ),
+        ];
+      }
+      return [];
+    }
     if (normalizedConfig.provider !== "omp") {
       const stored = await this.findStoredInspection(normalizedConfig, "features");
       if (stored?.features) return stored.features;
     }
     if (client.listFeatures) {
       const features = await client.listFeatures(normalizedConfig);
-      if (
-        !options?.allowTeam ||
-        !this.supportsOmpTeamWorkflow() ||
-        normalizedConfig.sandbox ||
-        normalizedConfig.internal
-      )
-        return features;
-      return features.map((feature) =>
-        feature.type === "select" && feature.id === OMP_WORKFLOW_FEATURE_ID
-          ? createOmpWorkflowFeature(
-              normalizedConfig.featureValues?.[OMP_WORKFLOW_FEATURE_ID],
-              feature.options.some(({ id }) => id === "plan"),
-              true,
-            )
-          : feature,
-      );
+      return this.applyDraftTeamWorkflowFeature(features, normalizedConfig, options);
     }
     throw new Error(
       `Feature metadata is unavailable for ${normalizedConfig.provider}. Start or resume a session explicitly to refresh capabilities.`,

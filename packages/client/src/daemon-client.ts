@@ -114,7 +114,9 @@ import type {
   DeleteWorkspaceResponseMessage,
   WorkspaceSetupStatusResponseMessage,
   ListCommandsResponse,
+  ListProviderFeaturesRequestMessage,
   ListProviderFeaturesResponseMessage,
+  ListProviderFeaturesScope,
   ListProviderModelsResponseMessage,
   ListProviderModesResponseMessage,
   ListAvailableProvidersResponse,
@@ -627,6 +629,7 @@ type ListCommandsDraftConfig = Pick<
   AgentSessionConfig,
   "provider" | "cwd" | "modeId" | "model" | "thinkingOptionId" | "featureValues"
 >;
+type ListProviderFeaturesDraftConfig = ListProviderFeaturesRequestMessage["draftConfig"];
 export interface WriteProjectConfigInput {
   repoRoot: string;
   config: PaseoConfigRaw;
@@ -5634,14 +5637,20 @@ export class DaemonClient {
   }
 
   async listProviderFeatures(
-    draftConfig: ListCommandsDraftConfig,
-    options?: { requestId?: string },
+    draftConfig: ListProviderFeaturesDraftConfig,
+    options?: {
+      requestId?: string;
+      scope?: ListProviderFeaturesScope;
+      allowTeam?: boolean;
+    },
   ): Promise<ListProviderFeaturesPayload> {
     return this.sendCorrelatedSessionRequest({
       requestId: options?.requestId,
       message: {
         type: "list_provider_features_request",
         draftConfig,
+        ...(options?.scope ? { scope: options.scope } : {}),
+        ...(options?.allowTeam !== undefined ? { allowTeam: options.allowTeam } : {}),
       },
       responseType: "list_provider_features_response",
       timeout: 90000,

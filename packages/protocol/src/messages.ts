@@ -3660,9 +3660,18 @@ const ListCommandsDraftConfigSchema = z.object({
   featureValues: z.record(z.string(), z.unknown()).optional(),
 });
 
+export const ListProviderFeaturesScopeSchema = z.enum(["all", "base"]);
+
+const ListProviderFeaturesDraftConfigSchema = ListCommandsDraftConfigSchema.extend({
+  sandbox: AgentSandboxSchema.optional(),
+  internal: z.boolean().optional(),
+});
+
 export const ListProviderFeaturesRequestMessageSchema = z.object({
   type: z.literal("list_provider_features_request"),
-  draftConfig: ListCommandsDraftConfigSchema,
+  draftConfig: ListProviderFeaturesDraftConfigSchema,
+  scope: ListProviderFeaturesScopeSchema.optional(),
+  allowTeam: z.boolean().optional(),
   requestId: z.string(),
 });
 
@@ -4308,6 +4317,8 @@ export const ServerInfoStatusPayloadSchema = z
         // COMPAT(ompSubagentSettings): added in v0.2.8, remove gate after 2027-03-13.
         ompSubagentSettings: z.boolean().optional(),
         ompTeamWorkflow: z.boolean().optional(),
+        // COMPAT(draftFeatureScopes): added 2026-12-06, remove gate after older daemons expire.
+        draftFeatureScopes: z.boolean().optional(),
         ompTeamHistory: z.boolean().optional(),
         ompTeamTaskAssignments: z.boolean().optional(),
         ompTeamCollaboration: z.boolean().optional(),
@@ -8666,6 +8677,7 @@ export type ListProviderModesRequestMessage = z.infer<typeof ListProviderModesRe
 export type ListProviderFeaturesRequestMessage = z.infer<
   typeof ListProviderFeaturesRequestMessageSchema
 >;
+export type ListProviderFeaturesScope = z.infer<typeof ListProviderFeaturesScopeSchema>;
 export type ListAvailableProvidersRequestMessage = z.infer<
   typeof ListAvailableProvidersRequestMessageSchema
 >;

@@ -76,6 +76,8 @@ export function useDraftAgentFeatures(input: {
   const client = useHostRuntimeClient(serverId ?? "");
   const isConnected = useHostRuntimeIsConnected(serverId ?? "");
   const hostSupportsTeam = useHostFeature(serverId, "ompTeamWorkflow");
+  const hostSupportsDraftFeatureScopes = useHostFeature(serverId, "draftFeatureScopes");
+  const allowTeam = input.allowTeam !== false;
   const { preferences, updatePreferences } = useFormPreferences();
   const normalizedCwd = cwd?.trim() || "";
   const normalizedProvider = provider ?? null;
@@ -91,6 +93,15 @@ export function useDraftAgentFeatures(input: {
 
   const isTeamCapableProvider =
     normalizedProvider === "omp" || normalizedProvider === "antigravity";
+  const baseDraftConfig = useMemo<Pick<DraftFeatureConfig, "provider" | "cwd"> | null>(() => {
+    if (!normalizedProvider || !normalizedCwd) {
+      return null;
+    }
+    return {
+      provider: normalizedProvider,
+      cwd: normalizedCwd,
+    };
+  }, [normalizedCwd, normalizedProvider]);
   const draftConfig = useMemo<DraftFeatureConfig | null>(() => {
     if (!normalizedProvider || !normalizedCwd) {
       return null;
@@ -141,6 +152,38 @@ export function useDraftAgentFeatures(input: {
     [selectedModel],
   );
 
+  const useScopedDraftFeatures = hostSupportsDraftFeatureScopes;
+  const needsModelProbe = !(useScopedDraftFeatures && normalizedProvider === "antigravity");
+  const baseFeaturesQuery = useQuery({
+    queryKey: [
+      ...providerFeaturesQueryRoot(serverId ?? null, normalizedProvider ?? undefined),
+      "base",
+      normalizedCwd || null,
+      allowTeam,
+      hostSupportsTeam,
+    ],
+    enabled: Boolean(
+      useScopedDraftFeatures && serverId && client && isConnected && baseDraftConfig,
+    ),
+    staleTime: PROVIDER_FEATURES_STALE_TIME_MS,
+    gcTime: PROVIDER_FEATURES_GC_TIME_MS,
+    refetchOnMount: true,
+    retry: false,
+    refetchOnWindowFocus: false,
+    queryFn: async () => {
+      if (!client || !baseDraftConfig) {
+        throw new Error(t("workspace.terminal.hostDisconnected"));
+      }
+      const payload = await client.listProviderFeatures(baseDraftConfig, {
+        scope: "base",
+        allowTeam,
+      });
+      if (payload.error) {
+        throw new Error(payload.error);
+      }
+      return payload.features ?? [];
+    },
+  });
   const featuresQuery = useQuery({
     queryKey: [
       ...providerFeaturesQueryRoot(serverId ?? null, normalizedProvider ?? undefined),
@@ -152,7 +195,7 @@ export function useDraftAgentFeatures(input: {
       modelCapabilities,
       hostSupportsTeam,
     ],
-    enabled: Boolean(serverId && client && isConnected && draftConfig),
+    enabled: Boolean(needsModelProbe && serverId && client && isConnected && draftConfig),
     staleTime: PROVIDER_FEATURES_STALE_TIME_MS,
     gcTime: PROVIDER_FEATURES_GC_TIME_MS,
     refetchOnMount: true,
@@ -162,25 +205,36 @@ export function useDraftAgentFeatures(input: {
       if (!client || !draftConfig) {
         throw new Error(t("workspace.terminal.hostDisconnected"));
       }
-      const payload = await client.listProviderFeatures(draftConfig);
+      const payload = await (allowTeam
+        ? client.listProviderFeatures(draftConfig)
+        : client.listProviderFeatures(draftConfig, { allowTeam: false }));
       if (payload.error) {
         throw new Error(payload.error);
       }
       return payload.features ?? [];
     },
   });
-  const hostCanTeam = input.allowTeam !== false && isTeamCapableProvider && hostSupportsTeam;
-  const featureResponse = featuresQuery.data;
+  const hostCanTeam = allowTeam && isTeamCapableProvider && hostSupportsTeam;
+  const baseResponse = useScopedDraftFeatures ? baseFeaturesQuery.data : undefined;
+  const modelResponse = needsModelProbe ? featuresQuery.data : undefined;
+  const mergedResponse = useMemo(
+    () => mergeDraftFeatures(baseResponse, modelResponse),
+    [baseResponse, modelResponse],
+  );
   const availableFeaturesRaw = useMemo(() => {
-    if (featureResponse !== undefined) {
-      return hostCanTeam ? featureResponse : withoutTeamWorkflowOption(featureResponse);
+    if (mergedResponse !== undefined) {
+      return hostCanTeam ? mergedResponse : withoutTeamWorkflowOption(mergedResponse);
     }
     const fallback = getModelDraftFeatures(selectedModel);
     return fallback ? withoutTeamWorkflowOption(fallback) : undefined;
-  }, [featureResponse, hostCanTeam, selectedModel]);
+  }, [hostCanTeam, mergedResponse, selectedModel]);
   const availableFeatures = useMemo(() => availableFeaturesRaw ?? [], [availableFeaturesRaw]);
   const supportsTeam = availableFeatures.some(hasTeamWorkflowOption);
-  const teamMetadataPending = hostCanTeam && featureResponse === undefined;
+  const teamMetadataConfirmed = baseResponse !== undefined || modelResponse !== undefined;
+  const teamMetadataLoading =
+    (useScopedDraftFeatures && (baseFeaturesQuery.isPending || baseFeaturesQuery.isFetching)) ||
+    (needsModelProbe && (featuresQuery.isPending || featuresQuery.isFetching));
+  const teamMetadataPending = hostCanTeam && !teamMetadataConfirmed && teamMetadataLoading;
   const featureValues = useMemo(() => {
     const resolved =
       availableFeaturesRaw === undefined
@@ -210,18 +264,12 @@ export function useDraftAgentFeatures(input: {
     teamMetadataPending,
   ]);
 
+  const activeFullQuery = needsModelProbe ? featuresQuery : baseFeaturesQuery;
+  const modelProbeReady = isConnected && activeFullQuery.isSuccess && !activeFullQuery.isFetching;
   const features = useMemo(() => {
     const applied = applyFeatureValues(availableFeatures, featureValues);
-    return isConnected && featuresQuery.isSuccess && !featuresQuery.isFetching
-      ? applied
-      : applied.filter((feature) => feature.id !== "fast_mode");
-  }, [
-    availableFeatures,
-    featureValues,
-    isConnected,
-    featuresQuery.isFetching,
-    featuresQuery.isSuccess,
-  ]);
+    return modelProbeReady ? applied : applied.filter((feature) => feature.id !== "fast_mode");
+  }, [availableFeatures, featureValues, modelProbeReady]);
 
   const selectedNonCodexLead =
     normalizedProvider !== null &&
@@ -248,9 +296,28 @@ export function useDraftAgentFeatures(input: {
 
   useEffect(() => {
     if (
+      !useScopedDraftFeatures ||
+      baseResponse === undefined ||
+      !baseFeaturesQuery.isSuccess ||
+      baseFeaturesQuery.isFetching
+    ) {
+      return;
+    }
+    setLocalFeatureValues((current) => retainDraftTeamValues(current, supportsTeam));
+  }, [
+    baseFeaturesQuery.isFetching,
+    baseFeaturesQuery.isSuccess,
+    baseResponse,
+    localFeatureValues,
+    supportsTeam,
+    useScopedDraftFeatures,
+  ]);
+
+  useEffect(() => {
+    if (
       availableFeaturesRaw === undefined ||
-      !featuresQuery.isSuccess ||
-      featuresQuery.isFetching
+      !activeFullQuery.isSuccess ||
+      activeFullQuery.isFetching
     ) {
       return;
     }
@@ -259,8 +326,8 @@ export function useDraftAgentFeatures(input: {
     availableFeatures,
     availableFeaturesRaw,
     localFeatureValues,
-    featuresQuery.isSuccess,
-    featuresQuery.isFetching,
+    activeFullQuery.isSuccess,
+    activeFullQuery.isFetching,
   ]);
 
   const localizedFeatureValues = useMemo(
@@ -288,10 +355,7 @@ export function useDraftAgentFeatures(input: {
       }
       if (
         featureId === "fast_mode" &&
-        (!isConnected ||
-          !featuresQuery.isSuccess ||
-          featuresQuery.isFetching ||
-          !features.some((feature) => feature.id === "fast_mode"))
+        (!modelProbeReady || !features.some((feature) => feature.id === "fast_mode"))
       )
         return;
       setLocalFeatureValues((current) => {
@@ -334,15 +398,23 @@ export function useDraftAgentFeatures(input: {
       supportsTeam,
       teamMetadataPending,
       features,
-      isConnected,
-      featuresQuery.isFetching,
-      featuresQuery.isSuccess,
+      modelProbeReady,
     ],
   );
+  const refetchBaseMetadata = baseFeaturesQuery.refetch;
   const refetchMetadata = featuresQuery.refetch;
   const ensureMetadata = useCallback(() => {
+    if (!isConnected) return;
     if (
-      isConnected &&
+      useScopedDraftFeatures &&
+      baseDraftConfig &&
+      !baseFeaturesQuery.isFetching &&
+      (baseFeaturesQuery.isStale || baseFeaturesQuery.isError)
+    ) {
+      void refetchBaseMetadata();
+    }
+    if (
+      needsModelProbe &&
       draftConfig &&
       !featuresQuery.isFetching &&
       (featuresQuery.isStale || featuresQuery.isError)
@@ -350,28 +422,59 @@ export function useDraftAgentFeatures(input: {
       void refetchMetadata();
     }
   }, [
+    baseDraftConfig,
+    baseFeaturesQuery.isError,
+    baseFeaturesQuery.isFetching,
+    baseFeaturesQuery.isStale,
     draftConfig,
     featuresQuery.isError,
     featuresQuery.isFetching,
     featuresQuery.isStale,
     isConnected,
+    needsModelProbe,
+    refetchBaseMetadata,
     refetchMetadata,
+    useScopedDraftFeatures,
   ]);
   const metadataStatus = useMemo<DraftAgentFeaturesResult["metadataStatus"]>(() => {
     if (!isConnected) return "error";
-    if (featuresQuery.isFetching || featuresQuery.isPending) return "loading";
-    if (featuresQuery.isError) return "error";
+    if (activeFullQuery.isFetching || activeFullQuery.isPending) return "loading";
+    if (activeFullQuery.isError) return "error";
     return "ready";
-  }, [isConnected, featuresQuery.isFetching, featuresQuery.isPending, featuresQuery.isError]);
+  }, [isConnected, activeFullQuery.isFetching, activeFullQuery.isPending, activeFullQuery.isError]);
 
   return {
     features,
     featureValues: effectiveFeatureValues,
-    isLoading: featuresQuery.isLoading,
+    isLoading: activeFullQuery.isLoading,
     metadataStatus,
     ensureMetadata,
     setFeatureValue,
   };
+}
+
+function mergeDraftFeatures(
+  baseFeatures: AgentFeature[] | undefined,
+  modelFeatures: AgentFeature[] | undefined,
+): AgentFeature[] | undefined {
+  if (baseFeatures === undefined && modelFeatures === undefined) return undefined;
+  if (baseFeatures === undefined) return modelFeatures;
+  if (modelFeatures === undefined) return baseFeatures;
+  const merged = [...baseFeatures];
+  const indexById = new Map(merged.map((feature, index) => [feature.id, index]));
+  for (const feature of modelFeatures) {
+    if (feature.id === WORKFLOW_MODE_FEATURE_ID && indexById.has(feature.id)) {
+      continue;
+    }
+    const existingIndex = indexById.get(feature.id);
+    if (existingIndex === undefined) {
+      indexById.set(feature.id, merged.length);
+      merged.push(feature);
+    } else {
+      merged[existingIndex] = feature;
+    }
+  }
+  return merged;
 }
 
 function resolveEffectiveDraftFeatureValues(

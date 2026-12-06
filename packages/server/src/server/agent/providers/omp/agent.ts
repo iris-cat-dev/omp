@@ -7059,6 +7059,16 @@ export class OmpAgentClient implements AgentClient {
     return pending;
   }
 
+  listBaseFeatures(config: AgentSessionConfig): AgentFeature[] {
+    return [
+      createOmpWorkflowFeature(
+        config.featureValues?.[OMP_WORKFLOW_FEATURE_ID],
+        this.runtime instanceof OmpSdkRuntime && !config.sandbox,
+        false,
+      ),
+    ];
+  }
+
   async listFeatures(config: AgentSessionConfig): Promise<AgentFeature[]> {
     const state = await this.readDraftFeatureState(config);
     const accounts = this.readOAuthAccounts();

@@ -680,6 +680,45 @@ describe("ProviderCatalogSession", () => {
     expect(res?.payload.error).toBe("feature probe failed");
     expect(res?.payload.requestId).toBe("f1");
   });
+
+  it("forwards scope, allowTeam, sandbox, and internal when listing provider features", async () => {
+    const listDraftFeatures = vi.fn(async () => []);
+    const { subsystem, emitted } = makeSubsystem({
+      host: { listDraftFeatures },
+    });
+
+    await subsystem.handleListProviderFeaturesRequest({
+      type: "list_provider_features_request",
+      requestId: "f-base",
+      scope: "base",
+      allowTeam: false,
+      draftConfig: {
+        provider: "omp",
+        cwd: "/tmp/project",
+        sandbox: { root: "/tmp/sandbox" },
+        internal: true,
+      },
+    });
+
+    expect(listDraftFeatures).toHaveBeenCalledWith(
+      {
+        provider: "omp",
+        cwd: "/tmp/project",
+        sandbox: { root: "/tmp/sandbox" },
+        internal: true,
+      },
+      {
+        scope: "base",
+        allowTeam: false,
+      },
+    );
+    expect(findByType(emitted, "list_provider_features_response")?.payload).toMatchObject({
+      requestId: "f-base",
+      provider: "omp",
+      features: [],
+      error: null,
+    });
+  });
   it("returns immediately when a Windows OMP Agent is using the executable", async () => {
     const installOmp = vi.fn();
     const getOmpInstallationStatus = vi.fn(async () => ({

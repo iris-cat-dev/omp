@@ -1813,6 +1813,8 @@ export class PaseoWebSocketServer {
         this.agentManager.supportsAntigravityTeamWorkflow()
           ? { ompTeamWorkflow: true }
           : {}),
+        // COMPAT(draftFeatureScopes): added 2026-12-06, remove gate after older daemons expire.
+        draftFeatureScopes: true,
         ...(this.agentManager.supportsOmpTeamAccountSelection()
           ? { ompTeamAccountSelection: true }
           : {}),

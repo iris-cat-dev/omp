@@ -33,7 +33,12 @@ import { RUNTIME_KEEP_LABEL, type RuntimeResource } from "@omp-desktop/protocol/
 import { formatSystemNotificationPrompt, startAgentRun } from "./agent-prompt.js";
 import { ensureAgentLoaded, ensureUnarchivedAgentLoaded } from "./agent-loading.js";
 import { closeAgentCommand } from "./lifecycle-command.js";
-import { OMP_WORKFLOW_FEATURE_ID } from "./providers/omp/workflow-config.js";
+import {
+  createOmpWorkflowFeature,
+  OMP_WORKFLOW_FEATURE_ID,
+} from "./providers/omp/workflow-config.js";
+import { TeamService } from "./team/service.js";
+import { TeamStore } from "./team/store.js";
 import type { StoredAgentRecord } from "./agent-storage.js";
 import type {
   AgentTimelineFetchOptions,
@@ -2602,6 +2607,274 @@ test("listDraftFeatures uses explicit model config without default model fetchin
       model: "gpt-5.4",
     },
   ]);
+});
+
+test("listDraftFeatures base scope returns Team eligibility without waiting on or failing from OMP model probes", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-draft-base-scope-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const teamStore = new TeamStore(join(workdir, "teams"), logger);
+  const teamService = new TeamService(teamStore, async () => [], logger);
+
+  class SlowFailingOmpClient extends TestAgentClient {
+    listFeaturesCalls = 0;
+    mode: "hang" | "fail" = "hang";
+    override readonly capabilities = {
+      ...TestAgentClient.prototype.capabilities,
+      supportsStreaming: true,
+      supportsSessionPersistence: true,
+      supportsDynamicModes: true,
+      supportsMcpServers: true,
+      supportsReasoningStream: true,
+      supportsToolInvocations: true,
+      supportsNativePaseoTools: true,
+      supportsDesktopTeamWorkflow: true,
+    };
+
+    constructor() {
+      super("omp");
+    }
+
+    listBaseFeatures(config: AgentSessionConfig): AgentFeature[] {
+      return [
+        createOmpWorkflowFeature(
+          config.featureValues?.[OMP_WORKFLOW_FEATURE_ID],
+          !config.sandbox,
+          false,
+        ),
+      ];
+    }
+
+    async listFeatures(): Promise<AgentFeature[]> {
+      this.listFeaturesCalls += 1;
+      if (this.mode === "fail") {
+        throw new Error("OMP native speed probe failed");
+      }
+      return await new Promise<AgentFeature[]>(() => {});
+    }
+  }
+
+  const ompClient = new SlowFailingOmpClient();
+  const agyClient = new TestAgentClient("antigravity");
+  const codexClient = new TestAgentClient("codex");
+  const customOmpClient = new SlowFailingOmpClient();
+  const manager = new AgentManager({
+    clients: {
+      omp: ompClient,
+      antigravity: agyClient,
+      codex: codexClient,
+      "custom-omp": customOmpClient,
+    },
+    registry: storage,
+    logger,
+    paseoToolsEnabled: true,
+    paseoToolCatalogFactory: async () => ({ tools: new Map() }),
+  });
+  manager.bindTeamService(teamService);
+
+  try {
+    const rootFeatures = await manager.listDraftFeatures(
+      { provider: "omp", cwd: workdir, model: "openai-codex/gpt-6.2-sol" },
+      { allowTeam: true, scope: "base" },
+    );
+    expect(ompClient.listFeaturesCalls).toBe(0);
+    expect(rootFeatures).toEqual([
+      expect.objectContaining({
+        id: OMP_WORKFLOW_FEATURE_ID,
+        type: "select",
+        options: expect.arrayContaining([
+          expect.objectContaining({ id: "plan" }),
+          expect.objectContaining({ id: "team" }),
+        ]),
+      }),
+    ]);
+
+    // Restricted drafts must never receive Team even when host supports OMP Team.
+    const backgroundFeatures = await manager.listDraftFeatures(
+      { provider: "omp", cwd: workdir, model: "openai-codex/gpt-6.2-sol" },
+      { allowTeam: false, scope: "base" },
+    );
+    const internalFeatures = await manager.listDraftFeatures(
+      { provider: "omp", cwd: workdir, model: "openai-codex/gpt-6.2-sol", internal: true },
+      { allowTeam: true, scope: "base" },
+    );
+    const sandboxFeatures = await manager.listDraftFeatures(
+      {
+        provider: "omp",
+        cwd: workdir,
+        model: "openai-codex/gpt-6.2-sol",
+        sandbox: { root: workdir },
+      },
+      { allowTeam: true, scope: "base" },
+    );
+    const customFeatures = await manager.listDraftFeatures(
+      { provider: "custom-omp", cwd: workdir, model: "openai-codex/gpt-6.2-sol" },
+      { allowTeam: true, scope: "base" },
+    );
+    const codexFeatures = await manager.listDraftFeatures(
+      { provider: "codex", cwd: workdir, model: "gpt-5.4" },
+      { allowTeam: true, scope: "base" },
+    );
+
+    for (const features of [backgroundFeatures, internalFeatures, sandboxFeatures, customFeatures]) {
+      const workflow = features.find((feature) => feature.id === OMP_WORKFLOW_FEATURE_ID);
+      expect(workflow?.type).toBe("select");
+      expect(
+        workflow?.type === "select" && workflow.options.some((option) => option.id === "team"),
+      ).toBe(false);
+    }
+    const sandboxWorkflow = sandboxFeatures.find(
+      (feature) => feature.id === OMP_WORKFLOW_FEATURE_ID,
+    );
+    expect(
+      sandboxWorkflow?.type === "select" &&
+        sandboxWorkflow.options.some((option) => option.id === "plan"),
+    ).toBe(false);
+    expect(codexFeatures).toEqual([]);
+    expect(ompClient.listFeaturesCalls).toBe(0);
+
+    // Full scope still runs the real model probe and surfaces its failure.
+    ompClient.mode = "fail";
+    await expect(
+      manager.listDraftFeatures(
+        { provider: "omp", cwd: workdir, model: "openai-codex/gpt-6.2-sol" },
+        { allowTeam: true },
+      ),
+    ).rejects.toThrow("OMP native speed probe failed");
+    expect(ompClient.listFeaturesCalls).toBe(1);
+
+    // Base scope still succeeds when the real model probe is failing.
+    const baseDuringFailure = await manager.listDraftFeatures(
+      { provider: "omp", cwd: workdir, model: "openai-codex/gpt-6.2-sol" },
+      { allowTeam: true, scope: "base" },
+    );
+    const baseWorkflow = baseDuringFailure.find(
+      (feature) => feature.id === OMP_WORKFLOW_FEATURE_ID,
+    );
+    expect(
+      baseWorkflow?.type === "select" &&
+        baseWorkflow.options.some((option) => option.id === "team"),
+    ).toBe(true);
+  } finally {
+    teamService.shutdown();
+    await storage.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("listDraftFeatures base scope reports per-provider Team capability independently across OMP and Antigravity", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-draft-team-asymmetric-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const teamStore = new TeamStore(join(workdir, "teams"), logger);
+  const teamService = new TeamService(teamStore, async () => [], logger);
+
+  class OmpTeamClient extends TestAgentClient {
+    override readonly capabilities: AgentClient["capabilities"];
+    constructor(teamSupported: boolean) {
+      super("omp");
+      this.capabilities = {
+        supportsStreaming: true,
+        supportsSessionPersistence: true,
+        supportsDynamicModes: true,
+        supportsMcpServers: true,
+        supportsReasoningStream: true,
+        supportsToolInvocations: true,
+        supportsNativePaseoTools: true,
+        supportsDesktopTeamWorkflow: teamSupported,
+      };
+    }
+    listBaseFeatures(config: AgentSessionConfig): AgentFeature[] {
+      return [createOmpWorkflowFeature(config.featureValues?.[OMP_WORKFLOW_FEATURE_ID], true, false)];
+    }
+  }
+
+  try {
+    // Case 1: Antigravity supports Team, OMP does not (host ompTeamWorkflow would still be true).
+    const agyOnlyManager = new AgentManager({
+      clients: {
+        omp: new OmpTeamClient(false),
+        antigravity: new TestAgentClient("antigravity"),
+      },
+      registry: storage,
+      logger,
+      paseoToolsEnabled: true,
+      paseoToolCatalogFactory: async () => ({ tools: new Map() }),
+    });
+    agyOnlyManager.bindTeamService(teamService);
+    expect(agyOnlyManager.supportsOmpTeamWorkflow()).toBe(false);
+    expect(agyOnlyManager.supportsAntigravityTeamWorkflow()).toBe(true);
+
+    const ompWhenDisabled = await agyOnlyManager.listDraftFeatures(
+      { provider: "omp", cwd: workdir },
+      { allowTeam: true, scope: "base" },
+    );
+    const agyWhenEnabled = await agyOnlyManager.listDraftFeatures(
+      { provider: "antigravity", cwd: workdir },
+      { allowTeam: true, scope: "base" },
+    );
+    expect(
+      ompWhenDisabled.find((f) => f.id === OMP_WORKFLOW_FEATURE_ID)?.type === "select" &&
+        (
+          ompWhenDisabled.find((f) => f.id === OMP_WORKFLOW_FEATURE_ID) as Extract<
+            AgentFeature,
+            { type: "select" }
+          >
+        ).options.some((o) => o.id === "team"),
+    ).toBe(false);
+    expect(
+      agyWhenEnabled.find((f) => f.id === OMP_WORKFLOW_FEATURE_ID)?.type === "select" &&
+        (
+          agyWhenEnabled.find((f) => f.id === OMP_WORKFLOW_FEATURE_ID) as Extract<
+            AgentFeature,
+            { type: "select" }
+          >
+        ).options.some((o) => o.id === "team"),
+    ).toBe(true);
+
+    // Case 2: OMP supports Team, Antigravity is disabled.
+    const ompOnlyManager = new AgentManager({
+      clients: {
+        omp: new OmpTeamClient(true),
+        antigravity: new TestAgentClient("antigravity"),
+      },
+      providerDefinitions: { antigravity: { enabled: false } },
+      registry: storage,
+      logger,
+      paseoToolsEnabled: true,
+      paseoToolCatalogFactory: async () => ({ tools: new Map() }),
+    });
+    ompOnlyManager.bindTeamService(teamService);
+    expect(ompOnlyManager.supportsOmpTeamWorkflow()).toBe(true);
+    expect(ompOnlyManager.supportsAntigravityTeamWorkflow()).toBe(false);
+
+    const ompWhenEnabled = await ompOnlyManager.listDraftFeatures(
+      { provider: "omp", cwd: workdir },
+      { allowTeam: true, scope: "base" },
+    );
+    const agyWhenDisabled = await ompOnlyManager.listDraftFeatures(
+      { provider: "antigravity", cwd: workdir },
+      { allowTeam: true, scope: "base" },
+    );
+    expect(
+      (
+        ompWhenEnabled.find((f) => f.id === OMP_WORKFLOW_FEATURE_ID) as Extract<
+          AgentFeature,
+          { type: "select" }
+        >
+      ).options.some((o) => o.id === "team"),
+    ).toBe(true);
+    expect(
+      (
+        agyWhenDisabled.find((f) => f.id === OMP_WORKFLOW_FEATURE_ID) as Extract<
+          AgentFeature,
+          { type: "select" }
+        >
+      ).options.some((o) => o.id === "team"),
+    ).toBe(false);
+  } finally {
+    teamService.shutdown();
+    await storage.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
 });
 
 test("createAgent injects daemon append system prompt at runtime only", async () => {

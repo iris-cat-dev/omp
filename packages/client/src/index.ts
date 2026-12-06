@@ -8,6 +8,7 @@ import type {
   ListAvailableProvidersResponse,
   ListProviderFeaturesRequestMessage,
   ListProviderFeaturesResponseMessage,
+  ListProviderFeaturesScope,
   ListProviderModelsResponseMessage,
   ListProviderModesResponseMessage,
   MutableDaemonConfig,
@@ -416,7 +417,11 @@ export interface OmpProviderActions {
   ): Promise<OmpProviderModesResult>;
   listFeatures(
     draftConfig: OmpProviderFeaturesInput,
-    options?: { requestId?: string },
+    options?: {
+      requestId?: string;
+      scope?: ListProviderFeaturesScope;
+      allowTeam?: boolean;
+    },
   ): Promise<OmpProviderFeaturesResult>;
   listAvailable(options?: { requestId?: string }): Promise<OmpProviderAvailabilityResult>;
   snapshot(options?: OmpProviderListOptions): Promise<OmpProviderSnapshotResult>;

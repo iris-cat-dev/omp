@@ -14,6 +14,7 @@ import { useDraftAgentFeatures, type DraftAgentFeaturesResult } from "./use-draf
 const state = vi.hoisted(() => ({
   entries: [] as ProviderSnapshotEntry[],
   hostSupportsTeam: false,
+  hostSupportsDraftFeatureScopes: true,
   saved: {} as Record<string, unknown>,
   listProviderFeatures: vi.fn(),
 }));
@@ -22,7 +23,11 @@ vi.mock("@/runtime/host-runtime", () => ({
   useHostRuntimeIsConnected: () => true,
 }));
 vi.mock("@/runtime/host-features", () => ({
-  useHostFeature: () => state.hostSupportsTeam,
+  useHostFeature: (_serverId: unknown, feature: string) => {
+    if (feature === "ompTeamWorkflow") return state.hostSupportsTeam;
+    if (feature === "draftFeatureScopes") return state.hostSupportsDraftFeatureScopes;
+    return false;
+  },
 }));
 vi.mock("./use-providers-snapshot", () => ({
   useProvidersSnapshot: () => ({ entries: state.entries }),
@@ -104,6 +109,7 @@ beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   state.saved = {};
   state.hostSupportsTeam = false;
+  state.hostSupportsDraftFeatureScopes = true;
   state.listProviderFeatures.mockReset();
   state.listProviderFeatures.mockResolvedValue({ features: [legacy] });
   state.entries = [];
@@ -331,5 +337,256 @@ describe("antigravity draft session model and thinking features", () => {
       model: "claude-sonnet-4-6",
       thinking: "low",
     });
+  });
+});
+
+describe("decoupled draft Team workflow and model speed readiness", () => {
+  const ompWorkflowWithTeam: AgentFeature = {
+    id: "workflow_mode",
+    label: "Workflow",
+    type: "select",
+    value: "standard",
+    options: ["standard", "chat", "enhanced", "plan", "goal", "team"].map((id) => ({
+      id,
+      label: id,
+    })),
+  };
+  const ompWorkflowWithoutTeam: AgentFeature = {
+    id: "workflow_mode",
+    label: "Workflow",
+    type: "select",
+    value: "standard",
+    options: ["standard", "chat", "enhanced", "plan", "goal"].map((id) => ({ id, label: id })),
+  };
+  const agyWorkflowWithTeam: AgentFeature = {
+    id: "workflow_mode",
+    label: "Workflow",
+    type: "select",
+    value: "standard",
+    options: [
+      { id: "standard", label: "Standard" },
+      { id: "team", label: "Team" },
+    ],
+  };
+  const agyWorkflowWithoutTeam: AgentFeature = {
+    id: "workflow_mode",
+    label: "Workflow",
+    type: "select",
+    value: "standard",
+    options: [{ id: "standard", label: "Standard" }],
+  };
+
+  function MultiProviderProbe(props: {
+    provider: string;
+    modelId: string | null;
+    allowTeam?: boolean;
+  }) {
+    result = useDraftAgentFeatures({
+      serverId: "draft-host",
+      provider: props.provider,
+      cwd: "/workspace",
+      modeId: "full",
+      modelId: props.modelId,
+      thinkingOptionId: null,
+      persistPreferences: false,
+      allowTeam: props.allowTeam,
+    });
+    return null;
+  }
+
+  async function renderProvider(provider: string, modelId: string | null, allowTeam?: boolean) {
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={queryClient}>
+          <MultiProviderProbe provider={provider} modelId={modelId} allowTeam={allowTeam} />
+        </QueryClientProvider>,
+      );
+    });
+  }
+
+  function workflowOptions(): string[] {
+    const feature = result.features.find((candidate) => candidate.id === "workflow_mode");
+    return feature?.type === "select" ? feature.options.map((option) => option.id) : [];
+  }
+
+  it("offers Team immediately on supported GPT drafts while the model speed probe is delayed", async () => {
+    state.hostSupportsTeam = true;
+    setModels([catalogModel("openai-codex/gpt-6.2-sol", [ompWorkflowWithoutTeam, speed])]);
+    const slowProbe = Promise.withResolvers<{ features: AgentFeature[] }>();
+    state.listProviderFeatures.mockImplementation(
+      async (_config: { provider: string; model?: string }, options?: { scope?: string }) => {
+        if (options?.scope === "base") {
+          return { features: [ompWorkflowWithTeam] };
+        }
+        return slowProbe.promise;
+      },
+    );
+
+    await renderProvider("omp", "openai-codex/gpt-6.2-sol");
+    await vi.waitFor(() => expect(workflowOptions()).toContain("team"));
+    // Speed remains loading and hidden until the real probe completes.
+    expect(result.metadataStatus).toBe("loading");
+    expect(selectedSpeed()).toBeUndefined();
+
+    const setup = defaultTeamSetup();
+    act(() => {
+      result.setFeatureValue("workflow_mode", "team");
+      result.setFeatureValue(TEAM_SETUP_FEATURE_ID, setup);
+    });
+    expect(result.featureValues?.workflow_mode).toBe("team");
+    expect(result.featureValues?.[TEAM_SETUP_FEATURE_ID]).toEqual(setup);
+    expect(result.features.find((feature) => feature.id === "workflow_mode")?.value).toBe("team");
+
+    // Once the slow probe resolves, Speed appears while Team configuration stays intact.
+    await act(async () => {
+      slowProbe.resolve({ features: [ompWorkflowWithTeam, speed] });
+    });
+    await vi.waitFor(() => expect(result.metadataStatus).toBe("ready"));
+    expect(selectedSpeed()).toMatchObject({ type: "select", value: "off" });
+    expect(result.featureValues?.workflow_mode).toBe("team");
+    expect(result.featureValues?.[TEAM_SETUP_FEATURE_ID]).toEqual(setup);
+  });
+
+  it("keeps Team selectable and retains Team configuration when the model speed probe fails", async () => {
+    state.hostSupportsTeam = true;
+    state.saved = { fast_mode: "ultrafast" };
+    setModels([catalogModel("openai-codex/gpt-6.2-sol", [ompWorkflowWithoutTeam, speed])]);
+    state.listProviderFeatures.mockImplementation(
+      async (_config: { provider: string }, options?: { scope?: string }) => {
+        if (options?.scope === "base") {
+          return { features: [ompWorkflowWithTeam] };
+        }
+        return { features: [], error: "OMP capability detection timed out" };
+      },
+    );
+
+    await renderProvider("omp", "openai-codex/gpt-6.2-sol");
+    await vi.waitFor(() => expect(result.metadataStatus).toBe("error"));
+    expect(workflowOptions()).toContain("team");
+    expect(selectedSpeed()).toBeUndefined();
+
+    const setup = defaultTeamSetup();
+    act(() => {
+      result.setFeatureValue("workflow_mode", "team");
+      result.setFeatureValue(TEAM_SETUP_FEATURE_ID, setup);
+    });
+    expect(result.featureValues?.workflow_mode).toBe("team");
+    expect(result.featureValues?.[TEAM_SETUP_FEATURE_ID]).toEqual(setup);
+    // Failed speed probe still blocks mutating fast_mode.
+    act(() => result.setFeatureValue("fast_mode", "on"));
+    expect(result.featureValues?.fast_mode).toBe("ultrafast");
+  });
+
+  it("preserves selected Team across OMP model switches while the new model probe is pending or fails", async () => {
+    state.hostSupportsTeam = true;
+    const secondProbe = Promise.withResolvers<{ features: AgentFeature[]; error?: string }>();
+    state.listProviderFeatures.mockImplementation(
+      async (config: { model?: string }, options?: { scope?: string }) => {
+        if (options?.scope === "base") {
+          return { features: [ompWorkflowWithTeam] };
+        }
+        if (config.model === "openai-codex/gpt-6.2-sol") {
+          return { features: [ompWorkflowWithTeam, speed] };
+        }
+        return secondProbe.promise;
+      },
+    );
+
+    await renderProvider("omp", "openai-codex/gpt-6.2-sol");
+    await vi.waitFor(() => expect(result.metadataStatus).toBe("ready"));
+    const setup = defaultTeamSetup();
+    act(() => {
+      result.setFeatureValue("workflow_mode", "team");
+      result.setFeatureValue(TEAM_SETUP_FEATURE_ID, setup);
+    });
+
+    await renderProvider("omp", "openai-codex/gpt-next");
+    expect(result.metadataStatus).toBe("loading");
+    expect(workflowOptions()).toContain("team");
+    expect(result.featureValues?.workflow_mode).toBe("team");
+    expect(result.featureValues?.[TEAM_SETUP_FEATURE_ID]).toEqual(setup);
+
+    await act(async () => {
+      secondProbe.resolve({ features: [], error: "Probe failed" });
+    });
+    await vi.waitFor(() => expect(result.metadataStatus).toBe("error"));
+    expect(workflowOptions()).toContain("team");
+    expect(result.featureValues?.workflow_mode).toBe("team");
+    expect(result.featureValues?.[TEAM_SETUP_FEATURE_ID]).toEqual(setup);
+  });
+
+  it("reflects per-engine Team support when switching between GPT and Antigravity without trusting host ompTeamWorkflow alone", async () => {
+    // Host advertises ompTeamWorkflow because Antigravity supports Team, while OMP does not.
+    state.hostSupportsTeam = true;
+    const hangingOmpProbe = new Promise<{ features: AgentFeature[] }>(() => {});
+    state.listProviderFeatures.mockImplementation(
+      async (config: { provider: string }, options?: { scope?: string }) => {
+        if (config.provider === "antigravity") {
+          return { features: [agyWorkflowWithTeam] };
+        }
+        if (options?.scope === "base") {
+          return { features: [ompWorkflowWithoutTeam] };
+        }
+        return hangingOmpProbe;
+      },
+    );
+
+    await renderProvider("antigravity", null);
+    await vi.waitFor(() => expect(workflowOptions()).toContain("team"));
+    const setup = defaultTeamSetup();
+    act(() => {
+      result.setFeatureValue("workflow_mode", "team");
+      result.setFeatureValue(TEAM_SETUP_FEATURE_ID, setup);
+    });
+    expect(result.featureValues?.workflow_mode).toBe("team");
+
+    // Switching to OMP immediately hides Team and clears stale Team state even while OMP speed probe hangs.
+    await renderProvider("omp", "openai-codex/gpt-6.2-sol");
+    await vi.waitFor(() =>
+      expect(workflowOptions()).toEqual(["standard", "chat", "enhanced", "plan", "goal"]),
+    );
+    expect(workflowOptions()).not.toContain("team");
+    expect(result.featureValues?.workflow_mode).toBeUndefined();
+    expect(result.featureValues?.[TEAM_SETUP_FEATURE_ID]).toBeUndefined();
+
+    // Switching back to Antigravity offers Team again; switching to unsupported provider hides Team.
+    await renderProvider("antigravity", null);
+    await vi.waitFor(() => expect(workflowOptions()).toContain("team"));
+
+    await renderProvider("codex", "gpt-5.4");
+    expect(workflowOptions()).toEqual([]);
+    expect(result.featureValues?.workflow_mode).toBeUndefined();
+  });
+
+  it("hides Team for Antigravity when only OMP supports Team and for child drafts", async () => {
+    state.hostSupportsTeam = true;
+    state.listProviderFeatures.mockImplementation(
+      async (
+        config: { provider: string },
+        options?: { scope?: string; allowTeam?: boolean },
+      ) => {
+        if (config.provider === "antigravity") {
+          return { features: [agyWorkflowWithoutTeam] };
+        }
+        if (options?.scope === "base") {
+          return {
+            features: [options.allowTeam === false ? ompWorkflowWithoutTeam : ompWorkflowWithTeam],
+          };
+        }
+        return new Promise<{ features: AgentFeature[] }>(() => {});
+      },
+    );
+
+    await renderProvider("omp", "openai-codex/gpt-6.2-sol", true);
+    await vi.waitFor(() => expect(workflowOptions()).toContain("team"));
+
+    await renderProvider("antigravity", null, true);
+    await vi.waitFor(() => expect(workflowOptions()).toEqual(["standard"]));
+    expect(workflowOptions()).not.toContain("team");
+
+    await renderProvider("omp", "openai-codex/gpt-6.2-sol", false);
+    await vi.waitFor(() => expect(workflowOptions()).not.toContain("team"));
+    act(() => result.setFeatureValue("workflow_mode", "team"));
+    expect(result.featureValues?.workflow_mode).toBeUndefined();
   });
 });

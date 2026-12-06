@@ -426,6 +426,7 @@ vi.mock("./agent/providers/omp/generate-workflow-image.js", async (importOrigina
 
 interface SessionForTestOptions {
   scopes?: readonly string[];
+  serviceOrigin?: boolean;
   agentManager?: { [K in keyof SessionOptions["agentManager"]]?: unknown };
   agentStorage?: { [K in keyof SessionOptions["agentStorage"]]?: unknown };
   github?: Partial<ForgeService & GitHubService>;
@@ -504,6 +505,7 @@ function createSessionForTest(options: SessionForTestOptions = {}): Session {
 
   const sessionOptions: SessionOptions = {
     clientId: "test-client",
+    ...(options.serviceOrigin ? { serviceOrigin: true } : {}),
     onMessage: (message) => messages.push(message),
     ...(options.targetedMessages
       ? {
@@ -1926,6 +1928,59 @@ describe("session authorization scopes", () => {
         },
       },
     ]);
+  });
+
+  test("enforces service-origin and child allowTeam restrictions on list_provider_features_request", async () => {
+    const listDraftFeatures = vi.fn(async () => []);
+    const interactiveMessages: SessionOutboundMessage[] = [];
+    const interactive = createSessionForTest({
+      agentManager: { listDraftFeatures },
+      messages: interactiveMessages,
+    });
+    await interactive.handleMessage({
+      type: "list_provider_features_request",
+      requestId: "root-base",
+      scope: "base",
+      allowTeam: true,
+      draftConfig: { provider: "omp", cwd: "/tmp/project" },
+    });
+    await interactive.handleMessage({
+      type: "list_provider_features_request",
+      requestId: "child-base",
+      scope: "base",
+      allowTeam: false,
+      draftConfig: { provider: "omp", cwd: "/tmp/project" },
+    });
+
+    const serviceMessages: SessionOutboundMessage[] = [];
+    const service = createSessionForTest({
+      serviceOrigin: true,
+      agentManager: { listDraftFeatures },
+      messages: serviceMessages,
+    });
+    await service.handleMessage({
+      type: "list_provider_features_request",
+      requestId: "service-base",
+      scope: "base",
+      allowTeam: true,
+      draftConfig: { provider: "omp", cwd: "/tmp/project" },
+    });
+
+    expect(listDraftFeatures).toHaveBeenNthCalledWith(
+      1,
+      { provider: "omp", cwd: "/tmp/project" },
+      { scope: "base", allowTeam: true },
+    );
+    expect(listDraftFeatures).toHaveBeenNthCalledWith(
+      2,
+      { provider: "omp", cwd: "/tmp/project" },
+      { scope: "base", allowTeam: false },
+    );
+    expect(listDraftFeatures).toHaveBeenNthCalledWith(
+      3,
+      { provider: "omp", cwd: "/tmp/project" },
+      { scope: "base", allowTeam: false },
+    );
   });
 });
 

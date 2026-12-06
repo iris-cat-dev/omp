@@ -740,6 +740,44 @@ test("provider actions delegate to existing provider RPCs and local snapshot upd
     features: [{ type: "toggle", id: "webSearch", label: "Web Search", value: true }],
   });
 
+  const baseFeaturesPromise = client.providers.listFeatures(
+    {
+      provider: "omp",
+      cwd: "/repo/sdk",
+      sandbox: { root: "/repo/sandbox" },
+      internal: true,
+    },
+    { requestId: "provider-base-features-request", scope: "base", allowTeam: false },
+  );
+  expect(parseSentSessionMessage(ws.sent.at(-1))).toMatchObject({
+    type: "list_provider_features_request",
+    requestId: "provider-base-features-request",
+    scope: "base",
+    allowTeam: false,
+    draftConfig: {
+      provider: "omp",
+      cwd: "/repo/sdk",
+      sandbox: { root: "/repo/sandbox" },
+      internal: true,
+    },
+  });
+  ws.message(
+    sessionMessage({
+      type: "list_provider_features_response",
+      payload: {
+        requestId: "provider-base-features-request",
+        provider: "omp",
+        features: [],
+        error: null,
+        fetchedAt: "2026-05-16T00:00:00.000Z",
+      },
+    }),
+  );
+  await expect(baseFeaturesPromise).resolves.toMatchObject({
+    provider: "omp",
+    features: [],
+  });
+
   const availablePromise = client.providers.listAvailable({
     requestId: "providers-available-request",
   });

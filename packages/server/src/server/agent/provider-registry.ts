@@ -391,6 +391,7 @@ function wrapClientProvider(
 ): AgentClient {
   const listImportableSessions = inner.listImportableSessions?.bind(inner);
   const importSession = inner.importSession?.bind(inner);
+  const listBaseFeatures = inner.listBaseFeatures?.bind(inner);
   const listFeatures = inner.listFeatures?.bind(inner);
   const listCommands = inner.listCommands?.bind(inner);
 
@@ -453,6 +454,9 @@ function wrapClientProvider(
     isCreateConfigUnattended: inner.isCreateConfigUnattended?.bind(inner),
     listCommands: listCommands
       ? async (config) => await listCommands({ ...config, provider: inner.provider })
+      : undefined,
+    listBaseFeatures: listBaseFeatures
+      ? async (config) => await listBaseFeatures({ ...config, provider: inner.provider })
       : undefined,
     listFeatures: listFeatures
       ? async (config) => await listFeatures({ ...config, provider: inner.provider })

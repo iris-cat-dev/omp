@@ -64,13 +64,24 @@ interface PendingRequest {
 }
 const runtime = vi.hoisted(() => ({
   connected: true,
+  hostFeatures: {} as Record<string, boolean>,
+  baseFeatures: undefined as AgentFeature[] | undefined,
   requests: [] as PendingRequest[],
   preferences: {} as FormPreferences,
+}));
+vi.mock("@/runtime/host-features", () => ({
+  useHostFeature: (_serverId: unknown, feature: string) => runtime.hostFeatures[feature] === true,
 }));
 vi.mock("@/runtime/host-runtime", () => ({
   useHostRuntimeIsConnected: () => runtime.connected,
   useHostRuntimeClient: () => ({
-    listProviderFeatures: (config: { model?: string; featureValues?: Record<string, unknown> }) => {
+    listProviderFeatures: (
+      config: { model?: string; featureValues?: Record<string, unknown> },
+      options?: { scope?: "all" | "base"; allowTeam?: boolean },
+    ) => {
+      if (options?.scope === "base") {
+        return Promise.resolve({ features: runtime.baseFeatures ?? [] });
+      }
       const pending = Promise.withResolvers<FeaturePayload>();
       runtime.requests.push({
         model: config.model,
@@ -177,6 +188,8 @@ beforeEach(async () => {
   vi.stubGlobal("React", React);
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   runtime.connected = true;
+  runtime.hostFeatures = {};
+  runtime.baseFeatures = undefined;
   runtime.requests = [];
   runtime.preferences = {
     providerPreferences: { omp: { featureValues: { fast_mode: "ultrafast" } } },
@@ -399,5 +412,41 @@ describe("production draft Speed readiness", () => {
     expect(screen.getByRole("button", { description: warning.textContent ?? "" })).toBe(
       screen.getByTestId("model-settings-fast-mode"),
     );
+  });
+
+  it("keeps Team workflow selectable while Speed detection is pending or fails", async () => {
+    const workflowWithTeam: Extract<AgentFeature, { type: "select" }> = {
+      id: "workflow_mode",
+      label: "Workflow",
+      type: "select",
+      value: "standard",
+      options: [
+        { id: "standard", label: "Standard" },
+        { id: "chat", label: "Chat" },
+        { id: "goal", label: "Goal" },
+        { id: "team", label: "Team" },
+      ],
+    };
+    runtime.hostFeatures = { ompTeamWorkflow: true, draftFeatureScopes: true };
+    runtime.baseFeatures = [workflowWithTeam];
+    render(<Page model="openai-codex/gpt-6.2-sol" />);
+    await waitFor(() => expect(runtime.requests).toHaveLength(1));
+    await waitFor(() =>
+      expect(draft.features).toContainEqual(
+        expect.objectContaining({
+          id: "workflow_mode",
+          options: expect.arrayContaining([expect.objectContaining({ id: "team" })]),
+        }),
+      ),
+    );
+    await screen.findByTestId("model-settings-fast-mode-loading");
+    act(() => draft.setFeatureValue("workflow_mode", "team"));
+    expect(draft.featureValues?.workflow_mode).toBe("team");
+    act(() =>
+      runtime.requests[0]!.resolve({ features: [], error: "OMP capability detection timed out" }),
+    );
+    await waitFor(() => expect(draft.metadataStatus).toBe("error"));
+    expect(screen.queryByTestId("model-settings-panel")).toBeNull();
+    expect(draft.featureValues?.workflow_mode).toBe("team");
   });
 });

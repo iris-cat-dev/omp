@@ -985,8 +985,11 @@ export class Session {
         supportsCustomModeIcons: () => this.supports(CLIENT_CAPS.customModeIcons),
         supportsCompactProviderSnapshots: () => this.supports(CLIENT_CAPS.compactProviderSnapshots),
         listProviderAvailability: () => this.agentManager.listProviderAvailability(),
-        listDraftFeatures: (config) =>
-          this.agentManager.listDraftFeatures(config, { allowTeam: !this.serviceOrigin }),
+        listDraftFeatures: (config, options) =>
+          this.agentManager.listDraftFeatures(config, {
+            ...options,
+            allowTeam: !this.serviceOrigin && options?.allowTeam !== false,
+          }),
         listActiveOmpAgentIds: () =>
           this.agentManager
             .listAgents({ includeInternal: true })

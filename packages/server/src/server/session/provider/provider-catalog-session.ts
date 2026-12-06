@@ -53,7 +53,10 @@ export interface ProviderCatalogSessionHost {
   supportsCustomModeIcons(): boolean;
   supportsCompactProviderSnapshots(): boolean;
   listProviderAvailability(): Promise<ProviderAvailability[]>;
-  listDraftFeatures(config: AgentSessionConfig): Promise<AgentFeature[]>;
+  listDraftFeatures(
+    config: AgentSessionConfig,
+    options?: { allowTeam?: boolean; scope?: "all" | "base" },
+  ): Promise<AgentFeature[]>;
   listActiveOmpAgentIds(): string[];
   stopOmpAgents(agentIds: readonly string[]): Promise<void>;
 }
@@ -354,6 +357,8 @@ export class ProviderCatalogSession {
     model?: string;
     thinkingOptionId?: string;
     featureValues?: Record<string, unknown>;
+    sandbox?: AgentSessionConfig["sandbox"];
+    internal?: boolean;
   }): AgentSessionConfig {
     return {
       provider: draftConfig.provider,
@@ -362,6 +367,8 @@ export class ProviderCatalogSession {
       ...(draftConfig.model ? { model: draftConfig.model } : {}),
       ...(draftConfig.thinkingOptionId ? { thinkingOptionId: draftConfig.thinkingOptionId } : {}),
       ...(draftConfig.featureValues ? { featureValues: draftConfig.featureValues } : {}),
+      ...(draftConfig.sandbox ? { sandbox: draftConfig.sandbox } : {}),
+      ...(draftConfig.internal !== undefined ? { internal: draftConfig.internal } : {}),
     };
   }
 
@@ -371,7 +378,10 @@ export class ProviderCatalogSession {
     const fetchedAt = new Date().toISOString();
     try {
       const sessionConfig = this.buildDraftAgentSessionConfig(msg.draftConfig);
-      const features = await this.host.listDraftFeatures(sessionConfig);
+      const features = await this.host.listDraftFeatures(sessionConfig, {
+        ...(msg.scope ? { scope: msg.scope } : {}),
+        ...(msg.allowTeam !== undefined ? { allowTeam: msg.allowTeam } : {}),
+      });
       this.host.emit({
         type: "list_provider_features_response",
         payload: {
