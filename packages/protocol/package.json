@@ -1,6 +1,6 @@
 {
   "name": "@omp-desktop/protocol",
-  "version": "0.7.7",
+  "version": "0.7.8",
   "description": "OMP Desktop protocol schemas and wire types",
   "files": [
     "dist",

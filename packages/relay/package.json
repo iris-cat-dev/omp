@@ -1,6 +1,6 @@
 {
   "name": "@omp-desktop/relay",
-  "version": "0.7.7",
+  "version": "0.7.8",
   "description": "OMP Desktop relay transport and end-to-end encryption",
   "files": [
     "dist",
