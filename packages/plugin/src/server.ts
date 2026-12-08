@@ -3,6 +3,11 @@ import type { PluginAttachmentSourceContribution } from "./contracts.js";
 export {
   PluginAttachmentItemSchema,
   PluginAttachmentSearchPayloadSchema,
+  PLUGIN_FILE_ATTACHMENT_CHUNK_BYTES,
+  PluginFileAttachmentItemSchema,
+  PluginFileAttachmentReadSchema,
+  PluginFileAttachmentChunkSchema,
+  type PluginFileAttachmentItem,
   type PluginAttachmentItem,
   type PluginAttachmentSearchPayload,
 } from "./attachments.js";

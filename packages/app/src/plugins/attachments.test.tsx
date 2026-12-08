@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from "react";
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { defineRpc } from "@omp-desktop/plugin";
@@ -18,6 +18,7 @@ vi.mock("react-native", () => ({
 vi.mock("react-native-unistyles", () => ({ StyleSheet: { create: () => ({}) }, useUnistyles: () => ({ theme: { colors: { foregroundMuted: "gray" } } }) }));
 vi.mock("react-i18next", () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 vi.mock("./icons", () => ({ resolvePluginIcon: () => () => <svg /> }));
+vi.mock("@/runtime/host-runtime", () => ({ getHostRuntimeStore: () => { throw new Error("The attachment picker does not acquire an OMP session"); } }));
 vi.mock("@/components/adaptive-modal-sheet", () => ({ AdaptiveModalSheet: ({ visible, children }: { visible: boolean; children: React.ReactNode }) => visible ? <div>{children}</div> : null }));
 vi.mock("@/components/attachment-pill", () => ({
   AttachmentPill: ({ children, onOpen, openAccessibilityLabel }: { children: React.ReactNode; onOpen: () => void; openAccessibilityLabel: string }) => <button aria-label={openAccessibilityLabel} onClick={onOpen}>{children}</button>,
@@ -43,8 +44,13 @@ async function install(hostId: string, owner: "desktop" | "daemon", title: strin
   pluginClientRegistry.replace(instance);
   return instance;
 }
-function Picker({ hostId, onAttach }: { hostId: string; onAttach: (attachment: ExternalTextComposerAttachment) => void }) {
-  const { menuItems, picker } = usePluginAttachmentPicker({ hostId, disabled: false, onAttach });
+function Picker({ hostId, draftId, onAttach, onAttachFile }: {
+  hostId: string;
+  draftId?: string;
+  onAttach: (attachment: ExternalTextComposerAttachment) => void;
+  onAttachFile?: Parameters<typeof usePluginAttachmentPicker>[0]["onAttachFile"];
+}) {
+  const { menuItems, picker } = usePluginAttachmentPicker({ hostId, draftId, disabled: false, onAttach, onAttachFile });
   return <>{menuItems.map(item => <button key={item.id} onClick={item.onSelect}>{item.label}</button>)}{picker}</>;
 }
 afterEach(async () => {
@@ -92,5 +98,64 @@ describe("external attachment source ownership", () => {
     render(<ExternalTextAttachmentFrame title={saved.title} text={saved.text} externalResource={saved.externalResource}><span>{saved.title}</span></ExternalTextAttachmentFrame>);
     fireEvent.click(screen.getByRole("button", { name: resource.title }));
     expect(screen.getByText(/Complete source text.*Still readable after uninstall\./)).toBeTruthy();
+  });
+});
+
+describe("local file attachments", () => {
+  const zip = { kind: "file", id: "archive", identifier: "Today", title: "工单.zip", fileName: "工单.zip", size: 5, mimeType: "application/zip" };
+  const readFile = defineRpc({
+    name: "read-file",
+    input: z.object({ id: z.string(), offset: z.number(), size: z.number() }),
+    output: z.object({ data: z.string() }),
+  });
+  const list = defineRpc({ name: "archive-list", input: z.object({ query: z.string() }), output: z.object({ items: z.array(z.unknown()) }) });
+  async function installZipSource(load: () => Promise<{ data: string }>) {
+    const instance = await setupPluginClient({
+      hostId: "desktop", installation: { id: "zip", packageId: "zip", owner: "desktop", version: "1.0.0", generation: 1, enabled: true, declaredCapabilities: [], grantedCapabilities: [] },
+      mode: "active", format: "package", scope: createActivationScope(1),
+      services: { getOmp: unavailable, storage: { get: async () => unavailable(), patch: async () => unavailable() }, secrets: { configured: async () => unavailable(), set: async () => unavailable(), delete: async () => unavailable() }, native: { invoke: async () => unavailable(), subscribe: unavailable },
+        invoke: async (method) => {
+          if (method === "archive-list") return { items: [zip] };
+          if (method === "read-file") return load();
+          throw new Error(`Unknown fixture RPC: ${method}`);
+        },
+      },
+      setup(ctx) { ctx.addAttachmentSource({ id: "zip", title: "聊天记录", icon: "Archive", pickerTitle: "聊天记录", searchPlaceholder: "Search", search: list, readFile }); },
+    });
+    if (!instance) throw new Error("Attachment fixture activation was cancelled");
+    instances.push(instance);
+    pluginClientRegistry.replace(instance);
+  }
+
+  it("opens only the selected archive and refuses incomplete bytes", async () => {
+    const load = vi.fn().mockResolvedValueOnce({ data: "UEsDBA==" }).mockResolvedValueOnce({ data: "UEsDBP8=" });
+    await installZipSource(load);
+    const onAttachFile = vi.fn(async () => {});
+    render(<Picker hostId="host-a" draftId="a" onAttach={unavailable} onAttachFile={onAttachFile} />);
+    fireEvent.click(screen.getByRole("button", { name: "聊天记录" }));
+    const item = await screen.findByTestId("plugin-attachment-result-archive");
+    expect(load).not.toHaveBeenCalled();
+    fireEvent.click(item);
+    expect(await screen.findByText("Plugin file is incomplete.")).toBeTruthy();
+    expect(onAttachFile).not.toHaveBeenCalled();
+    fireEvent.click(item);
+    await waitFor(() => expect(onAttachFile).toHaveBeenCalledWith({
+      fileName: "工单.zip", mimeType: "application/zip", bytes: new Uint8Array([0x50, 0x4b, 3, 4, 255]),
+    }, expect.any(AbortSignal)));
+  });
+
+  it("does not attach a delayed read to a different conversation on the same host", async () => {
+    const { promise, resolve } = Promise.withResolvers<{ data: string }>();
+    const load = vi.fn(() => promise);
+    await installZipSource(load);
+    const onAttachFile = vi.fn(async () => {});
+    const view = render(<Picker hostId="host-a" draftId="a" onAttach={unavailable} onAttachFile={onAttachFile} />);
+    fireEvent.click(screen.getByRole("button", { name: "聊天记录" }));
+    fireEvent.click(await screen.findByTestId("plugin-attachment-result-archive"));
+    await waitFor(() => expect(load).toHaveBeenCalledOnce());
+    view.rerender(<Picker hostId="host-a" draftId="b" onAttach={unavailable} onAttachFile={onAttachFile} />);
+    await act(async () => { resolve({ data: "UEsDBP8=" }); });
+    expect(onAttachFile).not.toHaveBeenCalled();
+    expect(screen.queryByTestId("plugin-attachment-result-archive")).toBeNull();
   });
 });
