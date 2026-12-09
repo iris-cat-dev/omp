@@ -6,7 +6,7 @@ import {
   type SessionConfigOption,
   type SessionNotification,
 } from "@agentclientprotocol/sdk";
-import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { appendFile, mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
@@ -182,6 +182,199 @@ test("opening a cold Antigravity timeline restores and shows the original conver
     ]);
   } finally {
     await ctx.cleanup();
+  }
+});
+
+test("observes parallel Antigravity children after the foreground turn and reopens their history", async () => {
+  const parentId = "b110db5e-9547-4054-9fbb-349825808717";
+  const firstId = "0069a472-200f-4c14-aba7-3f3812db2350";
+  const secondId = "33255b37-cf83-46dc-aad1-74c2347e94b0";
+  const ignoredId = "e7447067-840a-4c54-89bd-b263af3582c4";
+  const unrelatedId = "f567158a-7d89-4b72-9b42-6b21be128ab6";
+  const timestamp = "2026-12-02T12:00:00Z";
+  async function append(id: string, rows: Record<string, unknown>[]) {
+    const folder = join(
+      root,
+      ".gemini",
+      "antigravity-cli",
+      "brain",
+      id,
+      ".system_generated",
+      "logs",
+    );
+    await mkdir(folder, { recursive: true });
+    await appendFile(
+      join(folder, "transcript.jsonl"),
+      rows
+        .map((row) => JSON.stringify({ status: "DONE", created_at: timestamp, ...row }) + "\n")
+        .join(""),
+    );
+  }
+  const linked = {
+    step_index: 0,
+    type: "SYSTEM_MESSAGE",
+    content: `<SYSTEM_MESSAGE>\n[Message] timestamp=${timestamp} sender=${parentId} priority=MESSAGE_PRIORITY_HIGH content=Start work\n</SYSTEM_MESSAGE>`,
+  };
+  const creation = (conversationId: string) =>
+    `Created the following subagent:\n${JSON.stringify({ conversationId, logAbsoluteUri: "file:///not-used" })}`;
+  vi.mocked(openAcpProcess).mockImplementation(async ({ app }) => {
+    const peer = agent()
+      .onRequest("initialize", () => ({
+        protocolVersion: PROTOCOL_VERSION,
+        agentCapabilities: { loadSession: true },
+      }))
+      .onRequest("session/new", () => ({ sessionId: parentId }))
+      .onRequest("session/load", () => ({}))
+      .onRequest("session/prompt", async ({ params, client }) => {
+        await append(parentId, [
+          {
+            step_index: 1,
+            type: "PLANNER_RESPONSE",
+            tool_calls: [
+              { name: "invoke_subagent", args: { Role: '"First"', TypeName: '"research"' } },
+              { name: "run_command" },
+              { name: "invoke_subagent", args: { Role: '"Second"', TypeName: '"self"' } },
+              { name: "invoke_subagent", args: { Role: '"Unrelated"' } },
+            ],
+          },
+          { step_index: 2, type: "GENERIC", content: creation(firstId) },
+          { step_index: 3, type: "GENERIC", content: creation(ignoredId) },
+          { step_index: 4, type: "GENERIC", content: creation(secondId) },
+          { step_index: 5, type: "GENERIC", content: creation(unrelatedId) },
+        ]);
+        await append(firstId, [linked]);
+        await append(secondId, [linked]);
+        await append(unrelatedId, [
+          { step_index: 0, type: "USER_INPUT", content: "An unrelated conversation" },
+          { ...linked, step_index: 1 },
+          { step_index: 2, type: "PLANNER_RESPONSE", content: "Do not expose this journal." },
+        ]);
+        await client.notify("session/update", {
+          sessionId: params.sessionId,
+          update: {
+            sessionUpdate: "tool_call",
+            toolCallId: "dispatch-1",
+            title: "Run invoke_subagent",
+            rawInput: { Role: "First", TypeName: "research" },
+          },
+        });
+        await client.notify("session/update", {
+          sessionId: params.sessionId,
+          update: {
+            sessionUpdate: "tool_call_update",
+            toolCallId: "dispatch-1",
+            status: "completed",
+            rawOutput: { conversationId: firstId, logAbsoluteUri: "file:///not-used" },
+          },
+        });
+        return { stopReason: "end_turn" };
+      });
+    const connection = app.connect(peer);
+    const initialization = await connection.agent.request("initialize", {
+      protocolVersion: PROTOCOL_VERSION,
+    });
+    return { connection, initialization, close: async () => connection.close() };
+  });
+
+  vi.stubEnv(process.platform === "win32" ? "USERPROFILE" : "HOME", root);
+  try {
+    const ctx = await openAntigravityDaemon();
+    let saved;
+    try {
+      const manager = ctx.daemon.daemon.agentManager;
+      await manager.createAgent({ provider: "antigravity", cwd: root }, AGENT_ID, WORKSPACE);
+      expect(await ctx.client.runAgent(AGENT_ID, "Delegate two tasks")).toMatchObject({
+        status: "idle",
+      });
+      const list = () => ctx.client.listProviderSubagents(AGENT_ID);
+      await vi.waitFor(async () => {
+        const { subagents } = await list();
+        expect(subagents).toHaveLength(2);
+        expect(subagents).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({
+              id: firstId,
+              description: "First",
+              title: "research",
+              status: "running",
+            }),
+            expect.objectContaining({
+              id: secondId,
+              description: "Second",
+              title: "self",
+              status: "running",
+            }),
+          ]),
+        );
+      }, 6_000);
+      await append(firstId, [
+        {
+          step_index: 1,
+          type: "PLANNER_RESPONSE",
+          thinking: "Checking the project",
+          content: "Starting checks.",
+          tool_calls: [{ name: "run_command", args: { CommandLine: '"npm test"' } }],
+        },
+        { step_index: 2, type: "GENERIC", content: "The tests passed." },
+      ]);
+      const fetchFirst = () => ctx.client.fetchProviderSubagentTimeline(AGENT_ID, firstId);
+      await vi.waitFor(async () => {
+        expect((await fetchFirst()).rows.map(({ item }) => item)).toEqual([
+          expect.objectContaining({ type: "reasoning", text: "Checking the project" }),
+          expect.objectContaining({ type: "assistant_message", text: "Starting checks." }),
+          expect.objectContaining({
+            type: "tool_call",
+            status: "completed",
+            detail: { type: "shell", command: "npm test", output: "The tests passed." },
+          }),
+        ]);
+      }, 6_000);
+      expect((await list()).subagents.map((row) => row.status)).toEqual(["running", "running"]);
+      await append(firstId, [
+        { step_index: 3, type: "PLANNER_RESPONSE", content: "First task finished." },
+      ]);
+      await append(parentId, [
+        {
+          step_index: 6,
+          type: "SYSTEM_MESSAGE",
+          content: `[Message] timestamp=${timestamp} sender=system priority=MESSAGE_PRIORITY_HIGH content=The subagent Second (self) with id "${secondId}" encountered an error and has either stopped or failed to start execution: native failure`,
+        },
+      ]);
+      await vi.waitFor(async () => {
+        expect(
+          Object.fromEntries((await list()).subagents.map(({ id, status }) => [id, status])),
+        ).toEqual({
+          [firstId]: "completed",
+          [secondId]: "failed",
+        });
+      }, 6_000);
+      await manager.flush();
+      saved = await ctx.daemon.daemon.agentStorage.get(AGENT_ID);
+    } finally {
+      await ctx.cleanup();
+    }
+    if (!saved) throw new Error("Expected a saved conversation");
+    const cold = await openAntigravityDaemon();
+    try {
+      await cold.daemon.daemon.agentStorage.upsert(saved);
+      const { subagents } = await cold.client.listProviderSubagents(AGENT_ID);
+      expect(subagents.map(({ id, status }) => ({ id, status }))).toEqual([
+        { id: firstId, status: "completed" },
+        { id: secondId, status: "failed" },
+      ]);
+      const first = await cold.client.fetchProviderSubagentTimeline(AGENT_ID, firstId);
+      expect(first.rows.map(({ item }) => item)).toContainEqual(
+        expect.objectContaining({ type: "assistant_message", text: "First task finished." }),
+      );
+      const second = await cold.client.fetchProviderSubagentTimeline(AGENT_ID, secondId);
+      expect(second.rows.map(({ item }) => item)).toEqual([
+        { type: "error", message: "native failure" },
+      ]);
+    } finally {
+      await cold.cleanup();
+    }
+  } finally {
+    vi.unstubAllEnvs();
   }
 });
 

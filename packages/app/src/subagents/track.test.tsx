@@ -100,6 +100,38 @@ it("shows the task and localized metadata and opens the matching child", async (
 });
 
 describe("SubagentsTrack stop controls", () => {
+  it("opens a running Antigravity native child without offering Stop", () => {
+    const openProvider = vi.fn();
+    const stopProvider = vi.fn(async () => {});
+    render(
+      <SubagentsTrack
+        rows={[
+          {
+            ...provider,
+            id: "agy-child",
+            provider: "antigravity",
+            title: "Explore",
+            description: "Workspace scout",
+            model: "gemini-3-pro",
+          },
+        ]}
+        onOpenSubagent={vi.fn()}
+        onOpenProviderSubagent={openProvider}
+        onStopSubagent={vi.fn(async () => {})}
+        onStopProviderSubagent={stopProvider}
+        onArchiveSubagent={vi.fn()}
+      />,
+    );
+
+    const child = screen.getByRole("button", {
+      name: "Workspace scout, Working, Explore, gemini-3-pro",
+    });
+    expect(within(child).queryByRole("button", { name: /^Stop/ })).toBeNull();
+    fireEvent.click(child);
+    expect(openProvider).toHaveBeenCalledExactlyOnceWith("parent", "agy-child");
+    expect(stopProvider).not.toHaveBeenCalled();
+  });
+
   it("allows one pending stop per running row and keeps it until server status changes", async () => {
     let resolve!: () => void;
     const pending = new Promise<void>((done) => {

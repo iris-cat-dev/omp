@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { homedir } from "node:os";
+import { join } from "node:path";
 import equal from "fast-deep-equal";
 import type {
   ContentBlock,
@@ -95,6 +97,8 @@ import {
   selectFeature,
   type LegacySessionModelState,
 } from "./events.js";
+import { isAgyConversationId } from "./subagent-transcript.js";
+import { AntigravitySubagents } from "./subagents.js";
 import { OMP_WORKFLOW_FEATURE_ID } from "../omp/workflow-config.js";
 import {
   ANTIGRAVITY_TEAM_LEAD_SYSTEM_PROMPT,
@@ -385,6 +389,8 @@ class AntigravitySession implements AgentSession {
   #teamMcpBridge: AntigravityTeamMcpBridge | undefined;
   #id: string | null;
   #process: AcpProcess | undefined;
+  #subagents?: AntigravitySubagents;
+  #subagentProcessClosed?: Promise<void>;
   #opening: Promise<AcpProcess> | undefined;
   #turn: Turn | undefined;
   #options: SessionConfigOption[] = [];
@@ -479,6 +485,7 @@ class AntigravitySession implements AgentSession {
 
   async #openProcess(initial: boolean): Promise<AcpProcess> {
     await this.#process?.close();
+    await this.#subagentProcessClosed;
     const executable = await resolveAgyExecutable();
     if (!executable) throw new Error(MISSING_CLI);
     const existingId = this.#id;
@@ -529,6 +536,28 @@ class AntigravitySession implements AgentSession {
         await this.#applyInitialOptions(process);
       }
       this.#notifyObservedOptions();
+      if (
+        this.#workflowMode === "standard" &&
+        !this.#isTeamReviewerWorker &&
+        isAgyConversationId(this.#id)
+      ) {
+        const subagents = (this.#subagents ??= new AntigravitySubagents(
+          join(homedir(), ".gemini", "antigravity-cli", "brain"),
+          this.#id,
+          initial && existingId !== null,
+          (event) => this.#emit(event),
+        ));
+        await subagents.connect(!this.#historyOnly);
+        if (!this.#historyOnly) {
+          this.#subagentProcessClosed = process.connection.closed.then(async () => {
+            const terminated = await process.close().then(
+              () => true,
+              () => false,
+            );
+            await subagents.disconnect(terminated);
+          });
+        }
+      }
       this.#process = process;
       return process;
     } catch (error) {
@@ -762,6 +791,7 @@ class AntigravitySession implements AgentSession {
         turn.tools.set(tool.toolCallId, tool);
         turn.textQuestions.acceptTool(update);
         for (const item of makeToolRows(tool)) this.#timeline(turn, item);
+        this.#subagents?.acceptTool(tool);
         break;
       }
     }
@@ -895,6 +925,11 @@ class AntigravitySession implements AgentSession {
 
   async *streamHistory(): AsyncGenerator<AgentStreamEvent> {
     yield* this.#history;
+    yield* this.streamSubagentHistory();
+  }
+
+  async *streamSubagentHistory(): AsyncGenerator<AgentStreamEvent> {
+    if (this.#subagents) yield* this.#subagents.history();
   }
 
   async run(prompt: AgentPromptInput, options?: AgentRunOptions): Promise<AgentRunResult> {
@@ -977,6 +1012,7 @@ class AntigravitySession implements AgentSession {
       failure = safeAcpError(error, "complete the turn");
     } finally {
       this.#flushPendingWarning(turn);
+      this.#subagents?.promptRunning(false);
       this.#settleTurnTools(turn, endTurn, failure);
       if (this.#proxyDirty && !this.#lifetime.signal.aborted) {
         this.#proxyDirty = false;
@@ -1030,6 +1066,7 @@ class AntigravitySession implements AgentSession {
         failure: new Error("The installed Antigravity CLI does not support ACP image prompts."),
       };
     }
+    this.#subagents?.promptRunning(true);
     const startedAt = Date.now();
     const result = await process.connection.agent.request("session/prompt", {
       sessionId: this.#id!,
@@ -1377,6 +1414,7 @@ class AntigravitySession implements AgentSession {
     this.#lifetime.abort(new Error("Antigravity session closed"));
     await this.#opening?.catch(() => {});
     await this.#process?.close();
+    await this.#subagentProcessClosed;
     await this.#teamMcpBridge?.close();
     this.#teamMcpBridge = undefined;
     await turn?.done.promise;

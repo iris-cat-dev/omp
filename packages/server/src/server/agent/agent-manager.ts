@@ -218,6 +218,10 @@ function formatProviderList(providers: readonly string[]): string {
   return providers.length > 0 ? providers.join(", ") : "none";
 }
 
+function isProviderSubagentReadOnly(subagent: ProviderSubagentDescriptor): boolean {
+  return subagent.provider === "antigravity";
+}
+
 function buildStoredAgentConfig(record: StoredAgentRecord): AgentSessionConfig {
   const config: AgentSessionConfig = {
     provider: record.provider,
@@ -1627,6 +1631,9 @@ export class AgentManager {
     const parent = this.requirePublicAgent(parentAgentId, true);
     const child = this.providerSubagents.get(parentAgentId, subagentId);
     if (!child) throw new Error(`Subagent ${subagentId} does not belong to agent ${parentAgentId}`);
+    if (isProviderSubagentReadOnly(child)) {
+      throw new Error("Antigravity native subagents are read-only and cannot be stopped directly");
+    }
     if (child.status !== "running") return;
     if (!parent.session?.cancelProviderSubagent) {
       throw new Error("Stopping native OMP subagents requires OMP v18.4.9 or newer");
@@ -2713,7 +2720,8 @@ export class AgentManager {
   private cancelRunningProviderSubagents(parentAgentId: string): void {
     this.providerSubagentCoalescer.clearParent(parentAgentId);
     for (const subagent of this.providerSubagents.list(parentAgentId)) {
-      if (subagent.status !== "running") {
+      // Read-only children have no cancellation acknowledgment; keep their last observed state.
+      if (subagent.status !== "running" || isProviderSubagentReadOnly(subagent)) {
         continue;
       }
       this.applyProviderSubagentEvent(parentAgentId, subagent.provider, {
@@ -4517,6 +4525,7 @@ export class AgentManager {
             .some(
               (child) =>
                 child.status === "running" &&
+                !isProviderSubagentReadOnly(child) &&
                 !attemptedNativeChildren.get(agent.session!)?.has(child.id),
             )
         );
@@ -4567,7 +4576,12 @@ export class AgentManager {
               }
               const nativeChildren = this.providerSubagents
                 .list(agent.id)
-                .filter((child) => child.status === "running" && !nativeIds.has(child.id));
+                .filter(
+                  (child) =>
+                    child.status === "running" &&
+                    !isProviderSubagentReadOnly(child) &&
+                    !nativeIds.has(child.id),
+                );
               for (const child of nativeChildren) nativeIds.add(child.id);
               // Interrupt the parent concurrently, so it cannot keep admitting work
               // while child cancellation waits for its execution to wind down.

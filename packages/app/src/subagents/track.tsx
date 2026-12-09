@@ -234,8 +234,10 @@ function SubagentsTrackRow({
     stoppingRef.current = false;
     setIsStopping(false);
   }, [row.status, runVersion]);
+  const canStop =
+    row.status === "running" && (row.kind === "paseo" || row.provider !== "antigravity");
   const handleStopPress = useCallback(() => {
-    if (row.status !== "running" || stoppingRef.current) return;
+    if (!canStop || stoppingRef.current) return;
     stoppingRef.current = true;
     setIsStopping(true);
     const generation = stopGeneration.current;
@@ -257,7 +259,7 @@ function SubagentsTrackRow({
         stoppingRef.current = false;
         setIsStopping(false);
       });
-  }, [onStopProviderSubagent, onStopSubagent, row]);
+  }, [canStop, onStopProviderSubagent, onStopSubagent, row]);
   const actionsAlwaysVisible = isNative || isCompact;
 
   const renderRow = useCallback(
@@ -300,7 +302,7 @@ function SubagentsTrackRow({
             displayLabel={displayLabel}
             visible={actionsAlwaysVisible || active}
             actionSlots={isCompact ? undefined : actionSlots}
-            onStopPress={row.status === "running" ? handleStopPress : undefined}
+            onStopPress={canStop ? handleStopPress : undefined}
             isStopping={isStopping}
             onDetachPress={row.kind === "paseo" && onDetachSubagent ? handleDetachPress : undefined}
             onArchivePress={row.kind === "paseo" ? handleArchivePress : undefined}
@@ -311,6 +313,7 @@ function SubagentsTrackRow({
     [
       actionSlots,
       actionsAlwaysVisible,
+      canStop,
       displayLabel,
       handleArchivePress,
       handleStopPress,
@@ -323,7 +326,6 @@ function SubagentsTrackRow({
       role,
       row.kind,
       row.id,
-      row.status,
       status,
     ],
   );

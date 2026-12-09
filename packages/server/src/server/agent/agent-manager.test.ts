@@ -4240,7 +4240,7 @@ test.each(["background", "native", "direct native"] as const)(
   },
 );
 
-test("cancelAgentRun cancels running managed descendants but not detached agents", async () => {
+test("cancelAgentRun cancels managed descendants but leaves detached agents and read-only native children alone", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-cancel-descendants-"));
 
   class CancellationCascadeClient extends TestAgentClient {
@@ -4288,10 +4288,21 @@ test("cancelAgentRun cancels running managed descendants but not detached agents
       );
       await manager.waitForAgentRunStart(agent.id);
     }
+    client.sessions[0]!.pushEvent({
+      type: "provider_subagent",
+      provider: "antigravity",
+      event: { type: "upsert", id: "observed-child", status: "running" },
+    });
+    await manager.flush();
+
+    await expect(manager.cancelProviderSubagent(parent.id, "observed-child")).rejects.toThrow(
+      "Antigravity native subagents are read-only",
+    );
 
     await expect(manager.cancelAgentRun(parent.id)).resolves.toEqual({ status: "settled" });
 
     expect(client.sessions.map((session) => session.interruptCount)).toEqual([1, 1, 1, 0]);
+    expect(manager.getProviderSubagent(parent.id, "observed-child")?.status).toBe("running");
     expect(manager.getAgent(parent.id)?.lifecycle).toBe("idle");
     expect(manager.getAgent(child.id)?.lifecycle).toBe("idle");
     expect(manager.getAgent(grandchild.id)?.lifecycle).toBe("idle");
@@ -4299,6 +4310,14 @@ test("cancelAgentRun cancels running managed descendants but not detached agents
 
     await manager.cancelAgentRun(detached.id);
     await Promise.all(drains);
+
+    const closeEvents: AgentManagerEvent[] = [];
+    const unsubscribe = manager.subscribe((event) => closeEvents.push(event), {
+      agentId: parent.id,
+      replayState: false,
+    });
+    await manager.closeAgent(parent.id).finally(unsubscribe);
+    expect(closeEvents.filter((event) => event.type === "provider_subagent")).toEqual([]);
   } finally {
     await Promise.all(
       manager.listAgents().map((agent) => manager.closeAgent(agent.id).catch(() => undefined)),
