@@ -10,6 +10,7 @@ import {
   type TeamNote,
   type TeamWorkerView,
 } from "@omp-desktop/protocol/agent-team";
+import { setCssColorAlpha } from "@/appearance/color";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { EditingTextInput, type EditingTextInputHandle } from "@/components/ui/text-input";
@@ -44,6 +45,13 @@ interface NoteDraftState {
 }
 
 const ThemedStickyNote = withUnistyles(StickyNote);
+const TeamMessageInput = withUnistyles(EditingTextInput, (theme) => ({
+  // Light theme's muted text falls below 4.5:1 on the composer's surface1.
+  placeholderTextColor:
+    theme.colorScheme === "light"
+      ? setCssColorAlpha(theme.colors.foreground, 0.65)
+      : theme.colors.foregroundMuted,
+}));
 const mutedIconProps = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 
 function NoteCardItem({
@@ -633,7 +641,7 @@ export function TeamChannelPanel({
           ) : null}
 
           <View style={styles.composerInputRow}>
-            <EditingTextInput
+            <TeamMessageInput
               ref={messageInputRef}
               initialValue=""
               onChangeText={setMessageText}
