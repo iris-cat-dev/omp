@@ -41,7 +41,9 @@ function statusText(usage: ProviderUsage, t: TFunction): string | null {
 }
 
 function footerText(usage: ProviderUsage, t: TFunction, compact: boolean): string | null {
-  const updated = isOmpQuotaStale(usage.accountQuota) ? null : formatAgo(usage.fetchedAt, t);
+  const showUpdated =
+    !(compact && usage.providerId === "antigravity") && !isOmpQuotaStale(usage.accountQuota);
+  const updated = showUpdated ? formatAgo(usage.fetchedAt, t) : null;
   const source = usage.sourceLabel;
   const sourceInTitle =
     source && (usage.displayName === source || usage.displayName.startsWith(`${source} · `));

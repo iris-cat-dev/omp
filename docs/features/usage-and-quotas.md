@@ -87,6 +87,8 @@ When a Cursor JWT provides a user subject, Desktop queries `https://cursor.com/a
 
 The sidebar, composer quota popup, and **Host Settings → Usage** show the model pools returned by the official `agy usage --json` command on the conversation host. Each pool reports its remaining 5-hour and weekly allowances and their reset times when available. A window that has not started does not show a reset date. Results are cached for five minutes; **Refresh** requests a new reading.
 
+Compact cards open with **Gemini Models** visible. Expand the card heading to see **Claude and GPT models** and their reset times. Compact cards omit the last-refreshed timestamp; **Refresh** remains available.
+
 Install and sign in on the daemon host as described in [Antigravity conversations](conversations.md#antigravity-conversations). Usage uses the same executable and proxy policy as Antigravity conversations. A missing CLI, required login, or timeout is shown without interrupting chats. Desktop does not read or export Antigravity OAuth credentials or display raw CLI diagnostics.
 
 ## Zhipu Coding Plan

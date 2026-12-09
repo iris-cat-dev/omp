@@ -66,9 +66,16 @@ export function CompactAccount({
   const primaryWindow = knownWindow ?? (!knownBalance && !knownDetail ? windows[0] : undefined);
   const primaryBalance = primaryWindow ? undefined : knownBalance ?? (!knownDetail ? balances[0] : undefined);
   const primaryDetail = !primaryWindow && !primaryBalance ? knownDetail ?? details[0] : undefined;
-  const visibleWindows = windows.filter(
-    (window) => showAllWindows || Boolean(window.group) || window === primaryWindow || windowNeedsAttention(window, now, stale),
-  );
+  const visibleWindows = windows.filter((window) => {
+    // agy uses 3p-* bucket IDs for the Claude and GPT pool.
+    if (usage.providerId === "antigravity" && window.id.startsWith("3p-")) return false;
+    return (
+      showAllWindows ||
+      Boolean(window.group) ||
+      window === primaryWindow ||
+      windowNeedsAttention(window, now, stale)
+    );
+  });
   const visibleBalances = balances.filter(
     (item) => item === primaryBalance || isWarning(item.balance.tone) ||
       (!stale && item.resolved.usedPct != null && item.resolved.usedPct >= 100),
