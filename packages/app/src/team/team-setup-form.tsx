@@ -359,6 +359,7 @@ function TeamWorkerRow({
             modelRows={modelRows}
             accountOptions={accountOptions}
             allowInherit
+            allowOmpThinking
             allowAntigravity={externalWorkersSupported || provider === "antigravity"}
             antigravityAvailable={antigravityAvailable}
             agyModelOptions={agyModelOptions}

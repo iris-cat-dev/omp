@@ -33,6 +33,7 @@ export interface ProviderSelectionModelRow {
   isDefault?: boolean;
   contextWindowMaxTokens?: number;
   intelligenceScore?: number;
+  thinkingOptions?: AgentModelDefinition["thinkingOptions"];
 }
 
 function buildModelRowKey(provider: string, modelId: string): string {
@@ -95,6 +96,7 @@ function buildModelRows(
       ...(model.intelligenceScore !== undefined
         ? { intelligenceScore: model.intelligenceScore }
         : {}),
+      ...(model.thinkingOptions?.length ? { thinkingOptions: model.thinkingOptions } : {}),
     };
   });
 }

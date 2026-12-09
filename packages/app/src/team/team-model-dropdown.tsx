@@ -1,9 +1,10 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useState, type ComponentProps } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import { ChevronDown } from "lucide-react-native";
 import { isTeamCodexModel, type TeamWorkerProvider } from "@omp-desktop/protocol/agent-team";
+import { formatThinkingOptionLabel } from "@/agent-controls/labels";
 import {
   MenuHint,
   MenuItem,
@@ -112,24 +113,22 @@ function ModelOptionRow({
   );
 }
 
-function AgyChoiceRow({
+function ThinkingChoiceRow({
   thinkingOptionId,
   label,
   selected,
+  testID,
   onPick,
 }: {
   thinkingOptionId: string | null;
   label: string;
   selected: boolean;
+  testID?: string;
   onPick: (thinkingOptionId: string | null) => void;
 }) {
   const handleSelect = useCallback(() => onPick(thinkingOptionId), [onPick, thinkingOptionId]);
   return (
-    <MenuItem
-      selected={selected}
-      onSelect={handleSelect}
-      testID={`team-model-agy-choice-${thinkingOptionId ?? "default"}`}
-    >
+    <MenuItem selected={selected} onSelect={handleSelect} testID={testID}>
       {label}
     </MenuItem>
   );
@@ -191,20 +190,22 @@ function AgyMenuItems({
       ) : null}
       {agyThinkingOptions && agyThinkingOptions.length > 0
         ? agyThinkingOptions.map((option) => (
-            <AgyChoiceRow
+            <ThinkingChoiceRow
               key={`agy-thinking-${option.id}`}
               thinkingOptionId={option.id}
               label={`CLI · ${option.label}`}
               selected={isAgyActive && selectedThinkingOptionId === option.id}
+              testID={`team-model-agy-choice-${option.id}`}
               onPick={onPickThinking}
             />
           ))
         : AGY_THINKING_CHOICES.map((choice) => (
-            <AgyChoiceRow
+            <ThinkingChoiceRow
               key={choice.id ?? "default"}
               thinkingOptionId={choice.id}
               label={"labelKey" in choice ? t(choice.labelKey) : choice.label}
               selected={isAgyActive && selectedThinkingOptionId === choice.id}
+              testID={`team-model-agy-choice-${choice.id ?? "default"}`}
               onPick={onPickThinking}
             />
           ))}
@@ -247,6 +248,71 @@ function AgyCustomModelEntry({
   );
 }
 
+function OmpThinkingMenu({
+  options,
+  selectedId,
+  disabled,
+  triggerStyle,
+  testID,
+  onPick,
+}: {
+  options: NonNullable<ProviderSelectionModelRow["thinkingOptions"]>;
+  selectedId: string | null;
+  disabled: boolean;
+  triggerStyle: ComponentProps<typeof MenuTrigger>["style"];
+  testID?: string;
+  onPick: (thinkingOptionId: string | null) => void;
+}) {
+  const { t } = useTranslation();
+  const title = t("agentControls.thinking.title");
+  const defaultLabel = t("providerSelection.defaultModel");
+  const selected = options.find(({ id }) => id === selectedId);
+  let label = selectedId === null ? defaultLabel : t("agentControls.thinking.unknown");
+  if (selected) label = formatThinkingOptionLabel(selected);
+
+  return (
+    <MenuRoot compactMode="sheet">
+      <MenuTrigger
+        disabled={disabled}
+        accessibilityRole="button"
+        accessibilityLabel={t("agentControls.thinking.selectWithValue", { value: label })}
+        style={triggerStyle}
+        testID={testID ? `${testID}-thinking` : undefined}
+      >
+        <Text style={styles.triggerText} numberOfLines={1}>
+          {title}: {label}
+        </Text>
+        <ThemedChevronDown size={14} uniProps={mutedIconProps} />
+      </MenuTrigger>
+      <MenuSurface
+        side="bottom"
+        align="end"
+        offset={4}
+        minWidth={210}
+        maxHeight={360}
+        scrollable
+        sheetTitle={title}
+      >
+        <ThinkingChoiceRow
+          selected={selectedId === null}
+          thinkingOptionId={null}
+          label={defaultLabel}
+          onPick={onPick}
+        />
+        {options.map((option) => (
+          <ThinkingChoiceRow
+            key={option.id}
+            selected={selectedId === option.id}
+            thinkingOptionId={option.id}
+            label={formatThinkingOptionLabel(option)}
+            onPick={onPick}
+          />
+        ))}
+      </MenuSurface>
+    </MenuRoot>
+  );
+}
+
 export function TeamModelDropdown({
   value,
   ompRows,
@@ -256,6 +322,7 @@ export function TeamModelDropdown({
   allowInherit,
   inheritLabel,
   allowOmp = true,
+  allowOmpThinking = false,
   allowAntigravity,
   antigravityHint,
   antigravityAvailable,
@@ -275,6 +342,7 @@ export function TeamModelDropdown({
   allowInherit: boolean;
   inheritLabel?: string;
   allowOmp?: boolean;
+  allowOmpThinking?: boolean;
   allowAntigravity: boolean;
   antigravityHint?: string;
   antigravityAvailable: boolean;
@@ -317,9 +385,15 @@ export function TeamModelDropdown({
       : formatTriggerLabel({ value, modelRows, allowInherit, inheritLabel, t });
   const isInheritActive = allowInherit && value.provider === "omp" && value.modelId === null;
   const isAgyActive = value.provider === "antigravity";
+  const isActiveSelection = !pendingGroup || pendingGroup === activeGroup;
+  const ompThinkingOptions =
+    allowOmpThinking && isActiveSelection && !isAgyActive && value.modelId
+      ? modelRows.get(value.modelId)?.thinkingOptions
+      : undefined;
+  const ompThinkingId = value.thinkingOptionId ?? null;
   const showAccount =
     accountOptions !== undefined &&
-    (!pendingGroup || pendingGroup === activeGroup) &&
+    isActiveSelection &&
     isTeamCodexModel(value.provider, value.modelId);
   const accountTitle = t("agentControls.features.oauthAccount.title");
   const automaticAccount = t("agentControls.quota.automatic");
@@ -348,14 +422,22 @@ export function TeamModelDropdown({
       onSelect({
         provider: "omp",
         modelId,
-        thinkingOptionId: null,
+        thinkingOptionId:
+          allowOmpThinking && value.provider === "omp" && value.modelId === modelId
+            ? ompThinkingId
+            : null,
         accountId:
           isTeamCodexModel(value.provider, value.modelId) && isTeamCodexModel("omp", modelId)
             ? value.accountId
             : undefined,
       });
     },
-    [onSelect, value.accountId, value.modelId, value.provider],
+    [allowOmpThinking, ompThinkingId, onSelect, value.accountId, value.modelId, value.provider],
+  );
+
+  const handleSelectOmpThinking = useCallback(
+    (thinkingOptionId: string | null) => onSelect({ ...value, thinkingOptionId }),
+    [onSelect, value],
   );
 
   const handleSelectAgyThinking = useCallback(
@@ -529,6 +611,16 @@ export function TeamModelDropdown({
             ))}
         </MenuSurface>
       </MenuRoot>
+      {ompThinkingOptions?.length ? (
+        <OmpThinkingMenu
+          options={ompThinkingOptions}
+          selectedId={ompThinkingId}
+          disabled={disabled}
+          triggerStyle={triggerStyle}
+          testID={testID}
+          onPick={handleSelectOmpThinking}
+        />
+      ) : null}
       {showAccount ? (
         <MenuRoot compactMode="sheet">
           <MenuTrigger
