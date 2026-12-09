@@ -33,6 +33,8 @@ Use the approval menu beside the model picker to choose **CLI permissions** or *
 
 You can switch approval modes between turns. The next message reconnects to the same native Antigravity session with the new mode. Tool calls and edit diffs remain visible. **Stop** cancels the active turn; if the CLI does not respond, Desktop terminates its ACP process before continuing.
 
+When the Antigravity CLI presents a question and numbered choices as chat text, reply with your choices in the composer. If the turn ends normally without a separate tool result, Desktop marks the question card complete rather than showing a missing-result error. The question and choices stay in the conversation when you reopen it.
+
 After a daemon restart, opening a saved Antigravity conversation loads its history from the original CLI session. The first open can take longer because it starts the CLI; it does not send another message.
 
 Antigravity runs its own tools and context. OMP account selection, Goal workflow, model fallback, and OMP rewind do not apply. Leave `daemon.mcp.injectIntoAgents` enabled for OMP's desktop tools and Team; Desktop skips its general internal MCP server for ordinary Antigravity sessions, and attaches only the local `omp_team` stdio MCP bridge when an Antigravity conversation is running as a **Team** leader. To add external MCP servers or manage fine-grained permission rules, configure `agy` on the conversation host. Antigravity rejects user-supplied MCP servers passed through Desktop session settings.

@@ -4,6 +4,7 @@ import {
   type LoadSessionRequest,
   type NewSessionRequest,
   type SessionConfigOption,
+  type SessionNotification,
 } from "@agentclientprotocol/sdk";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -58,6 +59,19 @@ async function closeAgentAndFlush() {
   if (agentManager.getAgent(AGENT_ID)?.session) await agentManager.closeAgent(AGENT_ID);
   await agentManager.flush();
   await agentStorage.flush();
+}
+
+function openAntigravityDaemon() {
+  return createDaemonTestContext({
+    agentClients: { antigravity: new AntigravityAgentClient() },
+    mcpEnabled: false,
+    // These providers are not exercised and do not need a built OMP SDK.
+    providerOverrides: {
+      omp: { ompBackend: "cli", enabled: false },
+      pi: { ompBackend: "cli", enabled: false },
+      codex: { ompBackend: "cli", enabled: false },
+    },
+  });
 }
 
 beforeEach(async () => {
@@ -148,10 +162,7 @@ test("opening a cold Antigravity timeline restores and shows the original conver
   const saved = await agentStorage.get(AGENT_ID);
   if (!saved) throw new Error("Expected a saved conversation");
 
-  const ctx = await createDaemonTestContext({
-    agentClients: { antigravity: new AntigravityAgentClient() },
-    mcpEnabled: false,
-  });
+  const ctx = await openAntigravityDaemon();
   try {
     await ctx.daemon.daemon.agentStorage.upsert(saved);
     const pages = await Promise.all([
@@ -173,6 +184,131 @@ test("opening a cold Antigravity timeline restores and shows the original conver
     await ctx.cleanup();
   }
 });
+
+const MISSING_TOOL_RESULT = "Antigravity did not report a tool result.";
+test.each([
+  { source: "live end_turn", stopReason: "end_turn", unfinished: ["failed", MISSING_TOOL_RESULT] },
+  {
+    source: "live max_tokens",
+    stopReason: "max_tokens",
+    unfinished: ["failed", MISSING_TOOL_RESULT],
+  },
+  { source: "live cancelled", stopReason: "cancelled", unfinished: ["canceled", null] },
+  {
+    source: "live refusal",
+    stopReason: "refusal",
+    unfinished: ["failed", "Antigravity refused this request."],
+  },
+  { source: "cold replay", stopReason: null, unfinished: ["running", null] },
+] as const)(
+  "settles an Antigravity text question according to the turn outcome in $source",
+  async ({ stopReason, unfinished }) => {
+    const question = "Which checks should I run?\n[1] Unit tests\n[2] Typecheck";
+    const prompt = "Ask me which checks to run";
+    const updates: SessionNotification["update"][] = [
+      {
+        sessionUpdate: "tool_call",
+        toolCallId: "question",
+        title: "Run ask_question",
+        status: "in_progress",
+      },
+      {
+        sessionUpdate: "tool_call",
+        toolCallId: "failed-question",
+        name: "ask_question",
+        title: "Failed question",
+      },
+      {
+        sessionUpdate: "tool_call",
+        toolCallId: "read",
+        title: "Read file",
+      },
+      {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: question },
+      },
+      {
+        sessionUpdate: "tool_call_update",
+        toolCallId: "failed-question",
+        status: "failed",
+      },
+      {
+        sessionUpdate: "tool_call",
+        toolCallId: "question-without-text",
+        name: "ask_question",
+        title: "Question without text",
+      },
+    ];
+    vi.mocked(openAcpProcess).mockImplementation(async ({ app }) => {
+      const peer = agent()
+        .onRequest("initialize", () => ({
+          protocolVersion: PROTOCOL_VERSION,
+          agentCapabilities: { loadSession: true },
+        }))
+        .onRequest("session/new", () => ({ sessionId: NATIVE_SESSION_ID }))
+        .onRequest("session/prompt", async ({ params, client }) => {
+          for (const update of updates) {
+            await client.notify("session/update", { sessionId: params.sessionId, update });
+          }
+          return { stopReason: stopReason ?? "end_turn" };
+        })
+        .onRequest("session/load", async ({ params, client }) => {
+          for (const update of [
+            { sessionUpdate: "user_message_chunk", content: { type: "text", text: prompt } },
+            ...updates,
+            { sessionUpdate: "user_message_chunk", content: { type: "text", text: "1" } },
+            {
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: "Running tests." },
+            },
+          ] satisfies SessionNotification["update"][]) {
+            await client.notify("session/update", { sessionId: params.sessionId, update });
+          }
+          return {};
+        });
+      const connection = app.connect(peer);
+      const initialization = await connection.agent.request("initialize", {
+        protocolVersion: PROTOCOL_VERSION,
+      });
+      return { connection, initialization, close: async () => connection.close() };
+    });
+
+    const config = { provider: "antigravity", cwd: root, modeId: "cli-permissions" } as const;
+    const ctx = await openAntigravityDaemon();
+    try {
+      if (stopReason) {
+        await ctx.daemon.daemon.agentManager.createAgent(config, AGENT_ID, WORKSPACE);
+        expect(await ctx.client.runAgent(AGENT_ID, prompt)).toMatchObject({
+          status: stopReason === "refusal" ? "error" : "idle",
+          canceled: stopReason === "cancelled",
+        });
+      } else {
+        await agentManager.createAgent(config, AGENT_ID, WORKSPACE);
+        await closeAgentAndFlush();
+        const saved = await agentStorage.get(AGENT_ID);
+        if (!saved) throw new Error("Expected a saved conversation");
+        await ctx.daemon.daemon.agentStorage.upsert(saved);
+      }
+      const page = await ctx.client.fetchAgentTimeline(AGENT_ID, { direction: "tail" });
+      expect(page.error).toBeNull();
+      expect(page.entries.map(({ item }) => item)).toContainEqual(
+        expect.objectContaining({ type: "assistant_message", text: question }),
+      );
+      const tools = page.entries.flatMap(({ item }) => (item.type === "tool_call" ? [item] : []));
+      expect(tools.map(({ name, status, error }) => [name, status, error])).toEqual([
+        [
+          "Run ask_question",
+          ...(stopReason === "end_turn" || stopReason === null ? ["completed", null] : unfinished),
+        ],
+        ["Failed question", "failed", "Antigravity reported that the tool failed"],
+        ["Read file", ...unfinished],
+        ["Question without text", ...unfinished],
+      ]);
+    } finally {
+      await ctx.cleanup();
+    }
+  },
+);
 
 test.each([true, false])(
   "keeps the selected effort (options in reply: %s)",

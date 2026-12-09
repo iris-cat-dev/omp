@@ -142,6 +142,7 @@ interface Turn {
   id: string;
   text: string[];
   tools: Map<string, ToolCallUpdate>;
+  textQuestions: TextQuestions;
   done: PromiseWithResolvers<TurnResult>;
   stopping?: Promise<void>;
   canceled: boolean;
@@ -508,6 +509,7 @@ class AntigravitySession implements AgentSession {
           if (sessionId === existingId) replay.accept(update);
         };
         await this.#reopen(process, existingId, initial, replay);
+        replay.finish();
       } else {
         creationReturnedOptions = await this.#create(process);
       }
@@ -758,6 +760,7 @@ class AntigravitySession implements AgentSession {
         turn.hasStreamedOutput = true;
         const tool = applyToolUpdate(turn.tools.get(update.toolCallId), update);
         turn.tools.set(tool.toolCallId, tool);
+        turn.textQuestions.acceptTool(update);
         for (const item of makeToolRows(tool)) this.#timeline(turn, item);
         break;
       }
@@ -777,6 +780,7 @@ class AntigravitySession implements AgentSession {
     this.#flushPendingWarning(turn);
     turn.hasStreamedOutput = true;
     turn.text.push(text);
+    turn.textQuestions.acceptText(text);
     this.#timeline(turn, { type: "assistant_message", text, messageId });
   }
 
@@ -930,6 +934,7 @@ class AntigravitySession implements AgentSession {
       id: randomUUID(),
       text: [],
       tools: new Map(),
+      textQuestions: new TextQuestions(),
       done: Promise.withResolvers<TurnResult>(),
       canceled: false,
       hasStreamedOutput: false,
@@ -958,11 +963,13 @@ class AntigravitySession implements AgentSession {
 
   async #prompt(turn: Turn, blocks: ContentBlock[]): Promise<void> {
     let failure: Error | undefined;
+    let endTurn = false;
     try {
       for (let attempt = 0; attempt < 2; attempt++) {
         const outcome = await this.#runPromptAttempt(turn, blocks, attempt === 0);
         if (outcome.retry) continue;
         failure = outcome.failure;
+        endTurn = outcome.endTurn === true;
         break;
       }
     } catch (error) {
@@ -970,7 +977,7 @@ class AntigravitySession implements AgentSession {
       failure = safeAcpError(error, "complete the turn");
     } finally {
       this.#flushPendingWarning(turn);
-      this.#settleTurnTools(turn, failure);
+      this.#settleTurnTools(turn, endTurn, failure);
       if (this.#proxyDirty && !this.#lifetime.signal.aborted) {
         this.#proxyDirty = false;
         const staleProcess = this.#process;
@@ -1012,7 +1019,7 @@ class AntigravitySession implements AgentSession {
     turn: Turn,
     blocks: ContentBlock[],
     canRetry: boolean,
-  ): Promise<{ retry?: true; failure?: Error }> {
+  ): Promise<{ retry?: true; failure?: Error; endTurn?: boolean }> {
     const process = await this.#connect();
     if (turn.canceled) return {};
     if (
@@ -1064,24 +1071,29 @@ class AntigravitySession implements AgentSession {
       // subprocess so the next turn reconnects with a fresh model catalog.
       await this.#resetProcess(process);
     }
-    return {};
+    return { endTurn: result.stopReason === "end_turn" };
   }
 
-  #settleTurnTools(turn: Turn, failure?: Error): void {
+  #settleTurnTools(turn: Turn, endTurn: boolean, failure?: Error): void {
     this.#cancelPermissions(turn);
     this.#turn = undefined;
+    const delivered =
+      endTurn && !turn.canceled && !failure ? turn.textQuestions.delivered : undefined;
     for (const tool of turn.tools.values()) {
-      if (tool.status === "completed" || tool.status === "failed") continue;
+      if (isTerminalTool(tool)) continue;
+      const deliveredAsText = delivered?.has(tool.toolCallId);
       for (const item of makeToolRows(tool)) {
         this.#timeline(
           turn,
           turn.canceled
             ? { ...item, status: "canceled", error: null }
-            : {
-                ...item,
-                status: "failed",
-                error: failure?.message ?? "Antigravity did not report a tool result.",
-              },
+            : deliveredAsText
+              ? { ...item, status: "completed", error: null }
+              : {
+                  ...item,
+                  status: "failed",
+                  error: failure?.message ?? "Antigravity did not report a tool result.",
+                },
         );
       }
     }
@@ -1387,8 +1399,45 @@ function mapCommands(
   }));
 }
 
+function isTerminalTool(tool: ToolCallUpdate): boolean {
+  return tool.status === "completed" || tool.status === "failed";
+}
+
+// agy ACP presents ask_question as assistant text and waits for a new prompt
+// rather than completing the tool call in the current turn.
+class TextQuestions {
+  #awaitingText?: Set<string>;
+  #delivered?: Set<string>;
+
+  get delivered(): ReadonlySet<string> | undefined {
+    return this.#delivered;
+  }
+
+  acceptTool(update: ToolCallUpdate): void {
+    if (update.name !== "ask_question" && update.title !== "Run ask_question") return;
+    if (!isTerminalTool(update) && !this.#delivered?.has(update.toolCallId)) {
+      (this.#awaitingText ??= new Set()).add(update.toolCallId);
+    }
+  }
+
+  acceptText(text: string): void {
+    if (!this.#awaitingText || !/\S/.test(text)) return;
+    if (!this.#delivered) {
+      this.#delivered = this.#awaitingText;
+    } else {
+      for (const id of this.#awaitingText) this.#delivered.add(id);
+    }
+    this.#awaitingText = undefined;
+  }
+
+  nextTurn(): void {
+    this.#awaitingText = undefined;
+  }
+}
+
 class Replay {
   readonly #tools = new Map<string, ToolCallUpdate>();
+  readonly #textQuestions = new TextQuestions();
   options?: SessionConfigOption[];
   commands?: AgentSlashCommand[];
 
@@ -1408,13 +1457,18 @@ class Replay {
         if (!this.rows) return;
         const tool = applyToolUpdate(this.#tools.get(update.toolCallId), update);
         this.#tools.set(tool.toolCallId, tool);
+        this.#textQuestions.acceptTool(update);
         for (const row of makeToolRows(tool))
           this.rows.push({ type: "timeline", provider: PROVIDER, item: row });
         return;
       }
       case "agent_message_chunk":
       case "user_message_chunk":
+        if (update.sessionUpdate === "user_message_chunk") this.#textQuestions.nextTurn();
         if (update.content.type !== "text") return;
+        if (update.sessionUpdate === "agent_message_chunk") {
+          this.#textQuestions.acceptText(update.content.text);
+        }
         item = {
           type:
             update.sessionUpdate === "agent_message_chunk" ? "assistant_message" : "user_message",
@@ -1430,5 +1484,20 @@ class Replay {
         return;
     }
     this.rows?.push({ type: "timeline", provider: PROVIDER, item });
+  }
+
+  finish(): void {
+    const { rows } = this;
+    const delivered = this.#textQuestions.delivered;
+    if (!rows || !delivered) return;
+    // Load replays messages, not prompt responses. Only infer completion from
+    // text in the same turn, and let any explicit terminal update win.
+    for (const id of delivered) {
+      const tool = this.#tools.get(id);
+      if (!tool || isTerminalTool(tool)) continue;
+      for (const item of makeToolRows({ ...tool, status: "completed" })) {
+        rows.push({ type: "timeline", provider: PROVIDER, item });
+      }
+    }
   }
 }
