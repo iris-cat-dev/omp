@@ -44,7 +44,7 @@ import { SegmentedControl } from "@/components/ui/segmented-control";
 import { ExternalLink } from "@/components/ui/external-link";
 import { useIsLocalDaemon, useLocalDaemonServerId } from "@/hooks/use-is-local-daemon";
 import { getPluginRowId, isOmpMarketplaceSpec, useOmpPlugins } from "./use-omp-plugins";
-import { NativePluginDetails } from "./native-plugin-details";
+import { NativePluginDetails, type NativePluginSaveAction } from "./native-plugin-details";
 import { getMarketplacePluginState } from "./marketplace-plugin-state";
 import { PluginDirectoryPicker } from "./plugin-directory-picker";
 import { inspectPluginDirectorySource } from "./plugin-directory-source";
@@ -323,6 +323,7 @@ export function PluginsPage({ serverId }: { serverId?: string }) {
   const [detailTab, setDetailTab] = useState<"configuration" | "permissions" | "logs">(
     "configuration",
   );
+  const [nativeSaveAction, setNativeSaveAction] = useState<NativePluginSaveAction | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -927,12 +928,30 @@ export function PluginsPage({ serverId }: { serverId?: string }) {
       <AdaptiveModalSheet
         visible={!!detail}
         onClose={() => {
-          if (!actionBusy) setSelectedKey(null);
+          if (!actionBusy) {
+            setSelectedKey(null);
+            setNativeSaveAction(null);
+          }
         }}
         header={{
           title: detail ? pluginName(detail) : "",
           subtitle: detail ? subtitle(detail) : undefined,
         }}
+        footer={
+          detail?.kind === "native" && nativeSaveAction ? (
+            <View style={styles.detailFooter}>
+              <Button
+                variant="default"
+                disabled={nativeSaveAction.disabled}
+                onPress={nativeSaveAction.onPress}
+                testID="native-plugin-save"
+              >
+                {nativeSaveAction.label}
+              </Button>
+            </View>
+          ) : undefined
+        }
+        sizeContentToCurrentSnapPoint={detail?.kind === "native" && Boolean(nativeSaveAction)}
         desktopMaxWidth={720}
         testID="plugins-details"
       >
@@ -949,6 +968,7 @@ export function PluginsPage({ serverId }: { serverId?: string }) {
                     name={detail.entry.id ?? detail.entry.name}
                     scope={detail.entry.scope}
                     cwd={cwd}
+                    onSaveActionChange={setNativeSaveAction}
                     onChanged={() => {
                       void native.load();
                     }}
@@ -1602,5 +1622,12 @@ const styles = StyleSheet.create((theme) => ({
     borderTopWidth: 1,
     borderTopColor: theme.colors.border,
     paddingTop: theme.spacing[4],
+  },
+  detailFooter: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "flex-end",
+    gap: theme.spacing[2],
   },
 }));
