@@ -14,6 +14,7 @@ import { TeamStore } from "./store.js";
 import {
   createTeamFixture,
   getTeam,
+  hostCall,
   hostReject,
   hostResult,
   modelId,
@@ -489,6 +490,145 @@ describe("OMP Team over the Desktop daemon", () => {
     }
   });
 
+  test("points invalid dispatch roles at the field to correct without reserving the assignment", async () => {
+    const fixture = await createTeamFixture(models);
+    try {
+      const setup: TeamSetup = { ...manualSetup, modelRouting: "score" };
+      const leadId = await fixture.createLead(setup);
+      const lead = await fixture.runtime.turn(leadId);
+      const candidate = assignment("inventory", {
+        profileId: "auto",
+        difficulty: "routine",
+        readOnly: true,
+        files: [],
+      });
+      const cases = [
+        {
+          args: { ...candidate, role: "worker", reviewFocus: "." },
+          field: "reviewFocus",
+          message: "Only reviewers may set reviewFocus; omit reviewFocus for workers",
+        },
+        {
+          args: { ...candidate, role: "worker", reviewFocus: " " },
+          field: "reviewFocus",
+          message: "Only reviewers may set reviewFocus; omit reviewFocus for workers",
+        },
+        {
+          args: { ...candidate, reviewFocus: "." },
+          field: "reviewFocus",
+          message: "Only reviewers may set reviewFocus; omit reviewFocus for workers",
+        },
+        {
+          args: { ...candidate, role: "reviewer" },
+          field: "reviewFocus",
+          message: "Reviewers require a reviewFocus",
+        },
+        {
+          args: { ...candidate, role: "reviewer", reviewFocus: " " },
+          field: "reviewFocus",
+          message: "Reviewers require a reviewFocus",
+        },
+        {
+          args: { ...candidate, role: "reviewer", reviewFocus: "correctness", files: ["src/a.ts"] },
+          field: "files",
+          message: "Reviewers must declare an empty files list",
+        },
+      ];
+      for (const { args, field, message } of cases) {
+        const reply = await hostCall(lead, "team_dispatch", { assignments: [args] });
+        expect(reply.isError).toBe(true);
+        const item = reply.result.content[0];
+        if (item?.type !== "text") throw new Error("Expected a tool validation error");
+        expect(JSON.parse(item.text)).toMatchObject([{ path: ["assignments", 0, field], message }]);
+      }
+
+      // Strict providers use null for unused optional fields. The corrected request
+      // can reuse the rejected key, and a replay with omitted fields returns it.
+      const recovered = await hostResult(lead, "team_dispatch", {
+        assignments: [{ ...candidate, role: null, reviewFocus: null }],
+      });
+      expect(await hostResult(lead, "team_dispatch", { assignments: [candidate] })).toEqual(
+        recovered,
+      );
+      const view = await getTeam(fixture.client, { op: "get", leadId });
+      expect(view.cycle?.workers).toMatchObject([
+        { role: "worker", modelSelection: { kind: "score", difficulty: "routine" } },
+      ]);
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  test("recovers the Worker roster and dispatches from its restricted tool schema", async () => {
+    const fixture = await createTeamFixture(models);
+    try {
+      const { client, runtime } = fixture;
+      const leadId = await fixture.createLead({ ...manualSetup, modelRouting: "score" });
+      const lead = await runtime.turn(leadId);
+      const [owner] = await dispatch(lead, assignment("parent", { files: ["src"] }));
+      const parent = await runtime.turn(owner!.workerId);
+      const missingId = "00000000-0000-0000-0000-000000000000";
+      await hostReject(
+        parent,
+        "team_list",
+        { workerId: missingId, after: 0 },
+        /Worker does not belong to this Team cycle.*omit workerId/i,
+      );
+      const roster = await hostResult<{ profiles: TeamSetup["workers"] }>(parent, "team_list", {
+        workerId: null,
+        after: null,
+      });
+      expect(roster).toMatchObject({
+        modelRouting: "score",
+        profiles: manualSetup.workers,
+        workers: [{ id: owner!.workerId }],
+      });
+      await hostReject(
+        parent,
+        "team_dispatch",
+        { assignments: [assignment("unknown", { profileId: missingId, files: ["src/a.ts"] })] },
+        /Unknown Worker profile.*team_list with \{\}/i,
+      );
+
+      const definition = parent.session.hostToolSetRequests
+        .at(-1)
+        ?.find(({ name }) => name === "team_dispatch");
+      const validate = new Ajv({ strict: false, validateFormats: false }).compile(
+        definition!.parameters,
+      );
+      const manual = assignment("delegate", {
+        profileId: roster.profiles[0]!.id,
+        files: ["src/a.ts"],
+      });
+      const automatic = assignment("inspect", {
+        profileId: "auto",
+        difficulty: "routine",
+        readOnly: true,
+        files: [],
+      });
+      const invalid = {
+        assignments: [{ ...automatic, role: "reviewer", reviewFocus: "correctness" }],
+      };
+      expect(validate({ assignments: [manual, automatic] })).toBe(true);
+      expect(validate({ assignments: [{ ...manual, role: "worker" }] })).toBe(false);
+      expect(validate({ assignments: [{ ...automatic, reviewFocus: "correctness" }] })).toBe(false);
+      await hostReject(parent, "team_dispatch", invalid, /reviewFocus|cannot be a Reviewer/i);
+
+      const [explicit, scored] = await dispatch(parent, manual, automatic);
+      const view = await getTeam(client, { op: "get", leadId });
+      expect(worker(view, explicit!.workerId)).toMatchObject({
+        parentWorkerId: owner!.workerId,
+        modelSelection: "explicit",
+      });
+      expect(worker(view, scored!.workerId)).toMatchObject({
+        parentWorkerId: owner!.workerId,
+        modelSelection: { kind: "score", difficulty: "routine" },
+      });
+    } finally {
+      await fixture.close();
+    }
+  });
+
   test("discovers and uses the single default profile, then lists shared notes", async () => {
     const fixture = await createTeamFixture(models, { deferWorkerPromptEcho: true });
     const { client, runtime } = fixture;
@@ -513,6 +653,11 @@ describe("OMP Team over the Desktop daemon", () => {
       expect(await dispatch(lead, { ...first, profileId: roster.profiles[0]!.id })).toEqual([
         workers[0],
       ]);
+      expect(
+        await hostResult(lead, "team_dispatch", {
+          assignments: [{ ...first, profileId: null }],
+        }),
+      ).toEqual({ assignments: [workers[0]] });
       await hostReject(
         lead,
         "team_dispatch",
@@ -535,9 +680,18 @@ describe("OMP Team over the Desktop daemon", () => {
       const listNotes = { action: "list" };
       expect(validateNotes(listNotes)).toBe(true);
       expect(await hostResult(lead, "team_notes", listNotes)).toEqual({ notes: [note] });
-      await hostReject(lead, "team_notes", { action: "set", key: "verified" }, /value/);
-      expect(await hostResult(lead, "team_notes", listNotes)).toEqual({ notes: [note] });
-      expect(await hostResult(lead, "team_read_mailbox")).toMatchObject({
+      await hostReject(
+        lead,
+        "team_notes",
+        { action: "set", key: "verified", value: null },
+        /value/,
+      );
+      expect(
+        await hostResult(lead, "team_notes", { action: "list", key: null, value: null }),
+      ).toEqual({ notes: [note] });
+      expect(
+        await hostResult(lead, "team_read_mailbox", { after: null, limit: null }),
+      ).toMatchObject({
         messages: [],
         hasMore: false,
       });
@@ -770,7 +924,7 @@ describe("OMP Team over the Desktop daemon", () => {
       const sender = await runtime.turn(first!.workerId);
       const peer = await runtime.turn(second!.workerId);
       const message = { key: "private", to: "lead", text: "The first sample is ready for you." };
-      const sent = await hostResult(sender, "team_send_message", message);
+      const sent = await hostResult(sender, "team_send_message", { ...message, urgent: null });
       expect(await hostResult(sender, "team_send_message", message)).toEqual(sent);
       await hostReject(
         sender,

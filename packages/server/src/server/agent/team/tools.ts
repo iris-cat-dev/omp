@@ -6,7 +6,7 @@ import {
 } from "@omp-desktop/protocol/agent-team";
 import type { PaseoToolCatalog, PaseoToolDefinition } from "../tools/types.js";
 import type { TeamService } from "./service.js";
-import { teamDispatchSchema } from "./scheduler.js";
+import { teamDispatchSchema, teamWorkerDispatchSchema } from "./scheduler.js";
 import type { TeamWorker } from "./store.js";
 import {
   TeamNotesSchema,
@@ -56,20 +56,29 @@ export function createTeamToolCatalog(
   };
   define(
     "team_list",
-    "Inspect Team status and review gate. Dispatchers also see Worker profiles and routing policy. Get a complete result by Worker ID.",
+    "Call with {} to inspect Team status, the review gate, and the first page of Workers. Dispatchers also see profiles and modelRouting. Pass a real workerId from this Team cycle only to get that Worker's details.",
     z
       .object({
-        workerId: TeamAgentIdSchema.optional(),
-        after: z.int().nonnegative().optional(),
+        workerId: TeamAgentIdSchema.nullish().describe(
+          "A real Worker ID returned by team_list or team_dispatch for this cycle. Omit or pass null to list Workers.",
+        ),
+        after: z
+          .int()
+          .nonnegative()
+          .nullish()
+          .describe("Use the previous team_list nextCursor. Omit or pass null for the first page."),
       })
       .strict(),
-    async ({ workerId, after = 0 }) => {
+    async ({ workerId, after }) => {
       const state = await service.store.read(leadId);
       const cycle = service.authorizeActor(state?.cycle ?? null, leadId, agentId);
-      const worker = workerId
-        ? cycle.workers.find((candidate) => candidate.id === workerId)
-        : undefined;
-      if (workerId && !worker) throw new Error("Worker does not belong to this Team cycle");
+      const worker =
+        workerId == null ? undefined : cycle.workers.find((candidate) => candidate.id === workerId);
+      if (workerId != null && !worker)
+        throw new Error(
+          "Worker does not belong to this Team cycle. Omit workerId to inspect Team status, profiles, and all Workers.",
+        );
+      const offset = after ?? 0;
       const rows = await service.project(state!);
       const visible = rows.cycle!.workers;
       return {
@@ -90,26 +99,26 @@ export function createTeamToolCatalog(
         }),
         workers: worker
           ? visible.filter((item) => item.id === worker.id)
-          : visible.slice(after, after + 16),
-        nextCursor: !worker && visible.length > after + 16 ? after + 16 : null,
+          : visible.slice(offset, offset + 16),
+        nextCursor: !worker && visible.length > offset + 16 ? offset + 16 : null,
       };
     },
   );
   define(
     "team_send_message",
-    'Send a private or broadcast message. Ordinary messages do not start or interrupt turns. A Worker can set urgent:true only when sending directly to "lead"; it wakes the leader once idle.',
+    'Send a private or broadcast message. Omit urgent or pass null for an ordinary message, which does not start or interrupt turns. A Worker can set urgent:true only when sending directly to "lead"; it wakes the Lead once idle.',
     TeamSendMessageSchema,
     (input, signal) => sendTeamMessage(service, leadId, agentId, input, signal),
   );
   define(
     "team_read_mailbox",
-    "Read messages addressed to you. Omit limit for up to 20 messages; when hasMore is true, pass nextCursor as after.",
+    "Read messages addressed to you. Call with {} for the first page, or pass null for after. When hasMore is true, pass nextCursor as after. Omit limit or pass null for up to 20 messages.",
     TeamReadMailboxSchema,
     (input, signal) => readTeamMailbox(service, leadId, agentId, input, signal),
   );
   define(
     "team_notes",
-    'Manage shared notes: use {"action":"list"} to list them. "get" and "delete" require key; "set" requires key and value.',
+    'Manage shared notes. "list" needs neither key nor value; "get" and "delete" require key but not value; "set" requires both key and value. Omit unused fields or pass null.',
     TeamNotesSchema,
     (input, signal) => readWriteTeamNotes(service, leadId, agentId, input, signal),
     TeamNotesToolParameters,
@@ -133,8 +142,11 @@ export function createTeamToolCatalog(
   if (canDelegate) {
     define(
       "team_dispatch",
-      'Queue bounded assignments and use previous Worker IDs for dependencies. If score routing is enabled, use profileId "auto" with difficulty; otherwise choose an explicit profile ID, or omit it with a single profile. For independent review the leader sets role "reviewer", distinct reviewFocus and files:[]. Direct Workers may delegate one layer, constrained to their own scope.',
-      teamDispatchSchema,
+      'Queue bounded assignments and use previously returned Worker IDs for dependencies. Call team_list with {} for profiles and modelRouting. Use a real profileId from profiles, or omit it or pass null if there is only one profile. Use profileId "auto" with difficulty only if modelRouting is "score". ' +
+        (isLead
+          ? 'Only the Lead can assign independent review: set role to "reviewer", a distinct reviewFocus, and files: []. If a dedicated Reviewer is configured, omit profileId or pass null. For ordinary work, omit role and reviewFocus.'
+          : "Direct Workers may delegate one layer within their own assignment's file scope and readOnly constraints. Omit role and reviewFocus; only the Lead can assign independent review."),
+      isLead ? teamDispatchSchema : teamWorkerDispatchSchema,
       async ({ assignments }, signal) => ({
         assignments: await service.dispatch(leadId, assignments, agentId, signal),
       }),

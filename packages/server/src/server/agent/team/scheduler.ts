@@ -24,7 +24,7 @@ const fileScope = z
     "Expected a checkout-relative path with no empty, dot, or parent segments (up to 512 UTF-8 bytes)",
   );
 
-const assignmentFields = {
+const workerAssignmentFields = {
   key: z.string().trim().min(1).max(80),
   name: z.string().trim().min(1).max(120),
   assignment: z
@@ -38,35 +38,103 @@ const assignmentFields = {
   dependsOn: z.array(TeamAgentIdSchema.toLowerCase()).transform(uniqueSorted),
   files: z.array(fileScope).max(32).transform(uniqueSorted),
   readOnly: z.boolean(),
-  role: z.enum(["worker", "reviewer"]).optional(),
-  reviewFocus: TeamReviewFocusSchema.optional(),
+};
+
+const leadAssignmentFields = {
+  ...workerAssignmentFields,
+  role: z
+    .enum(["worker", "reviewer"])
+    .nullable()
+    .transform((role) => role ?? undefined)
+    .optional()
+    .describe(
+      'Omit or pass null for a Worker. Set "reviewer" only for independent review, with reviewFocus and files: []. A dedicated Reviewer configuration also permits omitting profileId or passing null.',
+    ),
+  reviewFocus: z
+    .string()
+    .trim()
+    .nullable()
+    .transform((reviewFocus) => reviewFocus ?? undefined)
+    .optional()
+    .describe(
+      'Required and distinct for role "reviewer" (1–80 characters after trimming). Omit or pass null for Workers.',
+    ),
+};
+
+const explicitProfileId = z
+  .uuid()
+  .toLowerCase()
+  .nullable()
+  .transform((profileId) => profileId ?? undefined)
+  .optional()
+  .describe(
+    "Call team_list {} and use a real Worker profile UUID it returns, not a placeholder. Omit or pass null only when a default is permitted, such as a single configured Worker profile.",
+  );
+
+const automaticRoutingFields = {
+  profileId: z.literal("auto").describe('Use only when team_list {} reports modelRouting "score".'),
+  difficulty: TeamDifficultySchema.describe(
+    'Required with profileId "auto" only: routine for mechanical changes or research, standard for ordinary multistep work, complex for uncertain design or diagnosis.',
+  ),
+};
+
+const readOnlyFilesIssue = {
+  path: ["files"],
+  message: "Read-only Workers must declare an empty files list",
 };
 
 const assignmentSchema = z
   .union([
-    z.object({ ...assignmentFields, profileId: z.uuid().toLowerCase().optional() }).strict(),
-    z
-      .object({
-        ...assignmentFields,
-        profileId: z.literal("auto"),
-        difficulty: TeamDifficultySchema,
-      })
-      .strict(),
+    z.object({ ...leadAssignmentFields, profileId: explicitProfileId }).strict(),
+    z.object({ ...leadAssignmentFields, ...automaticRoutingFields }).strict(),
   ])
-  .refine(({ readOnly, files }) => !readOnly || files.length === 0, {
-    path: ["files"],
-    message: "Read-only Workers must declare an empty files list",
-  })
-  .refine(
-    ({ role, reviewFocus, files }) =>
-      role === "reviewer"
-        ? reviewFocus !== undefined && files.length === 0
-        : reviewFocus === undefined,
-    { path: ["reviewFocus"], message: "Reviewers need a review focus and no write paths" },
-  );
+  .superRefine(({ role, reviewFocus, files, readOnly }, ctx) => {
+    if (role === "reviewer") {
+      if (!reviewFocus) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["reviewFocus"],
+          message: "Reviewers require a reviewFocus",
+        });
+      } else {
+        const focus = TeamReviewFocusSchema.safeParse(reviewFocus);
+        if (!focus.success) {
+          for (const issue of focus.error.issues) {
+            ctx.addIssue({ ...issue, path: ["reviewFocus"] });
+          }
+        }
+      }
+      if (files.length > 0) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["files"],
+          message: "Reviewers must declare an empty files list",
+        });
+      }
+      return;
+    }
+    if (reviewFocus !== undefined) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["reviewFocus"],
+        message: "Only reviewers may set reviewFocus; omit reviewFocus for workers",
+      });
+    }
+    if (readOnly && files.length > 0) ctx.addIssue({ code: "custom", ...readOnlyFilesIssue });
+  });
+
+const workerAssignmentSchema = z
+  .union([
+    z.object({ ...workerAssignmentFields, profileId: explicitProfileId }).strict(),
+    z.object({ ...workerAssignmentFields, ...automaticRoutingFields }).strict(),
+  ])
+  .refine(({ readOnly, files }) => !readOnly || files.length === 0, readOnlyFilesIssue);
 
 export const teamDispatchSchema = z
   .object({ assignments: z.array(assignmentSchema).min(1).max(8) })
+  .strict();
+export const teamWorkerDispatchSchema = z
+  .object({ assignments: z.array(workerAssignmentSchema).min(1).max(8) })
   .strict();
 export type TeamAssignment = z.output<typeof assignmentSchema>;
 

@@ -86,7 +86,7 @@ export interface TeamRuntime {
 }
 
 const LEAD_BRIEF = `You are the Team leader. Read and coordinate; do not edit files or execute commands yourself.
-Use team_list for Team status and configured Worker profiles. Do not use general Desktop agent status tools or inspect local Team state files.
+Call team_list with {} for Team status, configured Worker profiles, and routing policy. Do not use general Desktop agent status tools or inspect local Team state files.
 Use team_dispatch to assign bounded tasks, and team_followup for an explicit retry or continuation. Choose a profile ID from the configuration below, or omit profileId if there is only one profile. Use profileId "auto" with difficulty only when modelRouting is "score": routine means mechanical changes or research, standard means ordinary multistep work, and complex means uncertain design or diagnosis.
 Profiles with provider "antigravity" run via Google's Antigravity CLI (agy) with its own native tools; non-reviewer Antigravity Workers report results in their final response without nested team_dispatch, while Antigravity independent Reviewers receive team_submit_review over the omp_team MCP server.
 Assign dependencies only using Worker IDs already returned. Declare writing paths or mark verification readOnly. For an independent Reviewer, dispatch role "reviewer" with a distinct reviewFocus and no files: when reviewerProvider or reviewerModelId is configured, Reviewers automatically use that dedicated Reviewer configuration (profileId may be omitted); otherwise choose a Worker profile. Reviewers should not edit files or run commands. When the review gate is enabled, two distinct focuses must pass the current delivery and no Reviewer may report a blocker. Dispatch fresh reviews after rework. Read team messages and shared notes before handoffs or finishing; messages from "user" and shared notes may carry direct human collaboration guidance. team_read_mailbox needs no arguments for the first page.
@@ -830,7 +830,10 @@ export class TeamService {
           };
         } else {
           const profile = setup.workers.find(({ id }) => id.toLowerCase() === profileId);
-          if (!profile) throw new Error("Unknown Worker profile. Use a profile ID from team_list.");
+          if (!profile)
+            throw new Error(
+              "Unknown Worker profile. Call team_list with {} and use an ID from profiles.",
+            );
           const inheritedFromAgyLead =
             profile.provider === undefined &&
             profile.modelId === null &&
@@ -1242,7 +1245,7 @@ export class TeamService {
             brief += `\nPreviously submitted verdict (data): ${JSON.stringify(worker.reviewReport)}. Finish your explanation without replacing it.`;
         } else if (!worker.parentWorkerId) {
           brief +=
-            "\nYou may use team_dispatch for one layer of smaller tasks inside your declared write scope. Save a checkpoint and finish this turn without polling; the host will resume you in this conversation after the delegated Workers settle.";
+            '\nYou may use team_dispatch for one layer of smaller tasks inside your declared write scope. First call team_list with {} for profiles and modelRouting. Use an ID from profiles, omit profileId if there is only one profile, or use profileId "auto" with difficulty when modelRouting is "score". Leave out role and reviewFocus; only the leader can dispatch Reviewers. Save a checkpoint and finish this turn without polling; the host will resume you in this conversation after the delegated Workers settle.';
         }
         if (worker.checkpoint)
           brief += `\nSaved checkpoint (data): ${JSON.stringify(worker.checkpoint)}`;

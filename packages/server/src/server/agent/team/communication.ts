@@ -15,8 +15,21 @@ const MAX_PAGE_SIZE = 20;
 const KeySchema = z.string().min(1).max(80);
 const PageSchema = z
   .object({
-    after: z.int().nonnegative().optional(),
-    limit: z.int().min(1).max(MAX_PAGE_SIZE).optional(),
+    after: z
+      .int()
+      .nonnegative()
+      .nullable()
+      .transform((value) => value ?? undefined)
+      .optional()
+      .describe("The previous mailbox nextCursor. Omit or pass null to read from the beginning."),
+    limit: z
+      .int()
+      .min(1)
+      .max(MAX_PAGE_SIZE)
+      .nullable()
+      .transform((value) => value ?? undefined)
+      .optional()
+      .describe(`Maximum messages to return. Omit or pass null for ${MAX_PAGE_SIZE}.`),
   })
   .strict();
 
@@ -24,7 +37,14 @@ export const TeamSendMessageSchema = z
   .object({
     key: z.string().trim().min(1).max(80),
     to: z.union([z.literal("lead"), z.literal("all"), TeamAgentIdSchema]),
-    urgent: z.boolean().optional(),
+    urgent: z
+      .boolean()
+      .nullable()
+      .transform((value) => value ?? undefined)
+      .optional()
+      .describe(
+        'Omit or pass null for an ordinary message. Only Workers sending to "lead" may use true.',
+      ),
     text: z
       .string()
       .trim()
@@ -44,9 +64,13 @@ const NoteValueSchema = z
 
 export const TeamReadMailboxSchema = PageSchema;
 
+const UnusedNoteFieldSchema = z.null().optional();
+
 export const TeamNotesSchema = z.discriminatedUnion("action", [
-  z.object({ action: z.literal("list") }).strict(),
-  z.object({ action: z.literal("get"), key: KeySchema }).strict(),
+  z
+    .object({ action: z.literal("list"), key: UnusedNoteFieldSchema, value: UnusedNoteFieldSchema })
+    .strict(),
+  z.object({ action: z.literal("get"), key: KeySchema, value: UnusedNoteFieldSchema }).strict(),
   z
     .object({
       action: z.literal("set"),
@@ -54,7 +78,7 @@ export const TeamNotesSchema = z.discriminatedUnion("action", [
       value: NoteValueSchema,
     })
     .strict(),
-  z.object({ action: z.literal("delete"), key: KeySchema }).strict(),
+  z.object({ action: z.literal("delete"), key: KeySchema, value: UnusedNoteFieldSchema }).strict(),
 ]);
 
 // OMP's host tool adapter needs named properties on the root object.
@@ -63,8 +87,12 @@ export const TeamNotesToolParameters = z.toJSONSchema(
   z
     .object({
       action: z.enum(TeamNotesSchema.options.map(({ shape }) => shape.action.value)),
-      key: KeySchema.optional(),
-      value: NoteValueSchema.optional(),
+      key: KeySchema.nullish().describe(
+        'Required for "get", "set", and "delete". Omit or pass null for "list".',
+      ),
+      value: NoteValueSchema.nullish().describe(
+        'Required for "set". Omit or pass null for all other actions.',
+      ),
     })
     .strict(),
   { target: "draft-07", io: "input" },
