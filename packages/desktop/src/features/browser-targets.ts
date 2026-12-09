@@ -199,6 +199,69 @@ export async function listBrowserTargets(
   ];
 }
 
+export type IsolatedBrowserFamily = "chromium" | "firefox";
+
+export interface ResolvedIsolatedBrowser {
+  id: Exclude<BrowserTargetId, "system" | "custom" | "safari">;
+  label: string;
+  family: IsolatedBrowserFamily;
+  command: string;
+}
+
+const ISOLATED_BROWSER_PRIORITY: readonly ResolvedIsolatedBrowser["id"][] = [
+  "chrome",
+  "edge",
+  "brave",
+  "chromium",
+  "firefox",
+];
+
+function macBrowserExecutablePaths(id: ResolvedIsolatedBrowser["id"], env: NodeJS.ProcessEnv): string[] {
+  const home = env.HOME;
+  const appAndBinary: Record<ResolvedIsolatedBrowser["id"], [string, string]> = {
+    chrome: ["Google Chrome.app", "Google Chrome"],
+    edge: ["Microsoft Edge.app", "Microsoft Edge"],
+    brave: ["Brave Browser.app", "Brave Browser"],
+    chromium: ["Chromium.app", "Chromium"],
+    firefox: ["Firefox.app", "firefox"],
+  };
+  const [appBundle, binary] = appAndBinary[id];
+  const roots = ["/Applications", ...(home ? [`${home}/Applications`] : [])];
+  return roots.map((root) => `${root}/${appBundle}/Contents/MacOS/${binary}`);
+}
+
+export function resolveIsolatedBrowserExecutable(
+  preferredTarget: BrowserTargetId,
+  runtime: ExternalAppRuntime,
+): ResolvedIsolatedBrowser | null {
+  const orderedIds: ResolvedIsolatedBrowser["id"][] = [];
+  if (ISOLATED_BROWSER_PRIORITY.includes(preferredTarget as ResolvedIsolatedBrowser["id"])) {
+    orderedIds.push(preferredTarget as ResolvedIsolatedBrowser["id"]);
+  }
+  for (const id of ISOLATED_BROWSER_PRIORITY) {
+    if (!orderedIds.includes(id)) orderedIds.push(id);
+  }
+
+  for (const id of orderedIds) {
+    const target = BROWSER_TARGETS.find((candidate) => candidate.id === id);
+    if (!target || !target.platforms.includes(runtime.platform)) continue;
+    const candidates =
+      runtime.platform === "darwin"
+        ? macBrowserExecutablePaths(id, runtime.env)
+        : browserCommands(target, runtime);
+    const command = runtime.resolveCommand(candidates);
+    if (command) {
+      return {
+        id,
+        label: target.label,
+        family: id === "firefox" ? "firefox" : "chromium",
+        command,
+      };
+    }
+  }
+  return null;
+}
+
 export async function openBrowserTarget(
   id: BrowserTargetId,
   url: string,

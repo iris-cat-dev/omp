@@ -3,6 +3,7 @@ import type { OmpProviderAccountQuota } from "@omp-desktop/protocol/messages";
 import { fetchCodexResetCredits } from "./codex-reset-credits.js";
 
 export const CODEX_USAGE_ENDPOINT = "https://chatgpt.com/backend-api/wham/usage";
+export const DEFAULT_OMP_CODEX_USER_AGENT = "omp/18.14.0";
 const DEFAULT_TIMEOUT_MS = 15_000;
 
 export interface CodexAccountQuotaCredential {
@@ -15,6 +16,7 @@ export interface CodexAccountQuotaFetchOptions {
   fetch?: typeof fetch;
   now?: () => number;
   timeoutMs?: number;
+  userAgent?: string;
 }
 
 const CodexUsageResponseSchema = z.object({
@@ -220,6 +222,7 @@ async function fetchCodexUsage(
         const headers: Record<string, string> = {
           Accept: "application/json",
           Authorization: `Bearer ${accessToken}`,
+          "User-Agent": options.userAgent ?? DEFAULT_OMP_CODEX_USER_AGENT,
         };
         if (options.credential.accountId) {
           headers["ChatGPT-Account-Id"] = options.credential.accountId;

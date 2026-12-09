@@ -56,6 +56,7 @@ import {
   registerNotificationHandlers,
   ensureNotificationCenterRegistration,
 } from "./features/notifications.js";
+import { getDefaultIsolatedLoginManager } from "./features/isolated-browser-login.js";
 import { registerOpenerHandlers } from "./features/opener.js";
 import { registerEditorTargetHandlers } from "./features/editor-targets/ipc.js";
 import { resolveAppIconPath } from "./features/stamped-icon.js";
@@ -964,6 +965,7 @@ electronAutoUpdater.on("before-quit-for-update", () => {
 app.on("before-quit", (event) => {
   // A failed-lock relaunch must not stop the primary GUI's daemon or updater.
   if (!ownsDesktopInstance) return;
+  void getDefaultIsolatedLoginManager().cleanupAll().catch(() => undefined);
   quitLifecycle.handleBeforeQuit(event);
 });
 registerExternalQuitSignals({ signals: process, quit: () => app.quit() });

@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
-import { CODEX_USAGE_ENDPOINT, fetchCodexAccountQuota } from "./codex-account-quota.js";
+import {
+  CODEX_USAGE_ENDPOINT,
+  DEFAULT_OMP_CODEX_USER_AGENT,
+  fetchCodexAccountQuota,
+} from "./codex-account-quota.js";
 import { CODEX_RESET_CREDITS_ENDPOINT } from "./codex-reset-credits.js";
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -17,6 +21,7 @@ describe("fetchCodexAccountQuota", () => {
       expect(init?.headers).toEqual({
         Accept: "application/json",
         Authorization: "Bearer access-token",
+        "User-Agent": DEFAULT_OMP_CODEX_USER_AGENT,
         "ChatGPT-Account-Id": "account-1",
       });
       return jsonResponse({

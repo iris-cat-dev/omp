@@ -1,5 +1,5 @@
 import * as Linking from "expo-linking";
-import { getDesktopHost } from "@/desktop/host";
+import { getDesktopHost, type DesktopIsolatedLoginInput } from "@/desktop/host";
 import { isWeb } from "@/constants/platform";
 
 const ALLOWED_EXTERNAL_URL_PROTOCOLS: Record<string, true> = { "http:": true, "https:": true };
@@ -36,4 +36,29 @@ export async function openExternalUrl(url: string): Promise<void> {
   }
 
   await Linking.openURL(url);
+}
+
+/**
+ * Open an OAuth login URL in an ephemeral isolated external browser profile
+ * (with optional loopback proxy bridge) on Desktop, falling back to regular
+ * external opening on non-Desktop platforms.
+ */
+export async function openIsolatedLoginUrl(input: DesktopIsolatedLoginInput): Promise<void> {
+  if (isWeb) {
+    const openIsolated = getDesktopHost()?.opener?.openIsolatedLogin;
+    if (typeof openIsolated === "function") {
+      await openIsolated(input);
+      return;
+    }
+  }
+  await openExternalUrl(input.url);
+}
+
+/** Tear down any ephemeral proxy bridge and temp browser profile for a completed/cancelled login flow. */
+export async function cleanupIsolatedLoginSession(flowId: string): Promise<void> {
+  if (!isWeb) return;
+  const cleanup = getDesktopHost()?.opener?.cleanupIsolatedLogin;
+  if (typeof cleanup === "function") {
+    await cleanup(flowId).catch(() => undefined);
+  }
 }

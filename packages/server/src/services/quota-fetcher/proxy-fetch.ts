@@ -1,5 +1,14 @@
 import type { Agent, Dispatcher, ProxyAgent } from "undici";
-import type { ProxyPolicy } from "@omp-desktop/protocol/provider-config";
+import type { ProxyPolicy, ProxyRoute } from "@omp-desktop/protocol/provider-config";
+
+const MAX_DISPATCHERS = 64;
+
+export class ServerProxyStrictError extends Error {
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = "ServerProxyStrictError";
+  }
+}
 
 interface UndiciAgentConstructors {
   Agent: typeof Agent;
@@ -21,31 +30,142 @@ function loadUndiciModule(): Promise<UndiciAgentConstructors> {
 interface ProxyFetchOptions {
   getProxyPolicy(): ProxyPolicy | undefined;
   provider?: string;
+  accountKey?: string;
   fetch?: typeof fetch;
+}
+
+export interface ManagedProxyFetch {
+  fetch: typeof fetch;
+  evictAccount(accountKey?: string): void;
+}
+
+function closeDispatcherQuietly(dispatcher: Dispatcher): void {
+  try {
+    void dispatcher.close().catch(() => undefined);
+  } catch {
+    // Ignore close errors during teardown.
+  }
+}
+
+export function resolveProxyRouteForPolicy(
+  policy: ProxyPolicy | undefined,
+  provider?: string,
+  accountKey?: string,
+): ProxyRoute | undefined {
+  if (!policy?.enabled) return undefined;
+  if (accountKey && policy.accounts) {
+    if (Object.hasOwn(policy.accounts, accountKey)) {
+      return policy.accounts[accountKey];
+    }
+    if (provider) {
+      const qualified = `${provider}:${accountKey}`;
+      if (Object.hasOwn(policy.accounts, qualified)) {
+        return policy.accounts[qualified];
+      }
+    }
+  }
+  return (
+    (provider && policy.providers && Object.hasOwn(policy.providers, provider)
+      ? policy.providers[provider]
+      : undefined) ?? policy.default
+  );
+}
+
+export function resolveProxyUrlForPolicy(
+  policy: ProxyPolicy | undefined,
+  provider?: string,
+  accountKey?: string,
+): string | undefined {
+  const route = resolveProxyRouteForPolicy(policy, provider, accountKey);
+  return route?.mode === "proxy" ? route.url : undefined;
+}
+
+/** Create a proxy-aware fetch with isolated per-account undici dispatchers and strict fail-closed handling. */
+export function createManagedProxyFetch(options: ProxyFetchOptions): ManagedProxyFetch {
+  const fetchApi = options.fetch ?? fetch;
+  const dispatchers = new Map<string, { dispatcher: Dispatcher; accountKey: string }>();
+
+  const evictAccount = (accountKey?: string): void => {
+    for (const [key, entry] of Array.from(dispatchers.entries())) {
+      if (accountKey === undefined || entry.accountKey === accountKey) {
+        dispatchers.delete(key);
+        closeDispatcherQuietly(entry.dispatcher);
+      }
+    }
+  };
+
+  const fetchImpl: typeof fetch = async (input, init) => {
+    const policy = options.getProxyPolicy();
+    const strict = Boolean(policy?.enabled && policy.strictMode !== false);
+    const route = resolveProxyRouteForPolicy(policy, options.provider, options.accountKey);
+    let url: URL;
+    try {
+      url = new URL(input instanceof Request ? input.url : input.toString());
+    } catch (error) {
+      if (strict && route?.mode === "proxy") {
+        throw new ServerProxyStrictError(
+          `Strict proxy mode refused request with invalid target URL: ${error instanceof Error ? error.message : String(error)}`,
+          { cause: error },
+        );
+      }
+      throw error;
+    }
+    const bypass = isLocalHost(url.hostname) || matchesNoProxy(url, policy?.noProxy ?? []);
+    const proxyUrl = policy?.enabled && route?.mode === "proxy" && !bypass ? route.url : "";
+    const accountKey = options.accountKey ?? "";
+    const cacheKey = `${accountKey}\0${proxyUrl}`;
+    let entry = dispatchers.get(cacheKey);
+    if (entry) {
+      dispatchers.delete(cacheKey);
+      dispatchers.set(cacheKey, entry);
+    } else {
+      const { Agent, ProxyAgent } = await loadUndiciModule();
+      entry = dispatchers.get(cacheKey);
+      if (!entry) {
+        let dispatcher: Dispatcher;
+        try {
+          if (proxyUrl) {
+            dispatcher = accountKey
+              ? new ProxyAgent({
+                  uri: proxyUrl,
+                  requestTls: { maxCachedSessions: 0 },
+                  proxyTls: { maxCachedSessions: 0 },
+                })
+              : new ProxyAgent(proxyUrl);
+          } else {
+            dispatcher = accountKey
+              ? new Agent({ connect: { maxCachedSessions: 0 } })
+              : new Agent();
+          }
+        } catch (error) {
+          if (strict && proxyUrl) {
+            throw new ServerProxyStrictError(
+              `Strict proxy mode failed to create proxy dispatcher: ${error instanceof Error ? error.message : String(error)}`,
+              { cause: error },
+            );
+          }
+          throw error;
+        }
+        entry = { dispatcher, accountKey };
+        dispatchers.set(cacheKey, entry);
+        while (dispatchers.size > MAX_DISPATCHERS) {
+          const oldestKey = dispatchers.keys().next().value;
+          if (oldestKey === undefined) break;
+          const oldest = dispatchers.get(oldestKey);
+          dispatchers.delete(oldestKey);
+          if (oldest) closeDispatcherQuietly(oldest.dispatcher);
+        }
+      }
+    }
+    return fetchApi(input, { ...init, dispatcher: entry.dispatcher } as RequestInit);
+  };
+
+  return { fetch: fetchImpl, evictAccount };
 }
 
 /** Every request resolves the current policy; direct routing never inherits proxy environment variables. */
 export function createProxyFetch(options: ProxyFetchOptions): typeof fetch {
-  const fetchApi = options.fetch ?? fetch;
-  const dispatchers = new Map<string, Dispatcher>();
-
-  return async (input, init) => {
-    const policy = options.getProxyPolicy();
-    const route = policy?.providers?.[options.provider ?? ""] ?? policy?.default;
-    const url = new URL(input instanceof Request ? input.url : input.toString());
-    const bypass = isLocalHost(url.hostname) || matchesNoProxy(url, policy?.noProxy ?? []);
-    const proxyUrl = policy?.enabled && route?.mode === "proxy" && !bypass ? route.url : "";
-    let dispatcher = dispatchers.get(proxyUrl);
-    if (!dispatcher) {
-      const { Agent, ProxyAgent } = await loadUndiciModule();
-      dispatcher = dispatchers.get(proxyUrl);
-      if (!dispatcher) {
-        dispatcher = proxyUrl ? new ProxyAgent(proxyUrl) : new Agent();
-        dispatchers.set(proxyUrl, dispatcher);
-      }
-    }
-    return fetchApi(input, { ...init, dispatcher } as RequestInit);
-  };
+  return createManagedProxyFetch(options).fetch;
 }
 
 function isLocalHost(host: string): boolean {

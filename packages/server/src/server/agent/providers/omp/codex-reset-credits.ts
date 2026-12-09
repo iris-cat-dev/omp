@@ -4,7 +4,10 @@ import {
   type OmpCodexResetCreditConsumeResult,
   type OmpCodexResetCredits,
 } from "@omp-desktop/protocol/messages";
-import type { CodexAccountQuotaFetchOptions } from "./codex-account-quota.js";
+import {
+  DEFAULT_OMP_CODEX_USER_AGENT,
+  type CodexAccountQuotaFetchOptions,
+} from "./codex-account-quota.js";
 
 export const CODEX_RESET_CREDITS_ENDPOINT =
   "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits";
@@ -81,6 +84,7 @@ async function request(
     const headers: Record<string, string> = {
       Accept: "application/json",
       Authorization: `Bearer ${accessToken}`,
+      "User-Agent": options.userAgent ?? DEFAULT_OMP_CODEX_USER_AGENT,
     };
     if (options.credential.accountId) headers["ChatGPT-Account-Id"] = options.credential.accountId;
     if (consume) headers["Content-Type"] = "application/json";

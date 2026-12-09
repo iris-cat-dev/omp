@@ -68,9 +68,24 @@ export interface DesktopBrowserTargetDescriptor {
   available: boolean;
 }
 
+export interface DesktopIsolatedLoginInput {
+  flowId: string;
+  url: string;
+  proxyUrl?: string;
+  strictProxy?: boolean;
+}
+
+export interface DesktopIsolatedLoginResult {
+  browserId: string;
+  browserLabel: string;
+  usingProxyBridge: boolean;
+}
+
 export interface DesktopOpenerBridge {
   listBrowsers?: () => Promise<DesktopBrowserTargetDescriptor[]>;
   openUrl?: (url: string) => Promise<void>;
+  openIsolatedLogin?: (input: DesktopIsolatedLoginInput) => Promise<DesktopIsolatedLoginResult>;
+  cleanupIsolatedLogin?: (flowId: string) => Promise<void>;
   openPath?: (input: { path: string; workspaceRoot: string }) => Promise<void>;
   openWindowsChatPath?: (input: { path: string; locale: string }) => Promise<void>;
   previewWindowsChatPath?: (input: { path: string; locale: string }) => Promise<
