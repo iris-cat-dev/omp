@@ -3,6 +3,7 @@ import type { OmpProviderAccountQuota } from "@omp-desktop/protocol/messages";
 import { fetchCodexResetCredits } from "./codex-reset-credits.js";
 
 export const CODEX_USAGE_ENDPOINT = "https://chatgpt.com/backend-api/wham/usage";
+export const DEFAULT_OMP_CODEX_USER_AGENT = "omp/18.14.0";
 const DEFAULT_TIMEOUT_MS = 15_000;
 
 export interface CodexAccountQuotaCredential {
@@ -15,6 +16,50 @@ export interface CodexAccountQuotaFetchOptions {
   fetch?: typeof fetch;
   now?: () => number;
   timeoutMs?: number;
+  userAgent?: string;
+}
+
+export type CodexQuotaQuarantineReason = "account_deactivated" | "team_deactivated";
+
+export type CodexAccountQuotaResult = OmpProviderAccountQuota & {
+  quarantineReason?: CodexQuotaQuarantineReason;
+};
+
+const CodexErrorCodeSchema = z.object({ code: z.string() });
+const CodexUsageErrorSchema = z.object({
+  code: z.string().optional(),
+  error: CodexErrorCodeSchema.optional().catch(undefined),
+  detail: CodexErrorCodeSchema.optional().catch(undefined),
+});
+
+function confirmedQuotaRejection(
+  body: string,
+  status: number,
+): CodexQuotaQuarantineReason | undefined {
+  let data: unknown;
+  try {
+    data = JSON.parse(body);
+  } catch {
+    return undefined;
+  }
+  const parsed = CodexUsageErrorSchema.safeParse(data);
+  if (!parsed.success) return undefined;
+  const { code, error, detail } = parsed.data;
+  const codes = [code, error?.code, detail?.code];
+  if (status === 402 && codes.includes("deactivated_workspace")) return "team_deactivated";
+  if (
+    status === 403 &&
+    codes.some(
+      (value) =>
+        value === "account_deactivated" ||
+        value === "account_suspended" ||
+        value === "account_terminated" ||
+        value === "user_deactivated",
+    )
+  ) {
+    return "account_deactivated";
+  }
+  return undefined;
 }
 
 const CodexUsageResponseSchema = z.object({
@@ -197,7 +242,7 @@ function parseRetryAt(headers: Headers, now: number): string | null {
 
 async function fetchCodexUsage(
   options: CodexAccountQuotaFetchOptions,
-): Promise<OmpProviderAccountQuota> {
+): Promise<CodexAccountQuotaResult> {
   const now = options.now ?? Date.now;
   const accessToken = options.credential.accessToken.trim();
   if (!accessToken) {
@@ -220,6 +265,7 @@ async function fetchCodexUsage(
         const headers: Record<string, string> = {
           Accept: "application/json",
           Authorization: `Bearer ${accessToken}`,
+          "User-Agent": options.userAgent ?? DEFAULT_OMP_CODEX_USER_AGENT,
         };
         if (options.credential.accountId) {
           headers["ChatGPT-Account-Id"] = options.credential.accountId;
@@ -230,11 +276,23 @@ async function fetchCodexUsage(
           cache: "no-store",
           redirect: "error",
         });
-        if (response.status === 401 || response.status === 403) {
+        if (response.status === 401) {
           return failure("unavailable", "Codex account authentication expired", now, {
             kind: "authentication",
             httpStatus: response.status,
           });
+        }
+        if (response.status === 402 || response.status === 403) {
+          const quarantineReason = confirmedQuotaRejection(await response.text(), response.status);
+          if (quarantineReason) {
+            return {
+              ...failure("unavailable", "Codex account or workspace is deactivated", now, {
+                kind: "authentication",
+                httpStatus: response.status,
+              }),
+              quarantineReason,
+            };
+          }
         }
         if (!response.ok) {
           return failure("error", `Codex usage request failed (HTTP ${response.status})`, now, {
@@ -270,7 +328,7 @@ async function fetchCodexUsage(
 
 export async function fetchCodexAccountQuota(
   options: CodexAccountQuotaFetchOptions,
-): Promise<OmpProviderAccountQuota> {
+): Promise<CodexAccountQuotaResult> {
   const [quota, resetCredits] = await Promise.all([
     fetchCodexUsage(options),
     fetchCodexResetCredits(options),

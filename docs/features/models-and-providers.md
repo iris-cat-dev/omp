@@ -75,6 +75,10 @@ If a historical conversation's selected model or provider has been removed, choo
 
 When OMP offers both Codex sign-in methods, they appear under one Codex provider and share the same account list and models. Browser sign-in is recommended; use device-code sign-in for remote environments or when browser callbacks are unavailable. Either method can add another account.
 
+On OMP Desktop, Codex browser sign-in uses a temporary browser profile. Cancel closes the proxy bridge and removes the temporary profile, including when browser startup is still pending. If the selected host requires a proxy for Codex, the app only opens the authorization page in an isolated browser on that same machine. Web and mobile clients do not fall back to ordinary browsing for a proxied flow. For a remote host with a proxy, use device-code sign-in or sign in from an OMP terminal on that host.
+
+Codex quota requests reuse connections within an account and route, not across accounts. The daemon's shared quota cache retains up to 64 connection pools. An ordinary quota HTTP 403 is a quota error, not an account quarantine; only an explicit account or workspace deactivation can quarantine the matching active credential. A response for a signed-out or replaced credential does not change its profile.
+
 Official Codex OAuth accepts dynamic models only from the dedicated Codex catalog and requires Codex capability metadata per entry. Credentials are never sent to the generic ChatGPT model catalog as a fallback. Temporary failure, invalid JSON, or non-Codex responses preserve the last validated catalog or OMP's built-in models and reasoning options. When upgrading from affected older versions, legacy Codex cache entries whose endpoint/protocol cannot be proven are removed; credentials, other provider caches, and conversation settings are untouched.
 
 ### Connection errors in conversations

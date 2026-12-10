@@ -14,6 +14,7 @@ import {
   type ExternalAppRuntime,
   type ExternalSpawnedProcess,
 } from "./external-app-runtime";
+import { IsolatedBrowserLoginManager } from "./isolated-browser-login.js";
 
 vi.mock("electron", () => ({
   ipcMain: { handle: vi.fn() },
@@ -78,6 +79,30 @@ describe("desktop opener", () => {
     expect(isAllowedExternalUrl("/relative/path")).toBe(false);
     expect(isAllowedExternalUrl(null)).toBe(false);
     expect(isAllowedExternalUrl("sandbox:/workspace/file.ts")).toBe(false);
+  });
+
+  it("refuses a remote daemon's proxy before opening any local network connection", async () => {
+    const startBridge = vi.fn(async () => {
+      throw new Error("A remote proxy must not reach the local bridge");
+    });
+    registerOpenerHandlers({
+      getLocalDaemonServerId: async () => "this-device",
+      isolatedLoginManager: new IsolatedBrowserLoginManager({ startBridge }),
+    });
+    const handler = vi
+      .mocked(ipcMain.handle)
+      .mock.calls.find(([channel]) => channel === "paseo:opener:openIsolatedLogin")?.[1];
+    if (!handler) throw new Error("Missing isolated login handler");
+    await expect(
+      handler({} as Electron.IpcMainInvokeEvent, {
+        flowId: "remote-flow",
+        serverId: "remote-server",
+        url: "https://example.test/authorize",
+        proxyUrl: "http://127.0.0.1:7890/",
+        strictProxy: false,
+      }),
+    ).rejects.toThrow("Cannot use a remote host's proxy");
+    expect(startBridge).not.toHaveBeenCalled();
   });
 
   it("opens allowed URLs through Electron shell", async () => {

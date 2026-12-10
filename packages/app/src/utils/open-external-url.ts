@@ -1,5 +1,5 @@
 import * as Linking from "expo-linking";
-import { getDesktopHost } from "@/desktop/host";
+import { getDesktopHost, type DesktopIsolatedLoginInput } from "@/desktop/host";
 import { isWeb } from "@/constants/platform";
 
 const ALLOWED_EXTERNAL_URL_PROTOCOLS: Record<string, true> = { "http:": true, "https:": true };
@@ -36,4 +36,28 @@ export async function openExternalUrl(url: string): Promise<void> {
   }
 
   await Linking.openURL(url);
+}
+
+/** Direct login may fall back to the system browser; proxied login must stay isolated. */
+export async function openIsolatedLoginUrl(input: DesktopIsolatedLoginInput): Promise<void> {
+  if (isWeb) {
+    const openIsolated = getDesktopHost()?.opener?.openIsolatedLogin;
+    if (typeof openIsolated === "function") {
+      await openIsolated(input);
+      return;
+    }
+  }
+  if (input.strictProxy || input.proxyUrl) {
+    throw new Error("Proxied Codex login requires the OMP Desktop isolated browser.");
+  }
+  await openExternalUrl(input.url);
+}
+
+/** Tear down any ephemeral proxy bridge and temp browser profile for a completed/cancelled login flow. */
+export async function cleanupIsolatedLoginSession(flowId: string): Promise<void> {
+  if (!isWeb) return;
+  const cleanup = getDesktopHost()?.opener?.cleanupIsolatedLogin;
+  if (typeof cleanup === "function") {
+    await cleanup(flowId).catch(() => undefined);
+  }
 }

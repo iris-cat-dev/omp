@@ -157,6 +157,20 @@ contextBridge.exposeInMainWorld("paseoDesktop", {
         Array<{ id: string; label: string; available: boolean }>
       >,
     openUrl: (url: string) => ipcRenderer.invoke("paseo:opener:openUrl", url),
+    openIsolatedLogin: (input: {
+      flowId: string;
+      serverId: string;
+      url: string;
+      proxyUrl?: string;
+      strictProxy?: boolean;
+    }) =>
+      ipcRenderer.invoke("paseo:opener:openIsolatedLogin", input) as Promise<{
+        browserId: string;
+        browserLabel: string;
+        usingProxyBridge: boolean;
+      }>,
+    cleanupIsolatedLogin: (flowId: string) =>
+      ipcRenderer.invoke("paseo:opener:cleanupIsolatedLogin", flowId) as Promise<void>,
     openPath: (input: { path: string; workspaceRoot: string }) =>
       ipcRenderer.invoke("paseo:opener:openPath", input),
     ...(process.platform === "win32" && {

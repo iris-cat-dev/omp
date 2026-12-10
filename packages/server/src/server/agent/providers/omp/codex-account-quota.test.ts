@@ -1,5 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
-import { CODEX_USAGE_ENDPOINT, fetchCodexAccountQuota } from "./codex-account-quota.js";
+import {
+  CODEX_USAGE_ENDPOINT,
+  DEFAULT_OMP_CODEX_USER_AGENT,
+  fetchCodexAccountQuota,
+} from "./codex-account-quota.js";
 import { CODEX_RESET_CREDITS_ENDPOINT } from "./codex-reset-credits.js";
 
 function jsonResponse(body: unknown, status = 200): Response {
@@ -17,6 +21,7 @@ describe("fetchCodexAccountQuota", () => {
       expect(init?.headers).toEqual({
         Accept: "application/json",
         Authorization: "Bearer access-token",
+        "User-Agent": DEFAULT_OMP_CODEX_USER_AGENT,
         "ChatGPT-Account-Id": "account-1",
       });
       return jsonResponse({
@@ -308,25 +313,22 @@ describe("fetchCodexAccountQuota", () => {
     });
   });
 
-  it.each([401, 403])(
-    "classifies HTTP %s as expired authentication without refreshing",
-    async (httpStatus) => {
-      const fetchApi = vi.fn(async () => new Response(null, { status: httpStatus }));
+  it("classifies HTTP 401 as expired authentication without refreshing", async () => {
+    const fetchApi = vi.fn(async () => new Response(null, { status: 401 }));
 
-      await expect(
-        fetchCodexAccountQuota({
-          credential: { accessToken: "expired-token" },
-          fetch: fetchApi,
-          now: () => NOW,
-        }),
-      ).resolves.toMatchObject({
-        status: "unavailable",
-        fiveHourLimitReached: null,
-        error: "Codex account authentication expired",
-        queryError: { kind: "authentication", httpStatus },
-      });
-    },
-  );
+    await expect(
+      fetchCodexAccountQuota({
+        credential: { accessToken: "expired-token" },
+        fetch: fetchApi,
+        now: () => NOW,
+      }),
+    ).resolves.toMatchObject({
+      status: "unavailable",
+      fiveHourLimitReached: null,
+      error: "Codex account authentication expired",
+      queryError: { kind: "authentication", httpStatus: 401 },
+    });
+  });
 
   it("keeps absent five-hour usage unknown when only the weekly window is returned", async () => {
     const fetchApi = vi.fn(async () =>

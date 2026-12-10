@@ -6,6 +6,11 @@ import { shell, ipcMain } from "electron";
 
 import { listBrowserTargets, openBrowserTarget } from "./browser-targets.js";
 import { createExternalAppRuntime, type ExternalAppRuntime } from "./external-app-runtime.js";
+import {
+  getDefaultIsolatedLoginManager,
+  type IsolatedBrowserLoginManager,
+  type IsolatedLoginBrowserResult,
+} from "./isolated-browser-login.js";
 import { getDesktopSettingsStore } from "../settings/desktop-settings-electron.js";
 import type { DesktopSettingsStore } from "../settings/desktop-settings.js";
 import { openSystemBrowser } from "./system-browser.js";
@@ -125,6 +130,8 @@ interface BrowserOpenerOptions {
   runtime?: ExternalAppRuntime;
   settingsStore?: Pick<DesktopSettingsStore, "get">;
   openSystemUrl?: (url: string) => Promise<void>;
+  isolatedLoginManager?: IsolatedBrowserLoginManager;
+  getLocalDaemonServerId?: () => Promise<string>;
 }
 
 const defaultBrowserRuntime = createExternalAppRuntime();
@@ -139,6 +146,7 @@ export async function openExternalUrl(
   }
   await waitForLoginShellEnv();
   const settingsStore = options.settingsStore ?? getDesktopSettingsStore();
+  await waitForLoginShellEnv();
   const settings = await settingsStore.get();
   await openBrowserTarget(
     settings.browser.target,
@@ -149,9 +157,56 @@ export async function openExternalUrl(
   );
 }
 
+export async function openIsolatedLoginUrl(
+  input: unknown,
+  options: Omit<BrowserOpenerOptions, "ipc"> = {},
+): Promise<IsolatedLoginBrowserResult> {
+  if (typeof input !== "object" || input === null || Array.isArray(input)) {
+    throw new Error("Invalid isolated login payload");
+  }
+  const { flowId, url, proxyUrl, strictProxy, serverId } = input as Record<string, unknown>;
+  if (typeof flowId !== "string" || !flowId.trim()) {
+    throw new Error("Invalid login flow identifier");
+  }
+  if (!isAllowedExternalUrl(url)) {
+    throw new Error("Unsupported external URL");
+  }
+  if (proxyUrl !== undefined && typeof proxyUrl !== "string") {
+    throw new Error("Invalid login proxy URL");
+  }
+  const effectiveProxyUrl = typeof proxyUrl === "string" ? proxyUrl.trim() : "";
+  const manager = options.isolatedLoginManager ?? getDefaultIsolatedLoginManager();
+  return await manager.open(
+    {
+      flowId: flowId.trim(),
+      url,
+      ...(effectiveProxyUrl ? { proxyUrl: effectiveProxyUrl } : {}),
+      ...(strictProxy === true ? { strictProxy: true } : {}),
+    },
+    {
+      resolvePreferredTarget: async () => {
+        if (effectiveProxyUrl) {
+          const localServerId = await options.getLocalDaemonServerId?.();
+          if (!localServerId || serverId !== localServerId) {
+            throw new Error(
+              "Cannot use a remote host's proxy on this device. Sign in from the OMP terminal on that host.",
+            );
+          }
+        }
+        await waitForLoginShellEnv();
+        const settings = await (options.settingsStore ?? getDesktopSettingsStore()).get();
+        return settings.browser.target;
+      },
+      runtime: options.runtime ?? defaultBrowserRuntime,
+    },
+  );
+}
+
 export function registerOpenerHandlers(options: BrowserOpenerOptions = {}): void {
   const ipc = options.ipc ?? ipcMain;
   const runtime = options.runtime ?? defaultBrowserRuntime;
+  const isolatedLoginManager = options.isolatedLoginManager ?? getDefaultIsolatedLoginManager();
+  void isolatedLoginManager.sweepStaleDirs().catch(() => undefined);
   ipc.handle("paseo:opener:listBrowsers", async () => {
     await waitForLoginShellEnv();
     return listBrowserTargets(runtime);
@@ -162,6 +217,18 @@ export function registerOpenerHandlers(options: BrowserOpenerOptions = {}): void
       settingsStore: options.settingsStore,
       openSystemUrl: options.openSystemUrl,
     });
+  });
+  ipc.handle("paseo:opener:openIsolatedLogin", async (_event, input: unknown) => {
+    return await openIsolatedLoginUrl(input, {
+      runtime,
+      settingsStore: options.settingsStore,
+      isolatedLoginManager,
+      getLocalDaemonServerId: options.getLocalDaemonServerId,
+    });
+  });
+  ipc.handle("paseo:opener:cleanupIsolatedLogin", async (_event, flowId: unknown) => {
+    if (typeof flowId !== "string" || !flowId.trim()) return;
+    await isolatedLoginManager.cleanup(flowId.trim());
   });
 
   const openDocument = async (target: string, html: boolean) => {

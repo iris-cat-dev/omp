@@ -336,7 +336,10 @@ describe("Codex sign-in methods", () => {
     return result;
   }
 
-  async function renderDirectory(result: ManagementResponse) {
+  async function renderDirectory(
+    result: ManagementResponse,
+    proxyOptions: { strictProxy?: boolean; proxyUrl?: string } = {},
+  ) {
     runtime.client = {
       getOmpProviderManagement: async () => result,
       reorderOmpProviderAccounts: vi.fn(),
@@ -345,6 +348,7 @@ describe("Codex sign-in methods", () => {
         flowId: "codex-login",
         providerId,
         url: "https://example.test/authorize",
+        ...proxyOptions,
         instructions:
           providerId === "openai-codex-device"
             ? "Enter the device code"
@@ -383,6 +387,22 @@ describe("Codex sign-in methods", () => {
     }
     fireEvent.click(screen.getByTestId(`omp-login-provider-${providerId}`));
     expect(await screen.findByText(expected)).toBeTruthy();
+  });
+
+  it("reports an unavailable isolated browser without opening a normal browser in strict mode", async () => {
+    const open = vi.spyOn(window, "open").mockReturnValue(null);
+    try {
+      await renderDirectory(codexManagement(false), {
+        strictProxy: true,
+        proxyUrl: "http://127.0.0.1:7890/",
+      });
+      fireEvent.click(screen.getByTestId("omp-directory-brand-openai"));
+      fireEvent.click(screen.getByTestId("omp-login-provider-openai-codex"));
+      await screen.findByText("settings.providers.omp.login.openFailed");
+      expect(open).not.toHaveBeenCalled();
+    } finally {
+      open.mockRestore();
+    }
   });
 
   it("keeps one shared account list and both add-account methods after sign-in", async () => {

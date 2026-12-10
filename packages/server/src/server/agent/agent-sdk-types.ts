@@ -874,6 +874,8 @@ export interface OmpProviderLoginStart {
   url: string;
   launchUrl?: string;
   instructions?: string;
+  proxyUrl?: string;
+  strictProxy?: boolean;
 }
 
 export class OmpProviderLoginInputRequiredError extends Error {

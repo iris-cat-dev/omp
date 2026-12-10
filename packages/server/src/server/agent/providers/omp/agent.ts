@@ -257,7 +257,12 @@ import {
   mapOmpRpcUiPermissionRequest,
 } from "./rpc-ui-permission-mapper.js";
 import { DEFAULT_OMP_THINKING_LEVEL, mapOmpModel } from "./map-omp-model.js";
-import { fetchCodexAccountQuota, type CodexAccountQuotaCredential } from "./codex-account-quota.js";
+import {
+  fetchCodexAccountQuota,
+  type CodexAccountQuotaCredential,
+  type CodexAccountQuotaResult,
+  type CodexQuotaQuarantineReason,
+} from "./codex-account-quota.js";
 import {
   fetchClaudeAccountQuota,
   type ClaudeAccountQuotaCredential,
@@ -268,7 +273,12 @@ import { ClaudeQuotaState } from "./claude-quota-state.js";
 import { CodexQuotaState } from "./codex-quota-state.js";
 import { quotaAccountKey } from "./quota-account-key.js";
 import { OmpClaudeLimitResetConsumeRequestMessageSchema } from "@omp-desktop/protocol/messages";
-import { createProxyFetch } from "../../../../services/quota-fetcher/proxy-fetch.js";
+import {
+  createManagedProxyFetch,
+  createProxyFetch,
+  resolveProxyUrlForPolicy,
+  type ManagedProxyFetch,
+} from "../../../../services/quota-fetcher/proxy-fetch.js";
 
 const OMP_PROVIDER = "omp";
 const DIRECT_PROXY_POLICY: ProxyPolicy = { enabled: false };
@@ -355,7 +365,9 @@ interface StoredOmpOAuthAccountCredential
     StoredOmpOAuthAccount,
     CodexAccountQuotaCredential,
     ClaudeAccountQuotaCredential,
-    CodexRoutingAccount {}
+    CodexRoutingAccount {
+  serializedData: string;
+}
 
 function parseStoredOmpOAuthAccountCredential(
   row: Record<string, unknown>,
@@ -392,6 +404,7 @@ function parseStoredOmpOAuthAccountCredential(
   return {
     credentialId,
     provider: row.provider,
+    serializedData: row.data,
     ...(identityKey ? { identityKey } : {}),
     accessToken,
     ...(accountId ? { accountId } : {}),
@@ -639,6 +652,89 @@ export function sortStoredOmpOAuthAccounts(
     .map(({ account }) => account);
 }
 
+function tableExists(database: NodeSqliteDatabase, tableName: string): boolean {
+  const rows = database
+    .prepare("SELECT 1 AS present FROM sqlite_master WHERE type = 'table' AND name = ?")
+    .all(tableName) as Array<{ present?: number }>;
+  return rows[0]?.present === 1;
+}
+
+export interface StoredOmpCredentialQuarantine {
+  reason: string;
+  untilMs: number | null;
+}
+
+export function readStoredOmpCredentialQuarantines(
+  agentDbPath: string,
+  nowMs = Date.now(),
+): Map<number, StoredOmpCredentialQuarantine> {
+  const result = new Map<number, StoredOmpCredentialQuarantine>();
+  if (!existsSync(agentDbPath)) return result;
+  const database = openOmpCredentialDatabase(agentDbPath);
+  try {
+    if (!tableExists(database, "auth_credential_profiles")) return result;
+    const rows = database
+      .prepare(
+        `SELECT p.credential_id, p.quarantined_reason, p.quarantined_until_ms
+         FROM auth_credential_profiles AS p
+         JOIN auth_credentials AS c ON c.id = p.credential_id
+         WHERE c.disabled_cause IS NULL
+           AND p.quarantined_reason IS NOT NULL
+           AND (p.quarantined_until_ms IS NULL OR p.quarantined_until_ms > ?)`,
+      )
+      .all(nowMs) as Array<{
+      credential_id?: unknown;
+      quarantined_reason?: unknown;
+      quarantined_until_ms?: unknown;
+    }>;
+    for (const row of rows) {
+      const id = Number(row.credential_id);
+      if (!Number.isSafeInteger(id) || id <= 0) continue;
+      if (typeof row.quarantined_reason !== "string" || !row.quarantined_reason.trim()) continue;
+      const untilMs =
+        typeof row.quarantined_until_ms === "number" && Number.isFinite(row.quarantined_until_ms)
+          ? row.quarantined_until_ms
+          : null;
+      result.set(id, { reason: row.quarantined_reason.trim(), untilMs });
+    }
+    return result;
+  } finally {
+    database.close();
+  }
+}
+
+function quarantineStoredCodexCredential(
+  agentDbPath: string,
+  account: StoredOmpOAuthAccountCredential,
+  reason: CodexQuotaQuarantineReason,
+): void {
+  if (!existsSync(agentDbPath)) return;
+  const database = openOmpCredentialDatabase(agentDbPath);
+  try {
+    if (!tableExists(database, "auth_credential_profiles")) return;
+    database
+      .prepare(
+        `INSERT INTO auth_credential_profiles (
+           credential_id, installation_id, identity_seed, attestation_policy,
+           proxy_route_json, quarantined_reason, quarantined_until_ms, created_at, updated_at
+         )
+         SELECT id, ?, ?, 'disabled', NULL, ?, NULL,
+           CAST(strftime('%s','now') AS INTEGER),
+           CAST(strftime('%s','now') AS INTEGER)
+         FROM auth_credentials
+         WHERE id = ? AND provider = 'openai-codex' AND credential_type = 'oauth'
+           AND disabled_cause IS NULL AND data = ?
+         ON CONFLICT(credential_id) DO UPDATE SET
+           quarantined_reason = excluded.quarantined_reason,
+           quarantined_until_ms = excluded.quarantined_until_ms,
+           updated_at = CAST(strftime('%s','now') AS INTEGER)`,
+      )
+      .run(randomUUID(), randomUUID(), reason, account.credentialId, account.serializedData);
+  } finally {
+    database.close();
+  }
+}
+
 export function disableStoredOmpProviderCredentials(
   agentDbPath: string,
   providerId: string,
@@ -648,6 +744,11 @@ export function disableStoredOmpProviderCredentials(
   }
   const database = openOmpCredentialDatabase(agentDbPath);
   try {
+    const activeIds = database
+      .prepare("SELECT id FROM auth_credentials WHERE provider = ? AND disabled_cause IS NULL")
+      .all(providerId)
+      .map((row) => Number(row.id))
+      .filter((id) => Number.isSafeInteger(id) && id > 0);
     const result = database
       .prepare(
         `UPDATE auth_credentials
@@ -655,6 +756,20 @@ export function disableStoredOmpProviderCredentials(
          WHERE provider = ? AND disabled_cause IS NULL`,
       )
       .run("deleted by user", providerId);
+    if (activeIds.length > 0) {
+      if (tableExists(database, "auth_credential_profiles")) {
+        const delProfile = database.prepare(
+          "DELETE FROM auth_credential_profiles WHERE credential_id = ?",
+        );
+        for (const id of activeIds) delProfile.run(id);
+      }
+      if (tableExists(database, "auth_credential_blocks")) {
+        const delBlocks = database.prepare(
+          "DELETE FROM auth_credential_blocks WHERE credential_id = ?",
+        );
+        for (const id of activeIds) delBlocks.run(id);
+      }
+    }
     return Number(result.changes);
   } finally {
     database.close();
@@ -681,7 +796,20 @@ export function disableStoredOmpCredential(
          WHERE id = ? AND provider = ? AND credential_type = 'oauth' AND disabled_cause IS NULL`,
       )
       .run("deleted by user", credentialId, providerId);
-    return Number(result.changes);
+    const changes = Number(result.changes);
+    if (changes > 0) {
+      if (tableExists(database, "auth_credential_profiles")) {
+        database
+          .prepare("DELETE FROM auth_credential_profiles WHERE credential_id = ?")
+          .run(credentialId);
+      }
+      if (tableExists(database, "auth_credential_blocks")) {
+        database
+          .prepare("DELETE FROM auth_credential_blocks WHERE credential_id = ?")
+          .run(credentialId);
+      }
+    }
+    return changes;
   } finally {
     database.close();
   }
@@ -701,6 +829,8 @@ export interface OmpAgentClientOptions {
   usagePollScheduler?: OmpUsagePollScheduler;
   quotaFetch?: typeof fetch;
   quotaNow?: () => number;
+  codexQuotaJitterMs?: () => number;
+  codexQuotaMaxConcurrency?: number;
   sessionCredentialReader?: (providerId: string, sessionId: string) => number | undefined;
   automaticCredentialScheduler?: OmpAutomaticCredentialScheduler;
 }
@@ -6343,8 +6473,11 @@ export class OmpAgentClient implements AgentClient {
   private readonly usagePollScheduler?: OmpUsagePollScheduler;
   private readonly automaticCredentialScheduler?: OmpAutomaticCredentialScheduler;
   private readonly proxyFetch: typeof fetch;
-  private readonly quotaFetchForProvider: (provider: string) => typeof fetch;
+  private readonly quotaManagedFetch: ManagedProxyFetch;
+  private readonly quotaFetchForProvider: (provider: string, accountKey?: string) => typeof fetch;
   private readonly quotaNow: () => number;
+  private readonly codexQuotaJitterMs: () => number;
+  private readonly codexQuotaMaxConcurrency: number;
   private readonly runtime: OmpRuntime;
   private readonly localModelBridge?: LocalModelBridge;
   private readonly claudeQuotaState: ClaudeQuotaState;
@@ -6394,17 +6527,16 @@ export class OmpAgentClient implements AgentClient {
     this.usagePollScheduler = options.usagePollScheduler;
     this.automaticCredentialScheduler = options.automaticCredentialScheduler;
     this.proxyFetch = createProxyFetch({ getProxyPolicy: () => this.defaultProxyPolicy });
-    const quotaFetches = new Map<string, typeof fetch>();
-    this.quotaFetchForProvider = (provider) => {
-      if (options.quotaFetch) return options.quotaFetch;
-      let fetchApi = quotaFetches.get(provider);
-      if (!fetchApi) {
-        fetchApi = createProxyFetch({ getProxyPolicy: () => this.defaultProxyPolicy, provider });
-        quotaFetches.set(provider, fetchApi);
-      }
-      return fetchApi;
-    };
+    this.quotaManagedFetch = createManagedProxyFetch({
+      getProxyPolicy: () => this.defaultProxyPolicy,
+    });
+    const quotaFetch = options.quotaFetch;
+    this.quotaFetchForProvider = quotaFetch ? () => quotaFetch : this.quotaManagedFetch.forRoute;
     this.quotaNow = options.quotaNow ?? Date.now;
+    this.codexQuotaJitterMs =
+      options.codexQuotaJitterMs ??
+      (options.quotaFetch ? () => 0 : () => 400 + Math.floor(Math.random() * 801));
+    this.codexQuotaMaxConcurrency = Math.max(1, options.codexQuotaMaxConcurrency ?? 2);
     this.claudeQuotaState = new ClaudeQuotaState(this.quotaNow);
     this.localModelBridge = options.localModelBridge;
     this.runtime =
@@ -6444,6 +6576,7 @@ export class OmpAgentClient implements AgentClient {
     if (this.defaultProxyPolicyApplied && equal(this.defaultProxyPolicy, next)) return;
     this.defaultProxyPolicy = next;
     this.defaultProxyPolicyApplied = false;
+    this.quotaManagedFetch.evict();
     await Promise.all([
       ...Array.from(this.proxySessions, (session) =>
         session.applyDefaultProxyPolicy(this.defaultProxyPolicy),
@@ -7556,33 +7689,111 @@ export class OmpAgentClient implements AgentClient {
             .map((account) => quotaAccountKey(databasePath, account)),
         ),
       );
-      const quotaReads = await Promise.all(
-        [...storedAccountCredentialsById.values()].map(async (account) => {
-          const accountKey = quotaAccountKey(databasePath, account);
-          const claudeRead =
-            account.provider === "anthropic"
-              ? this.claudeQuotaState.beginRead(accountKey)
-              : undefined;
-          const codexRead =
-            account.provider === "openai-codex"
-              ? this.codexQuotaState.beginRead(accountKey)
-              : undefined;
-          const fetchQuota =
-            account.provider === "anthropic" ? fetchClaudeAccountQuota : fetchCodexAccountQuota;
-          const quota = await fetchQuota({
-            credential: account,
-            fetch: this.quotaFetchForProvider(account.provider),
-            now: this.quotaNow,
-          });
-          if (claudeRead) {
-            quotaByCredentialId.set(
-              account.credentialId,
-              this.claudeQuotaState.completeRead(claudeRead, quota),
-            );
+      const quarantines = readStoredOmpCredentialQuarantines(databasePath, this.quotaNow());
+      const allAccounts = [...storedAccountCredentialsById.values()];
+      const nonCodexAccounts = allAccounts.filter((account) => account.provider !== "openai-codex");
+      const codexAccounts = allAccounts.filter((account) => account.provider === "openai-codex");
+
+      const readOneAccountQuota = async (
+        account: StoredOmpOAuthAccountCredential,
+      ): Promise<{
+        account: StoredOmpOAuthAccountCredential;
+        codexRead: ReturnType<CodexQuotaState["beginRead"]> | undefined;
+        quota: OmpProviderAccountQuota;
+      }> => {
+        const accountKey = quotaAccountKey(databasePath, account);
+        const claudeRead =
+          account.provider === "anthropic"
+            ? this.claudeQuotaState.beginRead(accountKey)
+            : undefined;
+        const codexRead =
+          account.provider === "openai-codex"
+            ? this.codexQuotaState.beginRead(accountKey)
+            : undefined;
+
+        if (account.provider === "openai-codex") {
+          const quarantine = quarantines.get(account.credentialId);
+          if (quarantine) {
+            const quota: OmpProviderAccountQuota = {
+              status: "unavailable",
+              planLabel: null,
+              fiveHourUsedPct: null,
+              fiveHourLimitReached: false,
+              fiveHourResetsAt: null,
+              weeklyUsedPct: null,
+              weeklyResetsAt: null,
+              fetchedAt: new Date(this.quotaNow()).toISOString(),
+              error: `Account quarantined (${quarantine.reason})`,
+              queryError: {
+                kind: "authentication",
+                httpStatus: quarantine.reason === "team_deactivated" ? 402 : 403,
+                retryAt: quarantine.untilMs ? new Date(quarantine.untilMs).toISOString() : null,
+              },
+            };
+            return { account, codexRead, quota };
           }
-          return { account, codexRead, quota };
-        }),
-      );
+        }
+
+        const fetchQuota =
+          account.provider === "anthropic" ? fetchClaudeAccountQuota : fetchCodexAccountQuota;
+        const proxyAccountKey =
+          account.provider === "openai-codex"
+            ? `openai-codex:cred:${account.credentialId}`
+            : undefined;
+        const { quarantineReason, ...quota }: CodexAccountQuotaResult = await fetchQuota({
+          credential: account,
+          fetch: this.quotaFetchForProvider(account.provider, proxyAccountKey),
+          now: this.quotaNow,
+        });
+        if (quarantineReason) {
+          quarantineStoredCodexCredential(databasePath, account, quarantineReason);
+        }
+        if (claudeRead) {
+          quotaByCredentialId.set(
+            account.credentialId,
+            this.claudeQuotaState.completeRead(claudeRead, quota),
+          );
+        }
+        return { account, codexRead, quota };
+      };
+
+      const runCodexQuotaStaggered = async (): Promise<
+        Array<Awaited<ReturnType<typeof readOneAccountQuota>>>
+      > => {
+        if (codexAccounts.length === 0) return [];
+        const results = new Array<Awaited<ReturnType<typeof readOneAccountQuota>>>(
+          codexAccounts.length,
+        );
+        const concurrency = Math.min(this.codexQuotaMaxConcurrency, codexAccounts.length);
+        let nextIndex = 0;
+        let dispatchedCount = 0;
+        const worker = async (): Promise<void> => {
+          while (true) {
+            const index = nextIndex;
+            nextIndex += 1;
+            if (index >= codexAccounts.length) return;
+            const account = codexAccounts[index]!;
+            const isQuarantined = quarantines.has(account.credentialId);
+            if (!isQuarantined && codexAccounts.length > 1) {
+              const slot = dispatchedCount;
+              dispatchedCount += 1;
+              if (slot > 0) {
+                const jitterMs = Math.max(0, this.codexQuotaJitterMs());
+                if (jitterMs > 0) await delay(jitterMs);
+              }
+            }
+            results[index] = await readOneAccountQuota(account);
+          }
+        };
+        await Promise.all(Array.from({ length: concurrency }, () => worker()));
+        return results;
+      };
+
+      const [nonCodexQuotaReads, codexQuotaReads] = await Promise.all([
+        Promise.all(nonCodexAccounts.map((account) => readOneAccountQuota(account))),
+        runCodexQuotaStaggered(),
+      ]);
+      const quotaReads = [...nonCodexQuotaReads, ...codexQuotaReads];
       // Credentials can be removed or replaced while the requests are in flight.
       const currentCodexAccounts = readStoredOmpOAuthAccountCredentials(
         databasePath,
@@ -7734,7 +7945,10 @@ export class OmpAgentClient implements AgentClient {
       credential,
       creditId,
       redeemRequestId,
-      fetch: this.quotaFetchForProvider("openai-codex"),
+      fetch: this.quotaFetchForProvider(
+        "openai-codex",
+        `openai-codex:cred:${credential.credentialId}`,
+      ),
       now: this.quotaNow,
     }).then((result) => {
       if (result.code === "reset" || result.code === "already_redeemed") {
@@ -8080,12 +8294,18 @@ export class OmpAgentClient implements AgentClient {
     flow.unsubscribe = runtimeSession.onEvent((event) => {
       if (event.type !== "extension_ui_request") return;
       if (event.method === "open_url" && event.url) {
+        const proxyUrl = resolveProxyUrlForPolicy(this.defaultProxyPolicy, providerId);
+        const strictProxy = Boolean(
+          proxyUrl && this.defaultProxyPolicy.enabled && this.defaultProxyPolicy.strictMode !== false,
+        );
         resolveStart({
           flowId,
           providerId,
           url: event.url,
           ...(event.launchUrl ? { launchUrl: event.launchUrl } : {}),
           ...(event.instructions ? { instructions: event.instructions } : {}),
+          ...(proxyUrl ? { proxyUrl } : {}),
+          ...(strictProxy ? { strictProxy: true } : {}),
         });
       } else if (event.method === "input") {
         flow.inputRequestId = event.id;
@@ -8202,6 +8422,10 @@ export class OmpAgentClient implements AgentClient {
       );
     }
     if (providerId === "openai-codex") {
+      this.quotaManagedFetch.evict({
+        provider: providerId,
+        ...(credentialId !== undefined && { accountKey: `openai-codex:cred:${credentialId}` }),
+      });
       this.codexQuotaState.retainAccounts(
         new Set(
           readStoredOmpOAuthAccountCredentials(agentDb, providerId).map((account) =>

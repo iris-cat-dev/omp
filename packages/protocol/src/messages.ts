@@ -7413,6 +7413,8 @@ export const OmpProviderLoginStartResponseMessageSchema = z.object({
     url: z.string(),
     launchUrl: z.string().optional(),
     instructions: z.string().optional(),
+    proxyUrl: z.string().optional(),
+    strictProxy: z.boolean().optional(),
   }),
 });
 
