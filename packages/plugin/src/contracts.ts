@@ -137,6 +137,8 @@ export interface PluginAttachmentSourceContribution {
   pickerTitle: string;
   searchPlaceholder: string;
   search: PluginRpcContract;
+  /** Read one chunk of a selected file, as base64. Only offered by local Desktop plugins. */
+  readFile?: PluginRpcContract;
 }
 
 export interface PluginCommandCapabilities {

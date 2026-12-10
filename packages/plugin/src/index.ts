@@ -1,6 +1,7 @@
 export {
   PluginAttachmentItemSchema,
   PluginAttachmentSearchPayloadSchema,
+  type PluginFileAttachmentItem,
   defineAttachmentSource,
   defineRpc,
   type PluginAttachmentItem,

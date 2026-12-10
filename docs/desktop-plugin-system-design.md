@@ -78,6 +78,8 @@ Desktop 安装 ID 继续使用现有 `PluginIdSchema` 的小写、数字、连�
 - 宿主注入的 `@getpaseo/plugin`、`@getpaseo/plugin/server`，以及共享的 React／RN／Query／Zod 依赖，避免产生多份运行时实例。
 - `handle`、`addSurface`、`addSidebarItem`、`addWorkspacePanel`、`addCommandCenterItem`、`addAttachmentSource`、`addTheme`。
 
+附件来源默认返回可预览的文字。需要让用户选择本机文件时，仅 Desktop 插件可同时提供 `search` 和 `readFile`：搜索返回 `kind: "file"` 的文件名、类型与字节数，不回传正文。用户选中后，宿主用文件 ID、偏移和总大小分段读取，再走会话已有的文件上传流程。切换会话或插件停用会取消挂入草稿；发送消息仍由用户操作。插件应从自己的私有目录按 ID 取文件，不能把读取接口当作任意路径的文件浏览器。
+
 当前源码插件统一使用 `omp-plugin.json` 与 `@omp-desktop/plugin`／`@omp-desktop/plugin/server`。宿主 API 字段为 `context.omp`，React hook 为 `useOmp()`；客户端类型与工厂统一为 `OmpApi`、`OmpAgent`、`createOmpApi()`、`createOmpClient()`。旧清单文件名、包名和字段别名不再提供，外部源码插件须同步改名。
 
 源码接入仍进入同一套服务注册表、客户端注册表和生命周期引擎。保留默认扩展注册函数与 cleanup，不添加没有依据的 `activate/deactivate`，也不要求业务代码改成 OMP factory。注册方法可以返回 `void`；对应扩展函数的 cleanup 和宿主清理集合仍负责释放所有注册项。

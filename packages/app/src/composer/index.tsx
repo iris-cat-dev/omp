@@ -2350,10 +2350,22 @@ function ComposerContentImpl({
     });
   }, [addFiles, agentId, focusInput, serverId, t]);
 
+  const attachPluginFile = useCallback(
+    async (file: PickedFile, signal: AbortSignal) => {
+      if (!client) throw new Error(t("composer.errors.daemonClientDisconnected"));
+      signal.throwIfAborted();
+      const uploaded = await uploadFileAttachments({ client, files: [file] });
+      signal.throwIfAborted();
+      addFiles(uploaded);
+    },
+    [client, addFiles, t],
+  );
   const pluginAttachments = usePluginAttachmentPicker({
     hostId: serverId,
+    draftId: agentId,
     disabled: isComposerLocked || isProcessing || isSubmitLoading || !isConnected,
-    onAttach: (attachment) => setSelectedAttachments([...attachments, attachment]),
+    onAttach: (attachment) => addFiles([attachment]),
+    onAttachFile: attachPluginFile,
   });
   const attachmentMenuItems = useMemo<AttachmentMenuItem[]>(() => {
     const items: AttachmentMenuItem[] = [
