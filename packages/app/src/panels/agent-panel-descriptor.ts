@@ -1,9 +1,15 @@
+import { TEAM_WORKER_LABEL } from "@omp-desktop/protocol/agent-team";
 import { useTranslation } from "react-i18next";
 import { useShallow } from "zustand/shallow";
 import { getProviderIcon } from "@/components/provider-icons";
 import { resolveAgentTabPrimaryLabel } from "@/components/sidebar/sidebar-workspace-title";
 import type { PanelDescriptor, PanelDescriptorContext } from "@/panels/panel-registry";
-import { selectAgentTurnPresentation, useSessionStore, type Agent } from "@/stores/session-store";
+import {
+  selectAgentTurnPresentation,
+  useSessionStore,
+  type Agent,
+  type SessionState,
+} from "@/stores/session-store";
 import { pickWorkspacePrimaryAgentId } from "@/subagents/policies";
 import { deriveSidebarStateBucket } from "@/utils/sidebar-agent-state";
 import {
@@ -22,15 +28,33 @@ function formatProviderLabel(provider: Agent["provider"]): string {
     .join(" ");
 }
 
-function resolveAgentDescriptorIdentity(agent: Agent | null) {
-  return {
-    provider: agent?.provider ?? "codex",
-    title: agent?.title ?? null,
-    status: agent?.status ?? null,
-    pendingPermissionCount: agent?.pendingPermissions.length ?? 0,
-    requiresAttention: agent?.requiresAttention ?? false,
-    attentionReason: agent?.attentionReason ?? null,
-  };
+function resolveAgentTabStatus(
+  session: SessionState,
+  agent: Agent,
+): PanelDescriptor["statusBucket"] {
+  const ownBucket = deriveSidebarStateBucket({
+    status: selectAgentTurnPresentation(session, agent.id).isActive ? "running" : agent.status,
+    pendingPermissionCount: agent.pendingPermissions.length,
+    requiresAttention: agent.requiresAttention,
+    attentionReason: agent.attentionReason,
+  });
+  if (agent.archivedAt || agent.parentAgentId || ownBucket === "needs_input") return ownBucket;
+
+  // The live directory follows Workers even when only the lead's background tab is mounted.
+  // The managed label points to the lead even for Workers delegated by another Worker.
+  let bucket = ownBucket;
+  for (const worker of session.agents.values()) {
+    if (worker.archivedAt || worker.labels[TEAM_WORKER_LABEL] !== agent.id) continue;
+    if (worker.pendingPermissions.length > 0) return "needs_input";
+    if (
+      bucket !== "running" &&
+      bucket !== "failed" &&
+      (worker.status === "running" || selectAgentTurnPresentation(session, worker.id).isActive)
+    ) {
+      bucket = "running";
+    }
+  }
+  return bucket;
 }
 
 export function useAgentPanelDescriptor(
@@ -41,17 +65,18 @@ export function useAgentPanelDescriptor(
   const descriptorState = useSessionStore(
     useShallow((state) => {
       const session = state.sessions[context.serverId];
-      if (!session) {
+      const agent =
+        session?.agents.get(target.agentId) ?? session?.agentDetails.get(target.agentId);
+      if (!session || !agent) {
         return {
-          ...resolveAgentDescriptorIdentity(null),
+          provider: "codex" as const,
+          title: null,
           isPrimaryAgent: false,
           workspaceName: null,
-          isTurnActive: false,
+          statusBucket: null,
         };
       }
-      const agent =
-        session.agents.get(target.agentId) ?? session.agentDetails.get(target.agentId) ?? null;
-      const workspaceId = normalizeWorkspaceOpaqueId(agent?.workspaceId);
+      const workspaceId = normalizeWorkspaceOpaqueId(agent.workspaceId);
       const isPrimaryAgent = Boolean(
         workspaceId &&
         pickWorkspacePrimaryAgentId(
@@ -67,10 +92,11 @@ export function useAgentPanelDescriptor(
         : null;
       const workspace = workspaceKey ? session.workspaces.get(workspaceKey) : null;
       return {
-        ...resolveAgentDescriptorIdentity(agent),
+        provider: agent.provider,
+        title: agent.title ?? null,
         isPrimaryAgent,
         workspaceName: workspace?.title ?? workspace?.name ?? null,
-        isTurnActive: selectAgentTurnPresentation(session, target.agentId).isActive,
+        statusBucket: resolveAgentTabStatus(session, agent),
       };
     }),
   );
@@ -89,13 +115,6 @@ export function useAgentPanelDescriptor(
     tooltip: label ?? `${formatProviderLabel(provider)} agent`,
     titleState: label ? "ready" : "loading",
     icon,
-    statusBucket: descriptorState.status
-      ? deriveSidebarStateBucket({
-          status: descriptorState.isTurnActive ? "running" : descriptorState.status,
-          pendingPermissionCount: descriptorState.pendingPermissionCount,
-          requiresAttention: descriptorState.requiresAttention,
-          attentionReason: descriptorState.attentionReason,
-        })
-      : null,
+    statusBucket: descriptorState.statusBucket,
   };
 }

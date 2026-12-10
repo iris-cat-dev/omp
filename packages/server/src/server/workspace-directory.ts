@@ -12,6 +12,7 @@ import {
   type WorkspaceStateBucket,
 } from "@omp-desktop/protocol/agent-state-bucket";
 import { getParentAgentIdFromLabels } from "@omp-desktop/protocol/agent-labels";
+import { TEAM_WORKER_LABEL } from "@omp-desktop/protocol/agent-team";
 import { SortablePager } from "./pagination/sortable-pager.js";
 import type { PersistedProjectRecord, PersistedWorkspaceRecord } from "./workspace-registry.js";
 import { resolveProjectDisplayName } from "./workspace-registry.js";
@@ -370,7 +371,8 @@ export class WorkspaceDirectory {
   // keeping the highest-priority bucket. A record's owner IS its `workspaceId`;
   // status never fans out to same-cwd siblings. A subagent in another workspace
   // is a root for that workspace. Same-workspace descendants contribute only
-  // running activity to the nearest ancestor in that workspace.
+  // running activity, except that Team Workers also surface native approvals
+  // that have been exposed to the user on the Worker snapshot.
   private applyAgentBucketContributions(params: {
     activeAgents: AgentSnapshotPayload[];
     descriptorsByWorkspaceId: Map<string, WorkspaceDescriptorPayload>;
@@ -384,17 +386,25 @@ export class WorkspaceDirectory {
         continue;
       }
       const isWorkspaceRoot = workspaceAgent.id === agent.id;
-      if (!isWorkspaceRoot && agent.status !== "running") {
+      const pendingPermissionCount = agent.pendingPermissions?.length ?? 0;
+      let bucket: WorkspaceStateBucket;
+      if (isWorkspaceRoot) {
+        bucket = deriveAgentStateBucket({
+          status: agent.status,
+          pendingPermissionCount,
+          requiresAttention: agent.requiresAttention,
+          attentionReason: agent.attentionReason ?? null,
+        });
+      } else if (
+        pendingPermissionCount > 0 &&
+        agent.labels[TEAM_WORKER_LABEL] === workspaceAgent.id
+      ) {
+        bucket = "needs_input";
+      } else if (agent.status === "running") {
+        bucket = "running";
+      } else {
         continue;
       }
-      const bucket = isWorkspaceRoot
-        ? deriveAgentStateBucket({
-            status: agent.status,
-            pendingPermissionCount: agent.pendingPermissions?.length ?? 0,
-            requiresAttention: agent.requiresAttention,
-            attentionReason: agent.attentionReason ?? null,
-          })
-        : "running";
 
       const workspaceId = workspaceAgent.workspaceId;
       if (!workspaceId) {

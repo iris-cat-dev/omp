@@ -151,6 +151,8 @@ OMP Workers use OMP SDK's native **Auto approval** (`yolo`), independent of the 
 
 Native prompts that need your input can be approved or answered directly inside the **Team workbench** (at the top of **Members & tasks** or inside the requesting Worker's detail view) as well as in the leader's conversation. **Allow once** applies only to that OMP call; Antigravity approvals send the exact option you select. The workbench shows **Waiting for team members** while the leader has no active turn and Workers are still working. Team execution requires Desktop's bundled OMP SDK with Team Worker support; saved rounds remain readable when that capability is unavailable.
 
+The leader's tab shows the blue running ring while one of its Workers is active, even if the leader is idle or its tab is in the background. A Worker prompt that needs your input takes precedence over the ring on both the leader's tab and the workspace row. The prompt still belongs to the requesting Worker. Activity in unrelated conversations and terminals does not affect the leader's tab.
+
 Image generation is not a Team tool. Desktop defers its image settings refresh while a conversation is in Team, including for subscription-backed image generation. Ordinary workflows apply the current settings again on the next message.
 
 If **Team** is missing, check that the connected host is running a compatible Desktop build and that **Enable OMP Desktop tools** is on in the host's **Orchestration** settings (for OMP leaders/Workers) or `agy` is available on the host (for Antigravity CLI leaders/Workers). Team leaders require a top-level workspace conversation.

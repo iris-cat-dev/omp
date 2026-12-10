@@ -1095,6 +1095,57 @@ describe("OMP Team over the Desktop daemon", () => {
     }
   });
 
+  test("pushes workspace approval status for a Worker while the Team lead is idle", async () => {
+    const fixture = await createTeamFixture(models);
+    const { client, runtime } = fixture;
+    try {
+      const leadId = await fixture.createLead(manualSetup);
+      const lead = await runtime.turn(leadId);
+      const [assignmentResult] = await dispatch(lead, assignment("status"));
+      const workerId = assignmentResult!.workerId;
+      const member = await runtime.turn(workerId);
+      const workspaceId = (await client.fetchAgent(leadId))?.agent.workspaceId;
+      if (!workspaceId) throw new Error("Team lead is missing its workspace");
+
+      await lead.finish("The worker is handling the sample.");
+      const expectIdleLead = async () => {
+        expect((await client.fetchAgent(leadId))?.agent).toMatchObject({
+          status: "idle",
+          activeTurn: null,
+          pendingPermissions: [],
+        });
+      };
+      await vi.waitFor(expectIdleLead);
+      const initial = await client.fetchWorkspaces({ subscribe: {} });
+      expect(initial.entries.find(({ id }) => id === workspaceId)?.status).toBe("running");
+
+      const workspaceStatus = (status: "needs_input" | "running") =>
+        socketEvent(
+          client,
+          "workspace_update",
+          ({ payload }) =>
+            payload.kind === "upsert" &&
+            payload.workspace.id === workspaceId &&
+            payload.workspace.status === status,
+        );
+      const requestId = randomUUID();
+      const awaitingApproval = workspaceStatus("needs_input");
+      requestNativeApproval(member, requestId, "printf 'sample'");
+      await awaitingApproval;
+      await expectIdleLead();
+      expect((await client.fetchAgent(workerId))?.agent.pendingPermissions).toMatchObject([
+        { id: requestId },
+      ]);
+
+      await Promise.all([
+        workspaceStatus("running"),
+        client.respondToPermissionAndWait(workerId, requestId, { behavior: "deny" }),
+      ]);
+    } finally {
+      await fixture.close();
+    }
+  });
+
   test("a refused stop retains the run and its write reservation until a retry succeeds", async () => {
     const fixture = await createTeamFixture(models);
     const { client, runtime } = fixture;
