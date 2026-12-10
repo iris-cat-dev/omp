@@ -20,6 +20,7 @@ import type * as Lucide from "lucide-react-native";
 import type * as Reanimated from "react-native-reanimated";
 import type * as BottomSheet from "@gorhom/bottom-sheet";
 import { i18n } from "@/i18n/i18next";
+import { useSessionStore } from "@/stores/session-store";
 import { TeamTrack } from "./team-track";
 import { TeamWorkbench, type TeamWorkbenchTab } from "./team-workbench";
 
@@ -61,9 +62,9 @@ vi.mock("react-native-gesture-handler", () => ({
 }));
 
 vi.mock("expo-clipboard", () => ({ setStringAsync: vi.fn() }));
-const sessionState = vi.hoisted(() => ({ sessions: {} as Record<string, unknown> }));
-vi.mock("@/stores/session-store", () => ({
-  useSessionStore: (selector: (state: typeof sessionState) => unknown) => selector(sessionState),
+vi.mock("@/assistant-image/timeline-assets", () => ({
+  persistTimelineImageAssets: vi.fn(),
+  retainTimelineImageAssets: vi.fn(),
 }));
 vi.mock("@/hooks/use-omp-provider-account-notes", () => ({
   useOmpProviderAccountNotes: () => ({ notes: { "11": "Primary subscription" } }),
@@ -209,15 +210,19 @@ it("toggles the parallel Team Workbench, inspects OMP and agy worker details, co
 
   let draftApplied: TeamSetup | null = null;
   let presets: TeamPreset[] = [];
+  const serverInfo = {
+    serverId: SERVER_ID,
+    hostname: null,
+    version: null,
+    features: {
+      ompTeamExternalWorkers: true,
+      ompTeamCollaboration: true,
+      ompTeamAccountSelection: true,
+      ompProviderManagement: true,
+    },
+  };
   const fakeClient = {
-    getLastServerInfoMessage: () => ({
-      features: {
-        ompTeamExternalWorkers: true,
-        ompTeamCollaboration: true,
-        ompTeamAccountSelection: true,
-        ompProviderManagement: true,
-      },
-    }),
+    getLastServerInfoMessage: () => serverInfo,
     getOmpProviderManagement: async () => ({
       loginProviders: [
         {
@@ -270,10 +275,8 @@ it("toggles the parallel Team Workbench, inspects OMP and agy worker details, co
       return { kind: "team", team: currentView };
     }),
   } as unknown as DaemonClient;
-  sessionState.sessions[SERVER_ID] = {
-    client: fakeClient,
-    serverInfo: fakeClient.getLastServerInfoMessage(),
-  };
+  useSessionStore.getState().initializeSession(SERVER_ID, fakeClient);
+  useSessionStore.getState().updateSessionServerInfo(SERVER_ID, serverInfo);
 
   const onSelectLeadModel = vi.fn();
   function Harness() {
@@ -667,7 +670,7 @@ it("toggles the parallel Team Workbench, inspects OMP and agy worker details, co
     await act(async () => root.unmount());
     container.remove();
     queryClient.clear();
-    delete sessionState.sessions[SERVER_ID];
+    useSessionStore.getState().clearSession(SERVER_ID);
     vi.unstubAllGlobals();
   }
 });
@@ -736,18 +739,7 @@ it("opens the compact overview for progress, approval, and archived worker trans
   const onOpenWorker = vi.fn();
   const { respondToPermissionAndWait, client } = createApprovalClient();
   const requestId = "worker-approval";
-  sessionState.sessions[SERVER_ID] = {
-    pendingPermissions: new Map([
-      [
-        requestId,
-        {
-          key: requestId,
-          agentId: waitingWorker.id,
-          request: { id: requestId, provider: "omp", name: "Review change", kind: "other" },
-        },
-      ],
-    ]),
-  };
+  useSessionStore.getState().initializeSession(SERVER_ID, client);
 
   function Harness() {
     const [open, setOpen] = useState(false);
@@ -810,6 +802,23 @@ it("opens the compact overview for progress, approval, and archived worker trans
       .toBeVisible();
 
     const approval = page.getByTestId(`team-inline-approval-${requestId}`);
+    await expect.element(approval).not.toBeInTheDocument();
+    await act(async () => {
+      useSessionStore.getState().setPendingPermissions(
+        SERVER_ID,
+        new Map([
+          [
+            requestId,
+            {
+              key: requestId,
+              agentId: waitingWorker.id,
+              request: { id: requestId, provider: "omp", name: "Review change", kind: "other" },
+            },
+          ],
+        ]),
+      );
+    });
+    await expect.element(approval).toBeVisible();
     await approval.getByTestId("team-inline-approval-action-approve").click();
     expect(respondToPermissionAndWait).toHaveBeenCalledWith(
       waitingWorker.id,
@@ -831,7 +840,7 @@ it("opens the compact overview for progress, approval, and archived worker trans
   } finally {
     await act(async () => root.unmount());
     container.remove();
-    delete sessionState.sessions[SERVER_ID];
+    useSessionStore.getState().clearSession(SERVER_ID);
     await page.viewport(1024, 768);
     vi.unstubAllGlobals();
   }

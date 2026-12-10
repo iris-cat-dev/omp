@@ -799,16 +799,17 @@ function TeamWorkbenchContent(
     return ids.size > 0 ? ids : null;
   }, [archived, isHistorical, online, selected, workers]);
 
-  const pendingApprovals = useSessionStore((state): readonly PendingPermission[] => {
-    if (!serverId || !waitingWorkerIds) return EMPTY_PERMISSIONS;
-    const permissions = state.sessions[serverId]?.pendingPermissions;
-    if (!permissions || permissions.size === 0) return EMPTY_PERMISSIONS;
+  const sessionPendingPermissions = useSessionStore((state) =>
+    serverId && waitingWorkerIds ? state.sessions[serverId]?.pendingPermissions : undefined,
+  );
+  const pendingApprovals = useMemo((): readonly PendingPermission[] => {
+    if (!waitingWorkerIds || !sessionPendingPermissions?.size) return EMPTY_PERMISSIONS;
     const matched: PendingPermission[] = [];
-    for (const permission of permissions.values()) {
+    for (const permission of sessionPendingPermissions.values()) {
       if (waitingWorkerIds.has(permission.agentId)) matched.push(permission);
     }
     return matched.length > 0 ? matched : EMPTY_PERMISSIONS;
-  });
+  }, [sessionPendingPermissions, waitingWorkerIds]);
 
   useEffect(() => {
     if (selectedWorkerId && !workers.some((worker) => worker.id === selectedWorkerId)) {
