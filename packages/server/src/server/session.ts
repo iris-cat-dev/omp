@@ -52,6 +52,7 @@ import {
   toAgentPersistenceHandle,
 } from "./persistence-hooks.js";
 import {
+  ensureAgentHistoryLoaded,
   ensureAgentLoaded,
   ensureUnarchivedAgentLoaded,
   trySetOmpWorkflow,
@@ -5474,28 +5475,48 @@ export class Session {
       return persistedHistory;
     }
     let snapshot = this.agentManager.getAgent(agentId);
+    const record =
+      !snapshot || (restoreAntigravity && snapshot.provider === "antigravity")
+        ? await this.agentStorage.get(agentId)
+        : null;
     if (
-      restoreAntigravity &&
-      !snapshot?.historyPrimed &&
-      (!snapshot || snapshot.provider === "antigravity")
+      record?.provider === "antigravity" &&
+      !record.internal &&
+      this.isProviderVisibleToClient(record.provider)
     ) {
-      const record = await this.agentStorage.get(agentId);
       if (
-        record?.provider === "antigravity" &&
-        !record.internal &&
-        this.isProviderVisibleToClient(record.provider) &&
+        restoreAntigravity &&
+        (record.archivedAt || !snapshot?.historyPrimed) &&
         record.persistence?.provider === record.provider &&
         toAgentPersistenceHandle(this.agentManager.getRegisteredProviderIds(), record.persistence)
       ) {
-        snapshot = await ensureAgentLoaded(agentId, {
+        snapshot = await ensureAgentHistoryLoaded(agentId, {
           agentManager: this.agentManager,
           agentStorage: this.agentStorage,
           logger: this.sessionLogger,
         });
       }
+      if (!snapshot && this.agentManager.hasRetainedAntigravityTimeline(agentId)) {
+        const controlTimeline = this.agentManager.fetchTimeline(agentId, options);
+        const fullTimeline = options.onlyUserMessages
+          ? controlTimeline
+          : options.projection === "projected" &&
+              this.shouldUseFullTimelineForProjectedPage({
+                timeline: controlTimeline,
+                pageLimit: options.limit,
+              })
+            ? this.agentManager.fetchTimeline(agentId, { direction: "tail", limit: 0 })
+            : undefined;
+        const latest = (await this.agentStorage.get(agentId)) ?? record;
+        return {
+          agent: this.buildStoredAgentPayload(latest),
+          provider: record.provider,
+          controlTimeline,
+          fullTimeline,
+        };
+      }
     }
     if (!snapshot) {
-      const record = await this.agentStorage.get(agentId);
       if (!record || record.internal) throw new Error(`Agent not found: ${agentId}`);
       throw new Error(
         "History is unavailable without activating this session. Resume it explicitly to refresh history.",

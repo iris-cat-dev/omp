@@ -12,7 +12,7 @@ import {
 } from "../persistence-hooks.js";
 
 interface PendingAgentInitialization {
-  promise: Promise<ManagedAgent>;
+  promise: Promise<ManagedAgent | null>;
   options: { broadcastTimeline: boolean };
   modelId?: string | null;
 }
@@ -45,9 +45,11 @@ export async function trySetOmpWorkflow(
 
 export type AgentLoaderManager = Pick<
   AgentManager,
+  | "closeAgent"
   | "createAgent"
   | "getAgent"
   | "getRegisteredProviderIds"
+  | "hasRetainedAntigravityTimeline"
   | "hydrateTimelineFromProvider"
   | "resumeAgentFromPersistence"
 > &
@@ -65,9 +67,7 @@ export interface EnsureAgentLoadedDeps {
 
 export async function ensureUnarchivedAgentLoaded(
   agentId: string,
-  deps: EnsureAgentLoadedDeps & {
-    agentManager: AgentLoaderManager & Pick<AgentManager, "closeAgent">;
-  },
+  deps: EnsureAgentLoadedDeps,
 ): Promise<ManagedAgent> {
   const record = await deps.agentStorage.get(agentId);
   if (record?.archivedAt) {
@@ -90,7 +90,8 @@ async function awaitPendingInitialization(
   agentId: string,
   deps: EnsureAgentLoadedDeps,
   pending: PendingAgentInitialization,
-): Promise<ManagedAgent> {
+  preferRetainedHistory: boolean,
+): Promise<ManagedAgent | null> {
   pending.options.broadcastTimeline ||= deps.broadcastTimeline === true;
   try {
     return await pending.promise;
@@ -101,7 +102,7 @@ async function awaitPendingInitialization(
     if (pendingAgentInitializations.get(agentId) === pending) {
       pendingAgentInitializations.delete(agentId);
     }
-    return ensureAgentLoaded(agentId, deps);
+    return ensureAgentLoadedInternal(agentId, deps, preferRetainedHistory);
   }
 }
 
@@ -109,6 +110,29 @@ export async function ensureAgentLoaded(
   agentId: string,
   deps: EnsureAgentLoadedDeps,
 ): Promise<ManagedAgent> {
+  for (;;) {
+    const agent = await ensureAgentLoadedInternal(agentId, deps, false);
+    if (agent) return agent;
+    // A prompt or refresh can unarchive while a history-only load is in flight.
+    // Wait for that load to close before opening the interactive session.
+    if ((await deps.agentStorage.get(agentId))?.archivedAt) {
+      throw new Error(`Agent is archived: ${agentId}`);
+    }
+  }
+}
+
+export async function ensureAgentHistoryLoaded(
+  agentId: string,
+  deps: EnsureAgentLoadedDeps,
+): Promise<ManagedAgent | null> {
+  return ensureAgentLoadedInternal(agentId, deps, true);
+}
+
+async function ensureAgentLoadedInternal(
+  agentId: string,
+  deps: EnsureAgentLoadedDeps,
+  preferRetainedHistory: boolean,
+): Promise<ManagedAgent | null> {
   await deps.agentManager.waitForAgentClose?.(agentId);
   // A prompt following a workflow click must read the new config, not start
   // a runtime that can overwrite a still-pending cold write on registration.
@@ -118,7 +142,7 @@ export async function ensureAgentLoaded(
 
   const inflight = pendingAgentInitializations.get(agentId);
   if (inflight) {
-    return awaitPendingInitialization(agentId, deps, inflight);
+    return awaitPendingInitialization(agentId, deps, inflight, preferRetainedHistory);
   }
 
   const existing = deps.agentManager.getAgent(agentId);
@@ -136,10 +160,12 @@ export async function ensureAgentLoaded(
 
   const laterInflight = pendingAgentInitializations.get(agentId);
   if (laterInflight) {
-    return awaitPendingInitialization(agentId, deps, laterInflight);
+    return awaitPendingInitialization(agentId, deps, laterInflight, preferRetainedHistory);
   }
   const laterExisting = deps.agentManager.getAgent(agentId);
   if (laterExisting) return laterExisting;
+  if (preferRetainedHistory && deps.agentManager.hasRetainedAntigravityTimeline(agentId))
+    return null;
 
   const pendingOptions = {
     broadcastTimeline: deps.broadcastTimeline === true,
@@ -156,6 +182,7 @@ export async function ensureAgentLoaded(
     }
 
     const handle = toAgentPersistenceHandle(validProviders, record.persistence);
+    const closeAfterHydration = Boolean(record.archivedAt && handle?.provider === "antigravity");
 
     const resumeStartedAt = performance.now();
     let snapshot: ManagedAgent;
@@ -188,9 +215,15 @@ export async function ensureAgentLoaded(
     }
 
     const historyStartedAt = performance.now();
-    await deps.agentManager.hydrateTimelineFromProvider(agentId, {
-      broadcast: () => pendingOptions.broadcastTimeline,
-    });
+    try {
+      await deps.agentManager.hydrateTimelineFromProvider(agentId, {
+        broadcast: () => pendingOptions.broadcastTimeline,
+      });
+    } finally {
+      if (closeAfterHydration) {
+        await deps.agentManager.closeAgent(agentId, { teamCleanup: true });
+      }
+    }
     deps.logger.debug(
       {
         agentId,
@@ -200,7 +233,7 @@ export async function ensureAgentLoaded(
       },
       "agent.runtime.loaded",
     );
-    return deps.agentManager.getAgent(agentId) ?? snapshot;
+    return closeAfterHydration ? null : (deps.agentManager.getAgent(agentId) ?? snapshot);
   })();
 
   const pending: PendingAgentInitialization = {

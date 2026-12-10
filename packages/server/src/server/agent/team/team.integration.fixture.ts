@@ -196,7 +196,6 @@ class ScriptedAntigravitySession implements AgentSession {
     supportsReasoningStream: true,
     supportsToolInvocations: true,
   };
-  readonly id = randomUUID();
   private readonly listeners = new Set<(event: AgentStreamEvent) => void>();
   private readonly pending = new Map<
     string,
@@ -218,6 +217,7 @@ class ScriptedAntigravitySession implements AgentSession {
     readonly config: AgentSessionConfig,
     private readonly agentId: string,
     private readonly onTurn: (turn: ScriptedAntigravityTurn) => void,
+    readonly id: string = randomUUID(),
   ) {}
 
   private emit(event: AgentStreamEvent): void {
@@ -372,10 +372,23 @@ class ScriptedAntigravityClient implements AgentClient {
     config: AgentSessionConfig,
     launchContext?: { agentId?: string },
   ): Promise<AgentSession> {
-    return new ScriptedAntigravitySession(config, launchContext?.agentId ?? "unknown", (turn) => {
-      this.turns.push(turn);
-      this.events.emit("turn");
-    });
+    return this.openSession(config, launchContext?.agentId);
+  }
+
+  private openSession(
+    config: AgentSessionConfig,
+    agentId?: string,
+    sessionId?: string,
+  ): AgentSession {
+    return new ScriptedAntigravitySession(
+      config,
+      agentId ?? "unknown",
+      (turn) => {
+        this.turns.push(turn);
+        this.events.emit("turn");
+      },
+      sessionId,
+    );
   }
 
   async resumeSession(
@@ -383,9 +396,14 @@ class ScriptedAntigravityClient implements AgentClient {
     overrides?: Partial<AgentSessionConfig>,
     launchContext?: { agentId?: string },
   ): Promise<AgentSession> {
-    return this.createSession(
-      { provider: this.provider, cwd: overrides?.cwd ?? String(handle.metadata?.cwd ?? ""), ...overrides },
-      launchContext,
+    return this.openSession(
+      {
+        provider: this.provider,
+        cwd: overrides?.cwd ?? String(handle.metadata?.cwd ?? ""),
+        ...overrides,
+      },
+      launchContext?.agentId,
+      handle.sessionId,
     );
   }
 
@@ -471,6 +489,9 @@ export async function createTeamFixture(
     },
     get client() {
       return current.context.client;
+    },
+    get agentManager() {
+      return current.context.daemon.daemon.agentManager;
     },
     get runtime() {
       return current.runtime;

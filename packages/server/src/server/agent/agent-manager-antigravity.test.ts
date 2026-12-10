@@ -39,6 +39,7 @@ const MCP_REJECTION = new Error(
 const logger = createTestLogger();
 const requests: Array<["session/new", NewSessionRequest] | ["session/load", LoadSessionRequest]> =
   [];
+const processSignals: AbortSignal[] = [];
 
 let root: string;
 let agentManager: AgentManager;
@@ -77,6 +78,7 @@ function openAntigravityDaemon() {
 beforeEach(async () => {
   vi.clearAllMocks();
   requests.length = 0;
+  processSignals.length = 0;
   root = await mkdtemp(join(tmpdir(), "agent-manager-antigravity-"));
   openManager();
   vi.mocked(resolveAgyExecutable).mockResolvedValue(join(root, "unused-agy-executable"));
@@ -110,8 +112,19 @@ beforeEach(async () => {
           },
         });
         return {};
+      })
+      .onRequest("session/prompt", async ({ params, client }) => {
+        await client.notify("session/update", {
+          sessionId: params.sessionId,
+          update: {
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: "Continued the original conversation" },
+          },
+        });
+        return { stopReason: "end_turn" };
       });
     const connection = app.connect(peer);
+    processSignals.push(connection.signal);
     // Keep protocol negotiation and requests real while replacing only the CLI process boundary.
     const initialization = await connection.agent.request("initialize", {
       protocolVersion: PROTOCOL_VERSION,
@@ -154,6 +167,74 @@ test("creates and restores the same Antigravity session without the daemon MCP s
     ["session/new", { cwd: root, mcpServers: [] }],
     ["session/load", { cwd: root, mcpServers: [], sessionId: NATIVE_SESSION_ID }],
   ]);
+});
+
+test("retires an idle Antigravity process and sends the next prompt to the same session", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  try {
+    const created = await agentManager.createAgent(
+      { provider: "antigravity", cwd: root },
+      AGENT_ID,
+      WORKSPACE,
+    );
+    await vi.advanceTimersByTimeAsync(created.updatedAt.getTime() - Date.now() + 5 * 60_000 - 1);
+    expect(processSignals[0]?.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await agentManager.flush();
+    expect(processSignals[0]?.aborted).toBe(true);
+    expect(agentManager.getAgent(AGENT_ID)).toBeNull();
+    expect((await agentStorage.get(AGENT_ID))?.archivedAt).toBeFalsy();
+
+    const restored = await ensureAgentLoaded(AGENT_ID, { agentManager, agentStorage, logger });
+    expect(restored.persistence?.sessionId).toBe(NATIVE_SESSION_ID);
+    expect(requests.map(([method]) => method)).toEqual(["session/new", "session/load"]);
+    expect(processSignals[1]?.aborted).toBe(false);
+    const run = agentManager.runAgent(AGENT_ID, "Continue the original conversation");
+    await expect(run).resolves.toMatchObject({ finalText: "Continued the original conversation" });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("closes the archived history process and serves additional history reads without reopening", async () => {
+  await agentManager.createAgent({ provider: "antigravity", cwd: root }, AGENT_ID, WORKSPACE);
+  await agentManager.archiveAgent(AGENT_ID);
+  const saved = await agentStorage.get(AGENT_ID);
+  if (!saved?.archivedAt) throw new Error("Expected an archived conversation");
+
+  const ctx = await openAntigravityDaemon();
+  try {
+    const daemon = ctx.daemon.daemon;
+    await daemon.agentStorage.upsert(saved);
+    const fetchHistory = () => ctx.client.fetchAgentTimeline(AGENT_ID, { direction: "tail" });
+    const pages = await Promise.all([fetchHistory(), fetchHistory()]);
+    for (const page of pages) {
+      expect(page.error).toBeNull();
+      expect(page.agent).toMatchObject({ id: AGENT_ID, archivedAt: saved.archivedAt });
+      expect(page.entries.map(({ item }) => item)).toEqual([
+        expect.objectContaining({ type: "user_message", text: "Saved Antigravity message" }),
+      ]);
+    }
+    expect(processSignals[1]?.aborted).toBe(true);
+    expect(daemon.agentManager.getAgent(AGENT_ID)).toBeNull();
+    expect((await fetchHistory()).entries).toEqual(pages[0].entries);
+    expect(await ctx.client.listAgentTimelinePrompts(AGENT_ID)).toMatchObject({
+      error: null,
+      prompts: [expect.objectContaining({ preview: "Saved Antigravity message" })],
+    });
+    expect(requests.map(([method]) => method)).toEqual(["session/new", "session/load"]);
+
+    const resumed = await ctx.client.runAgent(AGENT_ID, "Continue after reading the archive");
+    expect(resumed.status).toBe("idle");
+    expect((await daemon.agentStorage.get(AGENT_ID))?.archivedAt).toBeNull();
+    expect(processSignals[2]?.aborted).toBe(false);
+    expect(requests.at(-1)).toEqual([
+      "session/load",
+      { cwd: root, mcpServers: [], sessionId: NATIVE_SESSION_ID },
+    ]);
+  } finally {
+    await ctx.cleanup();
+  }
 });
 
 test("opening a cold Antigravity timeline restores and shows the original conversation", async () => {

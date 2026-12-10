@@ -39,6 +39,8 @@ In **Standard** workflow, native Antigravity `invoke_subagent` workers appear in
 
 After a daemon restart, opening a saved Antigravity conversation loads its history from the original CLI session. The first open can take longer because it starts the CLI; it does not send another message.
 
+Opening an archived Antigravity conversation starts `agy acp` only if its history needs to be loaded. Desktop closes that process after reading the history and uses the cached transcript for subsequent pages. Sending a message after reopening the conversation starts an interactive session with the same native conversation ID.
+
 Antigravity runs its own tools and context. OMP account selection, Goal workflow, model fallback, and OMP rewind do not apply. Leave `daemon.mcp.injectIntoAgents` enabled for OMP's desktop tools and Team; Desktop skips its general internal MCP server for ordinary Antigravity sessions, and attaches only the local `omp_team` stdio MCP bridge when an Antigravity conversation is running as a **Team** leader. To add external MCP servers or manage fine-grained permission rules, configure `agy` on the conversation host. Antigravity rejects user-supplied MCP servers passed through Desktop session settings.
 
 ## Completion and failures
@@ -226,6 +228,8 @@ Background ownership is stable as `desktop:<agentId>` across rewind: changing th
 ### Runtime retention and safe unload
 
 After five idle minutes Desktop considers unloading the runtime and rechecks retained conversations every 30 seconds. It keeps history and the conversation record. Running or admitted work, queued or unconfirmed input, pending permissions, background dependencies, and retained variables/resources prevent unload; idle does not mean disposable. The Agent tab menu's **Runtime resources** entry uses a CPU icon and opens the resource inventory and retention reasons. The conversation footer no longer shows runtime-retention status or an expandable retention panel; automatic unload behavior is unchanged.
+
+Resumable Antigravity conversations also unload after five idle minutes. Antigravity Team Workers use a 30-second idle timeout after their work settles; an active assignment or pending approval keeps the process resident. A follow-up resumes the same Worker conversation, preserving its history and assignment context.
 
 The composer keeps the last recorded context percentage and token counts after unload. Opening its details shows **Last context usage** without starting the runtime. Older conversations with no recorded usage show **No data**, not 0%. After restore, the meter keeps the saved reading until the provider reports live context usage.
 

@@ -136,6 +136,7 @@ import type { PermissionOrigin } from "./team/approvals.js";
 const RELOAD_SESSION_CLOSE_TIMEOUT_MS = 3_000;
 const INTERRUPT_SESSION_TIMEOUT_MS = 15_000;
 const IDLE_RUNTIME_TIMEOUT_MS = 5 * 60_000;
+const TEAM_WORKER_IDLE_RUNTIME_TIMEOUT_MS = 30_000;
 const IDLE_RUNTIME_RECHECK_MS = 30_000;
 const CLOSED_TIMELINE_CACHE_BYTES = 32 * 1024 * 1024;
 const STORED_AGENT_CAPABILITIES: AgentCapabilityFlags = {
@@ -833,7 +834,10 @@ export class AgentManager {
   private readonly providerDefinitions = new Map<AgentProvider, ProviderEnabledFlag>();
   private readonly agents = new Map<string, LiveManagedAgent>();
   private readonly timelineStore = new InMemoryAgentTimelineStore();
-  private readonly closedTimelineCache = new Map<string, number>();
+  private readonly closedTimelineCache = new Map<
+    string,
+    { provider: AgentProvider; bytes: number }
+  >();
   private readonly closedTimelineCacheBytes: number;
   private readonly providerSubagents = new ProviderSubagentStore();
   private readonly providerSubagentCoalescer: ProviderSubagentCoalescer;
@@ -1535,8 +1539,12 @@ export class AgentManager {
   }
 
   fetchTimeline(id: string, options?: AgentTimelineFetchOptions): AgentTimelineFetchResult {
-    this.requireAgent(id);
+    if (!this.hasRetainedAntigravityTimeline(id)) this.requireAgent(id);
     return this.timelineStore.fetch(id, options);
+  }
+
+  hasRetainedAntigravityTimeline(id: string): boolean {
+    return this.closedTimelineCache.get(id)?.provider === "antigravity";
   }
 
   async listPersistedBackgroundProcesses(
@@ -2492,8 +2500,11 @@ export class AgentManager {
       );
       if (persistError !== undefined) throw persistError;
       this.recoveryBlockedAgentIds.delete(agentId);
-      if (mode !== "close") this.discardRetainedAgentState(agentId);
-      else await this.retainClosedTimeline(closedAgent);
+      if (mode === "close" || closedAgent.provider === "antigravity") {
+        await this.retainClosedTimeline(closedAgent);
+      } else {
+        this.discardRetainedAgentState(agentId);
+      }
     } finally {
       if (closedAgent && this.closingAgentSnapshots.get(agentId) === closedAgent) {
         this.closingAgentSnapshots.delete(agentId);
@@ -2515,7 +2526,8 @@ export class AgentManager {
     if (
       this.agents.get(agent.id) !== agent ||
       !retention.canUnload ||
-      (mode === "idle" && Date.now() - agent.updatedAt.getTime() < this.idleRuntimeTimeoutMs)
+      (mode === "idle" &&
+        Date.now() - agent.updatedAt.getTime() < this.getIdleRuntimeTimeout(agent))
     ) {
       throw new AgentRuntimeRetainedError(retention);
     }
@@ -2526,6 +2538,12 @@ export class AgentManager {
     this.idleRuntimeTimers.delete(agentId);
   }
 
+  private getIdleRuntimeTimeout(agent: ManagedAgent): number {
+    return agent.provider === "antigravity" && agent.labels[TEAM_WORKER_LABEL]
+      ? Math.min(this.idleRuntimeTimeoutMs, TEAM_WORKER_IDLE_RUNTIME_TIMEOUT_MS)
+      : this.idleRuntimeTimeoutMs;
+  }
+
   private scheduleIdleRuntimeRetirement(agent: ManagedAgent, recheck = false): void {
     this.clearIdleRuntimeTimer(agent.id);
     if (
@@ -2533,18 +2551,22 @@ export class AgentManager {
       this.idleRuntimeTimeoutMs <= 0 ||
       !this.registry ||
       agent.internal ||
-      agent.provider !== "omp" ||
-      !agent.persistence?.nativeHandle ||
+      !(agent.provider === "omp"
+        ? agent.persistence?.nativeHandle
+        : agent.provider === "antigravity" &&
+          agent.capabilities.supportsSessionPersistence &&
+          agent.persistence?.sessionId) ||
       (agent.lifecycle !== "idle" && agent.lifecycle !== "error")
     )
       return;
 
-    const remaining = this.idleRuntimeTimeoutMs - (Date.now() - agent.updatedAt.getTime());
+    const timeout = this.getIdleRuntimeTimeout(agent);
+    const remaining = timeout - (Date.now() - agent.updatedAt.getTime());
     let delay: number;
     if (remaining > 0) {
       delay = remaining;
     } else if (recheck) {
-      delay = Math.min(this.idleRuntimeTimeoutMs, IDLE_RUNTIME_RECHECK_MS);
+      delay = Math.min(timeout, IDLE_RUNTIME_RECHECK_MS);
     } else {
       delay = 1;
     }
@@ -2552,7 +2574,10 @@ export class AgentManager {
       this.idleRuntimeTimers.delete(agent.id);
       const task = this.retireIdleRuntime(agent.id)
         .catch((err) =>
-          this.logger.warn({ err, agentId: agent.id }, "Failed to retire idle OMP runtime"),
+          this.logger.warn(
+            { err, agentId: agent.id, provider: agent.provider },
+            "Failed to retire idle runtime",
+          ),
         )
         .finally(() => {
           const current = this.agents.get(agent.id);
@@ -2568,7 +2593,12 @@ export class AgentManager {
     agent: ManagedAgent,
     ignoredCloseId?: string,
   ): AgentRuntimeRetention {
-    const recoverable = Boolean(this.registry && agent.persistence);
+    const recoverable = Boolean(
+      this.registry &&
+      agent.persistence &&
+      (agent.provider !== "antigravity" ||
+        (agent.capabilities.supportsSessionPersistence && agent.persistence.sessionId)),
+    );
     if (!agent.session) {
       return { state: "unloaded", reasons: [], canUnload: false, recoverable, idleSince: null };
     }
@@ -2630,6 +2660,8 @@ export class AgentManager {
       candidate.pendingReplacement ||
       this.stoppingAgentIds.has(candidate.id) ||
       this.recoveryBlockedAgentIds.has(candidate.id) ||
+      // A Worker ticket reserves its runtime between opening it and admitting its turn.
+      (candidate.provider === "antigravity" && this.teamService?.getWorkerTicket(candidate.id)) ||
       this.foregroundMutationTails.has(candidate.id) ||
       this.lifecycleMutationTails.has(candidate.id) ||
       this.sessionEventTails.has(candidate.id) ||
@@ -2701,7 +2733,8 @@ export class AgentManager {
     if (
       !agent ||
       !this.acceptingAgentRegistrations ||
-      Date.now() - agent.updatedAt.getTime() < this.idleRuntimeTimeoutMs ||
+      (agent.lifecycle !== "idle" && agent.lifecycle !== "error") ||
+      Date.now() - agent.updatedAt.getTime() < this.getIdleRuntimeTimeout(agent) ||
       this.inFlightAgentCloses.has(agentId)
     )
       return;
@@ -5639,32 +5672,43 @@ export class AgentManager {
   }
 
   private async retainClosedTimeline(agent: ManagedAgentClosed): Promise<void> {
-    const nativeHandle = agent.persistence?.nativeHandle;
-    if (
-      !this.registry ||
-      agent.internal ||
-      !["omp", "pi", "codex"].includes(agent.provider) ||
-      !nativeHandle ||
-      !this.clients.get(agent.provider)?.readHistoryPage ||
-      !this.timelineStore.has(agent.id)
-    )
-      return;
-    // Do not evict the only remaining copy if its native journal disappeared.
-    try {
-      if ((await inspectOmpSessionHistoryAvailability(nativeHandle)).status !== "available") return;
-    } catch (error) {
-      this.logger.warn({ err: error, agentId: agent.id }, "Retaining unavailable closed history");
-      return;
+    if (!this.registry || agent.internal || !this.timelineStore.has(agent.id)) return;
+    if (agent.provider === "antigravity") {
+      if (!agent.persistence?.sessionId || !agent.capabilities.supportsSessionPersistence) return;
+    } else {
+      const nativeHandle = agent.persistence?.nativeHandle;
+      if (
+        !["omp", "pi", "codex"].includes(agent.provider) ||
+        !nativeHandle ||
+        !this.clients.get(agent.provider)?.readHistoryPage
+      )
+        return;
+      // Do not evict the only remaining copy if its native journal disappeared.
+      try {
+        if ((await inspectOmpSessionHistoryAvailability(nativeHandle)).status !== "available")
+          return;
+      } catch (error) {
+        this.logger.warn({ err: error, agentId: agent.id }, "Retaining unavailable closed history");
+        return;
+      }
     }
     if (this.agents.has(agent.id) || !this.timelineStore.has(agent.id)) return;
     this.closedTimelineCache.delete(agent.id);
-    this.closedTimelineCache.set(agent.id, this.timelineStore.getRetainedBytes(agent.id));
+    this.closedTimelineCache.set(agent.id, {
+      provider: agent.provider,
+      bytes: this.timelineStore.getRetainedBytes(agent.id),
+    });
     let bytes = 0;
-    for (const size of this.closedTimelineCache.values()) bytes += size;
-    for (const [id, size] of this.closedTimelineCache) {
-      if (bytes <= this.closedTimelineCacheBytes) break;
+    for (const entry of this.closedTimelineCache.values()) bytes += entry.bytes;
+    for (const [id, entry] of this.closedTimelineCache) {
+      // Keep the just-loaded ACP history readable even when it alone exceeds the budget.
+      if (
+        bytes <= this.closedTimelineCacheBytes ||
+        (id === agent.id && entry.provider === "antigravity")
+      )
+        break;
       this.discardRetainedAgentState(id);
-      bytes -= size;
+      bytes -= entry.bytes;
     }
   }
 

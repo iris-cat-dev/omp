@@ -1701,6 +1701,55 @@ describe("OMP Team over the Desktop daemon", () => {
     }
   });
 
+  test("retires settled Antigravity Workers and restores the same session on follow-up", async () => {
+    const fixture = await createTeamFixture(models);
+    const { client, runtime, antigravity, agentManager } = fixture;
+    const profileId = "00000000-0000-4000-8000-000000000032";
+    try {
+      const leadId = await fixture.createLead({
+        workers: [{ id: profileId, name: "Antigravity", provider: "antigravity", modelId: null }],
+        maxParallel: 1,
+        modelRouting: "manual",
+      });
+      const lead = await runtime.turn(leadId);
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      const [{ workerId }] = await dispatch(lead, { ...assignment("agy"), profileId });
+      const first = await antigravity.turn(workerId);
+      const sessionId = agentManager.getAgent(workerId)?.persistence?.sessionId;
+      expect(sessionId).toBeDefined();
+
+      await vi.advanceTimersByTimeAsync(31_000);
+      expect(agentManager.getAgent(workerId)?.lifecycle).toBe("running");
+      await first.finish("First attempt delivered.");
+      await waitForTeam(client, leadId, (view) => worker(view, workerId).phase === "completed");
+      await vi.advanceTimersByTimeAsync(31_000);
+      await agentManager.flush();
+      expect(agentManager.getAgent(workerId)).toBeNull();
+      const timeline = await client.fetchAgentTimeline(workerId, { direction: "tail" });
+      expect(timeline.entries.map(({ item }) => item)).toContainEqual({
+        type: "assistant_message",
+        text: "First attempt delivered.",
+      });
+      expect(agentManager.getAgent(workerId)).toBeNull();
+
+      await hostResult(lead, "team_followup", {
+        workerId,
+        key: "verify-delivery",
+        assignment: "Verify the delivery.",
+      });
+      const second = await antigravity.turn(workerId, 2);
+      expect(agentManager.getAgent(workerId)?.persistence?.sessionId).toBe(sessionId);
+      expect(second.prompt).toContain("Verify the delivery.");
+      await getTeam(client, { op: "cancelWorker", leadId, workerId });
+      await vi.advanceTimersByTimeAsync(31_000);
+      await agentManager.flush();
+      expect(agentManager.getAgent(workerId)).toBeNull();
+    } finally {
+      vi.useRealTimers();
+      await fixture.close();
+    }
+  });
+
   test("dispatches mixed OMP and Antigravity Workers with exact Antigravity approval forwarding", async () => {
     const fixture = await createTeamFixture(models, { antigravityAvailable: true });
     const { client, runtime, antigravity } = fixture;
