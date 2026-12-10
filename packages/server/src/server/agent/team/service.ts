@@ -636,7 +636,8 @@ export class TeamService {
           : null;
     const dedicatedReviewerModelId = reviewerModelId ?? null;
     const dedicatedReviewerThinking = reviewerThinkingOptionId ?? null;
-    const assignments = requestedAssignments.map((assignment) => {
+    type ResolvedAssignment = TeamAssignment & { profileId: string };
+    const assignments = requestedAssignments.map<ResolvedAssignment>((assignment) => {
       if (assignment.role === "reviewer" && dedicatedReviewerProvider) {
         return {
           key: assignment.key,
@@ -650,13 +651,10 @@ export class TeamService {
           profileId: TEAM_REVIEWER_PROFILE_ID,
         };
       }
-      if ("difficulty" in assignment) {
-        if (modelRouting !== "score") {
-          throw new Error(
-            "Automatic model selection is not enabled. Use a profile ID from team_list, or omit profileId if there is only one.",
-          );
-        }
-        return assignment;
+      if (assignment.profileId === "auto" && modelRouting !== "score") {
+        throw new Error(
+          "Automatic model selection is not enabled. Use a profile ID from team_list, or omit profileId if there is only one.",
+        );
       }
       if (assignment.profileId !== undefined)
         return { ...assignment, profileId: assignment.profileId };
@@ -673,7 +671,7 @@ export class TeamService {
     );
     const hasImplicitInherit = newAssignments.some(
       (assignment) =>
-        !("difficulty" in assignment) &&
+        assignment.difficulty === undefined &&
         !(assignment.role === "reviewer" && dedicatedReviewerProvider) &&
         profiles.some(
           (profile) =>
@@ -695,7 +693,7 @@ export class TeamService {
     };
     const needsOmpCatalog = newAssignments.some(
       (assignment) =>
-        "difficulty" in assignment ||
+        assignment.difficulty !== undefined ||
         (assignment.role === "reviewer" && dedicatedReviewerProvider === "omp") ||
         (!(assignment.role === "reviewer" && dedicatedReviewerProvider) &&
           profiles.some(
@@ -707,7 +705,7 @@ export class TeamService {
     const needsAntigravity = newAssignments.some(
       (assignment) =>
         (assignment.role === "reviewer" && dedicatedReviewerProvider === "antigravity") ||
-        (!("difficulty" in assignment) &&
+        (assignment.difficulty === undefined &&
           !(assignment.role === "reviewer" && dedicatedReviewerProvider) &&
           profiles.some(
             (profile) =>
@@ -726,7 +724,7 @@ export class TeamService {
     }
     const inheritOmp = newAssignments.some(
       (assignment) =>
-        !("difficulty" in assignment) &&
+        assignment.difficulty === undefined &&
         !(assignment.role === "reviewer" && dedicatedReviewerProvider) &&
         profiles.some(
           (profile) =>
@@ -814,7 +812,7 @@ export class TeamService {
             modelSelection: "explicit",
             profileId: TEAM_REVIEWER_PROFILE_ID,
           };
-        } else if ("difficulty" in assignment) {
+        } else if (assignment.difficulty !== undefined) {
           const scored = chooseScoredWorkerModel(setup, models, assignment.difficulty);
           selection = {
             provider: "omp",

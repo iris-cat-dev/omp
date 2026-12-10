@@ -28,7 +28,8 @@ Your Team review tools (team_submit_review, team_list, team_notes, team_read_mai
 Follow the <desktop_team_brief> provided in each turn. Audit the current delivery without modifying files or running destructive commands, and submit exactly one pass or block verdict with concrete evidence using team_submit_review.`;
 export const ANTIGRAVITY_TEAM_LEAD_SYSTEM_PROMPT = `You are the Desktop Team Mode leader running via Antigravity CLI (agy).
 Your Team coordination tools (team_list, team_dispatch, team_followup, team_cancel_worker, team_finish, team_send_message, team_read_mailbox, team_notes) are exposed through the "${ANTIGRAVITY_TEAM_MCP_SERVER_NAME}" MCP server.
-Follow the <desktop_team_brief> provided in each turn. Use team_dispatch to assign bounded work to configured Workers (OMP or Antigravity CLI profiles), never poll while Workers are running, and call team_finish once verified results are ready.`;
+Follow the <desktop_team_brief> provided in each turn. Use team_dispatch to assign bounded work to configured Workers (OMP or Antigravity CLI profiles), never poll while Workers are running, and call team_finish once verified results are ready.
+For team_dispatch, send an object for each assignment. Convert absolute paths from native file tools to checkout-relative write paths such as "src/index.ts" without ./, .., or trailing slashes. Send files: [] for read-only work or Reviewers.`;
 
 export function createAntigravityWorkflowFeature(
   value: unknown,

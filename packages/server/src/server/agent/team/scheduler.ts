@@ -2,6 +2,7 @@ import {
   TeamAgentIdSchema,
   TeamDifficultySchema,
   TeamReviewFocusSchema,
+  type TeamDifficulty,
 } from "@omp-desktop/protocol/agent-team";
 import { z } from "zod";
 import type { TeamCycle } from "./store.js";
@@ -21,12 +22,17 @@ const fileScope = z
       !/^[a-z]:/i.test(value) &&
       !value.includes("\0") &&
       value.split("/").every((segment) => segment !== "" && segment !== "." && segment !== ".."),
-    "Expected a checkout-relative path with no empty, dot, or parent segments (up to 512 UTF-8 bytes)",
+    'Expected a checkout-relative path such as "src/index.ts" (up to 512 UTF-8 bytes), with no absolute prefix or empty, dot, or parent segments',
   );
 
 const workerAssignmentFields = {
-  key: z.string().trim().min(1).max(80),
-  name: z.string().trim().min(1).max(120),
+  key: z
+    .string()
+    .trim()
+    .min(1)
+    .max(80)
+    .describe("A unique assignment key. Reuse it only to retry the same request."),
+  name: z.string().trim().min(1).max(120).describe("Short display name for the Worker."),
   assignment: z
     .string()
     .min(1)
@@ -34,10 +40,22 @@ const workerAssignmentFields = {
     .refine(
       (value) => Buffer.byteLength(value, "utf8") <= 8192,
       "Assignment must not exceed 8192 UTF-8 bytes",
+    )
+    .describe("The task and expected deliverable for the Worker."),
+  dependsOn: z
+    .array(TeamAgentIdSchema.toLowerCase())
+    .transform(uniqueSorted)
+    .describe("Worker IDs already returned for this Team cycle. Pass [] for no dependencies."),
+  files: z
+    .array(fileScope)
+    .max(32)
+    .transform(uniqueSorted)
+    .describe(
+      'Write scopes relative to the workspace checkout, e.g. "src/index.ts" or "src/components". No absolute paths, drive letters, leading / or ./, trailing /, empty segments, or .. segments. Use [] for read-only Workers and Reviewers; for a writer, [] reserves the whole checkout.',
     ),
-  dependsOn: z.array(TeamAgentIdSchema.toLowerCase()).transform(uniqueSorted),
-  files: z.array(fileScope).max(32).transform(uniqueSorted),
-  readOnly: z.boolean(),
+  readOnly: z
+    .boolean()
+    .describe("True for work that does not write files. Read-only assignments must use files: []."),
 };
 
 const leadAssignmentFields = {
@@ -61,22 +79,47 @@ const leadAssignmentFields = {
     ),
 };
 
-const explicitProfileId = z
-  .uuid()
-  .toLowerCase()
-  .nullable()
-  .transform((profileId) => profileId ?? undefined)
-  .optional()
-  .describe(
-    "Call team_list {} and use a real Worker profile UUID it returns, not a placeholder. Omit or pass null only when a default is permitted, such as a single configured Worker profile.",
-  );
-
-const automaticRoutingFields = {
-  profileId: z.literal("auto").describe('Use only when team_list {} reports modelRouting "score".'),
-  difficulty: TeamDifficultySchema.describe(
-    'Required with profileId "auto" only: routine for mechanical changes or research, standard for ordinary multistep work, complex for uncertain design or diagnosis.',
-  ),
+const profileUuid = z.regexes.uuid();
+const routingFields = {
+  profileId: z
+    .string()
+    .refine(
+      (id) => id === "auto" || profileUuid.test(id),
+      'Use a Worker profile UUID from team_list or "auto" for score routing',
+    )
+    .toLowerCase()
+    .nullable()
+    .transform((id) => id ?? undefined)
+    .optional()
+    .describe(
+      'Use a real Worker profile UUID from team_list {}. Omit or pass null only when a default is permitted, such as a single configured Worker profile. Use "auto" only when modelRouting is "score".',
+    ),
+  difficulty: TeamDifficultySchema.nullable()
+    .transform((value) => value ?? undefined)
+    .optional()
+    .describe(
+      'Required with profileId "auto": routine for mechanical changes or research, standard for ordinary multistep work, complex for uncertain design or diagnosis. Otherwise omit or pass null.',
+    ),
 };
+
+function validateAssignmentRouting(
+  { profileId, difficulty }: { profileId?: string; difficulty?: TeamDifficulty },
+  ctx: z.RefinementCtx,
+): void {
+  if (profileId === "auto" && difficulty === undefined) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["difficulty"],
+      message: 'Difficulty is required with profileId "auto"',
+    });
+  } else if (profileId !== "auto" && difficulty !== undefined) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["difficulty"],
+      message: 'Difficulty is only allowed with profileId "auto"',
+    });
+  }
+}
 
 const readOnlyFilesIssue = {
   path: ["files"],
@@ -84,10 +127,8 @@ const readOnlyFilesIssue = {
 };
 
 const assignmentSchema = z
-  .union([
-    z.object({ ...leadAssignmentFields, profileId: explicitProfileId }).strict(),
-    z.object({ ...leadAssignmentFields, ...automaticRoutingFields }).strict(),
-  ])
+  .strictObject({ ...leadAssignmentFields, ...routingFields })
+  .superRefine(validateAssignmentRouting)
   .superRefine(({ role, reviewFocus, files, readOnly }, ctx) => {
     if (role === "reviewer") {
       if (!reviewFocus) {
@@ -124,18 +165,24 @@ const assignmentSchema = z
   });
 
 const workerAssignmentSchema = z
-  .union([
-    z.object({ ...workerAssignmentFields, profileId: explicitProfileId }).strict(),
-    z.object({ ...workerAssignmentFields, ...automaticRoutingFields }).strict(),
-  ])
+  .strictObject({ ...workerAssignmentFields, ...routingFields })
+  .superRefine(validateAssignmentRouting)
   .refine(({ readOnly, files }) => !readOnly || files.length === 0, readOnlyFilesIssue);
 
-export const teamDispatchSchema = z
-  .object({ assignments: z.array(assignmentSchema).min(1).max(8) })
-  .strict();
-export const teamWorkerDispatchSchema = z
-  .object({ assignments: z.array(workerAssignmentSchema).min(1).max(8) })
-  .strict();
+export const teamDispatchSchema = z.strictObject({
+  assignments: z
+    .array(assignmentSchema)
+    .min(1)
+    .max(8)
+    .describe("Send one object per assignment, not a string."),
+});
+export const teamWorkerDispatchSchema = z.strictObject({
+  assignments: z
+    .array(workerAssignmentSchema)
+    .min(1)
+    .max(8)
+    .describe("Send one object per assignment, not a string."),
+});
 export type TeamAssignment = z.output<typeof assignmentSchema>;
 
 export function isPendingWorker({ phase }: TeamCycle["workers"][number]): boolean {

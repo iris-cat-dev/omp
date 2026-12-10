@@ -142,7 +142,7 @@ export function createTeamToolCatalog(
   if (canDelegate) {
     define(
       "team_dispatch",
-      'Queue bounded assignments and use previously returned Worker IDs for dependencies. Call team_list with {} for profiles and modelRouting. Use a real profileId from profiles, or omit it or pass null if there is only one profile. Use profileId "auto" with difficulty only if modelRouting is "score". ' +
+      'Queue bounded assignments as objects, using previously returned Worker IDs for dependencies. Set files to checkout-relative write paths such as "src/index.ts", not absolute paths from native file tools; use files: [] for read-only work. Call team_list with {} for profiles and modelRouting. Use a real profileId from profiles, or omit it or pass null if there is only one profile. Use profileId "auto" with difficulty only if modelRouting is "score". ' +
         (isLead
           ? 'Only the Lead can assign independent review: set role to "reviewer", a distinct reviewFocus, and files: []. If a dedicated Reviewer is configured, omit profileId or pass null. For ordinary work, omit role and reviewFocus.'
           : "Direct Workers may delegate one layer within their own assignment's file scope and readOnly constraints. Omit role and reviewFocus; only the Lead can assign independent review."),

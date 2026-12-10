@@ -296,6 +296,75 @@ describe("Antigravity CLI (agy) as Team Leader via real stdio MCP bridge", () =>
         "team_send_message",
       ]);
 
+      const dispatchTool = listed.tools.find(({ name }) => name === "team_dispatch")!;
+      const itemSchema = dispatchTool.inputSchema.properties?.assignments;
+      expect(itemSchema).toMatchObject({
+        items: {
+          type: "object",
+          properties: { files: { description: expect.stringContaining("src/index.ts") } },
+        },
+      });
+      expect(itemSchema).not.toHaveProperty("items.anyOf");
+
+      async function getDispatchIssues(assignment: unknown): Promise<unknown> {
+        const { isError, content } = await mcpClient.callTool({
+          name: "team_dispatch",
+          arguments: { assignments: [assignment] },
+        });
+        expect(isError).toBe(true);
+        const error = Array.isArray(content) ? content[0] : undefined;
+        if (error?.type !== "text") throw new Error("Expected a text validation error");
+        return JSON.parse(error.text.slice(error.text.indexOf("[")));
+      }
+      expect(await getDispatchIssues("Review the API")).toEqual([
+        expect.objectContaining({
+          code: "invalid_type",
+          expected: "object",
+          path: ["assignments", 0],
+        }),
+      ]);
+
+      const invalidFiles = [
+        "C:\\repo\\api.ts",
+        "\\\\host\\share\\api.ts",
+        "/api.ts",
+        "../api.ts",
+        "./api.ts",
+        "src/",
+      ];
+      const scopedAssignment = {
+        key: "gpt-impl",
+        name: "GPT Worker",
+        assignment: "Implement core API via OMP GPT-5.4.",
+        dependsOn: [],
+        readOnly: false,
+        profileId: "auto",
+        difficulty: "routine",
+      };
+      expect(await getDispatchIssues({ ...scopedAssignment, files: invalidFiles })).toEqual(
+        invalidFiles.map((_, index) =>
+          expect.objectContaining({
+            path: ["assignments", 0, "files", index],
+            message: expect.stringContaining("checkout-relative path"),
+          }),
+        ),
+      );
+      const files = ["src/api.ts"];
+      expect(await getDispatchIssues({ ...scopedAssignment, files, difficulty: null })).toEqual([
+        expect.objectContaining({
+          path: ["assignments", 0, "difficulty"],
+          message: expect.stringContaining('required with profileId "auto"'),
+        }),
+      ]);
+      expect(
+        await getDispatchIssues({ ...scopedAssignment, files, profileId: OMP_PROFILE_ID }),
+      ).toEqual([
+        expect.objectContaining({
+          path: ["assignments", 0, "difficulty"],
+          message: expect.stringContaining('only allowed with profileId "auto"'),
+        }),
+      ]);
+
       // Dispatch 1 inherited Worker (inherits antigravity from Lead!) + 1 OMP GPT Worker over real MCP!
       const dispatchRes = await mcpClient.callTool({
         name: "team_dispatch",
@@ -313,6 +382,7 @@ describe("Antigravity CLI (agy) as Team Leader via real stdio MCP bridge", () =>
             {
               key: "gpt-impl",
               profileId: OMP_PROFILE_ID,
+              difficulty: null,
               name: "GPT Worker",
               assignment: "Implement core API via OMP GPT-5.4.",
               dependsOn: [],
