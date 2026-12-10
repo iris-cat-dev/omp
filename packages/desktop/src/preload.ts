@@ -159,6 +159,7 @@ contextBridge.exposeInMainWorld("paseoDesktop", {
     openUrl: (url: string) => ipcRenderer.invoke("paseo:opener:openUrl", url),
     openIsolatedLogin: (input: {
       flowId: string;
+      serverId: string;
       url: string;
       proxyUrl?: string;
       strictProxy?: boolean;

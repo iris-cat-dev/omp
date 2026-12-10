@@ -2637,9 +2637,9 @@ function OmpManagementPanel({
       if (!client || cancellingLoginFlowIdRef.current === flow.flowId) return;
       cancellingLoginFlowIdRef.current = flow.flowId;
       if (mountedRef.current) setLoginProviderId(flow.providerId);
+      void cleanupIsolatedLoginSession(flow.flowId);
       try {
         await client.cancelOmpProviderLogin(flow.flowId);
-        void cleanupIsolatedLoginSession(flow.flowId);
         if (loginFlowRef.current?.flowId === flow.flowId) loginFlowRef.current = null;
         if (mountedRef.current) {
           setLoginFlow((current) => (current?.flowId === flow.flowId ? null : current));
@@ -2763,12 +2763,17 @@ function OmpManagementPanel({
           providerId === "openai-codex"
             ? openIsolatedLoginUrl({
                 flowId: flow.flowId,
+                serverId,
                 url: launchUrl,
                 ...(flow.proxyUrl ? { proxyUrl: flow.proxyUrl } : {}),
                 ...(flow.strictProxy ? { strictProxy: flow.strictProxy } : {}),
               })
             : openExternalUrl(launchUrl);
         await openPromise.catch((openError) => {
+          if (
+            loginFlowRef.current?.flowId !== flow.flowId ||
+            cancellingLoginFlowIdRef.current === flow.flowId
+          ) return;
           setError(
             t("settings.providers.omp.login.openFailed", {
               error: openError instanceof Error ? openError.message : String(openError),
@@ -2783,7 +2788,7 @@ function OmpManagementPanel({
         setLoginProviderId(null);
       }
     },
-    [cancelLoginFlow, client, closeDirectory, loginFlow, onSaved, t],
+    [cancelLoginFlow, client, closeDirectory, loginFlow, onSaved, serverId, t],
   );
   const finishLogin = useCallback(async () => {
     if (!client || !loginFlow) return;
@@ -2916,10 +2921,15 @@ function OmpManagementPanel({
     if (loginFlow.providerId === "openai-codex") {
       void openIsolatedLoginUrl({
         flowId: loginFlow.flowId,
+        serverId,
         url: launchUrl,
         ...(loginFlow.proxyUrl ? { proxyUrl: loginFlow.proxyUrl } : {}),
         ...(loginFlow.strictProxy ? { strictProxy: loginFlow.strictProxy } : {}),
       }).catch((openError) => {
+        if (
+          loginFlowRef.current?.flowId !== loginFlow.flowId ||
+          cancellingLoginFlowIdRef.current === loginFlow.flowId
+        ) return;
         setError(
           t("settings.providers.omp.login.openFailed", {
             error: openError instanceof Error ? openError.message : String(openError),
@@ -2929,7 +2939,7 @@ function OmpManagementPanel({
       return;
     }
     void openExternalUrl(launchUrl);
-  }, [loginFlow, t]);
+  }, [loginFlow, serverId, t]);
   const handleCancelLoginPress = useCallback(() => {
     if (loginFlow) void cancelLoginFlow(loginFlow);
   }, [cancelLoginFlow, loginFlow]);

@@ -29,14 +29,17 @@ function loadUndiciModule(): Promise<UndiciAgentConstructors> {
 
 interface ProxyFetchOptions {
   getProxyPolicy(): ProxyPolicy | undefined;
-  provider?: string;
-  accountKey?: string;
   fetch?: typeof fetch;
 }
 
+interface ProxyFetchScope {
+  provider?: string;
+  accountKey?: string;
+}
+
 export interface ManagedProxyFetch {
-  fetch: typeof fetch;
-  evictAccount(accountKey?: string): void;
+  forRoute(provider?: string, accountKey?: string): typeof fetch;
+  evict(scope?: ProxyFetchScope): void;
 }
 
 function closeDispatcherQuietly(dispatcher: Dispatcher): void {
@@ -83,21 +86,25 @@ export function resolveProxyUrlForPolicy(
 /** Create a proxy-aware fetch with isolated per-account undici dispatchers and strict fail-closed handling. */
 export function createManagedProxyFetch(options: ProxyFetchOptions): ManagedProxyFetch {
   const fetchApi = options.fetch ?? fetch;
-  const dispatchers = new Map<string, { dispatcher: Dispatcher; accountKey: string }>();
+  const dispatchers = new Map<string, ProxyFetchScope & { dispatcher: Dispatcher }>();
 
-  const evictAccount = (accountKey?: string): void => {
-    for (const [key, entry] of Array.from(dispatchers.entries())) {
-      if (accountKey === undefined || entry.accountKey === accountKey) {
+  const evict = (scope: ProxyFetchScope = {}): void => {
+    for (const [key, entry] of dispatchers) {
+      if (
+        (scope.provider === undefined || entry.provider === scope.provider) &&
+        (scope.accountKey === undefined || entry.accountKey === scope.accountKey)
+      ) {
         dispatchers.delete(key);
         closeDispatcherQuietly(entry.dispatcher);
       }
     }
   };
 
-  const fetchImpl: typeof fetch = async (input, init) => {
+  const forRoute: ManagedProxyFetch["forRoute"] = (provider, accountKey) => async (input, init) => {
+    const { Agent, ProxyAgent } = await loadUndiciModule();
     const policy = options.getProxyPolicy();
     const strict = Boolean(policy?.enabled && policy.strictMode !== false);
-    const route = resolveProxyRouteForPolicy(policy, options.provider, options.accountKey);
+    const route = resolveProxyRouteForPolicy(policy, provider, accountKey);
     let url: URL;
     try {
       url = new URL(input instanceof Request ? input.url : input.toString());
@@ -112,60 +119,55 @@ export function createManagedProxyFetch(options: ProxyFetchOptions): ManagedProx
     }
     const bypass = isLocalHost(url.hostname) || matchesNoProxy(url, policy?.noProxy ?? []);
     const proxyUrl = policy?.enabled && route?.mode === "proxy" && !bypass ? route.url : "";
-    const accountKey = options.accountKey ?? "";
-    const cacheKey = `${accountKey}\0${proxyUrl}`;
+    const cacheKey = `${provider ?? ""}\0${accountKey ?? ""}\0${proxyUrl}`;
     let entry = dispatchers.get(cacheKey);
     if (entry) {
       dispatchers.delete(cacheKey);
       dispatchers.set(cacheKey, entry);
     } else {
-      const { Agent, ProxyAgent } = await loadUndiciModule();
-      entry = dispatchers.get(cacheKey);
-      if (!entry) {
-        let dispatcher: Dispatcher;
-        try {
-          if (proxyUrl) {
-            dispatcher = accountKey
-              ? new ProxyAgent({
-                  uri: proxyUrl,
-                  requestTls: { maxCachedSessions: 0 },
-                  proxyTls: { maxCachedSessions: 0 },
-                })
-              : new ProxyAgent(proxyUrl);
-          } else {
-            dispatcher = accountKey
-              ? new Agent({ connect: { maxCachedSessions: 0 } })
-              : new Agent();
-          }
-        } catch (error) {
-          if (strict && proxyUrl) {
-            throw new ServerProxyStrictError(
-              `Strict proxy mode failed to create proxy dispatcher: ${error instanceof Error ? error.message : String(error)}`,
-              { cause: error },
-            );
-          }
-          throw error;
+      let dispatcher: Dispatcher;
+      try {
+        if (proxyUrl) {
+          dispatcher = accountKey
+            ? new ProxyAgent({
+                uri: proxyUrl,
+                requestTls: { maxCachedSessions: 0 },
+                proxyTls: { maxCachedSessions: 0 },
+              })
+            : new ProxyAgent(proxyUrl);
+        } else {
+          dispatcher = accountKey
+            ? new Agent({ connect: { maxCachedSessions: 0 } })
+            : new Agent();
         }
-        entry = { dispatcher, accountKey };
-        dispatchers.set(cacheKey, entry);
-        while (dispatchers.size > MAX_DISPATCHERS) {
-          const oldestKey = dispatchers.keys().next().value;
-          if (oldestKey === undefined) break;
-          const oldest = dispatchers.get(oldestKey);
-          dispatchers.delete(oldestKey);
-          if (oldest) closeDispatcherQuietly(oldest.dispatcher);
+      } catch (error) {
+        if (strict && proxyUrl) {
+          throw new ServerProxyStrictError(
+            `Strict proxy mode failed to create proxy dispatcher: ${error instanceof Error ? error.message : String(error)}`,
+            { cause: error },
+          );
         }
+        throw error;
+      }
+      entry = { dispatcher, provider, accountKey };
+      dispatchers.set(cacheKey, entry);
+      while (dispatchers.size > MAX_DISPATCHERS) {
+        const oldestKey = dispatchers.keys().next().value;
+        if (oldestKey === undefined) break;
+        const oldest = dispatchers.get(oldestKey);
+        dispatchers.delete(oldestKey);
+        if (oldest) closeDispatcherQuietly(oldest.dispatcher);
       }
     }
     return fetchApi(input, { ...init, dispatcher: entry.dispatcher } as RequestInit);
   };
 
-  return { fetch: fetchImpl, evictAccount };
+  return { forRoute, evict };
 }
 
 /** Every request resolves the current policy; direct routing never inherits proxy environment variables. */
-export function createProxyFetch(options: ProxyFetchOptions): typeof fetch {
-  return createManagedProxyFetch(options).fetch;
+export function createProxyFetch(options: ProxyFetchOptions & ProxyFetchScope): typeof fetch {
+  return createManagedProxyFetch(options).forRoute(options.provider, options.accountKey);
 }
 
 function isLocalHost(host: string): boolean {

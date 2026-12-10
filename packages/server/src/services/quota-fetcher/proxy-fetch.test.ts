@@ -19,34 +19,54 @@ describe("createManagedProxyFetch", () => {
       return new Response("ok", { status: 200 });
     });
 
-    const acct1 = createManagedProxyFetch({
-      getProxyPolicy: () => policy,
-      provider: "openai-codex",
-      accountKey: "openai-codex:cred:1",
-      fetch: mockFetch,
-    });
-    const acct2 = createManagedProxyFetch({
-      getProxyPolicy: () => policy,
-      provider: "openai-codex",
-      accountKey: "openai-codex:cred:2",
-      fetch: mockFetch,
-    });
+    const managed = createManagedProxyFetch({ getProxyPolicy: () => policy, fetch: mockFetch });
+    const acct1 = managed.forRoute("openai-codex", "openai-codex:cred:1");
+    const acct2 = managed.forRoute("openai-codex", "openai-codex:cred:2");
+    const endpoint = "https://chatgpt.com/backend-api/wham/usage";
 
-    await acct1.fetch("https://chatgpt.com/backend-api/wham/usage");
-    await acct1.fetch("https://chatgpt.com/backend-api/wham/usage");
-    await acct2.fetch("https://chatgpt.com/backend-api/wham/usage");
+    await acct1(endpoint);
+    await acct1(endpoint);
+    await acct2(endpoint);
 
     expect(seenDispatchers).toHaveLength(3);
     // Same account reuses its own pool; different accounts never share a dispatcher.
     expect(seenDispatchers[0]).toBe(seenDispatchers[1]);
     expect(seenDispatchers[0]).not.toBe(seenDispatchers[2]);
 
-    acct1.evictAccount("openai-codex:cred:1");
-    await acct1.fetch("https://chatgpt.com/backend-api/wham/usage");
+    managed.evict({ provider: "openai-codex", accountKey: "openai-codex:cred:1" });
+    await acct1(endpoint);
+    await acct2(endpoint);
     expect(seenDispatchers[3]).not.toBe(seenDispatchers[0]);
+    expect(seenDispatchers[4]).toBe(seenDispatchers[2]);
 
-    acct1.evictAccount();
-    acct2.evictAccount();
+    managed.evict();
+  });
+
+  it("evicts the least recently used pool across account routes", async () => {
+    let dispatcher: unknown;
+    const managed = createManagedProxyFetch({
+      getProxyPolicy: () => ({ enabled: false }),
+      fetch: async (_input, init) => {
+        if (!init || !("dispatcher" in init)) throw new Error("Missing dispatcher");
+        dispatcher = init.dispatcher;
+        return new Response(null, { status: 204 });
+      },
+    });
+    const fetchAccount = async (id: number) => {
+      await managed.forRoute("openai-codex", `cred:${id}`)("https://example.test/usage");
+      return dispatcher;
+    };
+    try {
+      const first = await fetchAccount(1);
+      const second = await fetchAccount(2);
+      for (let id = 3; id <= 64; id++) await fetchAccount(id);
+      expect(await fetchAccount(1)).toBe(first);
+      await fetchAccount(65);
+      expect(await fetchAccount(1)).toBe(first);
+      expect(await fetchAccount(2)).not.toBe(second);
+    } finally {
+      managed.evict();
+    }
   });
 
   it("prefers per-account override over provider and default proxy routes", () => {
@@ -79,12 +99,11 @@ describe("createManagedProxyFetch", () => {
     const mockFetch = vi.fn(async () => new Response("ok"));
     const managed = createManagedProxyFetch({
       getProxyPolicy: () => policy,
-      provider: "openai-codex",
-      accountKey: "openai-codex:cred:1",
       fetch: mockFetch,
     });
 
-    await expect(managed.fetch("://not-a-valid-url")).rejects.toThrow(ServerProxyStrictError);
+    const accountFetch = managed.forRoute("openai-codex", "openai-codex:cred:1");
+    await expect(accountFetch("://not-a-valid-url")).rejects.toThrow(ServerProxyStrictError);
     expect(mockFetch).not.toHaveBeenCalled();
   });
 });

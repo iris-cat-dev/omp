@@ -76,6 +76,7 @@ import {
   isDesktopManagedDaemonRunningSync,
   prestartDesktopDaemon,
   registerDaemonManager,
+  resolveDesktopDaemonStatus,
   stopDesktopDaemonViaCli,
 } from "./daemon/daemon-manager.js";
 import {
@@ -825,7 +826,12 @@ async function bootstrap(): Promise<void> {
   registerWindowManager();
   registerDialogHandlers();
   registerNotificationHandlers();
-  registerOpenerHandlers();
+  registerOpenerHandlers({
+    getLocalDaemonServerId: async () => {
+      const status = await resolveDesktopDaemonStatus();
+      return status.status === "running" ? status.serverId : "";
+    },
+  });
   registerEditorTargetHandlers();
   registerRemoteSshHandlers();
   registerScreenshotHandler();

@@ -70,6 +70,7 @@ export interface DesktopBrowserTargetDescriptor {
 
 export interface DesktopIsolatedLoginInput {
   flowId: string;
+  serverId: string;
   url: string;
   proxyUrl?: string;
   strictProxy?: boolean;

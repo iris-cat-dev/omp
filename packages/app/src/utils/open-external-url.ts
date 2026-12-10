@@ -38,11 +38,7 @@ export async function openExternalUrl(url: string): Promise<void> {
   await Linking.openURL(url);
 }
 
-/**
- * Open an OAuth login URL in an ephemeral isolated external browser profile
- * (with optional loopback proxy bridge) on Desktop, falling back to regular
- * external opening on non-Desktop platforms.
- */
+/** Direct login may fall back to the system browser; proxied login must stay isolated. */
 export async function openIsolatedLoginUrl(input: DesktopIsolatedLoginInput): Promise<void> {
   if (isWeb) {
     const openIsolated = getDesktopHost()?.opener?.openIsolatedLogin;
@@ -50,6 +46,9 @@ export async function openIsolatedLoginUrl(input: DesktopIsolatedLoginInput): Pr
       await openIsolated(input);
       return;
     }
+  }
+  if (input.strictProxy || input.proxyUrl) {
+    throw new Error("Proxied Codex login requires the OMP Desktop isolated browser.");
   }
   await openExternalUrl(input.url);
 }

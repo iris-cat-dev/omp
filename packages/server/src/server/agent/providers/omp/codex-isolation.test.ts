@@ -11,7 +11,6 @@ import {
   disableStoredOmpCredential,
   disableStoredOmpProviderCredentials,
   OmpAgentClient,
-  quarantineStoredOmpCredential,
   readStoredOmpCredentialQuarantines,
   type OmpRuntime,
   type OmpRuntimeSession,
@@ -135,6 +134,17 @@ function seedAgentDb(dbPath: string): void {
   }
 }
 
+function seedQuarantine(dbPath: string, id: number, reason: string, untilMs: number | null): void {
+  const db = new DatabaseSync(dbPath);
+  try {
+    db.prepare(
+      "UPDATE auth_credential_profiles SET quarantined_reason = ?, quarantined_until_ms = ? WHERE credential_id = ?",
+    ).run(reason, untilMs, id);
+  } finally {
+    db.close();
+  }
+}
+
 describe("Codex multi-account isolation (server + protocol)", () => {
   const tempDirs: string[] = [];
 
@@ -188,13 +198,13 @@ describe("Codex multi-account isolation (server + protocol)", () => {
     expect(parsed.payload.strictProxy).toBe(true);
   });
 
-  it("persists quarantine records and atomically purges profiles and blocks on logout", () => {
+  it("reads active quarantines and purges profiles and blocks on logout", () => {
     const { agentDb } = makeTempAgentDir();
     seedAgentDb(agentDb);
 
-    quarantineStoredOmpCredential(agentDb, 2, "team_deactivated", null);
-    quarantineStoredOmpCredential(agentDb, 3, "auth_forbidden", Date.now() + 60_000);
-    quarantineStoredOmpCredential(agentDb, 4, "auth_forbidden", Date.now() - 1_000);
+    seedQuarantine(agentDb, 2, "team_deactivated", null);
+    seedQuarantine(agentDb, 3, "auth_forbidden", Date.now() + 60_000);
+    seedQuarantine(agentDb, 4, "auth_forbidden", Date.now() - 1_000);
 
     const active = readStoredOmpCredentialQuarantines(agentDb, Date.now());
     expect(active.get(2)).toEqual({ reason: "team_deactivated", untilMs: null });
@@ -224,10 +234,10 @@ describe("Codex multi-account isolation (server + protocol)", () => {
     }
   });
 
-  it("staggers Codex quota refreshes with bounded concurrency, skips quarantined accounts, and quarantines 403 responses", async () => {
+  it("staggers Codex quota refreshes and only quarantines confirmed deactivations", async () => {
     const { agentDir, agentDb } = makeTempAgentDir();
     seedAgentDb(agentDb);
-    quarantineStoredOmpCredential(agentDb, 2, "team_deactivated", null);
+    seedQuarantine(agentDb, 2, "team_deactivated", null);
 
     let inFlightUsage = 0;
     let maxConcurrentUsage = 0;
@@ -246,8 +256,11 @@ describe("Codex multi-account isolation (server + protocol)", () => {
         await new Promise((resolve) => setTimeout(resolve, 25));
         inFlightUsage -= 1;
 
+        if (accountId === "acct_4") {
+          return new Response("Temporary gateway refusal", { status: 403 });
+        }
         if (accountId === "acct_3") {
-          return new Response(JSON.stringify({ error: "forbidden" }), {
+          return new Response(JSON.stringify({ error: { code: "account_deactivated" } }), {
             status: 403,
             headers: { "Content-Type": "application/json" },
           });
@@ -299,13 +312,61 @@ describe("Codex multi-account isolation (server + protocol)", () => {
     expect(acct2?.quota?.status).toBe("unavailable");
     expect(acct2?.quota?.error).toContain("team_deactivated");
 
-    // Account 3 returned 403 -> automatically quarantined in SQLite for future refreshes!
     const afterQuarantines = readStoredOmpCredentialQuarantines(agentDb, 1_780_000_000_000);
-    expect(afterQuarantines.get(3)?.reason).toBe("auth_forbidden");
+    expect(afterQuarantines.get(3)?.reason).toBe("account_deactivated");
+    expect(afterQuarantines.has(4)).toBe(false);
+    expect(codex?.accounts?.find((account) => account.credentialId === 4)?.quota).toMatchObject({
+      status: "error",
+      queryError: { kind: "http", httpStatus: 403 },
+    });
 
-    // Second management refresh skips BOTH account 2 AND newly quarantined account 3!
     requestedAccounts.length = 0;
     await client.getOmpProviderManagement();
     expect(requestedAccounts.sort()).toEqual(["acct_1", "acct_4"]);
+  });
+
+  it.each(["logout", "replacement"])("ignores confirmed deactivation after credential %s", async (change) => {
+    const { agentDir, agentDb } = makeTempAgentDir();
+    seedAgentDb(agentDb);
+    const { promise: requested, resolve: markRequested } = Promise.withResolvers<void>();
+    const { promise: pendingResponse, resolve: reply } = Promise.withResolvers<Response>();
+    const client = new OmpAgentClient({
+      logger: { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} } as never,
+      runtime: createMockRuntime(),
+      runtimeSettings: { ompBackend: "sdk", env: { PI_CODING_AGENT_DIR: agentDir } },
+      quotaFetch: async (url, init) => {
+        if (String(url).endsWith("/wham/usage") &&
+            new Headers(init?.headers).get("ChatGPT-Account-Id") === "acct_1") {
+          markRequested();
+          return pendingResponse;
+        }
+        return Response.json({ available_count: 0, credits: [] });
+      },
+    });
+    const management = client.getOmpProviderManagement();
+    await requested;
+    if (change === "logout") {
+      disableStoredOmpCredential(agentDb, "openai-codex", 1);
+    } else {
+      const db = new DatabaseSync(agentDb);
+      try {
+        db.prepare("UPDATE auth_credentials SET data = json_set(data, '$.access', ?) WHERE id = 1")
+          .run("replacement-token");
+      } finally {
+        db.close();
+      }
+    }
+    reply(Response.json({ detail: { code: "account_deactivated" } }, { status: 403 }));
+    await management;
+
+    const db = new DatabaseSync(agentDb);
+    try {
+      const profiles = db.prepare(
+        "SELECT quarantined_reason FROM auth_credential_profiles WHERE credential_id = 1",
+      ).all();
+      expect(profiles).toEqual(change === "logout" ? [] : [{ quarantined_reason: null }]);
+    } finally {
+      db.close();
+    }
   });
 });

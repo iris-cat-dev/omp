@@ -1,5 +1,5 @@
 import { EventEmitter } from "node:events";
-import { mkdtemp, mkdir, readFile, rm, stat, utimes } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, readdir, rm, stat, utimes } from "node:fs/promises";
 import http from "node:http";
 import net from "node:net";
 import os from "node:os";
@@ -12,7 +12,7 @@ import {
   IsolatedBrowserLoginManager,
   type SpawnedBrowserProcess,
 } from "./isolated-browser-login.js";
-import { parseUpstreamHttpProxyUrl, startLoginProxyBridge } from "./login-proxy-bridge.js";
+import { parseUpstreamHttpProxyUrl, startLoginProxyBridge, type LoginProxyBridge } from "./login-proxy-bridge.js";
 
 function createMockRuntime(overrides: Partial<ExternalAppRuntime> = {}): ExternalAppRuntime {
   return {
@@ -146,6 +146,39 @@ describe("IsolatedBrowserLoginManager", () => {
     return dir;
   }
 
+  it("does not launch a browser when cancelled while the proxy bridge is starting", async () => {
+    const tempRoot = await createTempRoot();
+    const { promise: starting, resolve: markStarting } = Promise.withResolvers<void>();
+    const { promise: pendingBridge, resolve: startBridge } = Promise.withResolvers<LoginProxyBridge>();
+    const close = vi.fn(async () => {});
+    const spawn = vi.fn(() => {
+      const child = new FakeChildProcess();
+      queueMicrotask(() => child.emit("spawn"));
+      return child;
+    });
+    const manager = new IsolatedBrowserLoginManager({
+      tempRootDir: tempRoot,
+      startBridge: () => {
+        markStarting();
+        return pendingBridge;
+      },
+      spawn,
+    });
+    const opening = manager.open(
+      { flowId: "cancel", url: "https://example.test/", proxyUrl: "http://127.0.0.1:7890" },
+      { resolvePreferredTarget: () => "chrome", runtime: createMockRuntime() },
+    );
+    const didAbort = expect(opening).rejects.toMatchObject({ name: "AbortError" });
+    await starting;
+    const cancelling = manager.cleanup("cancel");
+    startBridge({ port: 43210, proxyServerUrl: "http://127.0.0.1:43210", close });
+    await cancelling;
+    await didAbort;
+    expect(spawn).not.toHaveBeenCalled();
+    expect(close).toHaveBeenCalledTimes(1);
+    expect(await readdir(tempRoot)).toEqual([]);
+  });
+
   it("spawns Chromium with ephemeral user-data-dir, loopback proxy bridge, no credentials in argv, and cleans up", async () => {
     const tempRoot = await createTempRoot();
     const spawned: Array<{ command: string; args: readonly string[]; env: NodeJS.ProcessEnv | undefined }> = [];
@@ -173,7 +206,7 @@ describe("IsolatedBrowserLoginManager", () => {
         strictProxy: true,
       },
       {
-        preferredTarget: "system",
+        resolvePreferredTarget: () => "system",
         runtime: createMockRuntime(),
       },
     );
@@ -227,7 +260,7 @@ describe("IsolatedBrowserLoginManager", () => {
         proxyUrl: "http://isp.example:8080/",
       },
       {
-        preferredTarget: "firefox",
+        resolvePreferredTarget: () => "firefox",
         runtime: createMockRuntime({
           resolveCommand: (commands) =>
             commands.find((candidate) => candidate.toLowerCase().includes("firefox")) ?? null,
@@ -274,7 +307,7 @@ describe("IsolatedBrowserLoginManager", () => {
         url: "https://auth.openai.com/oauth/authorize",
       },
       {
-        preferredTarget: "chrome",
+        resolvePreferredTarget: () => "chrome",
         runtime: createMockRuntime(),
       },
     );

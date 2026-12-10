@@ -131,6 +131,7 @@ interface BrowserOpenerOptions {
   settingsStore?: Pick<DesktopSettingsStore, "get">;
   openSystemUrl?: (url: string) => Promise<void>;
   isolatedLoginManager?: IsolatedBrowserLoginManager;
+  getLocalDaemonServerId?: () => Promise<string>;
 }
 
 const defaultBrowserRuntime = createExternalAppRuntime();
@@ -163,7 +164,7 @@ export async function openIsolatedLoginUrl(
   if (typeof input !== "object" || input === null || Array.isArray(input)) {
     throw new Error("Invalid isolated login payload");
   }
-  const { flowId, url, proxyUrl, strictProxy } = input as Record<string, unknown>;
+  const { flowId, url, proxyUrl, strictProxy, serverId } = input as Record<string, unknown>;
   if (typeof flowId !== "string" || !flowId.trim()) {
     throw new Error("Invalid login flow identifier");
   }
@@ -173,19 +174,29 @@ export async function openIsolatedLoginUrl(
   if (proxyUrl !== undefined && typeof proxyUrl !== "string") {
     throw new Error("Invalid login proxy URL");
   }
-  const settingsStore = options.settingsStore ?? getDesktopSettingsStore();
-  await waitForLoginShellEnv();
-  const settings = await settingsStore.get();
+  const effectiveProxyUrl = typeof proxyUrl === "string" ? proxyUrl.trim() : "";
   const manager = options.isolatedLoginManager ?? getDefaultIsolatedLoginManager();
   return await manager.open(
     {
       flowId: flowId.trim(),
       url,
-      ...(typeof proxyUrl === "string" && proxyUrl.trim() ? { proxyUrl: proxyUrl.trim() } : {}),
+      ...(effectiveProxyUrl ? { proxyUrl: effectiveProxyUrl } : {}),
       ...(strictProxy === true ? { strictProxy: true } : {}),
     },
     {
-      preferredTarget: settings.browser.target,
+      resolvePreferredTarget: async () => {
+        if (effectiveProxyUrl) {
+          const localServerId = await options.getLocalDaemonServerId?.();
+          if (!localServerId || serverId !== localServerId) {
+            throw new Error(
+              "Cannot use a remote host's proxy on this device. Sign in from the OMP terminal on that host.",
+            );
+          }
+        }
+        await waitForLoginShellEnv();
+        const settings = await (options.settingsStore ?? getDesktopSettingsStore()).get();
+        return settings.browser.target;
+      },
       runtime: options.runtime ?? defaultBrowserRuntime,
     },
   );
@@ -212,6 +223,7 @@ export function registerOpenerHandlers(options: BrowserOpenerOptions = {}): void
       runtime,
       settingsStore: options.settingsStore,
       isolatedLoginManager,
+      getLocalDaemonServerId: options.getLocalDaemonServerId,
     });
   });
   ipc.handle("paseo:opener:cleanupIsolatedLogin", async (_event, flowId: unknown) => {

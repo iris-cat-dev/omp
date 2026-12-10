@@ -66,13 +66,20 @@ export interface IsolatedLoginManagerOptions {
   autoCleanupMs?: number;
 }
 
+interface OpenIsolatedLoginOptions {
+  resolvePreferredTarget: () => BrowserTargetId | Promise<BrowserTargetId>;
+  runtime: ExternalAppRuntime;
+}
+
 interface ActiveIsolatedLoginSession {
-  flowId: string;
+  controller: AbortController;
   profileDir: string;
   bridge?: LoginProxyBridge;
   childExited: boolean;
   pendingDirCleanupOnExit: boolean;
-  autoCleanupTimer: NodeJS.Timeout;
+  timer?: NodeJS.Timeout;
+  launch?: Promise<IsolatedLoginBrowserResult>;
+  disposal?: Promise<void>;
 }
 
 function sanitizeFlowId(flowId: string): string {
@@ -189,129 +196,128 @@ export class IsolatedBrowserLoginManager {
 
   async open(
     input: IsolatedLoginBrowserInput,
-    options: {
-      preferredTarget: BrowserTargetId;
-      runtime: ExternalAppRuntime;
-    },
+    options: OpenIsolatedLoginOptions,
   ): Promise<IsolatedLoginBrowserResult> {
-    const safeFlowId = sanitizeFlowId(input.flowId);
+    const { flowId } = input;
+    const safeFlowId = sanitizeFlowId(flowId);
     const proxyUrl = input.proxyUrl?.trim() || undefined;
-    const browser = resolveIsolatedBrowserExecutable(options.preferredTarget, options.runtime);
-    if (!browser) {
-      throw new Error(
-        "No supported browser (Chrome, Edge, Brave, Chromium, or Firefox) was found for isolated login. Copy the authorization link and open it in your browser manually.",
-      );
+    if (input.strictProxy && !proxyUrl) {
+      throw new Error("Strict proxy mode requires a proxy for Codex login.");
     }
 
-    // Tear down any previous isolated session for the same flow before spawning a fresh one.
-    await this.cleanup(input.flowId);
-
-    const profileDir = path.join(
-      this.tempRootDir,
-      `${safeFlowId}-${randomBytes(4).toString("hex")}`,
-    );
-    await mkdir(profileDir, { recursive: true, mode: 0o700 });
-    this.activeDirs.add(profileDir);
-
-    let bridge: LoginProxyBridge | undefined;
+    const session: ActiveIsolatedLoginSession = {
+      controller: new AbortController(),
+      profileDir: path.join(this.tempRootDir, `${safeFlowId}-${randomBytes(4).toString("hex")}`),
+      childExited: true,
+      pendingDirCleanupOnExit: false,
+    };
+    const previous = this.sessions.get(flowId);
+    const previousDisposal = previous ? this.disposeSession(flowId, previous) : undefined;
+    this.sessions.set(flowId, session);
     try {
-      if (proxyUrl) {
-        bridge = await this.startBridgeFn(proxyUrl);
-      }
-
-      if (browser.family === "firefox") {
-        await writeFile(
-          path.join(profileDir, "user.js"),
-          buildFirefoxUserJs(bridge?.port),
-          { encoding: "utf8", mode: 0o600 },
-        );
-      }
-
-      const args = buildIsolatedBrowserLaunchArgs(browser, profileDir, input.url, bridge);
-      const env = createIsolatedBrowserEnv(options.runtime.env, Boolean(bridge));
-
-      const child = this.spawnFn(browser.command, args, {
-        detached: options.runtime.platform !== "win32",
-        stdio: "ignore",
-        windowsHide: false,
-        env,
-      });
-
-      await new Promise<void>((resolve, reject) => {
-        let settled = false;
-        child.once("error", (error) => {
-          if (settled) return;
-          settled = true;
-          reject(error);
-        });
-        child.once("spawn", () => {
-          if (settled) return;
-          settled = true;
-          child.unref();
-          resolve();
-        });
-      });
-
-      const autoCleanupTimer = setTimeout(() => {
-        void this.cleanup(input.flowId);
+      session.launch = this.launchSession(session, input.url, proxyUrl, options, previousDisposal);
+      const result = await session.launch;
+      session.controller.signal.throwIfAborted();
+      session.timer = setTimeout(() => {
+        void this.disposeSession(flowId, session);
       }, this.autoCleanupMs);
-      autoCleanupTimer.unref?.();
-
-      const session: ActiveIsolatedLoginSession = {
-        flowId: input.flowId,
-        profileDir,
-        bridge,
-        childExited: false,
-        pendingDirCleanupOnExit: false,
-        autoCleanupTimer,
-      };
-      this.sessions.set(input.flowId, session);
-
-      child.once("exit", () => {
-        session.childExited = true;
-        if (session.pendingDirCleanupOnExit) {
-          session.pendingDirCleanupOnExit = false;
-          void tryRemoveDirectory(session.profileDir).finally(() => {
-            this.activeDirs.delete(session.profileDir);
-          });
-        }
-      });
-
-      return {
-        browserId: browser.id,
-        browserLabel: browser.label,
-        usingProxyBridge: Boolean(bridge),
-      };
+      session.timer.unref();
+      return result;
     } catch (error) {
-      if (bridge) {
-        await bridge.close().catch(() => undefined);
-      }
-      await tryRemoveDirectory(profileDir);
-      this.activeDirs.delete(profileDir);
+      await this.disposeSession(flowId, session);
       throw error;
     }
   }
 
+  private async launchSession(
+    session: ActiveIsolatedLoginSession,
+    url: string,
+    proxyUrl: string | undefined,
+    options: OpenIsolatedLoginOptions,
+    previousDisposal: Promise<void> | undefined,
+  ): Promise<IsolatedLoginBrowserResult> {
+    const { signal } = session.controller;
+    await previousDisposal;
+    signal.throwIfAborted();
+    const preferredTarget = await options.resolvePreferredTarget();
+    signal.throwIfAborted();
+    const browser = resolveIsolatedBrowserExecutable(preferredTarget, options.runtime);
+    if (!browser) {
+      throw new Error(
+        "No supported browser (Chrome, Edge, Brave, Chromium, or Firefox) was found for isolated login.",
+      );
+    }
+
+    const { profileDir } = session;
+    this.activeDirs.add(profileDir);
+    await mkdir(profileDir, { recursive: true, mode: 0o700 });
+    signal.throwIfAborted();
+    if (proxyUrl) {
+      session.bridge = await this.startBridgeFn(proxyUrl);
+      signal.throwIfAborted();
+    }
+    if (browser.family === "firefox") {
+      await writeFile(path.join(profileDir, "user.js"), buildFirefoxUserJs(session.bridge?.port), {
+        encoding: "utf8",
+        mode: 0o600,
+      });
+      signal.throwIfAborted();
+    }
+
+    const args = buildIsolatedBrowserLaunchArgs(browser, profileDir, url, session.bridge);
+    const child = this.spawnFn(browser.command, args, {
+      detached: options.runtime.platform !== "win32",
+      stdio: "ignore",
+      windowsHide: false,
+      env: createIsolatedBrowserEnv(options.runtime.env, Boolean(session.bridge)),
+    });
+    child.once("exit", () => {
+      session.childExited = true;
+      if (session.pendingDirCleanupOnExit) {
+        session.pendingDirCleanupOnExit = false;
+        void tryRemoveDirectory(profileDir).finally(() => this.activeDirs.delete(profileDir));
+      }
+    });
+    const { promise: spawned, resolve, reject } = Promise.withResolvers<void>();
+    child.once("error", reject);
+    child.once("spawn", () => {
+      session.childExited = false;
+      child.unref();
+      resolve();
+    });
+    await spawned;
+    return {
+      browserId: browser.id,
+      browserLabel: browser.label,
+      usingProxyBridge: Boolean(session.bridge),
+    };
+  }
+
   async cleanup(flowId: string): Promise<void> {
     const session = this.sessions.get(flowId);
-    if (!session) return;
-    this.sessions.delete(flowId);
-    clearTimeout(session.autoCleanupTimer);
+    if (session) await this.disposeSession(flowId, session);
+  }
 
-    if (session.bridge) {
-      const bridge = session.bridge;
-      session.bridge = undefined;
-      await bridge.close().catch(() => undefined);
-    }
-
-    const removed = await tryRemoveDirectory(session.profileDir);
-    if (removed) {
-      this.activeDirs.delete(session.profileDir);
-    } else if (!session.childExited) {
-      // On Windows, Chrome/Edge holds file locks until the user closes the window.
-      // Defer cleanup until child exit; startup sweep also serves as the final safety net.
-      session.pendingDirCleanupOnExit = true;
-    }
+  private disposeSession(flowId: string, session: ActiveIsolatedLoginSession): Promise<void> {
+    if (session.disposal) return session.disposal;
+    session.controller.abort();
+    clearTimeout(session.timer);
+    session.disposal = (async () => {
+      // Startup owns any resources it has not yet acquired; wait for it to stop before disposing.
+      await session.launch?.catch(() => undefined);
+      await session.bridge?.close().catch(() => undefined);
+      if (this.activeDirs.has(session.profileDir)) {
+        const removed = await tryRemoveDirectory(session.profileDir);
+        if (removed || session.childExited) {
+          this.activeDirs.delete(session.profileDir);
+        } else {
+          // Windows may hold the profile files open until the browser exits.
+          session.pendingDirCleanupOnExit = true;
+        }
+      }
+      if (this.sessions.get(flowId) === session) this.sessions.delete(flowId);
+    })();
+    return session.disposal;
   }
 
   async cleanupAll(): Promise<void> {
