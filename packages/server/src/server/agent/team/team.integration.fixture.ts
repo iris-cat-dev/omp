@@ -14,6 +14,7 @@ import {
 import { DaemonClient } from "../../test-utils/daemon-client.js";
 import { createTestAgentClients } from "../../test-utils/fake-agent-client.js";
 import { OmpAgentClient } from "../providers/omp/agent.js";
+import type { AgentManager } from "../agent-manager.js";
 import type {
   AgentCapabilityFlags,
   AgentClient,
@@ -36,14 +37,15 @@ import { ompHistoryRuntimeSettings } from "../providers/omp/test-utils/history-s
 
 const eventDeadline = () => AbortSignal.timeout(8_000);
 
-export type NativeTurn = {
+export interface NativeTurn {
   agentId: string;
   prompt: string;
   session: FakeOmpSession;
   launch: Pick<OmpStartSessionInput, "model" | "session">;
   desktopTeamAccountId: number | null;
+  stream(text: string): Promise<OmpAgentMessage>;
   finish(text?: string): Promise<void>;
-};
+}
 
 export function modelId(model: OmpModel): string {
   return `${model.provider}/${model.id}`;
@@ -128,27 +130,31 @@ export class ScriptedOmp extends FakeOmp {
       session.beginTurn();
       const deferPromptEcho = this.deferWorkerPromptEcho && input.desktopTeamWorker !== undefined;
       if (!deferPromptEcho) session.acceptPrompt(prompt, entryId, options?.clientMessageId);
+      const stream = async (text: string): Promise<OmpAgentMessage> => {
+        const responseId = randomUUID();
+        const message = {
+          role: "assistant",
+          content: [{ type: "text", text }],
+          responseId,
+        } satisfies OmpAgentMessage;
+        await append(message, responseId);
+        session.streamAssistantText(text, responseId);
+        if (deferPromptEcho) session.acceptPrompt(prompt, entryId, options?.clientMessageId);
+        return message;
+      };
       this.turns.push({
         agentId,
         prompt,
         session,
         launch: { model: input.model, session: input.session },
         desktopTeamAccountId,
+        stream,
         finish: async (text) => {
           if (text === undefined) {
             session.finishTurnWithEmptyAgentEnd();
             return;
           }
-          const responseId = randomUUID();
-          const message = {
-            role: "assistant",
-            content: [{ type: "text", text }],
-            responseId,
-          } satisfies OmpAgentMessage;
-          await append(message, responseId);
-          session.streamAssistantText(text, responseId);
-          if (deferPromptEcho) session.acceptPrompt(prompt, entryId, options?.clientMessageId);
-          session.finishTurn(message);
+          session.finishTurn(await stream(text));
         },
       });
       this.events.emit("turn");
@@ -421,6 +427,19 @@ class ScriptedAntigravityClient implements AgentClient {
   }
 }
 
+export interface TeamFixture {
+  cwd: string;
+  readonly paseoHome: string;
+  readonly client: DaemonClient;
+  readonly agentManager: AgentManager;
+  readonly runtime: ScriptedOmp;
+  readonly antigravity: ScriptedAntigravityClient;
+  createLead(setup: TeamSetup, initialPrompt?: string): Promise<string>;
+  reconnect(): Promise<DaemonClient>;
+  restart(catalog?: OmpModel[]): Promise<void>;
+  close(): Promise<void>;
+}
+
 export async function createTeamFixture(
   models: OmpModel[],
   options?: {
@@ -429,7 +448,7 @@ export async function createTeamFixture(
     antigravityAvailable?: boolean;
     teamAccountsAvailable?: boolean;
   },
-) {
+): Promise<TeamFixture> {
   const root = await mkdtemp(join(tmpdir(), "desktop-team-e2e-"));
   const cwd = join(root, "checkout");
   const nativeDir = join(root, "native");

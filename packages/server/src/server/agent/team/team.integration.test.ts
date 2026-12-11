@@ -8,7 +8,7 @@ import {
   type TeamView,
 } from "@omp-desktop/protocol/agent-team";
 import { OMP_DESKTOP_RPC_BOOTSTRAP_PROVIDER_ID } from "../providers/omp/agent.js";
-import type { OmpModel } from "../providers/omp/rpc-types.js";
+import type { OmpModel, OmpRuntimeEvent } from "../providers/omp/rpc-types.js";
 import type { TeamAssignment } from "./scheduler.js";
 import { TeamStore } from "./store.js";
 import {
@@ -23,6 +23,7 @@ import {
   socketEvent,
   waitForTeam,
   type NativeTurn,
+  type TeamFixture,
 } from "./team.integration.fixture.js";
 
 const routineSecond = { provider: "fixture", id: "small-z", int: 30 } satisfies OmpModel;
@@ -66,6 +67,71 @@ function worker(view: TeamView, id: string) {
   const row = view.cycle?.workers.find((candidate) => candidate.id === id);
   if (!row) throw new Error(`Worker ${id} is missing from Team ${view.leadId}`);
   return row;
+}
+
+async function startSummaryWorker(fixture: TeamFixture, key: string) {
+  const leadId = await fixture.createLead(manualSetup);
+  const lead = await fixture.runtime.turn(leadId);
+  const [assigned] = await dispatch(lead, assignment(key));
+  const member = await fixture.runtime.turn(assigned!.workerId);
+  // Native prompt publication precedes streamWorker's accepted-turn subscription.
+  await waitForTeam(
+    fixture.client,
+    leadId,
+    (view) => worker(view, member.agentId).phase === "running",
+  );
+  await fixture.client.setAgentTimelineSubscription([member.agentId]);
+  return { leadId, member };
+}
+
+async function streamWorkerText(fixture: TeamFixture, turn: NativeTurn, text: string) {
+  const received = socketEvent(
+    fixture.client,
+    "agent_stream",
+    ({ payload }) =>
+      payload.agentId === turn.agentId &&
+      payload.event.type === "timeline" &&
+      payload.event.item.type === "assistant_message" &&
+      payload.event.item.text === text,
+  );
+  // Write the native journal first and wait for the actual assistant timeline event,
+  // not just synchronous native RPC ordering, before publishing trailing telemetry.
+  const message = await turn.stream(text);
+  await received;
+  return message;
+}
+
+async function startWorkerTool(
+  fixture: TeamFixture,
+  turn: NativeTurn,
+  toolCallId: string,
+  command: string,
+) {
+  const started = socketEvent(
+    fixture.client,
+    "agent_stream",
+    ({ payload }) =>
+      payload.agentId === turn.agentId &&
+      payload.event.type === "timeline" &&
+      payload.event.item.type === "tool_call" &&
+      payload.event.item.callId === toolCallId &&
+      payload.event.item.status === "running",
+  );
+  turn.session.emit({
+    type: "tool_execution_start",
+    toolCallId,
+    toolName: "bash",
+    args: { command },
+  });
+  await started;
+}
+
+async function settledSummaryWorker(fixture: TeamFixture, leadId: string, workerId: string) {
+  const view = await waitForTeam(fixture.client, leadId, (candidate) => {
+    const phase = worker(candidate, workerId).phase;
+    return phase === "completed" || phase === "failed";
+  });
+  return worker(view, workerId);
 }
 
 describe("OMP Team over the Desktop daemon", () => {
@@ -712,6 +778,230 @@ describe("OMP Team over the Desktop daemon", () => {
         { phase: "completed", modelSelection: "inherit" },
         { phase: "completed", modelSelection: "inherit" },
       ]);
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  test("keeps the final Worker summary when a native retry recovers after the answer", async () => {
+    const fixture = await createTeamFixture(models);
+    try {
+      const { leadId, member } = await startSummaryWorker(fixture, "retry-final");
+      member.session.emit({
+        type: "auto_retry_start",
+        attempt: 1,
+        maxAttempts: 3,
+        delayMs: 0,
+        errorMessage: "Temporary provider failure",
+      });
+      const summary = "Recovered and verified the final result.";
+      const message = await streamWorkerText(fixture, member, summary);
+      member.session.emit({ type: "auto_retry_end", attempt: 1, success: true });
+      member.session.finishTurn(message);
+      expect(await settledSummaryWorker(fixture, leadId, member.agentId)).toMatchObject({
+        phase: "completed",
+        summary,
+        error: null,
+      });
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  test("recovers consecutive native retries mid-task and completes the final Worker result", async () => {
+    const fixture = await createTeamFixture(models);
+    let unsubscribe = () => {};
+    try {
+      const { leadId, member } = await startSummaryWorker(fixture, "retry-consecutive");
+      const retryCards = new Map<string, string>();
+      unsubscribe = fixture.client.on("agent_stream", ({ payload }) => {
+        if (payload.agentId !== member.agentId || payload.event.type !== "timeline") return;
+        const item = payload.event.item;
+        if (item.type === "tool_call" && item.name === "omp_auto_retry") {
+          retryCards.set(item.callId, item.status);
+        }
+      });
+      for (const attempt of [1, 2]) {
+        member.session.emit({
+          type: "auto_retry_start",
+          attempt,
+          maxAttempts: 3,
+          delayMs: 0,
+          errorMessage: "Temporary provider failure",
+        });
+      }
+      await streamWorkerText(fixture, member, "Recovered the request; checking the result.");
+      const recovered = socketEvent(
+        fixture.client,
+        "agent_stream",
+        ({ payload }) =>
+          payload.agentId === member.agentId &&
+          payload.event.type === "timeline" &&
+          payload.event.item.type === "tool_call" &&
+          payload.event.item.callId === "omp-auto-retry:2" &&
+          payload.event.item.status === "completed",
+      );
+      member.session.emit({ type: "auto_retry_end", attempt: 2, success: true });
+      await recovered;
+      // The first retry card must already be terminal, not canceled by final completion.
+      expect([...retryCards.entries()]).toEqual([
+        ["omp-auto-retry:1", "failed"],
+        ["omp-auto-retry:2", "completed"],
+      ]);
+      const toolCallId = randomUUID();
+      await startWorkerTool(fixture, member, toolCallId, "printf verified");
+      member.session.emit({
+        type: "tool_execution_end",
+        toolCallId,
+        toolName: "bash",
+        result: { content: [{ type: "text", text: "verified" }] },
+        isError: false,
+      });
+      const summary = "The task succeeded after two native retry attempts.";
+      const message = await streamWorkerText(fixture, member, summary);
+      member.session.finishTurn(message);
+      expect(await settledSummaryWorker(fixture, leadId, member.agentId)).toMatchObject({
+        phase: "completed",
+        summary,
+        error: null,
+      });
+    } finally {
+      unsubscribe();
+      await fixture.close();
+    }
+  });
+
+  test.each([
+    {
+      name: "compaction",
+      events: [
+        { type: "auto_compaction_start", reason: "context", action: "compact" },
+        { type: "auto_compaction_end", aborted: false, willRetry: false },
+        { type: "manual_compaction_start" },
+        { type: "manual_compaction_end", aborted: false },
+      ],
+    },
+    {
+      name: "notices",
+      events: [
+        { type: "notice", level: "info", message: "Provider recovered" },
+        { type: "notice", level: "warning", message: "Runtime warning" },
+        { type: "notice", level: "error", message: "Nonfatal runtime notice" },
+      ],
+    },
+    {
+      name: "synthetic retry and fallback statuses",
+      events: [
+        {
+          type: "auto_retry_start",
+          attempt: 1,
+          maxAttempts: 3,
+          delayMs: 0,
+          errorMessage: "Temporary provider failure",
+        },
+        { type: "auto_retry_end", attempt: 1, success: true },
+        { type: "retry_fallback_applied", from: "initial", to: "fallback", role: "worker" },
+        { type: "retry_fallback_succeeded", model: "fallback", role: "worker" },
+        { type: "goal_updated", goal: null },
+      ],
+    },
+    {
+      name: "todos and extension notifications",
+      events: [
+        { type: "todo_reminder", todos: [{ content: "Verify the result", status: "completed" }] },
+        {
+          type: "extension_error",
+          extensionPath: "/fixture/notice.ts",
+          event: "after_response",
+          error: "Nonfatal extension notification",
+        },
+      ],
+    },
+  ] satisfies Array<{ name: string; events: OmpRuntimeEvent[] }>)(
+    "preserves the exact final Worker summary after $name",
+    async ({ name, events }) => {
+      const fixture = await createTeamFixture(models);
+      try {
+        const { leadId, member } = await startSummaryWorker(fixture, name);
+        const summary = "Verified all changes.\nNo remaining blockers.";
+        const message = await streamWorkerText(fixture, member, summary);
+        for (const event of events) member.session.emit(event);
+        member.session.finishTurn(message);
+        expect(await settledSummaryWorker(fixture, leadId, member.agentId)).toMatchObject({
+          phase: "completed",
+          summary,
+          error: null,
+        });
+      } finally {
+        await fixture.close();
+      }
+    },
+  );
+
+  test.each(["completed", "failed", "canceled"] as const)(
+    "invalidates pre-tool progress but preserves the final summary after a %s real tool update",
+    async (status) => {
+      const fixture = await createTeamFixture(models);
+      try {
+        const { leadId, member } = await startSummaryWorker(fixture, `real-tool-${status}`);
+        await streamWorkerText(fixture, member, "I am checking the implementation.");
+        const toolCallId = randomUUID();
+        await startWorkerTool(fixture, member, toolCallId, "printf verified");
+        const summary = "Checked the implementation and delivered the final result.";
+        const message = await streamWorkerText(fixture, member, summary);
+        const terminal = socketEvent(
+          fixture.client,
+          "agent_stream",
+          ({ payload }) =>
+            payload.agentId === member.agentId &&
+            payload.event.type === "timeline" &&
+            payload.event.item.type === "tool_call" &&
+            payload.event.item.callId === toolCallId &&
+            payload.event.item.status === status,
+        );
+        member.session.emit({
+          type: "tool_execution_end",
+          toolCallId,
+          toolName: "bash",
+          result: {
+            content: [{ type: "text", text: "Tool settled" }],
+            details: { cancelled: status === "canceled" },
+          },
+          isError: status === "failed",
+        });
+        await terminal;
+        member.session.finishTurn(message);
+        expect(await settledSummaryWorker(fixture, leadId, member.agentId)).toMatchObject({
+          phase: "completed",
+          summary,
+          error: null,
+        });
+      } finally {
+        await fixture.close();
+      }
+    },
+  );
+
+  test("fails a tool-only Worker turn instead of reusing pre-tool progress", async () => {
+    const fixture = await createTeamFixture(models);
+    try {
+      const { leadId, member } = await startSummaryWorker(fixture, "tool-only");
+      await streamWorkerText(fixture, member, "I will inspect the implementation.");
+      const toolCallId = randomUUID();
+      await startWorkerTool(fixture, member, toolCallId, "printf inspected");
+      member.session.emit({
+        type: "tool_execution_end",
+        toolCallId,
+        toolName: "bash",
+        result: { content: [{ type: "text", text: "inspected" }] },
+        isError: false,
+      });
+      await member.finish();
+      expect(await settledSummaryWorker(fixture, leadId, member.agentId)).toMatchObject({
+        phase: "failed",
+        summary: null,
+        error: "Worker finished without a result",
+      });
     } finally {
       await fixture.close();
     }

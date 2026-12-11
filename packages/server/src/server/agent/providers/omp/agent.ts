@@ -5963,6 +5963,37 @@ export class OmpAgentSession implements AgentSession {
     if (!mappedEvent.handled) {
       return false;
     }
+    const retryItem = mappedEvent.item;
+    if (
+      retryItem?.type === "tool_call" &&
+      retryItem.metadata?.synthetic === true &&
+      (retryItem.metadata.source === "omp_auto_retry_start" ||
+        retryItem.metadata.source === "omp_auto_retry_end")
+    ) {
+      // Native retries emit one end for the sequence, not one end per attempt.
+      for (const [callId, item] of this.activeRuntimeToolCalls) {
+        if (
+          callId === retryItem.callId ||
+          item.metadata?.synthetic !== true ||
+          item.metadata?.source !== "omp_auto_retry_start"
+        ) {
+          continue;
+        }
+        this.activeRuntimeToolCalls.delete(callId);
+        this.emit({
+          type: "timeline",
+          provider: this.provider,
+          item: {
+            ...item,
+            status: "failed",
+            error:
+              retryItem.metadata.source === "omp_auto_retry_start"
+                ? `Superseded by OMP retry attempt ${retryItem.metadata.attempt}`
+                : `OMP retry sequence ended at attempt ${retryItem.metadata.attempt}`,
+          },
+        });
+      }
+    }
     if (mappedEvent.item) {
       if (mappedEvent.item.type === "compaction") {
         this.emitCompactionTimeline({

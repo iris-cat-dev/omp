@@ -99,6 +99,8 @@ In iPad browsers, switching workflows leaves the keyboard closed when you aren't
 
 Standard and Enhanced use OMP's native retry policy for temporary model-request failures. Retry status appears in the current turn, and no new user message is sent. If OMP cannot recover or reaches its retry limit, the turn ends with an error. **Stop** cancels retries in progress.
 
+When native retries need multiple attempts, an unsuccessful attempt stops showing as running as soon as the next attempt starts. Recovered retry records do not remain active until the final answer.
+
 Both modes still continue responses that hit the model's output-length limit so the model can finish the existing answer.
 
 Plan cards use accent colors for section headings and numbered steps. Inline code, such as file paths and identifiers, uses a tinted monospace style. Fenced blocks use the configured syntax theme when their language is supported.
@@ -140,6 +142,8 @@ Call `team_list` with `{}` for the current Team overview and first page of Worke
 In `team_dispatch`, send each `assignments` entry as an object. List write scopes in `files` relative to the workspace checkout (for example, `src/index.ts`), even if Antigravity's native file tools use absolute paths. Do not include drive letters, leading `/` or `./`, trailing slashes, or empty, `.` or `..` segments. Use `files: []` for read-only work; an empty list for a writer reserves the entire checkout.
 
 Only the leader can dispatch an independent Reviewer, with `role: "reviewer"`, a distinct `reviewFocus`, and `files: []`. A direct OMP Worker leaves out `role` and `reviewFocus` and can delegate one layer within its declared scope. It ends its current turn while delegated Workers run, freeing its slot and keeping the scope reserved against unrelated writes. It then continues in its original conversation with the delegated results. `team_checkpoint` saves the Worker’s progress, next steps, and blocker for handoff and recovery.
+
+A Worker keeps its final result when native retry recovery, context compaction, runtime notices, or tool completion updates arrive after its answer. Only a new, non-synthetic running tool call discards pre-tool progress; a tool-only turn without a final answer still fails.
 
 Shared notes and the team mailbox support both agent tools (`team_notes`, `team_send_message`, `team_read_mailbox`) and direct human collaboration from the workbench's **Collaboration** tab. During an active or paused cycle, you can add, edit, or delete shared notes (readable by OMP teammates and injected into newly launched Antigravity CLI Workers) and post messages to the leader, everyone, or a specific teammate, with an optional urgent wake-up when addressing the leader. While a cycle is running, you can also send follow-up instructions directly in the leader's conversation even when the leader is idle waiting for Workers—the daemon admits a mid-cycle collaboration turn on the active cycle without interrupting healthy Workers.
 

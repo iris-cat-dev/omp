@@ -1277,10 +1277,14 @@ export class TeamService {
             });
             break;
           case "timeline":
-            // Native prompt echo can arrive after the answer while its journal ID resolves.
+            // Only a real new tool invalidates the assistant's pre-tool progress.
             if (event.item.type === "assistant_message") {
               summary = shorten(summary + event.item.text, 4096);
-            } else if (event.item.type !== "reasoning" && event.item.type !== "user_message") {
+            } else if (
+              event.item.type === "tool_call" &&
+              event.item.status === "running" &&
+              event.item.metadata?.synthetic !== true
+            ) {
               summary = "";
             }
             break;

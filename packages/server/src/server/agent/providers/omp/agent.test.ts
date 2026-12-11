@@ -4,7 +4,7 @@ import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import type { AgentRunResult } from "../../agent-sdk-types.js";
+import type { AgentRunResult, AgentTimelineItem } from "../../agent-sdk-types.js";
 import type { PaseoToolCatalog } from "../../tools/types.js";
 import type { OmpNoTurnScheduler, OmpProviderIdleScheduler } from "./agent.js";
 import type { OmpUsagePollScheduler } from "./usage-poller.js";
@@ -47,6 +47,16 @@ function workflowDisplayRequests(requests: Array<{ message: string; imageCount: 
     ...request,
     message: getOmpWorkflowDisplayText(request.message),
   }));
+}
+
+function nativeRetryItems(omp: OmpHarness) {
+  return omp
+    .timeline()
+    .flatMap((item) => (item.type === "tool_call" && item.name === "omp_auto_retry" ? [item] : []));
+}
+
+function nativeRetryCard(item: Extract<AgentTimelineItem, { type: "tool_call" }>) {
+  return { callId: item.callId, status: item.status, error: item.error };
 }
 
 function deferred<T>() {
@@ -2234,6 +2244,139 @@ describe("OMP agent client and session", () => {
           error: expect.stringContaining(streamError.errorMessage),
         }),
       );
+    });
+
+    test.each([
+      ["success", true, "completed", 1, 0],
+      ["exhaustion", false, "failed", 0, 1],
+    ] as const)(
+      "settles superseded native retry cards before the final answer on %s",
+      async (_outcome, success, status, completedTurns, failedTurns) => {
+        const omp = await startEnhancedTurn();
+        const runtime = omp.runtime();
+        runtime.emit({
+          type: "tool_execution_start",
+          toolCallId: "unrelated-tool",
+          toolName: "bash",
+          args: { command: "sleep 30" },
+        });
+        startNativeRetry(omp);
+        expect(omp.runningToolCallIds()).toEqual(["unrelated-tool", "omp-auto-retry:1"]);
+
+        runtime.beginTurn();
+        runtime.emit({
+          type: "auto_retry_start",
+          attempt: 2,
+          maxAttempts: 3,
+          delayMs: 500,
+          errorMessage: streamError.errorMessage,
+        });
+
+        expect(omp.runningToolCallIds()).toEqual(["unrelated-tool", "omp-auto-retry:2"]);
+        expect(nativeRetryItems(omp).map(nativeRetryCard)).toEqual([
+          { callId: "omp-auto-retry:1", status: "running", error: null },
+          {
+            callId: "omp-auto-retry:1",
+            status: "failed",
+            error: "Superseded by OMP retry attempt 2",
+          },
+          { callId: "omp-auto-retry:2", status: "running", error: null },
+        ]);
+        expect(omp.completedTurnCount()).toBe(0);
+        expect(omp.failedTurnCount()).toBe(0);
+
+        runtime.emit({
+          type: "auto_retry_end",
+          attempt: 2,
+          success,
+          ...(success ? {} : { finalError: streamError.errorMessage }),
+        });
+
+        expect(omp.runningToolCallIds()).toEqual(["unrelated-tool"]);
+        expect(nativeRetryItems(omp).at(-1)).toMatchObject({
+          callId: "omp-auto-retry:2",
+          status,
+        });
+        const retryItemsBeforeCompletion = nativeRetryItems(omp);
+
+        runtime.emit({
+          type: "tool_execution_end",
+          toolCallId: "unrelated-tool",
+          toolName: "bash",
+          result: { content: [{ type: "text", text: "done" }] },
+        });
+        if (success) runtime.streamAssistantText("recovered", "recovery");
+        runtime.finishTurn(
+          success
+            ? {
+                role: "assistant",
+                content: [{ type: "text", text: "recovered" }],
+                stopReason: "stop",
+              }
+            : streamError,
+        );
+        await waitForImmediate();
+
+        expect(nativeRetryItems(omp)).toEqual(retryItemsBeforeCompletion);
+        expect(omp.runningToolCallIds()).toEqual([]);
+        expect(omp.completedTurnCount()).toBe(completedTurns);
+        expect(omp.failedTurnCount()).toBe(failedTurns);
+        expect(runtime.followUpRequests).toEqual([]);
+      },
+    );
+
+    test("settles an unobserved native retry end and allows attempt counts in a later independent sequence", async () => {
+      const omp = await startEnhancedTurn();
+      const runtime = omp.runtime();
+      startNativeRetry(omp);
+      runtime.emit({ type: "auto_retry_end", attempt: 2, success: true });
+
+      expect(omp.runningToolCallIds()).toEqual([]);
+      expect(nativeRetryItems(omp).map(nativeRetryCard)).toEqual([
+        { callId: "omp-auto-retry:1", status: "running", error: null },
+        {
+          callId: "omp-auto-retry:1",
+          status: "failed",
+          error: "OMP retry sequence ended at attempt 2",
+        },
+        { callId: "omp-auto-retry:2", status: "completed", error: null },
+      ]);
+      runtime.streamAssistantText("first recovery", "first-recovery");
+      runtime.finishTurn({
+        role: "assistant",
+        content: [{ type: "text", text: "first recovery" }],
+        stopReason: "stop",
+      });
+      await waitForImmediate();
+      expect(omp.completedTurnCount()).toBe(1);
+      expect(nativeRetryItems(omp)).toHaveLength(3);
+
+      await omp.requireStartTurn("another request");
+      runtime.beginTurn();
+      runtime.acceptPrompt("another request", "user-2");
+      startNativeRetry(omp);
+      expect(omp.runningToolCallIds()).toEqual(["omp-auto-retry:1"]);
+      runtime.beginTurn();
+      runtime.emit({ type: "auto_retry_end", attempt: 1, success: true });
+      expect(omp.runningToolCallIds()).toEqual([]);
+      const retryItemsBeforeCompletion = nativeRetryItems(omp);
+      runtime.streamAssistantText("second recovery", "second-recovery");
+      runtime.finishTurn({
+        role: "assistant",
+        content: [{ type: "text", text: "second recovery" }],
+        stopReason: "stop",
+      });
+      await waitForImmediate();
+
+      expect(nativeRetryItems(omp)).toEqual(retryItemsBeforeCompletion);
+      expect(nativeRetryItems(omp).slice(3)).toMatchObject([
+        { callId: "omp-auto-retry:1", status: "running" },
+        { callId: "omp-auto-retry:1", status: "completed" },
+      ]);
+      expect(omp.completedTurnCount()).toBe(2);
+      expect(omp.failedTurnCount()).toBe(0);
+      expect(omp.runningToolCallIds()).toEqual([]);
+      expect(runtime.followUpRequests).toEqual([]);
     });
 
     test.each([
