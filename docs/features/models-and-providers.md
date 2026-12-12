@@ -61,7 +61,7 @@ If discovery finds no models, the form offers manual entry and keeps the current
 
 Updating OMP, saving provider configuration, or signing in/out refreshes the affected provider's global catalog. Open clients receive the refreshed result, or a terminal unavailable/error state, without reopening a picker or reloading the application.
 
-In provider settings, **Refresh** refreshes both provider/account management and the host model catalog. The sidebar continues receiving updates from the last-focused, still-mounted workspace while settings is open. Background workspaces cannot replace that source, and closing it removes its controls rather than leaving a stale snapshot.
+In provider settings, **Refresh** refreshes provider/account management and asks OMP to fetch the upstream model catalog without waiting for its discovery cache to expire. Ordinary model-list reads still use the cache. If discovery fails, OMP falls back to its last usable catalog or bundled models. The sidebar continues receiving updates from the last-focused, still-mounted workspace while settings is open. Background workspaces cannot replace that source, and closing it removes its controls rather than leaving a stale snapshot.
 
 When a successful provider/account management read finds models missing from the host's cached catalog—for example, after an SDK update invalidates discovery caches—Desktop reloads the full native catalog and pushes it to open model pickers. Unchanged lists do not start another catalog refresh. Explicitly configured replacement catalogs and local-model forwarding retain their own model scope.
 
@@ -80,6 +80,8 @@ On OMP Desktop, Codex browser sign-in uses a temporary browser profile. Cancel c
 Codex quota requests reuse connections within an account and route, not across accounts. The daemon's shared quota cache retains up to 64 connection pools. An ordinary quota HTTP 403 is a quota error, not an account quarantine; only an explicit account or workspace deactivation can quarantine the matching active credential. A response for a signed-out or replaced credential does not change its profile.
 
 Official Codex OAuth accepts dynamic models only from the dedicated Codex catalog and requires Codex capability metadata per entry. Credentials are never sent to the generic ChatGPT model catalog as a fallback. Temporary failure, invalid JSON, or non-Codex responses preserve the last validated catalog or OMP's built-in models and reasoning options. When upgrading from affected older versions, legacy Codex cache entries whose endpoint/protocol cannot be proven are removed; credentials, other provider caches, and conversation settings are untouched.
+
+If the Codex client version changes and has no validated catalog yet, Desktop can reuse the most recent compatible official catalog for the same OAuth account set until discovery succeeds. A fallback catalog does not count as a fresh result or confirm current model access. Proxy-gateway catalogs and caches from a different account set are not eligible for this cross-version fallback.
 
 ### Connection errors in conversations
 

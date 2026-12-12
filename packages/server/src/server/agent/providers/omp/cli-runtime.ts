@@ -1131,9 +1131,12 @@ class OmpCliRuntimeSession implements OmpRuntimeSession {
     return parseOmpSubagentMessagesResult(validated, await this.process.request(command));
   }
 
-  async getAvailableModels(timeoutMs?: number | null): Promise<OmpModel[]> {
+  async getAvailableModels(timeoutMs?: number | null, refresh = false): Promise<OmpModel[]> {
     const data = OmpModelsResultSchema.parse(
-      await this.request({ type: "get_available_models" }, timeoutMs),
+      await this.request(
+        { type: "get_available_models", refresh: refresh || undefined },
+        timeoutMs,
+      ),
     );
     return data.models ?? [];
   }

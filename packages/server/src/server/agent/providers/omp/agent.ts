@@ -7241,7 +7241,7 @@ export class OmpAgentClient implements AgentClient {
           };
       const models = (
         await runProviderRefreshActivity(context, "get_available_models", () =>
-          catalogSession.getAvailableModels(null),
+          catalogSession.getAvailableModels(null, options.force),
         )
       )
         .map((model): AgentModelDefinition => {

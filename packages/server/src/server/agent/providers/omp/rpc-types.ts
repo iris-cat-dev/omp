@@ -867,7 +867,11 @@ export const OmpRpcCommandSchema = z.discriminatedUnion("type", [
   z.object({ ...OmpCommandBase, type: z.literal("set_ask_dialog"), enabled: z.boolean() }),
   z.object({ ...OmpCommandBase, type: z.literal("set_proxy_policy"), policy: ProxyPolicySchema }),
   z.object({ ...OmpCommandBase, type: z.literal("get_messages") }),
-  z.object({ ...OmpCommandBase, type: z.literal("get_available_models") }),
+  z.object({
+    ...OmpCommandBase,
+    type: z.literal("get_available_models"),
+    refresh: z.boolean().optional(),
+  }),
   z.object({ ...OmpCommandBase, type: z.literal("get_login_providers") }),
   z.object({
     ...OmpCommandBase,

@@ -149,7 +149,7 @@ export interface OmpRuntimeSession {
   appendSessionAnnotation(customType: string, data: unknown): Promise<string>;
   getSubagents(): Promise<OmpSubagentSnapshot[]>;
   getSubagentMessages(selector: OmpSubagentMessagesSelector): Promise<OmpSubagentMessagesResult>;
-  getAvailableModels(timeoutMs?: number | null): Promise<OmpModel[]>;
+  getAvailableModels(timeoutMs?: number | null, refresh?: boolean): Promise<OmpModel[]>;
   /** Native control availability, independent of the catalog session's selected model. */
   getServiceTierCapabilities?(): Promise<OmpServiceTierCapabilities>;
   getLocalModelGatewayPort?(): Promise<number>;
