@@ -4,13 +4,13 @@
 
 ## 仓库关系与同步原则
 
-| 对象                 | 仓库 / 固定参考                                                                                                                                       |
-| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 原始上游             | [`can1357/oh-my-pi`](https://github.com/can1357/oh-my-pi)                                                                                             |
-| Desktop SDK fork     | [`iris-cat-dev/omp-sdk`](https://github.com/iris-cat-dev/omp-sdk)（以 `omp-sdk/` submodule 固定在 Desktop 中）                                        |
-| 导入源码的上游基线   | [`338d2ce6658dfdbfba19efe0f006f0d5a8edd66d`](https://github.com/can1357/oh-my-pi/commit/338d2ce6658dfdbfba19efe0f006f0d5a8edd66d)（2026-10-29）       |
-| 对应的 fork 导入提交 | `ceee044fa076149e26cfc4a4be1fb1301f917230`（源码树与上述上游基线完全一致）                                                                            |
-| SSH 运行包 SDK 来源 | Desktop Release 对应的 `omp-sdk` submodule 提交，见[打包指南](../packaging.md#remote-runtime-archives) |
+| 对象                 | 仓库 / 固定参考                                                                                                                                 |
+| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| 原始上游             | [`can1357/oh-my-pi`](https://github.com/can1357/oh-my-pi)                                                                                       |
+| Desktop SDK fork     | [`iris-cat-dev/omp-sdk`](https://github.com/iris-cat-dev/omp-sdk)（以 `omp-sdk/` submodule 固定在 Desktop 中）                                  |
+| 导入源码的上游基线   | [`338d2ce6658dfdbfba19efe0f006f0d5a8edd66d`](https://github.com/can1357/oh-my-pi/commit/338d2ce6658dfdbfba19efe0f006f0d5a8edd66d)（2026-10-29） |
+| 对应的 fork 导入提交 | `ceee044fa076149e26cfc4a4be1fb1301f917230`（源码树与上述上游基线完全一致）                                                                      |
+| SSH 运行包 SDK 来源  | Desktop Release 对应的 `omp-sdk` submodule 提交，见[打包指南](../packaging.md#remote-runtime-archives)                                          |
 
 fork 与上游提交历史不相通，不能通过普通 `git merge-base` 判断某项能力是否已接入，也不能仅凭版本号推断缺口。所有上游同步均按功能选择性吸收，保留 fork 合同，不整包覆盖。
 
@@ -24,15 +24,16 @@ fork 与上游提交历史不相通，不能通过普通 `git merge-base` 判断
 
 ### 阶段性上游分析报告
 
-| 文档                                                                 | 日期       | 范围与状态                                                                                                                         |
-| -------------------------------------------------------------------- | ---------- | ---------------------------------------------------------------------------------------------------------------------------------- |
-| [旧 Antigravity 直连退役与 Google 独立修复](2026-11-30-antigravity-retirement-google-gemini.md) | 2026-11-30 | 退役旧直连；合入 Vertex 和 Gemini 修复；保留 Gemini CLI、`.gemini` 与远程固定版本 |
-| [模型额度、缓存与目录兼容修复](2026-11-30-model-quota-cache-discovery.md) | 2026-11-30 | 35 条上游提交的适用修复一次性移植到 SDK 源码（`e86de6ad73`）；远程发布固定不变 |
-| [模型历史回放、网关与压缩修复](2026-11-30-model-replay-gateway-compaction.md) | 2026-11-30 | 第二批 10 条已移植到 SDK 源码（`97d436f352`）；远程发布固定不变 |
-| [模型请求、缓存与供应商修复](2026-11-30-model-request-cache-providers.md) | 2026-11-30 | 22 条上游候选中 20 条移植到 SDK 源码；2 条依赖尚未启用的 Anthropic Message Threads |
-| [Codex / GPT-6.2 `instructions` Prompt Caching 分析](2026-11-22-codex-gpt-6-2-instructions-caching.md) | 2026-11-22 | `dd75fddf6a`、`f54745ac23`、`88fc862ac4` 与 `acdfffa248d`（`uncached-instructions` 切片）的选择性移植、实测缓存与 Node 兼容性验证；已合入 `omp-sdk`（`7fd52c879f`），见 [ports.md](ports.md) |
-| [Antigravity 安全修复与 ACP 集成分析](2026-11-18-antigravity-acp.md) | 2026-11-18 | 历史评估；旧直连已退役，Desktop 另接[官方 `agy` ACP 会话](../features/conversations.md#antigravity-conversations)，未移植上游模型供应商 |
-| [OMP 上游更新与 Desktop SDK 迁移分析](2026-11-08-oh-my-pi-18.18.md)  | 2026-11-08 | `18.14.0` → `18.18.0+` 全面评估（安全修复、子代理 worker、Shell 迁移）；其中 Shell 与部分 Cursor 项已落地，见 [ports.md](ports.md) |
+| 文档                                                                                                      | 日期       | 范围与状态                                                                                                                                                                                   |
+| --------------------------------------------------------------------------------------------------------- | ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [Astra 6.3、Codex 回放与 Gemini/Vertex 恢复](ports.md#2026-12-12--astra-63codex-回放与-geminivertex-恢复) | 2026-12-12 | 选择性移植目录、回放、OAuth 和重试；Desktop 的反重力 Team 桥实测无需修改                                                                                                                     |
+| [旧 Antigravity 直连退役与 Google 独立修复](2026-11-30-antigravity-retirement-google-gemini.md)           | 2026-11-30 | 退役旧直连；合入 Vertex 和 Gemini 修复；保留 Gemini CLI、`.gemini` 与远程固定版本                                                                                                            |
+| [模型额度、缓存与目录兼容修复](2026-11-30-model-quota-cache-discovery.md)                                 | 2026-11-30 | 35 条上游提交的适用修复一次性移植到 SDK 源码（`e86de6ad73`）；远程发布固定不变                                                                                                               |
+| [模型历史回放、网关与压缩修复](2026-11-30-model-replay-gateway-compaction.md)                             | 2026-11-30 | 第二批 10 条已移植到 SDK 源码（`97d436f352`）；远程发布固定不变                                                                                                                              |
+| [模型请求、缓存与供应商修复](2026-11-30-model-request-cache-providers.md)                                 | 2026-11-30 | 22 条上游候选中 20 条移植到 SDK 源码；2 条依赖尚未启用的 Anthropic Message Threads                                                                                                           |
+| [Codex / GPT-6.2 `instructions` Prompt Caching 分析](2026-11-22-codex-gpt-6-2-instructions-caching.md)    | 2026-11-22 | `dd75fddf6a`、`f54745ac23`、`88fc862ac4` 与 `acdfffa248d`（`uncached-instructions` 切片）的选择性移植、实测缓存与 Node 兼容性验证；已合入 `omp-sdk`（`7fd52c879f`），见 [ports.md](ports.md) |
+| [Antigravity 安全修复与 ACP 集成分析](2026-11-18-antigravity-acp.md)                                      | 2026-11-18 | 历史评估；旧直连已退役，Desktop 另接[官方 `agy` ACP 会话](../features/conversations.md#antigravity-conversations)，未移植上游模型供应商                                                      |
+| [OMP 上游更新与 Desktop SDK 迁移分析](2026-11-08-oh-my-pi-18.18.md)                                       | 2026-11-08 | `18.14.0` → `18.18.0+` 全面评估（安全修复、子代理 worker、Shell 迁移）；其中 Shell 与部分 Cursor 项已落地，见 [ports.md](ports.md)                                                           |
 
 ### 关联文档
 

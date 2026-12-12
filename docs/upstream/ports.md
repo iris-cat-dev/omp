@@ -2,6 +2,15 @@
 
 本文件按时间倒序记录从 [`can1357/oh-my-pi`](https://github.com/can1357/oh-my-pi) 选择性合入到 `iris-cat-dev/omp-sdk` 与 `omp-desktop` 的变更。迁移前须遵守 [必须保留的 fork 合同](README.md#必须保留的-fork-合同)。
 
+## 2026-12-12 — Astra 6.3、Codex 回放与 Gemini/Vertex 恢复
+
+- **SDK 提交**：[`b83542b`](https://github.com/iris-cat-dev/omp-sdk/commit/b83542b)；Desktop 同批更新 submodule 固定引用和内置模型目录投影。
+- **目录**：移植 [Astra 6.3](https://github.com/can1357/oh-my-pi/commit/94bc2f29) 和 [Vertex MaaS](https://github.com/can1357/oh-my-pi/commit/ebe28559)。Codex 仍按账号发现，保留默认 272K 窗口，扩展输入上限为 922K；Fast 2×，不新增 Ultrafast。OpenAI API 内置 Astra 6.3 的独立费率，超过 272K 输入按长上下文费率计价。Vertex 仅以去掉 `-maas` 后的 ID 查元数据和评分，不改请求 ID。
+- **Codex / Responses**：移植 [原生历史状态](https://github.com/can1357/oh-my-pi/commit/78bcabad)（含 `e2eea531`）、[压缩落盘](https://github.com/can1357/oh-my-pi/commit/4e1b8997)（含 `3d58936b`）、[V2 请求与档位历史](https://github.com/can1357/oh-my-pi/commit/6bf48bdc)（含 `961e26b4`、`fb931fff`、`5d60037a`、`d74d0402`、`c36aff7a`、`bba05a3b`）、[OAuth 1457](https://github.com/can1357/oh-my-pi/commit/f18aaee5)（含 SSH 单端口约束 `15c2472d`）及 [TTL 分桶统计](https://github.com/can1357/oh-my-pi/commit/ce66d113)（含 `c41cbf78`、`c421ddc0`、`89c1a20e`）。
+- **Gemini / Vertex**：移植 [瞬时错误分类](https://github.com/can1357/oh-my-pi/commit/eeab1c40) 和 [原始上下文重放](https://github.com/can1357/oh-my-pi/commit/0f8596be)（含 `7defcbd2`）。已开始输出的流不从头重放；续传仍走原有限额。未移植 Google Interactions 的单模型日限额或流静默超时。
+- **反重力**：未移植上游 `AgyHost` 的 [并行 MCP](https://github.com/can1357/oh-my-pi/commit/dde2f597) 和 [超长结果](https://github.com/can1357/oh-my-pi/commit/3b1160f5) 补丁。Desktop 的 Team MCP 桥在 Windows 实际命名管道上同时处理了兄弟调用，并完整返回 14,759 字节；未验证官方 `agy` 进程内的结果转存。
+- **保留边界**：不启用 Persistent Thinking、Ultrafast 自动降档或新增账号的第二套刷新策略；不改远程 SDK 发布固定。既有目录缓存按兼容规则指纹校验，升级后的旧指纹缓存不会作为新规则快照使用，订阅目录需先联网刷新。
+
 ## 2026-11-30 — 旧 Antigravity 直连退役与 Google 独立修复
 
 - **SDK 提交**：先退役旧直连（`999563d84d`），再合入 Vertex 与 Gemini 独立修复（`86fda6a15e`）。
