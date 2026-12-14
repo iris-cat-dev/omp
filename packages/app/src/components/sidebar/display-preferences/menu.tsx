@@ -288,6 +288,7 @@ export function SidebarDisplayPreferencesMenu(): ReactElement {
           align="end"
           width={MENU_WIDTH}
           pages={pages}
+          scrollable
           sheetTitle={t("sidebar.display.heading")}
           testID="sidebar-display-preferences-content"
         >
