@@ -44,6 +44,13 @@ export function renderWorkspaceRouteGate(input: {
           onRecover={input.actions.onRecoverWorkspace}
         />
       );
+    case "agentRecovery":
+      return (
+        <WorkspaceAgentRecovery
+          error={input.state.error}
+          onRetry={input.actions.onRecoverWorkspace}
+        />
+      );
     case "needsHostUpgrade":
       return (
         <WorkspaceEmptyState
@@ -166,6 +173,41 @@ function ArchivedWorkspaceRecovery({
           {isRestoring ? t("workspace.route.recovery.restoringAction") : actionLabel}
         </Button>
       </View>
+    </View>
+  );
+}
+
+function WorkspaceAgentRecovery({ error, onRetry }: { error: string | null; onRetry: () => void }) {
+  const { t } = useTranslation();
+
+  return (
+    <View style={styles.emptyState}>
+      {error === null ? (
+        <ThemedLoadingSpinner size="small" uniProps={foregroundMutedColorMapping} />
+      ) : null}
+      <View style={styles.textStack}>
+        <Text style={styles.title}>
+          {error === null
+            ? t("workspace.route.recovery.restoringAgentTitle")
+            : t("workspace.route.recovery.agentFailedTitle")}
+        </Text>
+        {error !== null ? (
+          <Text style={styles.error} testID="workspace-recovery-error">
+            {error}
+          </Text>
+        ) : null}
+      </View>
+      {error !== null ? (
+        <Button
+          size="sm"
+          variant="default"
+          leftIcon={RotateCw}
+          onPress={onRetry}
+          testID="workspace-recovery-action"
+        >
+          {t("workspace.route.recovery.retryAgentAction")}
+        </Button>
+      ) : null}
     </View>
   );
 }

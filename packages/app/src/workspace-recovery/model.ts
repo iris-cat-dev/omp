@@ -11,6 +11,15 @@ type SupportedRecoverableWorkspace = Omit<AuthoritativeRecoverableWorkspace, "ac
   action: SupportedWorkspaceRecoveryAction;
 };
 
+export type WorkspaceRecoveryAttempt =
+  | {
+      stage: "workspace";
+      recovery: SupportedRecoverableWorkspace;
+      agentId: string | null;
+      error: string | null;
+    }
+  | { stage: "agent"; agentId: string; error: string | null };
+
 export type WorkspaceRecoveryModel =
   | { kind: "idle" }
   | { kind: "checking" }
@@ -21,6 +30,7 @@ export type WorkspaceRecoveryModel =
       phase: "ready" | "restoring" | "failed";
       error: string | null;
     }
+  | { kind: "agentRecovery"; error: string | null }
   | { kind: "unsupportedAction"; action: string }
   | {
       kind: "unavailable";
@@ -34,47 +44,6 @@ export interface WorkspaceRecoveryController {
   retryInspection: () => void;
 }
 
-export interface WorkspaceSelectionRecoveryClient {
-  restoreWorkspace: (workspaceId: string) => Promise<unknown>;
-  refreshAgent: (agentId: string) => Promise<unknown>;
-}
-
-export async function recoverWorkspaceSelection(input: {
-  client: WorkspaceSelectionRecoveryClient;
-  workspaceId: string;
-  agentId?: string | null;
-}): Promise<void> {
-  await input.client.restoreWorkspace(input.workspaceId);
-  if (input.agentId) {
-    await input.client.refreshAgent(input.agentId);
-  }
-}
-
-function resolveRecoveryPhase(input: {
-  pending: boolean;
-  error: string | null;
-}): "ready" | "restoring" | "failed" {
-  if (input.pending) {
-    return "restoring";
-  }
-  if (input.error) {
-    return "failed";
-  }
-  return "ready";
-}
-
-function getSupportedRecovery(
-  recovery: AuthoritativeWorkspaceRecoveryState | undefined,
-): SupportedRecoverableWorkspace | null {
-  if (recovery?.kind !== "recoverable") {
-    return null;
-  }
-  if (recovery.action !== "restore" && recovery.action !== "unarchive") {
-    return null;
-  }
-  return { ...recovery, action: recovery.action };
-}
-
 export function resolveWorkspaceRecoveryModel(input: {
   enabled: boolean;
   connected: boolean;
@@ -86,15 +55,17 @@ export function resolveWorkspaceRecoveryModel(input: {
     error: string | null;
     data: AuthoritativeWorkspaceRecoveryState | undefined;
   };
-  restore: { pending: boolean; error: string | null };
+  attempt: WorkspaceRecoveryAttempt | null;
 }): WorkspaceRecoveryModel {
-  const supportedRecovery = getSupportedRecovery(input.inspection.data);
-  if (input.restore.pending && supportedRecovery) {
+  if (input.attempt?.stage === "agent") {
+    return { kind: "agentRecovery", error: input.attempt.error };
+  }
+  if (input.attempt?.stage === "workspace" && (input.attempt.error === null || input.enabled)) {
     return {
       kind: "recoverable",
-      recovery: supportedRecovery,
-      phase: "restoring",
-      error: null,
+      recovery: input.attempt.recovery,
+      phase: input.attempt.error === null ? "restoring" : "failed",
+      error: input.attempt.error,
     };
   }
   if (!input.enabled || !input.connected || !input.hasClient) {
@@ -112,19 +83,14 @@ export function resolveWorkspaceRecoveryModel(input: {
   if (input.inspection.error) {
     return { kind: "inspectionFailed", error: input.inspection.error };
   }
-  if (input.inspection.data?.kind === "unavailable") {
-    return { kind: "unavailable", recovery: input.inspection.data };
+  const recovery = input.inspection.data;
+  if (!recovery) return { kind: "checking" };
+  if (recovery.kind === "unavailable") {
+    return { kind: "unavailable", recovery };
   }
-  if (input.inspection.data?.kind === "recoverable" && !supportedRecovery) {
-    return { kind: "unsupportedAction", action: input.inspection.data.action };
+  const { action } = recovery;
+  if (action !== "restore" && action !== "unarchive") {
+    return { kind: "unsupportedAction", action };
   }
-  if (supportedRecovery) {
-    return {
-      kind: "recoverable",
-      recovery: supportedRecovery,
-      phase: resolveRecoveryPhase(input.restore),
-      error: input.restore.error,
-    };
-  }
-  return { kind: "checking" };
+  return { kind: "recoverable", recovery: { ...recovery, action }, phase: "ready", error: null };
 }

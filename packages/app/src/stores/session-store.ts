@@ -6,6 +6,7 @@ import { subscribeWithSelector } from "zustand/middleware";
 import type { DaemonClient } from "@omp-desktop/client/internal/daemon-client";
 import type { ViewedTimelineUiBridge } from "@/timeline/viewed-timeline-sync";
 import type { AgentDirectoryEntry } from "@/types/agent-directory";
+import type { WorkspaceRecoveryAttempt } from "@/workspace-recovery/model";
 import {
   appendSubmittedUserMessage,
   handoffCreatedAgentUserMessageToStream,
@@ -470,8 +471,6 @@ function updateAgentTasks(
   return next;
 }
 
-export type WorkspaceRestoreStatus = "restoring" | "failed" | "needs-host-upgrade";
-
 // Per-session state
 export interface SessionState {
   serverId: string;
@@ -524,9 +523,8 @@ export interface SessionState {
   workspaces: Map<string, WorkspaceDescriptor>;
   // All active project descriptors, keyed by host-local projectId.
   projects: Map<string, ProjectDescriptor>;
-  // Transient restore state for archived workspaces, keyed by normalized
-  // workspaceId. Cleared in mergeWorkspaces when the descriptor lands.
-  restoringWorkspaces: Map<string, WorkspaceRestoreStatus>;
+  // Transient two-stage recovery, keyed by workspaceId and kept across route remounts.
+  workspaceRecoveryAttempts: Map<string, WorkspaceRecoveryAttempt>;
 
   // Permissions
   pendingPermissions: Map<string, PendingPermission>;
@@ -701,12 +699,11 @@ interface SessionStoreActions {
   setProjects: (serverId: string, projects: Iterable<ProjectDescriptor>) => void;
   upsertProject: (serverId: string, project: ProjectDescriptor) => void;
   removeProject: (serverId: string, projectId: string) => void;
-  setWorkspaceRestoreStatus: (
+  setWorkspaceRecoveryAttempt: (
     serverId: string,
     workspaceId: string,
-    status: WorkspaceRestoreStatus,
+    attempt: WorkspaceRecoveryAttempt | null,
   ) => void;
-  clearWorkspaceRestoreStatus: (serverId: string, workspaceId: string) => void;
 
   // Agent activity timestamps
   setAgentLastActivity: (agentId: string, timestamp: Date) => void;
@@ -796,7 +793,7 @@ function createInitialSessionState(
     agentDetails: new Map(),
     workspaces: new Map(),
     projects: new Map(),
-    restoringWorkspaces: new Map(),
+    workspaceRecoveryAttempts: new Map(),
     pendingPermissions: new Map(),
     questionFormDrafts: new Map(),
     fileExplorer: new Map(),
@@ -1961,49 +1958,22 @@ export const useSessionStore = create<SessionStore>()(
         });
       },
 
-      setWorkspaceRestoreStatus: (serverId, workspaceId, status) => {
+      setWorkspaceRecoveryAttempt: (serverId, workspaceId, attempt) => {
         set((prev) => {
           const session = prev.sessions[serverId];
-          if (!session) {
-            return prev;
-          }
-          if (session.restoringWorkspaces.get(workspaceId) === status) {
-            return prev;
-          }
-          // A late dir-gone timeout must not override a successful restore:
-          // only mark failed while still restoring and the descriptor is absent.
           if (
-            status === "failed" &&
-            (session.restoringWorkspaces.get(workspaceId) !== "restoring" ||
-              session.workspaces.has(workspaceId))
+            !session ||
+            (session.workspaceRecoveryAttempts.get(workspaceId) ?? null) === attempt
           ) {
             return prev;
           }
-          const next = new Map(session.restoringWorkspaces);
-          next.set(workspaceId, status);
+          const workspaceRecoveryAttempts = new Map(session.workspaceRecoveryAttempts);
+          if (attempt === null) workspaceRecoveryAttempts.delete(workspaceId);
+          else workspaceRecoveryAttempts.set(workspaceId, attempt);
           return {
-            ...prev,
             sessions: {
               ...prev.sessions,
-              [serverId]: { ...session, restoringWorkspaces: next },
-            },
-          };
-        });
-      },
-
-      clearWorkspaceRestoreStatus: (serverId, workspaceId) => {
-        set((prev) => {
-          const session = prev.sessions[serverId];
-          if (!session || !session.restoringWorkspaces.has(workspaceId)) {
-            return prev;
-          }
-          const next = new Map(session.restoringWorkspaces);
-          next.delete(workspaceId);
-          return {
-            ...prev,
-            sessions: {
-              ...prev.sessions,
-              [serverId]: { ...session, restoringWorkspaces: next },
+              [serverId]: { ...session, workspaceRecoveryAttempts },
             },
           };
         });
@@ -2018,15 +1988,7 @@ export const useSessionStore = create<SessionStore>()(
           }
           const next = new Map(session.workspaces);
           let changed = false;
-          // A descriptor arriving is the success signal for a pending restore:
-          // clear it at the source so every entry point converges to "ready".
-          let nextRestoring: Map<string, WorkspaceRestoreStatus> | null = null;
           for (const workspace of nextEntries) {
-            if (session.restoringWorkspaces.has(workspace.id)) {
-              nextRestoring ??= new Map(session.restoringWorkspaces);
-              nextRestoring.delete(workspace.id);
-              changed = true;
-            }
             const existing = next.get(workspace.id);
             const nextWorkspace = preserveWorkspaceDescriptorIdentity(workspace, existing);
             if (existing === nextWorkspace) {
@@ -2050,7 +2012,6 @@ export const useSessionStore = create<SessionStore>()(
                   session.workspaces,
                   next,
                 ),
-                restoringWorkspaces: nextRestoring ?? session.restoringWorkspaces,
               },
             },
           };
@@ -2707,14 +2668,3 @@ function enforceTimelineResidency(): void {
 useSessionStore.subscribe((state, previous) => {
   if (state.sessions !== previous.sessions) scheduleTimelineResidency();
 });
-
-export function useWorkspaceRestoreStatus(
-  serverId: string | null,
-  workspaceId: string | null,
-): WorkspaceRestoreStatus | null {
-  return useSessionStore((state) =>
-    serverId && workspaceId
-      ? (state.sessions[serverId]?.restoringWorkspaces.get(workspaceId) ?? null)
-      : null,
-  );
-}

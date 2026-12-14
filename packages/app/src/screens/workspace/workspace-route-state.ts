@@ -24,6 +24,7 @@ export type WorkspaceRouteState =
       hostName: string;
       recovery: Extract<WorkspaceRecoveryModel, { kind: "recoverable" }>;
     }
+  | { kind: "agentRecovery"; error: string | null }
   | { kind: "recoveryUnavailable"; hostName: string; message: string }
   | { kind: "recoveryInspectionFailed"; hostName: string; error: string };
 
@@ -37,6 +38,9 @@ export function resolveWorkspaceRouteState(input: {
 }): WorkspaceRouteState {
   if (input.workspace) {
     if (input.connectionStatus === "online") {
+      if (input.recovery.kind === "agentRecovery") {
+        return input.recovery;
+      }
       if (input.recovery.kind === "recoverable" && input.recovery.phase === "restoring") {
         return { kind: "archived", hostName: input.hostName, recovery: input.recovery };
       }
@@ -74,6 +78,8 @@ export function resolveWorkspaceRouteState(input: {
       return { kind: "needsHostUpgrade", hostName: input.hostName };
     case "recoverable":
       return { kind: "archived", hostName: input.hostName, recovery: input.recovery };
+    case "agentRecovery":
+      return input.recovery;
     case "unavailable":
       return {
         kind: "recoveryUnavailable",

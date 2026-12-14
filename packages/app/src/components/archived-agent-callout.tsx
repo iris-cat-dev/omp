@@ -10,6 +10,7 @@ import { useKeyboardShiftStyle } from "@/hooks/use-keyboard-shift-style";
 import { Button } from "@/components/ui/button";
 import type { Theme } from "@/styles/theme";
 import { toErrorMessage } from "@/utils/error-messages";
+import { useWorkspaceAgentRecoveryPending } from "@/workspace-recovery/use-workspace-recovery";
 
 interface ArchivedAgentCalloutProps {
   serverId: string;
@@ -21,6 +22,10 @@ export function ArchivedAgentCallout({ serverId, agentId }: ArchivedAgentCallout
   const insets = useSafeAreaInsets();
   const client = useHostRuntimeClient(serverId);
   const isConnected = useHostRuntimeIsConnected(serverId);
+  const { pending: workspaceRecoveryPending, isStillPending } = useWorkspaceAgentRecoveryPending(
+    serverId,
+    agentId,
+  );
   const [isUnarchiving, setIsUnarchiving] = useState(false);
   const [unarchiveError, setUnarchiveError] = useState<string | null>(null);
 
@@ -32,7 +37,7 @@ export function ArchivedAgentCallout({ serverId, agentId }: ArchivedAgentCallout
   );
 
   const handleUnarchive = useCallback(async () => {
-    if (!client || !isConnected || isUnarchiving) return;
+    if (!client || !isConnected || isUnarchiving || isStillPending()) return;
     setIsUnarchiving(true);
     setUnarchiveError(null);
     try {
@@ -41,7 +46,7 @@ export function ArchivedAgentCallout({ serverId, agentId }: ArchivedAgentCallout
       setUnarchiveError(toErrorMessage(error));
       setIsUnarchiving(false);
     }
-  }, [client, isConnected, isUnarchiving, agentId]);
+  }, [client, isConnected, isUnarchiving, isStillPending, agentId]);
 
   return (
     <Animated.View style={containerStyle}>
@@ -54,7 +59,7 @@ export function ArchivedAgentCallout({ serverId, agentId }: ArchivedAgentCallout
                 size="sm"
                 variant="secondary"
                 onPress={handleUnarchive}
-                disabled={!isConnected || isUnarchiving}
+                disabled={!isConnected || isUnarchiving || workspaceRecoveryPending}
               >
                 {t("agentPanel.archived.unarchive")}
               </Button>

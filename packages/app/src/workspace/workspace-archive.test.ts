@@ -23,7 +23,6 @@ import {
   archiveWorkspacesOptimistically,
   type WorkspaceArchiveTarget,
 } from "@/workspace/workspace-archive";
-import { recoverWorkspaceSelection } from "@/workspace-recovery/model";
 import { WorkspaceDirectoryReplica } from "@/runtime/directory-sync/workspace-replica";
 import { ensureProjectLayoutsMigrated } from "@/workspace-tabs/project-scope";
 
@@ -304,17 +303,16 @@ describe("archiveEmptyWorkspace", () => {
     let attempts = 0;
     const client = {
       archiveWorkspace: async () => response.promise,
-      restoreWorkspace: async () => {
+      restoreWorkspace: async (workspaceId: string) => {
         if (++attempts === 1) throw failure;
         remotelyArchived = false;
         new WorkspaceDirectoryReplica(SERVER_ID).applyDelta({
           kind: "upsert", workspace: {
-            ...descriptor, title: descriptor.title ?? null, activityAt: null,
+            ...descriptor, id: workspaceId, title: descriptor.title ?? null, activityAt: null,
             statusEnteredAt: null, archivingAt: null,
           },
         });
       },
-      refreshAgent: async () => { throw new Error("Workspace recovery must not refresh an agent"); },
     };
     const archive = archiveEmptyWorkspace({
       client, workspace: target(), closedDraftId: "late-input", hasPendingTerminalCreate: false, preserveDrafts: true,
@@ -328,7 +326,7 @@ describe("archiveEmptyWorkspace", () => {
     await expect(archive).rejects.toBe(failure);
     expect(layout.getWorkspaceTabs(workspaceKey)).toEqual(tabs);
     expect(useDraftStore.getState().getDraftInput(draftKey)?.text).toBe("Entered during cleanup");
-    await recoverWorkspaceSelection({ client, workspaceId: descriptor.id });
+    await client.restoreWorkspace(descriptor.id);
     expect(remotelyArchived).toBe(false);
     expect(storedWorkspace(descriptor.id)).toBeDefined();
     expect(layout.getWorkspaceTabs(workspaceKey)).toEqual(tabs);

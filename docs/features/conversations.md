@@ -257,6 +257,8 @@ Automatic idle retirement and `agent unload` never cancel or force work. Ordinar
 
 Open **History** and choose **By time** to see the latest activity across projects, or **By project** to browse projects by name. Conversations within each project stay newest first. Search ranks matches across the selected hosts; clearing the search restores your chosen view. Open a title to return to the conversation. A host that could not supply history is named separately so you can still browse the others.
 
+If the selected conversation belongs to an archived workspace, click **Unarchive** (or **Restore** if the worktree must be rebuilt) once. Desktop keeps showing progress until the conversation is available, even if the workspace appears in the sidebar first. If the workspace is restored but the conversation fails to open, **Retry conversation recovery** retries only the conversation.
+
 For cleanup, choose **Select**, pick the conversations, then **Archive** or **Delete**. Both actions ask for confirmation. **Select all** applies to the loaded results.
 
 Sidebar rows always use the conversation title and last-activity time (for example `2h` or `2d`); missing timestamps leave the space blank. The former **Title**, **Diff stats**, and **Last activity** display choices are removed without resetting other settings.

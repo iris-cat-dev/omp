@@ -631,6 +631,11 @@ export const es: TranslationResources = {
         unarchiveAction: "Desarchivar",
         restoringTitle: "Restaurando espacio de trabajo",
         restoringAction: "Restaurando...",
+        restoringAgentTitle: "Restaurando la conversación",
+        agentFailedTitle: "Se restauró el espacio de trabajo, pero no la conversación",
+        retryAgentAction: "Reintentar la restauración de la conversación",
+        agentSyncTimeout:
+          "Se agotó el tiempo de espera para que apareciera la conversación restaurada.",
         unavailableTitle: "Espacio de trabajo no disponible",
         checkFailedTitle: "No se pudo comprobar el espacio de trabajo",
       },
