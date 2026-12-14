@@ -7,6 +7,7 @@ export function UsageSectionHeading({
   title,
   value,
   expanded,
+  expandDirection = "down",
   onPress,
   testID,
   iconColor,
@@ -15,12 +16,14 @@ export function UsageSectionHeading({
   title: string;
   value?: string;
   expanded?: boolean;
+  expandDirection?: "up" | "down";
   onPress?: () => void;
   testID?: string;
   iconColor?: string;
 }) {
   const { theme } = useUnistyles();
-  const Chevron = expanded ? ChevronUp : ChevronDown;
+  const pointsUp = expandDirection === "up" ? !expanded : expanded;
+  const Chevron = pointsUp ? ChevronUp : ChevronDown;
   const content = (
     <>
       <View aria-hidden style={styles.iconTile}>

@@ -124,6 +124,7 @@ export function CompactAccount({
         value={showAccountLabel ? account : undefined}
         onPress={hasDetails ? () => setExpanded((open) => !open) : undefined}
         expanded={hasDetails ? expanded : undefined}
+        expandDirection="up"
         testID="provider-usage-heading"
       />
       {notices}
