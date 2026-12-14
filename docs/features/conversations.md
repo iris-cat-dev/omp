@@ -267,7 +267,7 @@ Only online hosts contribute project and chat rows. Disconnecting hides cached r
 
 Resuming a reopened conversation displays live output and late-arriving approvals without a wheel-scroll refresh. When already at the bottom, changes to live rows or loaded-message presentation keep the latest content visible. Scrolling upward disengages output following and preserves the reading position.
 
-When reopening a completed conversation, an earlier prompt whose delivery is confirmed no longer appears after newer replies. If its original position is outside the loaded history, scroll up to find it in order with the rest of its turn. Messages still awaiting confirmation remain visible.
+Older prompts do not reappear after newer replies when the latest history page loads, even if the first prompt is still shown as a temporary message from the draft. If the prompt is outside the loaded page, scroll up to find it in order with the rest of its turn. New messages still awaiting delivery confirmation remain visible.
 
 The chat's left outline excludes prompts sent by another agent through **send_agent_prompt**, while keeping them visible in the transcript. Direct user input, top-level tool input, and self-sent prompts remain eligible. Source metadata survives native-history reloads. Older messages without recorded source metadata remain indexed; Desktop does not guess provenance from their text.
 

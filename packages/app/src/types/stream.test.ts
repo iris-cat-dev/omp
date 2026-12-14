@@ -539,6 +539,7 @@ describe("user message identity", () => {
       tail: [legacyCanonical],
       head: [],
       message: submitted,
+      hasOlderHistory: true,
     });
 
     expect(result.tail).toEqual([
@@ -2241,11 +2242,13 @@ describe("turn lifecycle events", () => {
       tail: [precedingProviderRow, canonical],
       head: [],
       message: submitted,
+      hasOlderHistory: false,
     });
     const repeated = handoffCreatedAgentUserMessageToStream({
       tail: handedOff.tail,
       head: handedOff.head,
       message: submitted,
+      hasOlderHistory: false,
     });
 
     assert.deepStrictEqual(handedOff.tail, [

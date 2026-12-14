@@ -1519,6 +1519,7 @@ export const useSessionStore = create<SessionStore>()(
             tail: currentTail,
             head: currentHead,
             message,
+            hasOlderHistory: session.agentTimelineHasOlder.get(agentId) === true,
           });
           if (!result.changedTail && !result.changedHead) {
             return prev;

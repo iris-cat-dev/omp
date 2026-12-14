@@ -481,6 +481,7 @@ describe("processTimelineResponse", () => {
       currentTail: [makeAssistantItem("stale history", "stale-history"), unresolved],
       currentHead: [coveredLive, newerLive],
       currentCursor: { epoch: "epoch-1", startSeq: 1, endSeq: 40 },
+      sendingClientMessageIds: ["client-unresolved"],
       payload: {
         ...baseTimelineInput.payload,
         direction: "tail",
@@ -496,6 +497,70 @@ describe("processTimelineResponse", () => {
     expect(getUserTexts(result.tail)).toEqual(["unresolved prompt"]);
     expect(result.head).toEqual([newerLive]);
   });
+
+  it.each(["tail", "head"])(
+    "leaves an older local prompt out of a 40-entry latest page when painted in the %s",
+    (lane) => {
+      const first = makeSubmittedUserMessage("first question", "first-client");
+      const next = makeSubmittedUserMessage("next question", "next-client");
+      const window = { minSeq: 1, maxSeq: 41, nextSeq: 42 };
+      const latest = processTimelineResponse({
+        ...baseTimelineInput,
+        currentTail: lane === "tail" ? [first] : [],
+        currentHead: lane === "head" ? [first, next] : [next],
+        currentCursor: { epoch: "epoch-1", startSeq: 1, endSeq: 1 },
+        sendingClientMessageIds: ["next-client"],
+        payload: {
+          ...baseTimelineInput.payload,
+          direction: "tail",
+          reset: true,
+          window,
+          startCursor: { seq: 2 },
+          endCursor: { seq: 41 },
+          hasOlder: true,
+          entries: [
+            ...Array.from({ length: 39 }, (_, index) =>
+              makeToolCallTimelineEntry(index + 2, `tool-${index}`, "completed", {
+                type: "read",
+                filePath: "/tmp/guide.md",
+              }),
+            ),
+            makeTimelineEntry(41, "final answer"),
+          ],
+        },
+      });
+      expect(getUserTexts(latest.tail)).toEqual([]);
+      expect(latest.tail.at(-1)).toMatchObject({ kind: "assistant_message", text: "final answer" });
+      expect(latest.head).toEqual([next]);
+
+      const older = processTimelineResponse({
+        ...baseTimelineInput,
+        currentTail: latest.tail,
+        currentHead: latest.head,
+        currentCursor: latest.cursor ?? undefined,
+        sendingClientMessageIds: ["next-client"],
+        payload: {
+          ...baseTimelineInput.payload,
+          direction: "before",
+          window,
+          startCursor: { seq: 1 },
+          endCursor: { seq: 1 },
+          entries: [
+            {
+              ...makeTimelineEntry(1, first.text, "user_message"),
+              item: {
+                type: "user_message",
+                text: first.text,
+                clientMessageId: first.clientMessageId,
+              },
+            },
+          ],
+        },
+      });
+      expect(older.tail[0]).toMatchObject({ kind: "user_message", text: first.text });
+      expect(getUserTexts([...older.tail, ...older.head])).toEqual([first.text, next.text]);
+    },
+  );
 
   it("keeps an earlier confirmed prompt out of the latest page until older history is loaded", () => {
     const clientMessageId = "earlier-prompt";
@@ -797,7 +862,7 @@ describe("processTimelineResponse", () => {
       currentTail: [],
       currentHead: [liveAssistant, submitted],
       currentCursor: { epoch: "epoch-1", startSeq: 1, endSeq: 1 },
-      sendingClientMessageIds: [],
+      sendingClientMessageIds: ["client-new-prompt"],
       payload: {
         ...baseTimelineInput.payload,
         reset: true,
@@ -1428,7 +1493,7 @@ describe("processTimelineResponse", () => {
     expect(result.tail).toEqual([first, second]);
   });
 
-  it("keeps an unreconciled local presentation through same-epoch replacement", () => {
+  it("keeps an untracked initial prompt before a reply when the first page is loaded", () => {
     const image = {
       id: "local-image",
       mimeType: "image/png",
@@ -1461,16 +1526,16 @@ describe("processTimelineResponse", () => {
         epoch: "epoch-1",
         startCursor: { seq: 2 },
         endCursor: { seq: 2 },
-        entries: [makeTimelineEntry(2, "another client's response")],
+        entries: [makeTimelineEntry(2, "first answer")],
       },
     });
 
     expect(result.tail).toEqual([
+      local,
       expect.objectContaining({
         kind: "assistant_message",
-        text: "another client's response",
+        text: "first answer",
       }),
-      local,
     ]);
   });
 

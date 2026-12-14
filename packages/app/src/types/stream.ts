@@ -480,7 +480,7 @@ export interface CanonicalStreamReplacementInput {
   previousHead: StreamItem[];
   sendingClientMessageIds: readonly string[];
   preserveContinuity: boolean;
-  canonicalCoverage: { epoch: string; endSeq: number | null };
+  canonicalCoverage: { epoch: string; endSeq: number | null; hasOlder: boolean };
 }
 
 export interface CanonicalStreamReplacementResult {
@@ -799,20 +799,39 @@ export function replaceWithCanonicalStream(
   // the canonical page and merge them by timeline sequence.
   nextTail = mergePreservedTailToolCalls(input, nextTail);
 
+  // Normal composer submissions have a transaction until observed in history.
+  // A positionless row without one is a create handoff, not a new submission.
+  // Its place is at the start of the conversation, which may not be loaded.
+  const openingPrompts: UserMessageItem[] = [];
+  const keepLocalAtEnd = (local: UserMessageItem) => {
+    if (local.clientMessageId && sendingClientMessageIds.has(local.clientMessageId)) {
+      return true;
+    }
+    if (!input.canonicalCoverage.hasOlder) openingPrompts.push(local);
+    return false;
+  };
   const retainedTailMessages: UserMessageItem[] = [];
   for (const local of unmatchedTailMessages) {
-    const preserveLocal = input.preserveContinuity
-      ? isUnreconciledLocalUserMessage(local)
-      : local.clientMessageId !== undefined && sendingClientMessageIds.has(local.clientMessageId);
-    if (preserveLocal) {
-      nextTail.push(local);
+    if (input.preserveContinuity && isUnreconciledLocalUserMessage(local)) {
+      if (keepLocalAtEnd(local)) nextTail.push(local);
+    } else if (!input.preserveContinuity) {
+      if (local.clientMessageId && sendingClientMessageIds.has(local.clientMessageId)) {
+        nextTail.push(local);
+      }
     } else if (
-      input.preserveContinuity &&
       local.timelineCursor &&
       isAfterCanonicalCoverage(local.timelineCursor, input.canonicalCoverage)
     ) {
       retainedTailMessages.push(local);
     }
+  }
+  if (input.preserveContinuity && nextHead.length > 0) {
+    nextHead = nextHead.filter(
+      (item) =>
+        item.kind !== "user_message" ||
+        !isUnreconciledLocalUserMessage(item) ||
+        keepLocalAtEnd(item),
+    );
   }
   nextHead = [...retainedTailMessages, ...nextHead];
 
@@ -825,6 +844,7 @@ export function replaceWithCanonicalStream(
   );
   return {
     ...replacement,
+    tail: openingPrompts.length > 0 ? [...openingPrompts, ...replacement.tail] : replacement.tail,
     acknowledgedClientMessageIds: [...acknowledgedClientMessageIds],
   };
 }
@@ -1001,10 +1021,11 @@ export function handoffCreatedAgentUserMessageToStream(params: {
   tail: StreamItem[];
   head: StreamItem[];
   message: UserMessageItem;
+  hasOlderHistory: boolean;
 }): ApplyStreamEventResult {
   return upsertUserMessageAcrossStream({
     ...params,
-    insert: "tail",
+    insert: params.hasOlderHistory ? "none" : "prepend-tail",
     presentation: "incoming",
     matchPolicy: "handoff",
   });

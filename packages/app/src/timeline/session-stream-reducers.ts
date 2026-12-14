@@ -571,6 +571,7 @@ function applyTimelineReplacePath(args: {
     canonicalCoverage: {
       epoch: payload.epoch,
       endSeq: payload.endCursor?.seq ?? null,
+      hasOlder: payload.hasOlder,
     },
   });
   const cursor: TimelineCursor | null =

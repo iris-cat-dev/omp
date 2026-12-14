@@ -383,6 +383,38 @@ describe("message submission ordering", () => {
       submissions: [],
     });
   });
+
+  it.each(["none", "available"] as const)(
+    "hands off the initial prompt without appending it after a reply (older: %s)",
+    (older) => {
+      initializeTestSession();
+      const store = useSessionStore.getState();
+      const message = submittedMessage(clientMessageId);
+      const seq = older === "available" ? 41 : 2;
+      const answer: StreamItem = {
+        kind: "assistant_message",
+        id: "final-answer",
+        text: "final answer",
+        timestamp: new Date(1000),
+        timelineCursor: { epoch: "epoch-1", seq },
+      };
+      store.applyAgentTimelineResponseState("test-server", agentId, {
+        items: [answer],
+        head: [],
+        range: { epoch: "epoch-1", startSeq: older === "available" ? 40 : 1, endSeq: seq },
+        older,
+        newer: false,
+        synchronized: true,
+        acknowledgedClientMessageIds: [],
+      });
+
+      store.handoffCreatedAgentUserMessage("test-server", agentId, message);
+
+      expect(getTestSessionReferences().session.agentStreamTail.get(agentId)).toEqual(
+        older === "available" ? [answer] : [message, answer],
+      );
+    },
+  );
 });
 
 describe("normalizeWorkspaceDescriptor", () => {
