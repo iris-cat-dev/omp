@@ -18,7 +18,7 @@ import {
   useOmpQuotaReachedRefresh,
 } from "@/hooks/use-omp-account-quota";
 import {
-  formatOmpQuotaCountdown,
+  formatOmpQuotaCountdownLabel,
   formatOmpQuotaResetTime,
   formatOmpCodexCreditBalance,
   isOmpCodexResetCreditUsable,
@@ -41,19 +41,8 @@ const attempts = new Map<string, CreditAttempt>();
 export function OmpQuotaCountdown({ resetsAt }: { resetsAt?: string | null }) {
   const { t } = useTranslation();
   const now = useOmpQuotaClock(Boolean(resetsAt));
-  const countdown = formatOmpQuotaCountdown(resetsAt, now, {
-    day: t("settings.providers.omp.codexQuota.day"),
-    hour: t("settings.providers.omp.codexQuota.hour"),
-    minute: t("settings.providers.omp.codexQuota.minute"),
-  });
-  if (countdown === null) return null;
-  return (
-    <Text style={styles.muted}>
-      {countdown === ""
-        ? t("settings.providers.omp.codexQuota.awaitingRefresh")
-        : t("settings.providers.omp.codexQuota.resetsIn", { time: countdown })}
-    </Text>
-  );
+  const label = formatOmpQuotaCountdownLabel(resetsAt, now, t);
+  return label === null ? null : <Text style={styles.muted}>{label}</Text>;
 }
 
 function OmpCodexCreditsDetails({ credits }: { credits: Quota["credits"] }) {

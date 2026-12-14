@@ -37,6 +37,7 @@ export function CompactAccount({
   const { t, i18n } = useTranslation();
   const [expanded, setExpanded] = useState(false);
   const { windows, accountQuota, extraUsage } = usage;
+  const countdownOnly = usage.providerId === "antigravity";
   const details = usage.details ?? [];
   const balances = useMemo(
     () =>
@@ -68,7 +69,7 @@ export function CompactAccount({
   const primaryDetail = !primaryWindow && !primaryBalance ? knownDetail ?? details[0] : undefined;
   const visibleWindows = windows.filter((window) => {
     // agy uses 3p-* bucket IDs for the Claude and GPT pool.
-    if (usage.providerId === "antigravity" && window.id.startsWith("3p-")) return false;
+    if (countdownOnly && window.id.startsWith("3p-")) return false;
     return (
       showAllWindows ||
       Boolean(window.group) ||
@@ -105,7 +106,7 @@ export function CompactAccount({
     windows.length !== visibleWindows.length ||
     balances.length !== visibleBalances.length ||
     details.length !== visibleDetails.length ||
-    visibleWindows.some((window) => !window.group && window.resetsAt && Number.isFinite(Date.parse(window.resetsAt))) ||
+    (!countdownOnly && visibleWindows.some((window) => !window.group && window.resetsAt && Number.isFinite(Date.parse(window.resetsAt)))) ||
     visibleBalances.some(({ balance, resolved }) =>
       resolved.amountText !== resolved.summaryText ||
       (balance.resetsAt && Number.isFinite(Date.parse(balance.resetsAt))),
@@ -135,7 +136,8 @@ export function CompactAccount({
               <ProviderUsageWindows
                 windows={shownWindows}
                 compact
-                showReset={expanded}
+                showReset={countdownOnly || expanded}
+                resetDisplay={countdownOnly ? "countdown" : undefined}
                 stale={stale}
                 observationTime={now}
               />

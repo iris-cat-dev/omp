@@ -8,6 +8,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { OmpProviderManagement, ProviderUsageListResponseMessage } from "@omp-desktop/protocol/messages";
 import type { AgentUsage } from "@omp-desktop/protocol/agent-types";
 import { en } from "@/i18n/resources/en";
+import { formatOmpQuotaResetTime } from "@/components/omp-provider-quota";
 import { ContextWindowMeter } from "./context-window-meter";
 import { ContextUsageDetails } from "./context-usage-details";
 
@@ -63,6 +64,7 @@ afterEach(() => {
   for (const client of clients.splice(0)) client.clear();
   runtime.getManagement.mockReset();
   runtime.listUsage.mockReset();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
   document.getElementById("overlay-root")?.remove();
 });
@@ -172,6 +174,10 @@ test("opens the retained reading or an explicit empty state and switches to live
 });
 
 test("opens a Team quota overview without context stats and refreshes only the selected provider", async () => {
+  const now = "2026-12-15T00:00:00Z";
+  const weeklyReset = "2026-12-16T22:00:00Z";
+  const fiveHourReset = "2026-12-15T02:55:00Z";
+  vi.spyOn(Date, "now").mockReturnValue(Date.parse(now));
   const i18n = createInstance();
   await i18n.init({ lng: "en", resources: { en: { translation: en } } });
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -186,8 +192,8 @@ test("opens a Team quota overview without context stats and refreshes only the s
           status: "available",
           planLabel: null,
           windows: [
-            { id: "neon-week", group: "Gemini Models", label: "weekly", period: "weekly", remainingPct: 95 },
-            { id: "neon-5h", group: "Gemini Models", label: "5h", period: "five-hour", remainingPct: forceRefresh ? 70 : 82 },
+            { id: "neon-week", group: "Gemini Models", label: "weekly", period: "weekly", remainingPct: 95, resetsAt: weeklyReset },
+            { id: "neon-5h", group: "Gemini Models", label: "5h", period: "five-hour", remainingPct: forceRefresh ? 70 : 82, resetsAt: forceRefresh ? now : fiveHourReset },
             { id: "other-5h", group: "Claude and GPT models", label: "5h", period: "five-hour", remainingPct: 100, resetsAt: null },
           ],
         }]
@@ -200,7 +206,7 @@ test("opens a Team quota overview without context stats and refreshes only the s
           windows: [],
         }],
   }));
-  render(
+  const { baseElement } = render(
     <QueryClientProvider client={client}>
       <I18nextProvider i18n={i18n}>
         <ContextWindowMeter
@@ -218,9 +224,16 @@ test("opens a Team quota overview without context stats and refreshes only the s
   expect(screen.getByText("Gemini Models")).toBeTruthy();
   expect(screen.getByText("Claude and GPT models")).toBeTruthy();
   expect(screen.getByText("95% left")).toBeTruthy();
+  expect(screen.getByText("Resets in 1d22h")).toBeTruthy();
+  expect(screen.getByText("Resets in 2h55min")).toBeTruthy();
+  expect(baseElement.textContent).not.toContain(formatOmpQuotaResetTime(weeklyReset, "en"));
+  expect(baseElement.textContent).not.toContain(formatOmpQuotaResetTime(fiveHourReset, "en"));
+  expect(screen.queryByText(/Reset time reached/)).toBeNull();
   expect(await screen.findByRole("link", { name: "OpenAI billing" })).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Refresh: Antigravity CLI" }));
   expect(await screen.findByText("70% left")).toBeTruthy();
+  expect(screen.getByText("Reset time reached · awaiting server refresh")).toBeTruthy();
+  expect(baseElement.textContent).not.toContain(formatOmpQuotaResetTime(now, "en"));
   expect(runtime.listUsage.mock.calls.map(([options]) => options)).toEqual([
     { providerId: "antigravity" },
     { providerId: "openai" },

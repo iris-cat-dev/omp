@@ -4,7 +4,7 @@ import { useTranslation } from "react-i18next";
 import { Text, View, type StyleProp, type ViewStyle } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { useOmpQuotaClock } from "@/hooks/use-omp-account-quota";
-import { formatOmpQuotaCountdown, formatOmpQuotaResetTime } from "@/components/omp-provider-quota";
+import { formatOmpQuotaCountdownLabel, formatOmpQuotaResetTime } from "@/components/omp-provider-quota";
 import { CompactMetricRow } from "./compact-metric-row";
 import {
   clampPct,
@@ -39,8 +39,9 @@ function windowTone(window: ProviderUsageWindow, showRemaining = window.percenta
 
 function awaitsVerification(window: ProviderUsageWindow, now: number): boolean {
   return (
-    window.percentageDisplay === "remaining" &&
-    formatOmpQuotaCountdown(window.resetsAt, now) === ""
+    (window.percentageDisplay === "remaining" || Boolean(window.group)) &&
+    window.resetsAt != null &&
+    Date.parse(window.resetsAt) <= now
   );
 }
 
@@ -89,12 +90,14 @@ function formatWindowValue(
 export function ProviderUsageWindowBar({
   window,
   showReset = true,
+  resetDisplay = "with-date",
   compact = false,
   stale = false,
   observationTime,
 }: {
   window: ProviderUsageWindow;
   showReset?: boolean;
+  resetDisplay?: "countdown" | "with-date";
   compact?: boolean;
   stale?: boolean;
   observationTime?: number;
@@ -117,17 +120,22 @@ export function ProviderUsageWindowBar({
   );
 
   const isAtRisk = window.runsOutAt != null && window.shortfallPct != null;
+  const countdownOnly = resetDisplay === "countdown";
   const awaitingVerification = (showReset || compact) && awaitsVerification(window, now);
-  let trailing: string | null = null;
+  const countdown = showReset && countdownOnly
+    ? formatOmpQuotaCountdownLabel(window.resetsAt, now, t)
+    : null;
+  const verificationLabel = awaitingVerification
+    ? countdown ?? t("providerUsage.awaitingVerification")
+    : null;
+  let trailing = countdown ?? verificationLabel;
   if (isAtRisk) {
     trailing = formatRunsOutLabel(window.runsOutAt, t);
-  } else if (awaitingVerification) {
-    trailing = t("providerUsage.awaitingVerification");
-  } else if (showReset) {
+  } else if (showReset && !countdownOnly && !awaitingVerification) {
     trailing = formatResetLabel(window.resetsAt, t, compact);
   }
   const resetTime =
-    showReset && (showRemaining || compact)
+    showReset && !countdownOnly && (showRemaining || compact)
       ? formatOmpQuotaResetTime(window.resetsAt, i18n.language)
       : null;
   const label = formatProviderUsageLabel(window.period ?? window.id, window.label, t);
@@ -184,8 +192,8 @@ export function ProviderUsageWindowBar({
       ) : resetCaption ? (
         <Text style={styles.label}>{resetCaption}</Text>
       ) : null}
-      {compact && isAtRisk && awaitingVerification ? (
-        <Text style={styles.atRisk}>{t("providerUsage.awaitingVerification")}</Text>
+      {compact && isAtRisk && verificationLabel ? (
+        <Text style={styles.atRisk}>{verificationLabel}</Text>
       ) : null}
     </View>
   );

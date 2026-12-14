@@ -107,6 +107,22 @@ export function formatOmpQuotaCountdown(
   return `${hours}${units.hour}${minutes % 60}${units.minute}`;
 }
 
+export function formatOmpQuotaCountdownLabel(
+  resetsAt: string | null | undefined,
+  now: number,
+  t: TFunction,
+): string | null {
+  const countdown = formatOmpQuotaCountdown(resetsAt, now, {
+    day: t("settings.providers.omp.codexQuota.day"),
+    hour: t("settings.providers.omp.codexQuota.hour"),
+    minute: t("settings.providers.omp.codexQuota.minute"),
+  });
+  if (countdown === null) return null;
+  return countdown === ""
+    ? t("settings.providers.omp.codexQuota.awaitingRefresh")
+    : t("settings.providers.omp.codexQuota.resetsIn", { time: countdown });
+}
+
 export function isOmpCodexResetCreditUsable(
   credit: { status: string; resetType: string; expiresAt: string | null },
   now: number,

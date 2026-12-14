@@ -148,7 +148,11 @@ export function ProviderUsageCard({
 
       {usage.windows.length > 0 || balances.length > 0 ? (
         <View testID="provider-usage-metrics" style={styles.bars}>
-          <ProviderUsageWindows windows={usage.windows} stale={stale} />
+          <ProviderUsageWindows
+            windows={usage.windows}
+            stale={stale}
+            resetDisplay={usage.providerId === "antigravity" ? "countdown" : undefined}
+          />
           {balances.map((balance) => (
             <ProviderUsageBalanceBar key={balance.id} balance={balance} />
           ))}
