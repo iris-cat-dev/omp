@@ -2152,6 +2152,17 @@ export const OmpCustomProviderModelInputSchema = z.object({
   serviceTiers: z.array(z.string().trim().min(1)).optional(),
 });
 
+// A leading ! would execute a command when the SDK resolves the YAML value.
+const OmpProviderHeaderOverrideSchema = z
+  .string()
+  .trim()
+  .regex(/^(?!\x21)[\x20-\x7e]+$/)
+  .nullable();
+export const OmpProviderRequestHeadersSchema = z.object({
+  "User-Agent": OmpProviderHeaderOverrideSchema.optional(),
+  originator: OmpProviderHeaderOverrideSchema.optional(),
+});
+
 export const OmpCustomProviderInputSchema = z.object({
   providerId: z
     .string()
@@ -2161,6 +2172,7 @@ export const OmpCustomProviderInputSchema = z.object({
   baseUrl: z.string().trim().url(),
   apiKey: z.string().trim().min(1),
   api: OmpProviderApiSchema,
+  requestHeaders: OmpProviderRequestHeadersSchema.optional(),
   models: z.array(OmpCustomProviderModelInputSchema).min(1),
 });
 export const OmpProviderModelDiscoveryRequestMessageSchema = z.object({

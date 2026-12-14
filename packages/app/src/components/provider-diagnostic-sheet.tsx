@@ -88,7 +88,11 @@ import {
 } from "@/utils/open-external-url";
 import { compareMatchScores, scoreTextFields } from "@omp-desktop/protocol/search/text-match";
 import type { AgentModelDefinition } from "@omp-desktop/protocol/agent-types";
-import type { OmpProviderApi, OmpProviderManagement } from "@omp-desktop/protocol/messages";
+import {
+  OmpProviderRequestHeadersSchema,
+  type OmpProviderApi,
+  type OmpProviderManagement,
+} from "@omp-desktop/protocol/messages";
 import { getAgentProviderDefinition } from "@omp-desktop/protocol/provider-manifest";
 import {
   createEmptyProviderDraft,
@@ -1884,6 +1888,9 @@ function OmpProviderForm({
   const [discoveryFailed, setDiscoveryFailed] = useState(false);
   const [manual, setManual] = useState(false);
   const [advanced, setAdvanced] = useState(false);
+  const [showRequestIdentity, setShowRequestIdentity] = useState(() =>
+    Boolean(initialDraft?.userAgent || initialDraft?.originator),
+  );
   const [endpointTouched, setEndpointTouched] = useState(false);
   const [undetectedApis, setUndetectedApis] = useState<ReadonlySet<string> | null>(null);
   const endpoint = parseGatewayUrl(draft.baseUrl);
@@ -1896,6 +1903,10 @@ function OmpProviderForm({
   const touchEndpoint = useCallback(() => setEndpointTouched(true), []);
   const toggleManual = useCallback(() => setManual((current) => !current), []);
   const toggleAdvanced = useCallback(() => setAdvanced((current) => !current), []);
+  const toggleRequestIdentity = useCallback(
+    () => setShowRequestIdentity((current) => !current),
+    [],
+  );
   const updateUndetectedApi = useCallback(
     (api: OmpProviderApi) => {
       if (!undetectedApis) return;
@@ -1921,6 +1932,14 @@ function OmpProviderForm({
     setDiscoveryFailed(false);
     setDraft((current) => ({ ...current, apiKey }));
   }, []);
+  const updateUserAgent = useCallback(
+    (userAgent: string) => setDraft((current) => ({ ...current, userAgent })),
+    [],
+  );
+  const updateOriginator = useCallback(
+    (originator: string) => setDraft((current) => ({ ...current, originator })),
+    [],
+  );
   const updateModel = useCallback((key: string, patch: Partial<OmpProviderModelDraft>) => {
     if (patch.api) {
       setUndetectedApis((current) =>
@@ -2044,7 +2063,16 @@ function OmpProviderForm({
               ),
             }),
           ),
+        initialDraft,
       );
+      if (
+        provider.requestHeaders &&
+        !OmpProviderRequestHeadersSchema.safeParse(provider.requestHeaders).success
+      ) {
+        setShowRequestIdentity(true);
+        setError(t("settings.providers.omp.custom.requestIdentityInvalid"));
+        return;
+      }
       try {
         const result =
           editingProviderId && configYaml !== undefined
@@ -2062,7 +2090,7 @@ function OmpProviderForm({
     } finally {
       setAdding(false);
     }
-  }, [busy, canAdd, client, configYaml, draft, editingProviderId, endpoint, onSaved, t]);
+  }, [busy, canAdd, client, configYaml, draft, editingProviderId, endpoint, initialDraft, onSaved, t]);
   const handleAddPress = useCallback(() => void addProvider(), [addProvider]);
   function getSaveLabel() {
     if (adding) {
@@ -2078,6 +2106,10 @@ function OmpProviderForm({
 
   const manualAccessibilityState = useMemo(() => ({ expanded: manual }), [manual]);
   const advancedAccessibilityState = useMemo(() => ({ expanded: advanced }), [advanced]);
+  const requestIdentityAccessibilityState = useMemo(
+    () => ({ expanded: showRequestIdentity }),
+    [showRequestIdentity],
+  );
 
   function renderDiscoveryStatus() {
     if (discoveryFailed) {
@@ -2202,6 +2234,57 @@ function OmpProviderForm({
     );
   }
 
+  function renderRequestIdentity() {
+    return (
+      <View style={sheetStyles.modelList}>
+        <View style={sheetStyles.modelListActions}>
+          <Button
+            variant="ghost"
+            size="sm"
+            leftIcon={showRequestIdentity ? ChevronDown : ChevronRight}
+            onPress={toggleRequestIdentity}
+            disabled={busy}
+            accessibilityState={requestIdentityAccessibilityState}
+            testID="omp-gateway-request-identity"
+          >
+            {t("settings.providers.omp.custom.requestIdentity")}
+          </Button>
+        </View>
+        {showRequestIdentity ? (
+          <>
+            <Text style={sheetStyles.mutedText}>
+              {t("settings.providers.omp.custom.requestIdentityHint")}
+            </Text>
+            <Text style={sheetStyles.formLabel}>User-Agent</Text>
+            <AdaptiveTextInput
+              accessibilityLabel="User-Agent"
+              initialValue={draft.userAgent}
+              onChangeText={updateUserAgent}
+              autoCapitalize="none"
+              autoCorrect={false}
+              spellCheck={false}
+              editable={!busy}
+              style={sheetStyles.formInput}
+              testID="omp-gateway-user-agent"
+            />
+            <Text style={sheetStyles.formLabel}>originator</Text>
+            <AdaptiveTextInput
+              accessibilityLabel="originator"
+              initialValue={draft.originator}
+              onChangeText={updateOriginator}
+              autoCapitalize="none"
+              autoCorrect={false}
+              spellCheck={false}
+              editable={!busy}
+              style={sheetStyles.formInput}
+              testID="omp-gateway-originator"
+            />
+          </>
+        ) : null}
+      </View>
+    );
+  }
+
   return (
     <View style={sheetStyles.formGroup}>
       {editingProviderId || advanced ? (
@@ -2267,6 +2350,7 @@ function OmpProviderForm({
           testID="omp-gateway-api-key"
         />
       </View>
+      {renderRequestIdentity()}
       {renderModelSetup()}
       {error ? <Text accessibilityRole="alert" style={sheetStyles.errorText}>{error}</Text> : null}
       <View style={sheetStyles.formActions}>

@@ -1,5 +1,5 @@
 import type { OmpCustomProviderInput, OmpProviderApi } from "@omp-desktop/protocol/messages";
-import { isMap, isSeq, parse, parseDocument } from "yaml";
+import { isMap, isScalar, isSeq, parse, parseDocument } from "yaml";
 
 export const OMP_PROVIDER_APIS = [
   "openai-responses",
@@ -32,6 +32,8 @@ export interface OmpProviderDraft {
   name: string;
   baseUrl: string;
   apiKey: string;
+  userAgent: string;
+  originator: string;
   models: OmpProviderModelDraft[];
 }
 
@@ -44,6 +46,8 @@ export function createEmptyProviderDraft(
     name: "",
     baseUrl: "",
     apiKey: "",
+    userAgent: "",
+    originator: "",
     models: [
       {
         key: modelKey,
@@ -157,6 +161,7 @@ export function parseCustomProviderDraft(
           name?: unknown;
           baseUrl?: unknown;
           apiKey?: unknown;
+          headers?: Record<string, unknown>;
           api?: unknown;
           models?: Array<{
             id?: unknown;
@@ -177,6 +182,11 @@ export function parseCustomProviderDraft(
     };
     const provider = root.providers?.[providerId];
     if (!provider) return null;
+    const headers = new Map(
+      Object.entries(provider.headers ?? {}).map(([key, value]) => [key.toLowerCase(), value]),
+    );
+    const userAgent = headers.get("user-agent");
+    const originator = headers.get("originator");
     const api = OMP_PROVIDER_APIS.includes(provider.api as OmpProviderApi)
       ? (provider.api as OmpProviderApi)
       : "openai-responses";
@@ -227,6 +237,8 @@ export function parseCustomProviderDraft(
           : providerId,
       baseUrl: typeof provider.baseUrl === "string" ? provider.baseUrl : "",
       apiKey: typeof provider.apiKey === "string" ? provider.apiKey : "",
+      userAgent: typeof userAgent === "string" ? userAgent : "",
+      originator: typeof originator === "string" ? originator : "",
       models: models.length > 0 ? models : createEmptyProviderDraft("model-0", providerId).models,
     };
   } catch {
@@ -237,13 +249,22 @@ export function parseCustomProviderDraft(
 export function customProviderDraftToInput(
   draft: OmpProviderDraft,
   parsePositiveInteger: (value: string, field: "contextWindow" | "maxTokens") => number | undefined,
+  initialDraft?: Pick<OmpProviderDraft, "userAgent" | "originator">,
 ): OmpCustomProviderInput {
+  const requestHeaders: NonNullable<OmpCustomProviderInput["requestHeaders"]> = {};
+  if (draft.userAgent !== (initialDraft?.userAgent ?? "")) {
+    requestHeaders["User-Agent"] = draft.userAgent.trim() || null;
+  }
+  if (draft.originator !== (initialDraft?.originator ?? "")) {
+    requestHeaders.originator = draft.originator.trim() || null;
+  }
   return {
     providerId: draft.providerId,
     name: draft.name.trim(),
     baseUrl: draft.baseUrl.trim(),
     apiKey: draft.apiKey.trim(),
     api: draft.models[0]?.api ?? "openai-responses",
+    ...(Object.keys(requestHeaders).length ? { requestHeaders } : {}),
     models: draft.models.map((model) => ({
       id: model.id.trim(),
       api: model.api,
@@ -308,6 +329,28 @@ export function updateCustomProviderConfigYaml(
   const providerPath = ["providers", providerId];
   for (const [key, field] of Object.entries(value)) {
     if (key !== "models") document.setIn([...providerPath, key], field);
+  }
+  if (provider.requestHeaders) {
+    const path = [...providerPath, "headers"];
+    const headers = document.getIn(path, true);
+    for (const [name, override] of Object.entries(provider.requestHeaders)) {
+      if (override === undefined) continue;
+      const keys = isMap(headers)
+        ? headers.items.flatMap(({ key }) =>
+            isScalar(key) &&
+            typeof key.value === "string" &&
+            key.value.toLowerCase() === name.toLowerCase()
+              ? [key.value]
+              : [],
+          )
+        : [];
+      const key = keys[0] ?? name;
+      if (override !== null) document.setIn([...path, key], override);
+      for (const oldKey of override === null ? keys : keys.slice(1)) {
+        document.deleteIn([...path, oldKey]);
+      }
+    }
+    if (isMap(headers) && headers.items.length === 0) document.deleteIn(path);
   }
   const currentModels = document.getIn([...providerPath, "models"], true);
   const modelsById = new Map(

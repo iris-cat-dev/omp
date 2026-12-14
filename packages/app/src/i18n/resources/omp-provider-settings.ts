@@ -180,6 +180,11 @@ const en = {
     stableId: "Internal ID: {{id}} (unchanged when renamed)",
     endpointUrl: "Endpoint URL",
     apiKey: "API key",
+    requestIdentity: "Client identity overrides",
+    requestIdentityHint:
+      "Set request headers for this gateway’s OpenAI-compatible models. Leave blank to use the default. Native Codex requests keep their built-in identity.",
+    requestIdentityInvalid:
+      "Use printable ASCII for User-Agent and originator. Neither value can start with !.",
     apiFormat: "API format",
     apiFormatAccessibility: "API format: {{format}}",
     model: "Model",
@@ -1017,6 +1022,11 @@ export const ompProviderSettings = {
       stableId: "内部 ID：{{id}}（改名时保持不变）",
       endpointUrl: "接口地址",
       apiKey: "API 密钥",
+      requestIdentity: "客户端标识覆盖",
+      requestIdentityHint:
+        "为此网关的 OpenAI 兼容模型设置请求头。留空使用默认值。Codex 原生请求保留内置标识。",
+      requestIdentityInvalid:
+        "User-Agent 和 originator 只能使用可打印的 ASCII 字符，且不能以 ! 开头。",
       apiFormat: "API 格式",
       apiFormatAccessibility: "API 格式：{{format}}",
       model: "模型",

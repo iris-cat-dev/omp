@@ -53,6 +53,8 @@ Names are stored as `providers.<id>.name` in the host's native `models.yml`. For
 
 Model catalogs prefer an explicit `models.yml` display name, then the registered provider name from the same OMP runtime that loads the models, then the existing provider-ID fallback. Registered names such as **AIME** and **LLMBox** retain their exact capitalization.
 
+In **Other gateways** or **Manage → Edit** for a custom provider, expand **Client identity overrides** to set `User-Agent` and `originator` for OpenAI-compatible inference requests (Responses or Chat Completions). The fields update `providers.<id>.headers` on the selected host without replacing its other headers. Clear either field and save to remove that override. Native Codex requests retain their built-in identity; the **Fetch model list** probe does not use these overrides.
+
 **Fetch model list** tries `/v2/models` first, then `/v1/models` after any failed request, HTTP error, invalid or empty response, or body-decoding failure (including broken gzip). Unversioned API roots retain `/models` as the last fallback. Valid gzip responses remain supported, and successful v2 discovery retains its richer model metadata.
 
 If discovery finds no models, the form offers manual entry and keeps the current model draft. Use the model ID and API format from the gateway's documentation. Context and output limits are under advanced model settings. Each discovery endpoint has a 15-second timeout, and the client allows 60 seconds for the complete fallback chain.

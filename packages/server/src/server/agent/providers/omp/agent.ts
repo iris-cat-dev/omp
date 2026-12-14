@@ -8206,12 +8206,16 @@ export class OmpAgentClient implements AgentClient {
       throw new Error(`OMP provider '${input.providerId}' already exists`);
     }
     const name = input.name?.trim();
+    const headers = Object.fromEntries(
+      Object.entries(input.requestHeaders ?? {}).filter(([, value]) => value != null),
+    );
     document.setIn(["providers", input.providerId], {
       ...(name ? { name } : {}),
       baseUrl: input.baseUrl,
       apiKey: input.apiKey,
       api: input.api,
       auth: "apiKey",
+      ...(Object.keys(headers).length ? { headers } : {}),
       models: input.models.map((model) => ({
         id: model.id,
         name: model.name ?? model.id,

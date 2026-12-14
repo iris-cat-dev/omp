@@ -45,6 +45,8 @@ describe("OMP custom provider editing", () => {
       name: "mintcat",
       baseUrl: "https://old.example.com/v1",
       apiKey: "old-key",
+      userAgent: "",
+      originator: "",
       models: [
         {
           key: "model-0",
@@ -59,6 +61,29 @@ describe("OMP custom provider editing", () => {
           supportedReasoningLevels: ["low", "medium", "high"],
         },
       ],
+    });
+  });
+
+  it("updates and clears header overrides without discarding other gateway headers", () => {
+    const document = parseDocument(configYaml);
+    document.setIn(["providers", "mintcat", "headers"], {
+      "user-agent": "team-client/1",
+      Originator: "team-client",
+      "X-Team": "engineering",
+    });
+    const initialYaml = document.toString();
+    const initial = parseCustomProviderDraft(initialYaml, "mintcat")!;
+    expect(initial).toMatchObject({ userAgent: "team-client/1", originator: "team-client" });
+
+    const edit = customProviderDraftToInput(
+      { ...initial, userAgent: "team-client/2", originator: "" },
+      Number,
+      initial,
+    );
+    const saved = updateCustomProviderConfigYaml(initialYaml, "mintcat", edit);
+    expect(parse(saved).providers.mintcat.headers).toEqual({
+      "user-agent": "team-client/2",
+      "X-Team": "engineering",
     });
   });
 
