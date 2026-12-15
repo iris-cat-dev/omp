@@ -438,9 +438,14 @@ describe("createWebStreamStrategy", () => {
     expect(onReadingPositionChange).toHaveBeenLastCalledWith("message-2");
   });
 
-  it("keeps bottom anchoring through subpixel browser rounding", () => {
-    const scrollTo = vi.fn();
-    HTMLElement.prototype.scrollTo = scrollTo;
+  it("keeps bottom anchoring through subpixel browser rounding", async () => {
+    HTMLElement.prototype.scrollTo = function (
+      this: HTMLElement,
+      options?: ScrollToOptions | number,
+    ) {
+      if (typeof options !== "object") return;
+      this.scrollTop = Math.min(options.top ?? 0, this.scrollHeight - this.clientHeight);
+    };
     const strategy = createWebStreamStrategy({ isMobileBreakpoint: false });
     const viewportRef = React.createRef<StreamViewportHandle>();
     container = document.createElement("div");
@@ -485,41 +490,17 @@ describe("createWebStreamStrategy", () => {
     }
     Object.defineProperty(scrollContainer, "clientHeight", { configurable: true, value: 766 });
     Object.defineProperty(scrollContainer, "scrollHeight", { configurable: true, value: 5725 });
-    Object.defineProperty(scrollContainer, "scrollTop", {
-      configurable: true,
-      value: 4959.1708984375,
-    });
-    scrollTo.mockClear();
-
-    act(() => {
-      viewportRef.current?.scrollToBottom("message-sent");
-    });
-
-    expect(scrollTo).toHaveBeenCalledWith({ top: 5725, behavior: "auto" });
-
-    scrollTo.mockClear();
-    Object.defineProperty(scrollContainer, "scrollTop", {
-      configurable: true,
-      value: 4960.5,
-    });
-
-    act(() => {
-      viewportRef.current?.scrollToBottom("message-sent");
-    });
-
-    expect(scrollTo).toHaveBeenCalledWith({ top: 5725, behavior: "auto" });
-
-    scrollTo.mockClear();
-    Object.defineProperty(scrollContainer, "scrollTop", {
-      configurable: true,
-      value: 4967,
-    });
-
-    act(() => {
-      viewportRef.current?.scrollToBottom("message-sent");
-    });
-
-    expect(scrollTo).not.toHaveBeenCalled();
+    for (const rounded of [4959.1708984375, 4960.5, 4967]) {
+      scrollContainer.scrollTop = rounded;
+      await act(async () => {
+        viewportRef.current?.scrollToBottom("message-sent");
+        const frame = Promise.withResolvers<number>();
+        requestAnimationFrame(frame.resolve);
+        await frame.promise;
+      });
+      // Correct rounding noise without pulling a real overscroll back into range.
+      expect(scrollContainer.scrollTop).toBe(rounded > 4961 ? rounded : 4959);
+    }
   });
 
   it("waits for bottom anchoring before evaluating a delayed initial tail", async () => {
@@ -1335,5 +1316,4 @@ describe("createWebStreamStrategy", () => {
     });
     expect(scrollTo).not.toHaveBeenCalled();
   });
-
 });

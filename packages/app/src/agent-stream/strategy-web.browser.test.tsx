@@ -106,8 +106,10 @@ async function mountHistory() {
   const scroll = container.querySelector<HTMLElement>('[data-testid="agent-chat-scroll"]')!;
   const row = (index: number) =>
     container.querySelector<HTMLElement>(`[data-history-row-id="message-${index}"]`);
-  const block = () => container.querySelector<HTMLElement>("[data-index]")!.parentElement!;
-  const total = () => Number.parseFloat(block().style.height);
+  const total = () => {
+    const space = container.querySelector<HTMLElement>('[data-testid="virtual-history-space"]')!;
+    return space.getBoundingClientRect().height;
+  };
   const offset = (index: number) =>
     row(index)!.getBoundingClientRect().top - scroll.getBoundingClientRect().top;
   const bottomDistance = () => scroll.scrollHeight - scroll.clientHeight - scroll.scrollTop;
@@ -224,6 +226,32 @@ it("keeps following the bottom through width invalidation and subsequent output 
   expect(history.row(0)).toBeNull();
   await history.render({ segments: { ...history.input().segments, liveHead: [message(81)] } });
   await expect.poll(() => Math.abs(history.bottomDistance())).toBeLessThanOrEqual(1);
+});
+
+it("keeps row content mounted when old history becomes virtual and a sent row is confirmed", async () => {
+  const history = await mountHistory();
+  const previous = history.row(ROW_COUNT)!;
+  const previousBody = previous.firstElementChild;
+  const prompt = message(ROW_COUNT + 1);
+  const { historyVirtualized, historyMounted } = history.input().segments;
+
+  await history.render({ segments: { historyVirtualized, historyMounted, liveHead: [prompt] } });
+  const pending = history.row(ROW_COUNT + 1)!;
+  const pendingBody = pending.firstElementChild;
+  await history.render({
+    segments: {
+      historyVirtualized: [...historyVirtualized, ...historyMounted],
+      historyMounted: [{ ...prompt }],
+      liveHead: [],
+    },
+  });
+
+  expect(previous.hasAttribute("data-index")).toBe(true);
+  expect(history.row(ROW_COUNT)).toBe(previous);
+  expect(previous.firstElementChild).toBe(previousBody);
+  expect(history.row(ROW_COUNT + 1)).toBe(pending);
+  expect(pending.firstElementChild).toBe(pendingBody);
+  expect(Math.abs(history.bottomDistance())).toBeLessThanOrEqual(1);
 });
 
 it("preserves a pending history prepend across width remeasurement without counting reflow as inserted history", async () => {

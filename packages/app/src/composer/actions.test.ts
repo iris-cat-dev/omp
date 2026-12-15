@@ -530,18 +530,19 @@ describe("dispatchComposerAgentMessage", () => {
       prepare: () => preparation.promise,
     });
 
-    expect(stream.tail.get("agent")).toEqual([
+    expect(stream.head.get("agent")).toEqual([
       expect.objectContaining({
         kind: "user_message",
         text: "show immediately",
         images: [imageMetadata],
       }),
     ]);
+    expect(stream.tail.get("agent")).toEqual([]);
     expect(client.calls).toEqual([]);
 
     preparation.reject(failure);
     await expect(sending).rejects.toBe(failure);
-    expect(stream.tail.get("agent")).toEqual([]);
+    expect(stream.head.get("agent")).toEqual([]);
   });
 
   it("keeps the submitted row pending through preparation and RPC acceptance", async () => {
@@ -564,7 +565,7 @@ describe("dispatchComposerAgentMessage", () => {
       submission: stream,
       prepare: () => preparation.promise,
     });
-    const submitted = stream.tail.get("agent")![0];
+    const submitted = stream.head.get("agent")![0];
     const clientMessageId = (submitted as Extract<StreamItem, { kind: "user_message" }>)
       .clientMessageId!;
     expect(readSubmission(stream, "agent").submissions).toEqual([
@@ -573,12 +574,12 @@ describe("dispatchComposerAgentMessage", () => {
 
     preparation.resolve();
     await rpcStarted.promise;
-    expect(stream.tail.get("agent")).toEqual([submitted]);
+    expect(stream.head.get("agent")).toEqual([submitted]);
     expect(readSubmission(stream, "agent").submissions[0].rpcSettled).toBe(false);
 
     acceptance.resolve();
     await sending;
-    expect(stream.tail.get("agent")).toEqual([submitted]);
+    expect(stream.head.get("agent")).toEqual([submitted]);
     expect(readSubmission(stream, "agent").submissions).toEqual([
       { clientMessageId, providerAcknowledged: false, rpcSettled: true },
     ]);
@@ -614,7 +615,7 @@ describe("dispatchComposerAgentMessage", () => {
       activeTurnBehavior: "steer",
       activeTurnId: "turn-1",
     });
-    expect(stream.tail.get("agent")?.[0]).toMatchObject({ turnId: "turn-1" });
+    expect(stream.head.get("agent")?.[0]).toMatchObject({ turnId: "turn-1" });
     const legacy = createFakeStream();
     await dispatchComposerAgentMessage({
       client,
@@ -625,7 +626,7 @@ describe("dispatchComposerAgentMessage", () => {
       submission: legacy,
       activeTurnBehavior: "steer",
     });
-    expect(legacy.tail.get("legacy")?.[0]?.turnId).toBeUndefined();
+    expect(legacy.head.get("legacy")?.[0]?.turnId).toBeUndefined();
   });
 
   it("removes the submitted prompt when the host rejects it", async () => {
@@ -664,7 +665,7 @@ describe("dispatchComposerAgentMessage", () => {
       }),
     ).rejects.toBe(transportError);
 
-    expect(stream.tail.get("agent") ?? []).toEqual([]);
+    expect(stream.head.get("agent")).toEqual([]);
   });
 
   it("does not swallow a transport error when submission state is missing", async () => {
@@ -710,7 +711,7 @@ describe("dispatchComposerAgentMessage", () => {
     ).rejects.toBe(transportError);
   });
 
-  it("sends text + image data + structured attachments and appends user_message to the tail when head is empty", async () => {
+  it("sends text and attachments and preserves their optimistic bubble before the canonical echo", async () => {
     const client = createFakeSendClient();
     const stream = createFakeStream();
     const image = imageWithId("img-2");
@@ -746,10 +747,9 @@ describe("dispatchComposerAgentMessage", () => {
       },
     ]);
 
-    expect(stream.head.get("agent")).toEqual([]);
-    const tail = stream.tail.get("agent");
-    expect(tail).toHaveLength(1);
-    const userMessage = tail?.[0] as Extract<StreamItem, { kind: "user_message" }>;
+    const head = stream.head.get("agent");
+    expect(head).toHaveLength(1);
+    const userMessage = head?.[0] as Extract<StreamItem, { kind: "user_message" }>;
     expect(userMessage.kind).toBe("user_message");
     expect(userMessage.text).toBe("send attachments");
     expect(userMessage.images).toEqual([image]);

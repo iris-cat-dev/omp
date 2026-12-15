@@ -8,7 +8,7 @@ import React, {
   useRef,
   useState,
 } from "react";
-import { measureElement as measureVirtualElement, useVirtualizer } from "@tanstack/react-virtual";
+import { useVirtualizer } from "@tanstack/react-virtual";
 import { withUnistyles } from "react-native-unistyles";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
@@ -70,13 +70,37 @@ const foregroundMutedColorMapping = (theme: Theme) => ({
   color: theme.colors.foregroundMuted,
 });
 
-function findHistoryRowElement(contentNode: HTMLElement, rowId: string): HTMLElement | null {
-  for (const element of contentNode.querySelectorAll<HTMLElement>("[data-history-row-id]")) {
-    if (element.dataset.historyRowId === rowId) {
-      return element;
-    }
+function findHistoryRowElement(rows: HTMLElement | null, rowId: string): HTMLElement | null {
+  if (!rows) return null;
+  for (const child of rows.children) {
+    const element = child as HTMLElement;
+    if (element.dataset.historyRowId === rowId) return element;
   }
   return null;
+}
+
+// Measure row wrappers, not the Markdown subtree, and read each rect once.
+function measureReadingPosition(rows: HTMLElement, viewport: DOMRect, visibleIds?: string[]) {
+  const readingLine = viewport.top + READING_POSITION_OFFSET_PX;
+  let anchorId: string | undefined;
+  let anchorOffset = 0;
+  let foundReadingRow = false;
+  for (const child of rows.children) {
+    const element = child as HTMLElement;
+    const rowId = element.dataset.historyRowId;
+    if (!rowId) continue;
+    const rect = element.getBoundingClientRect();
+    if (!foundReadingRow) {
+      anchorId = rowId;
+      anchorOffset = rect.top - viewport.top;
+      foundReadingRow = rect.bottom > readingLine;
+    }
+    if (visibleIds && rect.bottom > viewport.top && rect.top < viewport.bottom) {
+      visibleIds.push(rowId);
+    }
+    if (foundReadingRow && (!visibleIds || rect.top >= viewport.bottom)) break;
+  }
+  return anchorId ? { rowId: anchorId, offset: anchorOffset } : null;
 }
 
 const historyStartSlotStyle: CSSProperties = {
@@ -92,6 +116,33 @@ const streamRowStyle: CSSProperties = {
   flexDirection: "column",
   width: "100%",
 };
+
+const streamRowsStyle: CSSProperties = {
+  display: "flex",
+  flexDirection: "column",
+  flexShrink: 0,
+  position: "relative",
+  width: "100%",
+};
+
+const virtualSpaceStyle: CSSProperties = { flexShrink: 0, pointerEvents: "none" };
+
+function renderVirtualRowStyle(start: number, measuredHeight?: number): CSSProperties {
+  return {
+    ...streamRowStyle,
+    position: "absolute",
+    top: 0,
+    left: 0,
+    transform: `translateY(${start - VIRTUALIZER_SCROLL_MARGIN_PX}px)`,
+    // Skip layout and paint for large overscan replies without unmounting them.
+    // Only use containment after real measurement, not while sizing a new row.
+    ...(measuredHeight !== undefined &&
+      measuredHeight >= 480 && {
+        contentVisibility: "auto",
+        containIntrinsicBlockSize: `auto ${measuredHeight}px`,
+      }),
+  };
+}
 
 function isScrollContainerNearBottom(
   scrollContainer: Pick<HTMLElement, "scrollTop" | "clientHeight" | "scrollHeight">,
@@ -286,7 +337,7 @@ function isScrollContainerOverscrolledPastBottom(
 }
 
 // Keep row content out of virtualizer scroll updates; only its position changes.
-const VirtualHistoryRowContent = memo(function VirtualHistoryRowContent({
+const StreamRowContent = memo(function StreamRowContent({
   item,
   index,
   items,
@@ -296,6 +347,7 @@ const VirtualHistoryRowContent = memo(function VirtualHistoryRowContent({
   index: number;
   items: StreamRenderInput["segments"]["historyVirtualized"];
   renderRow: StreamRenderInput["renderers"]["renderHistoryVirtualizedRow"];
+  revision?: unknown;
 }) {
   return <>{renderRow(item, index, items)}</>;
 });
@@ -323,6 +375,7 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
   const isActive = useRetainedPanelActive();
   const isActiveRef = useRef(isActive);
   const scrollContainerRef = useRef<HTMLElement | null>(null);
+  const streamRowsRef = useRef<HTMLDivElement | null>(null);
   const contentRef = useRef<HTMLElement | null>(null);
   const handleScrollContainerRef = useCallback((node: HTMLElement | null) => {
     scrollContainerRef.current = node;
@@ -357,7 +410,8 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
   const lastTouchClientYRef = useRef<number | null>(null);
   const pendingAutoScrollFrameRef = useRef<number | null>(null);
   const pendingAutoScrollTimeoutRef = useRef<number | null>(null);
-  const pendingVirtualRowMeasureFramesRef = useRef(new Map<Element, number>());
+  const virtualRowObserverRef = useRef<ResizeObserver | null>(null);
+  const pendingVirtualRowMeasureFramesRef = useRef(new Map<HTMLDivElement, number>());
   const historyStartReadyRef = useRef(false);
   const [historyStartPaginationState, setHistoryStartPaginationState] = useState(
     createHistoryStartPaginationState,
@@ -399,18 +453,7 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
       const row = segments.historyVirtualized[index];
       return row ? estimateStreamItemHeight(row) : 120;
     },
-    measureElement: (element, entry, instance) => {
-      // TanStack defers observer entries to rAF. A previous-width entry can arrive
-      // after the viewport cache reset; never seed that cache with its old height.
-      const node = element as HTMLElement;
-      const observedWidth = entry?.borderBoxSize?.[0]?.inlineSize ?? entry?.contentRect.width;
-      if (observedWidth !== undefined && Math.round(observedWidth) !== node.offsetWidth) {
-        return node.offsetHeight;
-      }
-      return measureVirtualElement(element, entry, instance);
-    },
     scrollMargin: VIRTUALIZER_SCROLL_MARGIN_PX,
-    useAnimationFrameWithResizeObserver: true,
     overscan: 8,
   });
   useEffect(() => {
@@ -455,7 +498,7 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
       return;
     cancelReadingAnchorRestore();
     const virtualIndex = segments.historyVirtualized.findIndex((item) => item.id === anchor.rowId);
-    if (virtualIndex < 0 && !findHistoryRowElement(content, anchor.rowId)) return;
+    if (virtualIndex < 0 && !findHistoryRowElement(streamRowsRef.current, anchor.rowId)) return;
     adjustingResidencyAnchorRef.current = true;
     if (virtualIndex >= 0) {
       // measure() invalidates lazily. Refresh the offsets before resolving this
@@ -467,7 +510,7 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     }
     pendingReadingAnchorFrameRef.current = window.requestAnimationFrame(() => {
       pendingReadingAnchorFrameRef.current = null;
-      const element = findHistoryRowElement(content, anchor.rowId);
+      const element = findHistoryRowElement(streamRowsRef.current, anchor.rowId);
       if (
         isActiveRef.current &&
         !followOutputRef.current &&
@@ -537,10 +580,10 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
         return;
       }
       const scrollContainer = scrollContainerRef.current;
-      const contentNode = contentRef.current;
       const anchorRow = segments.historyMounted.at(-1) ?? segments.historyVirtualized.at(-1);
-      const anchorElement =
-        contentNode && anchorRow ? findHistoryRowElement(contentNode, anchorRow.id) : null;
+      const anchorElement = anchorRow
+        ? findHistoryRowElement(streamRowsRef.current, anchorRow.id)
+        : null;
       if (scrollContainer && anchorRow && anchorElement) {
         historyStartPrependAnchorRef.current = {
           progressKey: olderHistoryProgressKey,
@@ -593,17 +636,12 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
   });
   const applyHistoryStartPrependAnchor = useStableEvent(() => {
     const scrollContainer = scrollContainerRef.current;
-    const contentNode = contentRef.current;
+    const rows = streamRowsRef.current;
     const anchor = historyStartPrependAnchorRef.current;
-    if (
-      !scrollContainer ||
-      !contentNode ||
-      !anchor ||
-      !historyStartPrependAnchorActiveRef.current
-    ) {
+    if (!scrollContainer || !rows || !anchor || !historyStartPrependAnchorActiveRef.current) {
       return;
     }
-    const anchorElement = findHistoryRowElement(contentNode, anchor.rowId);
+    const anchorElement = findHistoryRowElement(rows, anchor.rowId);
     if (!anchorElement) {
       return;
     }
@@ -625,17 +663,17 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
   useLayoutEffect(() => {
     const anchor = historyStartPrependAnchorRef.current;
     const scrollContainer = scrollContainerRef.current;
-    const contentNode = contentRef.current;
+    const rows = streamRowsRef.current;
     if (
       !isActive ||
       !anchor?.remeasuringWidth ||
       !scrollContainer ||
-      !contentNode ||
+      !rows ||
       historyStartPrependAnchorActiveRef.current ||
       anchor.progressKey !== olderHistoryProgressKey
     )
       return;
-    const element = findHistoryRowElement(contentNode, anchor.rowId);
+    const element = findHistoryRowElement(rows, anchor.rowId);
     if (element) {
       // Row measurement updates the virtualizer before React commits its spacer
       // height. Rebase after every committed width reflow, not from a rAF that
@@ -711,37 +749,49 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     virtualTotalSize,
   ]);
 
-  const measureVirtualizedRowElement = useCallback(
-    (node: HTMLDivElement | null) => {
-      if (!node) {
-        rowVirtualizer.measureElement(null);
-        return;
-      }
-      const pendingFrames = pendingVirtualRowMeasureFramesRef.current;
-      const existingFrame = pendingFrames.get(node);
-      if (existingFrame !== undefined) {
-        window.cancelAnimationFrame(existingFrame);
-      }
-      const frame = window.requestAnimationFrame(() => {
-        pendingFrames.delete(node);
-        if (isActiveRef.current && node.isConnected) {
-          rowVirtualizer.measureElement(node);
-        }
-      });
-      pendingFrames.set(node, frame);
+  const scheduleVirtualRowMeasure = useCallback(
+    (node: HTMLDivElement) => {
+      const pending = pendingVirtualRowMeasureFramesRef.current;
+      if (pending.has(node)) return;
+      pending.set(
+        node,
+        window.requestAnimationFrame(() => {
+          pending.delete(node);
+          if (!isActiveRef.current || !node.isConnected || node.dataset.index === undefined) return;
+          const index = Number(node.dataset.index);
+          if (rowVirtualizer.options.getItemKey(index) === node.dataset.historyRowId) {
+            // Read live geometry: this may be a width invalidation or a deferred observer entry.
+            rowVirtualizer.resizeItem(index, node.offsetHeight);
+          }
+        }),
+      );
     },
     [rowVirtualizer],
   );
 
-  useEffect(() => {
-    const pendingFrames = pendingVirtualRowMeasureFramesRef.current;
-    return () => {
-      for (const frame of pendingFrames.values()) {
-        window.cancelAnimationFrame(frame);
+  const observeVirtualRow = useCallback(
+    (node: HTMLDivElement | null) => {
+      if (!node) return;
+      // TanStack's ref only unobserves disconnected elements. Rows that move
+      // back into flow stay connected, so the viewport owns registration.
+      if (!virtualRowObserverRef.current && typeof ResizeObserver !== "undefined") {
+        virtualRowObserverRef.current = new ResizeObserver((entries) => {
+          for (const entry of entries) scheduleVirtualRowMeasure(entry.target as HTMLDivElement);
+        });
       }
-      pendingFrames.clear();
-    };
-  }, []);
+      const observer = virtualRowObserverRef.current;
+      observer?.observe(node, { box: "border-box" });
+      scheduleVirtualRowMeasure(node);
+      return () => {
+        observer?.unobserve(node);
+        const pending = pendingVirtualRowMeasureFramesRef.current;
+        const frame = pending.get(node);
+        if (frame !== undefined) window.cancelAnimationFrame(frame);
+        pending.delete(node);
+      };
+    },
+    [scheduleVirtualRowMeasure],
+  );
 
   const cancelPendingStickToBottom = useCallback(() => {
     const pendingFrame = pendingAutoScrollFrameRef.current;
@@ -850,42 +900,20 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
       return;
     }
     const scrollContainer = scrollContainerRef.current;
-    const contentNode = contentRef.current;
-    if (!scrollContainer || !contentNode) {
+    const rows = streamRowsRef.current;
+    if (!scrollContainer || !rows) {
       onReadingPositionChange?.(null);
       return;
     }
-    const readingLine = scrollContainer.getBoundingClientRect().top + READING_POSITION_OFFSET_PX;
-    let readingRowId: string | null = null;
-    for (const element of contentNode.querySelectorAll<HTMLElement>("[data-history-row-id]")) {
-      const rowId = element.dataset.historyRowId;
-      if (!rowId) {
-        continue;
-      }
-      readingRowId = rowId;
-      readingAnchorRef.current = {
-        rowId,
-        offset: element.getBoundingClientRect().top - scrollContainer.getBoundingClientRect().top,
-      };
-      if (element.getBoundingClientRect().bottom > readingLine) {
-        break;
-      }
-    }
-    onReadingPositionChange?.(readingRowId);
-    if (onVisibleHistoryItemsChange) {
-      const viewport = scrollContainer.getBoundingClientRect();
-      const ids: string[] = [];
-      for (const element of contentNode.querySelectorAll<HTMLElement>("[data-history-row-id]")) {
-        const rect = element.getBoundingClientRect();
-        if (
-          rect.bottom > viewport.top &&
-          rect.top < viewport.bottom &&
-          element.dataset.historyRowId
-        )
-          ids.push(element.dataset.historyRowId);
-      }
-      onVisibleHistoryItemsChange(ids);
-    }
+    const visibleIds: string[] | undefined = onVisibleHistoryItemsChange ? [] : undefined;
+    const anchor = measureReadingPosition(
+      rows,
+      scrollContainer.getBoundingClientRect(),
+      visibleIds,
+    );
+    if (anchor) readingAnchorRef.current = anchor;
+    onReadingPositionChange?.(anchor?.rowId ?? null);
+    if (visibleIds) onVisibleHistoryItemsChange?.(visibleIds);
   });
 
   const updateScrollMetrics = useCallback(() => {
@@ -1116,8 +1144,9 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
       // Stable item ids retain offscreen heights. measure() invalidates them as
       // well as mounted rows, whose ResizeObservers alone cannot fix this cache.
       rowVirtualizer.measure();
-      for (const element of contentNode?.querySelectorAll<HTMLDivElement>("[data-index]") ?? []) {
-        measureVirtualizedRowElement(element);
+      for (const child of streamRowsRef.current?.children ?? []) {
+        const element = child as HTMLDivElement;
+        if (element.dataset.index !== undefined) scheduleVirtualRowMeasure(element);
       }
       restoreReadingAnchor();
     };
@@ -1168,7 +1197,7 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     applyHistoryStartPrependAnchor,
     evaluateHistoryStart,
     isActive,
-    measureVirtualizedRowElement,
+    scheduleVirtualRowMeasure,
     restoreReadingAnchor,
     rowVirtualizer,
     reportReadingPosition,
@@ -1328,10 +1357,13 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
 
   useEffect(() => {
     const handle: StreamViewportHandle = {
-      scrollToBottom: () => {
+      scrollToBottom: (reason) => {
         setFollowOutput(true);
-        cancelPendingStickToBottom();
-        forceStickToBottom();
+        if (reason === "message-sent") {
+          scheduleStickToBottom();
+        } else {
+          forceStickToBottom();
+        }
       },
       prepareForViewportChange: () => {
         if (!followOutputRef.current) {
@@ -1390,44 +1422,71 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     }),
     [],
   );
-  const virtualRowsContainerStyle = useMemo((): CSSProperties => {
-    return {
-      position: "relative",
-      width: "100%",
-      height: virtualTotalSize,
+  const virtualSpace = useMemo(
+    () => ({ ...virtualSpaceStyle, height: shouldUseVirtualizer ? virtualTotalSize : 0 }),
+    [shouldUseVirtualizer, virtualTotalSize],
+  );
+  const rows = useMemo(() => {
+    // One keyed sibling list. A row changing lanes updates its geometry, not
+    // its identity, even when a live row is confirmed or history first splits.
+    const result = [];
+    for (const { index, start } of virtualRows) {
+      const item = segments.historyVirtualized[index];
+      if (!item) continue;
+      const measuredHeight =
+        item.kind === "assistant_message" ? rowVirtualizer.itemSizeCache.get(item.id) : undefined;
+      result.push(
+        <div
+          key={item.id}
+          data-index={index}
+          data-history-row-id={item.id}
+          ref={observeVirtualRow}
+          style={renderVirtualRowStyle(start, measuredHeight)}
+        >
+          <StreamRowContent
+            item={item}
+            index={index}
+            items={segments.historyVirtualized}
+            renderRow={renderHistoryVirtualizedRow}
+          />
+        </div>,
+      );
+    }
+    const append = (
+      items: StreamRenderInput["segments"]["historyMounted"],
+      renderRow: StreamRenderInput["renderers"]["renderHistoryMountedRow"],
+      revision?: unknown,
+    ) => {
+      for (let index = 0; index < items.length; index += 1) {
+        const item = items[index];
+        result.push(
+          <div key={item.id} data-history-row-id={item.id} style={streamRowStyle}>
+            <StreamRowContent
+              item={item}
+              index={index}
+              items={items}
+              renderRow={renderRow}
+              revision={revision}
+            />
+          </div>,
+        );
+      }
     };
-  }, [virtualTotalSize]);
-  const renderVirtualRowStyle = useCallback(
-    (start: number): CSSProperties => ({
-      position: "absolute",
-      top: 0,
-      left: 0,
-      display: "flex",
-      flexDirection: "column",
-      width: "100%",
-      transform: `translateY(${start - VIRTUALIZER_SCROLL_MARGIN_PX}px)`,
-    }),
-    [],
-  );
-  const mountedHistoryRows = useMemo(() => {
-    return segments.historyMounted.map((item, index) => (
-      <div key={item.id} data-history-row-id={item.id} style={streamRowStyle}>
-        {renderHistoryMountedRow(item, index, segments.historyMounted)}
-      </div>
-    ));
-  }, [renderHistoryMountedRow, segments.historyMounted]);
-  const liveHeadRows = useMemo(() => {
-    void liveHeadRowRevision;
-    return segments.liveHead.map((item, index) => (
-      <div key={item.id} data-history-row-id={item.id} style={streamRowStyle}>
-        {renderLiveHeadRow(item, index, segments.liveHead)}
-      </div>
-    ));
-  }, [liveHeadRowRevision, renderLiveHeadRow, segments.liveHead]);
-  const mountedRows = useMemo(
-    () => [...mountedHistoryRows, ...liveHeadRows],
-    [liveHeadRows, mountedHistoryRows],
-  );
+    append(segments.historyMounted, renderHistoryMountedRow);
+    append(segments.liveHead, renderLiveHeadRow, liveHeadRowRevision);
+    return result;
+  }, [
+    liveHeadRowRevision,
+    observeVirtualRow,
+    renderHistoryMountedRow,
+    renderHistoryVirtualizedRow,
+    renderLiveHeadRow,
+    rowVirtualizer,
+    segments.historyMounted,
+    segments.historyVirtualized,
+    segments.liveHead,
+    virtualRows,
+  ]);
   const liveAuxiliary = useMemo(() => {
     return renderLiveAuxiliary();
   }, [renderLiveAuxiliary]);
@@ -1460,33 +1519,10 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
       >
         <div ref={handleContentRef} style={contentContainerStyle}>
           {historyStartSlot}
-          {shouldUseVirtualizer ? (
-            <div style={virtualRowsContainerStyle}>
-              {virtualRows.map((virtualRow) => {
-                const item = segments.historyVirtualized[virtualRow.index];
-                if (!item) {
-                  return null;
-                }
-                return (
-                  <div
-                    key={virtualRow.key}
-                    data-index={virtualRow.index}
-                    data-history-row-id={item.id}
-                    ref={measureVirtualizedRowElement}
-                    style={renderVirtualRowStyle(virtualRow.start)}
-                  >
-                    <VirtualHistoryRowContent
-                      item={item}
-                      index={virtualRow.index}
-                      items={segments.historyVirtualized}
-                      renderRow={renderHistoryVirtualizedRow}
-                    />
-                  </div>
-                );
-              })}
-            </div>
-          ) : null}
-          {mountedRows}
+          <div ref={streamRowsRef} style={streamRowsStyle}>
+            <div aria-hidden="true" data-testid="virtual-history-space" style={virtualSpace} />
+            {rows}
+          </div>
           {liveAuxiliary}
           {shouldRenderEmpty ? listEmptyComponent : null}
         </div>

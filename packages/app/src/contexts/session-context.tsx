@@ -76,6 +76,7 @@ import {
 } from "@/subagents/provider-store";
 import { revalidateSessionAfterResume } from "@/contexts/session-resume-revalidation";
 import { refreshOmpAccountQuotaManagement } from "@/hooks/use-omp-account-quota";
+import { observeSendStreamEvent } from "@/performance/send-timing";
 
 type TimelineResponsePayload = Extract<
   SessionOutboundMessage,
@@ -681,6 +682,7 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
     const unsubAgentStream = client.on("agent_stream", (message) => {
       if (message.type !== "agent_stream") return;
       const { agentId, event, timestamp, seq, epoch } = message.payload;
+      observeSendStreamEvent(serverId, agentId, event, seq, epoch);
       const parsedTimestamp = new Date(timestamp);
       const streamEvent = event;
       if (

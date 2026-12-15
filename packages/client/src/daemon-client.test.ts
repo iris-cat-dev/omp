@@ -3217,7 +3217,7 @@ test("normalizes workspace_setup_progress into a workspace-scoped daemon event",
   });
 });
 
-test("sends create_agent_request with workspace and caller identity", async () => {
+test("observes a queued create_agent_request only once it reaches the transport", async () => {
   const logger = createMockLogger();
   const mock = createMockTransport();
 
@@ -3231,8 +3231,7 @@ test("sends create_agent_request with workspace and caller identity", async () =
   clients.push(client);
 
   const connectPromise = client.connect();
-  mock.triggerOpen();
-  await connectPromise;
+  const onDispatched = vi.fn(() => mock.sent.length);
 
   const createPromise = client.createAgent({
     provider: "codex",
@@ -3241,10 +3240,19 @@ test("sends create_agent_request with workspace and caller identity", async () =
     callerAgentId: "parent-agent",
     title: "Compat agent",
     modeId: "default",
+    onDispatched,
   });
+  expect(onDispatched).not.toHaveBeenCalled();
+  expect(mock.sent).toHaveLength(0);
+  mock.triggerOpen();
+  await connectPromise;
 
   expect(mock.sent).toHaveLength(1);
   const request = parseSentFrame(mock.sent[0]);
+  expect(onDispatched).toHaveBeenCalledOnce();
+  expect(onDispatched).toHaveReturnedWith(1);
+  expect(request).not.toHaveProperty("onDispatched");
+  expect(request.config).not.toHaveProperty("onDispatched");
   expect(request).toEqual(
     expect.objectContaining({
       type: "create_agent_request",

@@ -269,30 +269,6 @@ function renderListEmptyComponent(input: {
   );
 }
 
-function renderHistoryStreamItem(input: {
-  item: StreamItem;
-  layoutItemById: Map<string, StreamLayoutItem>;
-  renderStreamItem: (layoutItem: StreamLayoutItem) => ReactNode;
-}): ReactNode {
-  const layoutItem = input.layoutItemById.get(input.item.id);
-  if (!layoutItem) {
-    return null;
-  }
-  return input.renderStreamItem(layoutItem);
-}
-
-function renderLiveHeadStreamItem(input: {
-  item: StreamItem;
-  layoutItemById: Map<string, StreamLayoutItem>;
-  renderStreamItem: (layoutItem: StreamLayoutItem) => ReactNode;
-}): ReactNode {
-  const layoutItem = input.layoutItemById.get(input.item.id);
-  if (!layoutItem) {
-    return null;
-  }
-  return input.renderStreamItem(layoutItem);
-}
-
 export interface AgentStreamViewHandle {
   scrollToBottom(reason?: BottomAnchorLocalRequest["reason"]): void;
   prepareForViewportChange(): void;
@@ -517,28 +493,48 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
           return;
         }
 
-        if (normalized.file && /^[A-Za-z]:\//.test(normalized.file) && localDaemon && context.workspaceId) {
+        if (
+          normalized.file &&
+          /^[A-Za-z]:\//.test(normalized.file) &&
+          localDaemon &&
+          context.workspaceId
+        ) {
           const externalPath = normalized.file;
           const workspaceId = context.workspaceId;
           const preview = getDesktopHost()?.opener?.previewWindowsChatPath;
           if (preview) {
-            const workspaceKey = resolveProjectLayoutKey({ serverId: resolvedServerId, workspaceId });
-            if (!workspaceKey) return;
-            void preview({ path: externalPath, locale: getCurrentInterfaceLocale() }).then((result) => {
-              if (!result) return;
-              const name = externalPath.split("/").at(-1) ?? externalPath;
-              const [target] = createLocalFilePreviews([
-                "error" in result ? { name, error: result.error } : { name, file: new File([result.bytes], name) },
-              ]);
-              const store = useWorkspaceLayoutStore.getState();
-              const tabId = store.openTab({ workspaceKey, target: { ...target, workspaceId }, intent: "new", placement: FOCUSED_PANE_PLACEMENT });
-              if (tabId) store.focusTab(workspaceKey, tabId);
-            }).catch((error: unknown) => {
-              toast?.show(t("common.errors.linkOpenFailed", {
-                token: externalPath,
-                reason: error instanceof Error ? error.message : String(error),
-              }), { variant: "error" });
+            const workspaceKey = resolveProjectLayoutKey({
+              serverId: resolvedServerId,
+              workspaceId,
             });
+            if (!workspaceKey) return;
+            void preview({ path: externalPath, locale: getCurrentInterfaceLocale() })
+              .then((result) => {
+                if (!result) return;
+                const name = externalPath.split("/").at(-1) ?? externalPath;
+                const [target] = createLocalFilePreviews([
+                  "error" in result
+                    ? { name, error: result.error }
+                    : { name, file: new File([result.bytes], name) },
+                ]);
+                const store = useWorkspaceLayoutStore.getState();
+                const tabId = store.openTab({
+                  workspaceKey,
+                  target: { ...target, workspaceId },
+                  intent: "new",
+                  placement: FOCUSED_PANE_PLACEMENT,
+                });
+                if (tabId) store.focusTab(workspaceKey, tabId);
+              })
+              .catch((error: unknown) => {
+                toast?.show(
+                  t("common.errors.linkOpenFailed", {
+                    token: externalPath,
+                    reason: error instanceof Error ? error.message : String(error),
+                  }),
+                  { variant: "error" },
+                );
+              });
             return;
           }
         }
@@ -704,16 +700,26 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     // intentionally folds consecutive tools into one host and therefore cannot
     // be the source of truth for the complete changed-file list.
     const rawStreamItems = useMemo(
-      () => [...effectiveStreamItems, ...(effectiveStreamHead ?? EMPTY_STREAM_HEAD)],
+      () =>
+        effectiveStreamHead?.length
+          ? [...effectiveStreamItems, ...effectiveStreamHead]
+          : effectiveStreamItems,
       [effectiveStreamHead, effectiveStreamItems],
     );
     const workingMessage =
       isTurnActive && !effectiveTurnPresentation.isCancelling && effectiveTurnPresentation.turnId
         ? effectiveTurnPresentation.workingIntent
         : undefined;
+    const historyDuplicatePreviewIds = useMemo(
+      () => collectDuplicateToolImagePreviewIds(effectiveStreamItems),
+      [effectiveStreamItems],
+    );
     const duplicateToolImagePreviewIds = useMemo(
-      () => collectDuplicateToolImagePreviewIds(rawStreamItems),
-      [rawStreamItems],
+      () =>
+        effectiveStreamHead?.some((item) => item.kind === "tool_call")
+          ? collectDuplicateToolImagePreviewIds(rawStreamItems)
+          : historyDuplicatePreviewIds,
+      [effectiveStreamHead, historyDuplicatePreviewIds, rawStreamItems],
     );
     const streamLayout = useMemo(
       () =>
@@ -722,6 +728,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
           isTurnActive,
           history: baseRenderModel.history,
           liveHead: baseRenderModel.segments.liveHead,
+          rawHistory: effectiveStreamItems,
           rawItems: rawStreamItems,
           timingByAssistantId: baseRenderModel.turnTiming.byAssistantId,
         }),
@@ -729,6 +736,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         baseRenderModel.history,
         baseRenderModel.segments.liveHead,
         baseRenderModel.turnTiming.byAssistantId,
+        effectiveStreamItems,
         isTurnActive,
         rawStreamItems,
         streamRenderStrategy,
@@ -737,12 +745,18 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     const handleTimelineHistoryLoadError = useCallback(() => {
       toast?.error(t("agentStream.historyLoadFailed"));
     }, [t, toast]);
-    const visibleHistoryItemIds = useMemo(
-      () =>
-        new Set(
-          [...baseRenderModel.history, ...baseRenderModel.segments.liveHead].map((item) => item.id),
-        ),
-      [baseRenderModel.history, baseRenderModel.segments.liveHead],
+    const historyIndexById = useMemo(() => {
+      const indexById = new Map<string, number>();
+      baseRenderModel.history.forEach((item, index) => indexById.set(item.id, index));
+      return indexById;
+    }, [baseRenderModel.history]);
+    const visibleTimelineItems = useMemo(
+      () => ({
+        has: (id: string) =>
+          historyIndexById.has(id) ||
+          baseRenderModel.segments.liveHead.some((item) => item.id === id),
+      }),
+      [baseRenderModel.segments.liveHead, historyIndexById],
     );
     const historyPlanItems = useMemo(
       () => effectiveStreamItems.filter(isNativePlanItem),
@@ -785,7 +799,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         supportsChatOutline && chatOutlineEnabled && isAuthoritativeHistoryReady && !readOnly,
       viewportRef,
       onJumpError: handleTimelineHistoryLoadError,
-      visibleItemIds: visibleHistoryItemIds,
+      visibleItemIds: visibleTimelineItems,
       revealLoadedItem: revealLoadedHistory,
     });
     const newerFetchInFlight = useRef(false);
@@ -985,27 +999,9 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
           message
         );
 
-        return (
-          <AssistantFileLinkResolverProvider
-            client={client}
-            serverId={resolvedServerId}
-            workspaceRoot={workspaceRoot}
-            onOpenWorkspaceFile={handleInlinePathPress}
-            toast={toast}
-          >
-            {renderedMessage}
-          </AssistantFileLinkResolverProvider>
-        );
+        return renderedMessage;
       },
-      [
-        agentId,
-        client,
-        context.provider,
-        handleInlinePathPress,
-        resolvedServerId,
-        toast,
-        workspaceRoot,
-      ],
+      [agentId, client, context.provider, resolvedServerId, workspaceRoot],
     );
 
     const renderNativePlanItem = useCallback(
@@ -1458,14 +1454,6 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
 
     const { boundary, auxiliary } = renderModel;
 
-    const layoutHistoryItemById = useMemo(() => {
-      const itemById = new Map<string, StreamLayoutItem>();
-      for (const item of streamLayout.history) {
-        itemById.set(item.item.id, item);
-      }
-      return itemById;
-    }, [streamLayout.history]);
-
     const layoutLiveHeadItemById = useMemo(() => {
       const itemById = new Map<string, StreamLayoutItem>();
       for (const item of streamLayout.liveHead) {
@@ -1475,29 +1463,18 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     }, [streamLayout.liveHead]);
 
     const renderHistoryRow = useCallback(
-      (item: StreamItem) =>
-        renderHistoryStreamItem({
-          item,
-          layoutItemById: layoutHistoryItemById,
-          renderStreamItem,
-        }),
-      [layoutHistoryItemById, renderStreamItem],
-    );
-
-    const renderHistoryVirtualizedRow = useCallback<
-      StreamSegmentRenderers["renderHistoryVirtualizedRow"]
-    >((item) => renderHistoryRow(item), [renderHistoryRow]);
-    const renderHistoryMountedRow = useCallback<StreamSegmentRenderers["renderHistoryMountedRow"]>(
-      (item) => renderHistoryRow(item),
-      [renderHistoryRow],
+      (item: StreamItem) => {
+        const index = historyIndexById.get(item.id);
+        const layoutItem = index === undefined ? undefined : streamLayout.history[index];
+        return layoutItem ? renderStreamItem(layoutItem) : null;
+      },
+      [historyIndexById, streamLayout.history, renderStreamItem],
     );
     const renderLiveHeadRow = useCallback<StreamSegmentRenderers["renderLiveHeadRow"]>(
-      (item: StreamItem) =>
-        renderLiveHeadStreamItem({
-          item,
-          layoutItemById: layoutLiveHeadItemById,
-          renderStreamItem,
-        }),
+      (item: StreamItem) => {
+        const layoutItem = layoutLiveHeadItemById.get(item.id);
+        return layoutItem ? renderStreamItem(layoutItem) : null;
+      },
       [layoutLiveHeadItemById, renderStreamItem],
     );
     const renderLiveAuxiliary = useCallback<StreamSegmentRenderers["renderLiveAuxiliary"]>(() => {
@@ -1522,17 +1499,12 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
 
     const renderers = useMemo<StreamSegmentRenderers>(
       () => ({
-        renderHistoryVirtualizedRow,
-        renderHistoryMountedRow,
+        renderHistoryVirtualizedRow: renderHistoryRow,
+        renderHistoryMountedRow: renderHistoryRow,
         renderLiveHeadRow,
         renderLiveAuxiliary,
       }),
-      [
-        renderHistoryVirtualizedRow,
-        renderHistoryMountedRow,
-        renderLiveHeadRow,
-        renderLiveAuxiliary,
-      ],
+      [renderHistoryRow, renderLiveHeadRow, renderLiveAuxiliary],
     );
 
     const streamScrollEnabled =
@@ -1572,31 +1544,39 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     return (
       <ToolCallSheetProvider>
         <AssistantSelectionCopySurface style={stylesheet.container}>
-          <MessageOuterSpacingProvider disableOuterSpacing>
-            {streamRenderStrategy.render({
-              agentId,
-              segments: renderModel.segments,
-              historyRowRevision,
-              liveHeadRowRevision,
-              boundary,
-              renderers,
-              listEmptyComponent,
-              viewportRef,
-              routeBottomAnchorRequest,
-              isAuthoritativeHistoryReady,
-              onNearBottomChange: setIsNearBottom,
-              onReadingPositionChange: reportReadingPosition,
-              onVisibleHistoryItemsChange: reportVisibleHistoryItems,
-              onNearHistoryStart: loadOlder,
-              isLoadingOlderHistory: isLoadingOlder,
-              hasOlderHistory: hasOlder,
-              olderHistoryProgressKey: progressKey,
-              scrollEnabled: streamScrollEnabled,
-              listStyle: stylesheet.list,
-              baseListContentContainerStyle: stylesheet.listContentContainer,
-              forwardListContentContainerStyle: stylesheet.forwardListContentContainer,
-            })}
-          </MessageOuterSpacingProvider>
+          <AssistantFileLinkResolverProvider
+            client={client}
+            serverId={resolvedServerId}
+            workspaceRoot={workspaceRoot}
+            onOpenWorkspaceFile={handleInlinePathPress}
+            toast={toast}
+          >
+            <MessageOuterSpacingProvider disableOuterSpacing>
+              {streamRenderStrategy.render({
+                agentId,
+                segments: renderModel.segments,
+                historyRowRevision,
+                liveHeadRowRevision,
+                boundary,
+                renderers,
+                listEmptyComponent,
+                viewportRef,
+                routeBottomAnchorRequest,
+                isAuthoritativeHistoryReady,
+                onNearBottomChange: setIsNearBottom,
+                onReadingPositionChange: reportReadingPosition,
+                onVisibleHistoryItemsChange: reportVisibleHistoryItems,
+                onNearHistoryStart: loadOlder,
+                isLoadingOlderHistory: isLoadingOlder,
+                hasOlderHistory: hasOlder,
+                olderHistoryProgressKey: progressKey,
+                scrollEnabled: streamScrollEnabled,
+                listStyle: stylesheet.list,
+                baseListContentContainerStyle: stylesheet.listContentContainer,
+                forwardListContentContainerStyle: stylesheet.forwardListContentContainer,
+              })}
+            </MessageOuterSpacingProvider>
+          </AssistantFileLinkResolverProvider>
           <ChatOutlineRail
             prompts={chatOutline.prompts}
             activePrompt={chatOutline.activePrompt}

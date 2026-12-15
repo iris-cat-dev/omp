@@ -117,6 +117,13 @@ import type { KeyboardActionDefinition } from "@/keyboard/keyboard-action-dispat
 import type { MessageInputKeyboardActionKind } from "@/keyboard/actions";
 import { assertWorkspaceDirectoryExists, submitAgentInput } from "@/composer/submit";
 import { createMessageSubmissionWriter } from "@/composer/submission/writer";
+import {
+  beginSendTiming,
+  captureSendActionTime,
+  recordSendFailure,
+  type SendActionTime,
+  type SendTiming,
+} from "@/performance/send-timing";
 import { ComposerKeyboardScopeProvider, useComposerKeyboardScope } from "@/composer/keyboard-scope";
 import { useAppSettings } from "@/hooks/use-settings";
 import { RenderProfile } from "@/utils/render-profiler";
@@ -902,7 +909,7 @@ interface ComposerProps {
   serverId: string;
   workspaceId?: string | null;
   isPaneFocused: boolean;
-  onSubmitMessage?: (payload: MessagePayload) => Promise<void>;
+  onSubmitMessage?: (payload: MessagePayload, actionTime?: SendActionTime) => Promise<void>;
   onClientSlashCommand?: (command: ClientSlashCommand) => Promise<void>;
   onBtwCommand?: (question: string) => boolean;
   /** When true, the submit button is enabled even without text or images (e.g. external attachment selected). */
@@ -1460,6 +1467,7 @@ function ComposerContentImpl({
       sendAttachments: ComposerAttachment[],
       activeTurnBehavior: "interrupt" | "steer",
       queuedWorkflowLocale?: string,
+      timing?: SendTiming,
     ) => {
       if (!client) {
         throw new Error(t("workspace.terminal.hostDisconnected"));
@@ -1501,6 +1509,7 @@ function ComposerContentImpl({
             ? (useSessionStore.getState().sessions[serverId]?.agents.get(targetAgentId)?.activeTurn
                 ?.turnId ?? undefined)
             : undefined,
+        sendTiming: timing === undefined ? undefined : { timing, serverId },
       });
       if (currentTargetRef.current === composerTarget) onAttentionPromptSend?.();
     },
@@ -1512,12 +1521,17 @@ function ComposerContentImpl({
       text: string,
       submitAttachments: ComposerAttachment[],
       queuedWorkflowLocale?: string,
+      actionTime?: SendActionTime,
+      queuedTiming?: SendTiming,
     ) => {
       onMessageSent?.();
       if (onSubmitMessage) {
-        await onSubmitMessage({ text, attachments: submitAttachments, cwd });
+        const payload = { text, attachments: submitAttachments, cwd };
+        if (actionTime) await onSubmitMessage(payload, actionTime);
+        else await onSubmitMessage(payload);
         return;
       }
+      const timing = queuedTiming ?? beginSendTiming(actionTime, "send");
       const activeTurnBehavior =
         teamSelected || appSettings.sendBehavior === "steer" ? "steer" : "interrupt";
       const store = useSessionStore.getState();
@@ -1533,7 +1547,11 @@ function ComposerContentImpl({
           submitAttachments,
           activeTurnBehavior,
           queuedWorkflowLocale,
+          timing,
         );
+      } catch (error) {
+        recordSendFailure(timing);
+        throw error;
       } finally {
         if (cancellationRequestId !== null) {
           store.settleAgentCancellation(serverId, agentId, cancellationRequestId);
@@ -1632,7 +1650,7 @@ function ComposerContentImpl({
 
       setSendError(null);
       setIsProcessing(true);
-      void submitMessage(command, [])
+      void submitMessage(command, [], undefined, captureSendActionTime())
         .catch((error) => {
           console.error("[Composer] Failed to run OMP tool command:", error);
           setSendError(error);
@@ -1663,13 +1681,18 @@ function ComposerContentImpl({
   );
 
   const queueMessage = useCallback(
-    (queuedMessage: string, queuedAttachments: ComposerAttachment[]) => {
+    (
+      queuedMessage: string,
+      queuedAttachments: ComposerAttachment[],
+      actionTime: SendActionTime | undefined,
+    ) => {
       const result = queueComposerMessage({
         agentId,
         text: queuedMessage,
         attachments: queuedAttachments,
         workflowLocale: agentState.provider === "omp" ? getCurrentInterfaceLocale() : undefined,
         queue: queueWriter,
+        actionTime,
       });
       if (!result.queued) return;
 
@@ -1693,7 +1716,8 @@ function ComposerContentImpl({
     async (
       outgoingMessage: string,
       outgoingAttachments: ComposerAttachment[],
-      forceSend?: boolean,
+      forceSend: boolean | undefined,
+      actionTime: SendActionTime | undefined,
     ) => {
       if (teamSendBlocked || processingTargetRef.current === composerTarget || isCancellingAgent)
         return "noop";
@@ -1724,10 +1748,10 @@ function ComposerContentImpl({
           // transport is disconnected, because the parent decides the failure mode.
           canSubmit: Boolean(client || onSubmitMessage),
           queueMessage: ({ message: queuedText, attachments: queuedAttachments }) => {
-            queueMessage(queuedText, queuedAttachments);
+            queueMessage(queuedText, queuedAttachments, actionTime);
           },
           submitMessage: ({ message: submitText, attachments: submitAttachments }) =>
-            submitMessage(submitText, submitAttachments),
+            submitMessage(submitText, submitAttachments, undefined, actionTime),
           clearDraft,
           setUserInput: replaceUserInput,
           setAttachments: (nextAttachments) => {
@@ -1786,6 +1810,7 @@ function ComposerContentImpl({
         isSubmitLoading
       )
         return;
+      const actionTime = captureSendActionTime();
       const outgoingAttachments = buildOutgoingAttachments(attachments);
       const clientSlashCommand = resolveClientSlashCommand({
         text: payload.text,
@@ -1798,7 +1823,7 @@ function ComposerContentImpl({
       if (blurOnSubmit) {
         messageInputRef.current?.blur();
       }
-      void sendMessageWithContent(payload.text, outgoingAttachments, payload.forceSend);
+      void sendMessageWithContent(payload.text, outgoingAttachments, payload.forceSend, actionTime);
     },
     [
       attachments,
@@ -2155,6 +2180,7 @@ function ComposerContentImpl({
         (!client && !onSubmitMessage)
       )
         return;
+      const actionTime = captureSendActionTime();
       setIsProcessing(true);
       setSendError(null);
       try {
@@ -2162,9 +2188,9 @@ function ComposerContentImpl({
           agentId,
           messageId: id,
           queue: queueWriter,
-          submitMessage: ({ text, attachments: queuedAttachments, workflowLocale }) =>
+          submitMessage: ({ text, attachments: queuedAttachments, workflowLocale }, timing) =>
             withRetainedComposerImages(queuedAttachments, () =>
-              submitMessage(text, queuedAttachments, workflowLocale),
+              submitMessage(text, queuedAttachments, workflowLocale, actionTime, timing),
             ),
           failedToSendMessage: t("composer.errors.failedToSend"),
         });
@@ -2200,6 +2226,7 @@ function ComposerContentImpl({
         isSubmitLoading
       )
         return;
+      const actionTime = captureSendActionTime();
       const outgoingAttachments = buildOutgoingAttachments(attachments);
       const clientSlashCommand = resolveClientSlashCommand({
         text: payload.text,
@@ -2208,7 +2235,7 @@ function ComposerContentImpl({
       if (clientSlashCommand && runClientSlashCommand(clientSlashCommand)) {
         return;
       }
-      queueMessage(payload.text, outgoingAttachments);
+      queueMessage(payload.text, outgoingAttachments, actionTime);
     },
     [
       attachments,

@@ -2420,7 +2420,7 @@ export class HostRuntimeStore {
           useSessionStore.getState().sessions[serverId]?.queuedMessages.get(queuedAgentId) ?? [],
         write: (update) => useSessionStore.getState().setQueuedMessages(serverId, update),
       },
-      submitMessage: async ({ text, attachments, workflowLocale }) => {
+      submitMessage: async ({ text, attachments, workflowLocale }, timing) => {
         const features = useSessionStore.getState().sessions[serverId]?.serverInfo?.features;
         await dispatchComposerAgentMessage({
           client,
@@ -2437,6 +2437,7 @@ export class HostRuntimeStore {
             agent?.provider === "omp" && features?.sendAgentMessageWorkflowLocale === true
               ? (workflowLocale ?? getCurrentInterfaceLocale())
               : undefined,
+          sendTiming: timing === undefined ? undefined : { timing, serverId },
         });
       },
     }).then((result) => {

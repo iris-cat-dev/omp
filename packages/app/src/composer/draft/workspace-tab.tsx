@@ -31,6 +31,7 @@ import { resolveTurnPresentation, TURN_LIVENESS_IDLE } from "@/timeline/turn-liv
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { assertLocalModelBridgeReady } from "@/runtime/local-model-bridge-runtime";
 import { assertWorkspaceDirectoryExists } from "@/composer/submit";
+import { getSendDispatchObserver, type SendTiming } from "@/performance/send-timing";
 import { buildWorkspaceDraftAgentConfig } from "@/screens/workspace/workspace-draft-agent-config";
 import { buildDraftStoreKey } from "@/stores/draft-keys";
 import { useCreateFlowStore } from "@/stores/create-flow-store";
@@ -154,6 +155,7 @@ function resolveDraftModeId(input: {
 
 async function submitDraftCreateRequest(input: {
   attempt: { clientMessageId: string };
+  timing?: SendTiming;
   text: string;
   images?: UserMessageImageAttachment[];
   attachments?: unknown;
@@ -228,6 +230,7 @@ async function submitDraftCreateRequest(input: {
   const imagesData = await encodeImages(images);
   const attachmentsArray = Array.isArray(attachments) ? attachments : undefined;
   assertLocalModelBridgeReady(client, provider);
+  const onDispatched = getSendDispatchObserver(input.timing);
   const result = await client.createAgent({
     config,
     workspaceId,
@@ -235,6 +238,7 @@ async function submitDraftCreateRequest(input: {
     locale: getCurrentInterfaceLocale(),
     ...(text ? { initialPrompt: text } : {}),
     clientMessageId: attempt.clientMessageId,
+    ...(onDispatched ? { onDispatched } : {}),
     ...(imagesData && imagesData.length > 0 ? { images: imagesData } : {}),
     ...(attachmentsArray && attachmentsArray.length > 0 ? { attachments: attachmentsArray } : {}),
   });
@@ -577,9 +581,10 @@ export function WorkspaceDraftAgentTab({
         composerState,
         selectModelMessage: t("workspaceSetup.errors.selectModel"),
       }),
-    createRequest: async ({ attempt, text, images, attachments, cwd }) =>
+    createRequest: async ({ attempt, text, images, attachments, cwd, timing }) =>
       submitDraftCreateRequest({
         attempt,
+        timing,
         text,
         images,
         attachments,

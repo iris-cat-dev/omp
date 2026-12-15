@@ -20,6 +20,16 @@ import { i18n } from "@/i18n/i18next";
 import { retainAttachmentForGarbageCollection } from "@/attachments/gc-retention";
 import { assertLocalModelBridgeReady } from "@/runtime/local-model-bridge-runtime";
 import { getComposerAttachmentImages } from "@/attachments/composer-images";
+import {
+  bindSendTiming,
+  getSendDispatchObserver,
+  recordSendAck,
+  recordSendFailure,
+  recordSendQueued,
+  takeQueuedSendTiming,
+  type SendActionTime,
+  type SendTiming,
+} from "@/performance/send-timing";
 
 export interface QueuedComposerMessage {
   id: string;
@@ -55,6 +65,7 @@ export interface ComposerSendClient {
     text: string,
     options: {
       messageId: string;
+      onDispatched?: () => void;
       activeTurnBehavior?: ActiveTurnBehavior;
       workflowLocale?: string;
       images: Array<{ data: string; mimeType: string }>;
@@ -219,6 +230,7 @@ export interface DispatchComposerAgentMessageInput {
   activeTurnBehavior?: ActiveTurnBehavior;
   workflowLocale?: string;
   activeTurnId?: string;
+  sendTiming?: { timing: SendTiming; serverId: string };
 }
 
 export async function dispatchComposerAgentMessage(
@@ -229,6 +241,16 @@ export async function dispatchComposerAgentMessage(
     format: input.attachmentSubmitFormat,
   });
   const clientMessageId = generateMessageId();
+  const timing = input.sendTiming?.timing;
+  if (input.sendTiming) {
+    bindSendTiming(
+      timing,
+      clientMessageId,
+      input.sendTiming.serverId,
+      input.agentId,
+      input.activeTurnId,
+    );
+  }
   const userMessage = createUserMessage({
     clientMessageId,
     text: input.text,
@@ -246,13 +268,16 @@ export async function dispatchComposerAgentMessage(
     }
     const imagesData = await input.encodeImages(wirePayload.images);
     assertLocalModelBridgeReady(input.client, input.agentProvider);
+    const onDispatched = getSendDispatchObserver(timing);
     await input.client.sendAgentMessage(input.agentId, input.text, {
       messageId: clientMessageId,
+      ...(onDispatched ? { onDispatched } : {}),
       ...(input.activeTurnBehavior ? { activeTurnBehavior: input.activeTurnBehavior } : {}),
       ...(input.workflowLocale ? { workflowLocale: input.workflowLocale } : {}),
       images: imagesData ?? [],
       attachments: wirePayload.attachments,
     });
+    recordSendAck(timing);
     input.submission.accept(input.agentId, clientMessageId);
   } catch (error) {
     input.submission.reject(input.agentId, clientMessageId);
@@ -266,6 +291,7 @@ export interface QueueComposerMessageInput {
   attachments: ComposerAttachment[];
   workflowLocale?: string;
   queue: QueueWriter;
+  actionTime?: SendActionTime;
 }
 
 export interface QueueComposerMessageResult {
@@ -283,6 +309,7 @@ export function queueComposerMessage(input: QueueComposerMessageInput): QueueCom
     attachments: input.attachments,
     ...(input.workflowLocale ? { workflowLocale: input.workflowLocale } : {}),
   };
+  recordSendQueued(input.actionTime, item.id);
   input.queue.write((prev) => {
     const next = new Map(prev);
     next.set(input.agentId, [...(prev.get(input.agentId) ?? []), item]);
@@ -352,6 +379,7 @@ export interface SendQueuedComposerMessageNowInput {
   queue: QueueWriter;
   submitMessage: (
     input: Pick<QueuedComposerMessage, "text" | "attachments" | "workflowLocale">,
+    timing?: SendTiming,
   ) => Promise<void>;
   failedToSendMessage?: string;
 }
@@ -366,6 +394,7 @@ export async function sendQueuedComposerMessageNow(
 ): Promise<SendQueuedComposerMessageNowResult> {
   const item = input.queue.read(input.agentId).find((q) => q.id === input.messageId);
   if (!item) return { status: "missing" };
+  const timing = takeQueuedSendTiming(item.id);
   input.queue.write((prev) => {
     const next = new Map(prev);
     next.set(
@@ -375,11 +404,13 @@ export async function sendQueuedComposerMessageNow(
     return next;
   });
   try {
-    await input.submitMessage({
+    const submission = {
       text: item.text,
       attachments: item.attachments,
       ...(item.workflowLocale ? { workflowLocale: item.workflowLocale } : {}),
-    });
+    };
+    if (timing === undefined) await input.submitMessage(submission);
+    else await input.submitMessage(submission, timing);
     input.queue.write((prev) => {
       if ((prev.get(input.agentId)?.length ?? 0) > 0) return prev;
       const next = new Map(prev);
@@ -388,6 +419,7 @@ export async function sendQueuedComposerMessageNow(
     });
     return { status: "submitted" };
   } catch (error) {
+    recordSendFailure(timing);
     const retainedItem = isAgentCancellationUnacknowledged(error)
       ? { ...item, requiresManualRetry: true }
       : item;

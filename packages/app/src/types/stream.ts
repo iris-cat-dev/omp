@@ -168,15 +168,16 @@ export function appendSubmittedUserMessage(input: {
   if (!clientMessageId) {
     throw new Error("Submitted user message requires client identity");
   }
-  const alreadyExists = [...input.tail, ...input.head].some(
-    (item) => item.kind === "user_message" && item.clientMessageId === clientMessageId,
-  );
-  if (alreadyExists) {
-    throw new Error(`Submitted user message already exists: ${clientMessageId}`);
+  for (const items of [input.head, input.tail]) {
+    for (const item of items) {
+      if (item.kind === "user_message" && item.clientMessageId === clientMessageId) {
+        throw new Error(`Submitted user message already exists: ${clientMessageId}`);
+      }
+    }
   }
-  return input.head.length > 0
-    ? { tail: input.tail, head: [...input.head, input.message] }
-    : { tail: [...input.tail, input.message], head: input.head };
+  // The optimistic bubble belongs to the live segment. The canonical event
+  // promotes it to history, without reprojecting history before the send starts.
+  return { tail: input.tail, head: [...input.head, input.message] };
 }
 
 export function removeSubmittedUserMessage(input: {

@@ -1,0 +1,81 @@
+.omp-md-table {
+  box-sizing: border-box;
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: separate;
+  border-spacing: 0;
+  border: 1px solid var(--omp-md-table-border);
+  overflow: hidden;
+  user-select: text;
+}
+
+.omp-md-table > :is(thead, tbody) > tr > :is(th, td) {
+  padding: var(--omp-md-cell-padding-y) var(--omp-md-cell-padding-x);
+  border: 0 solid var(--omp-md-table-border);
+  border-block-end-width: 1px;
+  border-inline-end-width: 1px;
+  vertical-align: top;
+  text-align: start;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.omp-md-table > thead > tr > th {
+  font-weight: var(--omp-md-heading-weight);
+}
+
+.omp-md-table > :is(thead, tbody) > tr > :is(th, td):last-child {
+  border-inline-end-width: 0;
+}
+
+.omp-md-table > :last-child > tr:last-child > :is(th, td) {
+  border-block-end-width: 0;
+}
+
+.omp-md-table > :is(thead, tbody) > tr > [data-paseo-markdown-align="left"] {
+  text-align: left;
+}
+
+.omp-md-table > :is(thead, tbody) > tr > [data-paseo-markdown-align="center"] {
+  text-align: center;
+}
+
+.omp-md-table > :is(thead, tbody) > tr > [data-paseo-markdown-align="right"] {
+  text-align: right;
+}
+
+.omp-md-list {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  user-select: text;
+}
+
+.omp-md-list-item {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: start;
+  margin-block-end: var(--omp-md-list-space);
+  overflow-wrap: anywhere;
+}
+
+.omp-md-list-item > * {
+  grid-column: 2;
+  min-width: 0;
+}
+
+.omp-md-list-item > .omp-md-list-marker {
+  grid-column: 1;
+  grid-row: 1;
+  min-width: var(--omp-md-marker-width);
+  margin-inline: var(--omp-md-marker-before) var(--omp-md-marker-after);
+  color: var(--omp-md-marker-color);
+  font-size: var(--omp-md-marker-size);
+  font-weight: var(--omp-md-marker-weight);
+  line-height: var(--omp-md-marker-line);
+  white-space: nowrap;
+}
+
+.omp-md-list-item > span[dir="auto"] {
+  white-space: pre-wrap;
+}

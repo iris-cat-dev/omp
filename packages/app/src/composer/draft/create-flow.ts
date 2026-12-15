@@ -16,6 +16,14 @@ import {
 } from "@/types/stream";
 import type { AgentAttachment } from "@omp-desktop/protocol/messages";
 import type { PendingMessageSubmission } from "@/composer/submission/model";
+import {
+  beginSendTiming,
+  bindSendTiming,
+  recordSendAck,
+  recordSendFailure,
+  type SendActionTime,
+  type SendTiming,
+} from "@/performance/send-timing";
 
 const EMPTY_STREAM_ITEMS: StreamItem[] = [];
 
@@ -82,6 +90,7 @@ interface CreateRequestContext {
   images?: UserMessageImageAttachment[];
   attachments?: AgentAttachment[];
   cwd: string;
+  timing?: SendTiming;
 }
 
 interface UseDraftAgentCreateFlowOptions<TDraftAgent, TCreateResult> {
@@ -171,21 +180,35 @@ export function useDraftAgentCreateFlow<TDraftAgent, TCreateResult>({
   }, [buildDraftAgent, machine]);
 
   const runCreateAttempt = useCallback(
-    async ({ attempt, cwd }: { attempt: CreateAttempt; cwd: string }) => {
+    async ({
+      attempt,
+      cwd,
+      timing,
+    }: {
+      attempt: CreateAttempt;
+      cwd: string;
+      timing?: SendTiming;
+    }) => {
       const pendingServerId = getPendingServerId();
       if (!pendingServerId) {
+        recordSendFailure(timing);
         const error = new Error(t("composer.errors.noHostSelected"));
         dispatch({ type: "DRAFT_SET_ERROR", message: error.message });
         throw error;
       }
 
-      await onBeforeSubmit?.({
-        attempt,
-        text: attempt.text,
-        images: attempt.images,
-        attachments: attempt.attachments,
-        cwd,
-      });
+      try {
+        await onBeforeSubmit?.({
+          attempt,
+          text: attempt.text,
+          images: attempt.images,
+          attachments: attempt.attachments,
+          cwd,
+        });
+      } catch (error) {
+        recordSendFailure(timing);
+        throw error;
+      }
 
       try {
         const createResult = await createRequest({
@@ -194,7 +217,9 @@ export function useDraftAgentCreateFlow<TDraftAgent, TCreateResult>({
           images: attempt.images,
           attachments: attempt.attachments,
           cwd,
+          ...(timing === undefined ? {} : { timing }),
         });
+        recordSendAck(timing);
 
         if (createResult.agentId) {
           updatePendingAgentId({ draftId, agentId: createResult.agentId });
@@ -214,6 +239,7 @@ export function useDraftAgentCreateFlow<TDraftAgent, TCreateResult>({
 
         await onCreateSuccess({ result: createResult.result, attempt });
       } catch (error) {
+        recordSendFailure(timing);
         const resolved =
           error instanceof Error ? error : new Error(t("composer.errors.failedToCreateAgent"));
         dispatch({ type: "CREATE_FAILED", message: resolved.message });
@@ -238,7 +264,7 @@ export function useDraftAgentCreateFlow<TDraftAgent, TCreateResult>({
   );
 
   const handleCreateFromInput = useCallback(
-    async ({ text, attachments, cwd }: SubmitContext) => {
+    async ({ text, attachments, cwd }: SubmitContext, actionTime?: SendActionTime) => {
       if (isSubmitting) {
         throw new Error(t("composer.errors.alreadyLoading"));
       }
@@ -286,6 +312,8 @@ export function useDraftAgentCreateFlow<TDraftAgent, TCreateResult>({
         ...(images && images.length > 0 ? { images } : {}),
         ...(wirePayload.attachments.length > 0 ? { attachments: wirePayload.attachments } : {}),
       };
+      const timing = beginSendTiming(actionTime, "draft");
+      bindSendTiming(timing, attempt.clientMessageId, pendingServerId);
 
       setPendingCreateAttempt({
         draftId,
@@ -302,7 +330,7 @@ export function useDraftAgentCreateFlow<TDraftAgent, TCreateResult>({
 
       dispatch({ type: "SUBMIT", attempt });
       onCreateStart?.();
-      await runCreateAttempt({ attempt, cwd });
+      await runCreateAttempt({ attempt, cwd, timing });
     },
     [
       allowEmptyText,

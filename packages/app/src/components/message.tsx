@@ -2,6 +2,7 @@ import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { formatThinkingOptionLabel } from "@/agent-controls/labels";
 import { TaskListTree } from "@/components/task-list-tree";
 import { MessageDivider } from "@/components/message-divider";
+import { recordSendBubbleCommit } from "@/performance/send-timing";
 import {
   View,
   Text,
@@ -21,6 +22,7 @@ import * as React from "react";
 import {
   useState,
   useEffect,
+  useLayoutEffect,
   useRef,
   memo,
   useMemo,
@@ -471,6 +473,9 @@ export const UserMessage = memo(function UserMessage({
   const hasText = message.trim().length > 0;
   const hasImages = images.length > 0;
   const hasAttachments = attachments.length > 0;
+  useLayoutEffect(() => {
+    recordSendBubbleCommit(clientMessageId);
+  }, [clientMessageId]);
   const rewindTargetId = messageId ?? clientMessageId ?? id;
   const resolvedRewindStatus = resolveUserMessageRewindStatus({
     rewindStatus,

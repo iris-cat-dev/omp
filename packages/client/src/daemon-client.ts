@@ -449,6 +449,8 @@ export interface SendMessageOptions {
   requireIdle?: boolean;
   sourceKind?: "service";
   workflowLocale?: SendAgentMessageRequest["workflowLocale"];
+  /** Local observer called once the request is handed to the transport. */
+  onDispatched?: () => void;
 }
 
 export interface AgentAttentionRequiredNotification {
@@ -485,6 +487,8 @@ export interface CreateAgentRequestOptions extends AgentConfigOverrides {
   worktreeName?: string;
   requestId?: string;
   labels?: Record<string, string>;
+  /** Local observer called once the request is handed to the transport. */
+  onDispatched?: () => void;
 }
 
 export interface CreatePaseoWorktreeInput extends Pick<
@@ -1226,6 +1230,7 @@ function toReasonCode(reason: string | null | undefined): string | null {
 
 interface PendingSend {
   message: SessionInboundMessage;
+  onDispatched?: () => void;
   resolve: () => void;
   reject: (error: Error) => void;
   timeoutHandle: ReturnType<typeof setTimeout>;
@@ -1745,7 +1750,12 @@ export class DaemonClient {
     this.endTraceSection(isOpen);
   }
 
-  private sendJsonMessage(envelopeType: string, messageType: string, message: unknown): void {
+  private sendJsonMessage(
+    envelopeType: string,
+    messageType: string,
+    message: unknown,
+    onDispatched?: () => void,
+  ): void {
     this.traceInstant("paseo.ws.message.outbound", {
       envelopeType,
       messageType,
@@ -1755,7 +1765,7 @@ export class DaemonClient {
       messageType === "omp.provider.codex.accounts.import.request" ||
       messageType === "omp.provider.login.finish.request";
     try {
-      this.sendTransportFrame(JSON.stringify(message), carriesCredential);
+      this.sendTransportFrame(JSON.stringify(message), carriesCredential, onDispatched);
     } catch (error) {
       if (carriesCredential) throw new Error("Could not send the OMP provider credential request");
       throw error;
@@ -1765,6 +1775,7 @@ export class DaemonClient {
   private sendTransportFrame(
     frame: string | Uint8Array | ArrayBuffer,
     carriesCredential = false,
+    onDispatched?: () => void,
   ): void {
     if (!this.transport) {
       throw new Error("Transport not connected");
@@ -1793,7 +1804,7 @@ export class DaemonClient {
           if (epoch !== this.transportValidationEpoch) return undefined;
           const compressed = compress ? await compressJsonFrame(frame as string) : null;
           if (epoch === this.transportValidationEpoch) {
-            this.sendRawTransportFrame(compressed ?? frame);
+            this.sendRawTransportFrame(compressed ?? frame, onDispatched);
           }
           return undefined;
         })
@@ -1812,10 +1823,13 @@ export class DaemonClient {
         });
       return;
     }
-    this.sendRawTransportFrame(frame);
+    this.sendRawTransportFrame(frame, onDispatched);
   }
 
-  private sendRawTransportFrame(frame: string | Uint8Array | ArrayBuffer): void {
+  private sendRawTransportFrame(
+    frame: string | Uint8Array | ArrayBuffer,
+    onDispatched?: () => void,
+  ): void {
     if (!this.transport) throw new Error("Transport not connected");
     const isOpen = this.beginTraceSection("paseo.ws.frame.outbound", {
       kind: typeof frame === "string" ? "text" : "binary",
@@ -1823,6 +1837,11 @@ export class DaemonClient {
     });
     try {
       this.transport.send(frame);
+      try {
+        onDispatched?.();
+      } catch {
+        // A diagnostics observer cannot change the result of a transport send.
+      }
     } finally {
       this.endTraceSection(isOpen);
     }
@@ -1878,13 +1897,21 @@ export class DaemonClient {
    * is queued and will be sent once connected (or rejected after timeout).
    * This prevents waiters from hanging forever when called during connection.
    */
-  private sendSessionMessageOrThrow(message: SessionInboundMessage): Promise<void> {
+  private sendSessionMessageOrThrow(
+    message: SessionInboundMessage,
+    onDispatched?: () => void,
+  ): Promise<void> {
     const status = this.connectionState.status;
 
     // If connected, send immediately
     if (this.transport && status === "connected") {
       const payload = SessionInboundMessageSchema.parse(message);
-      this.sendJsonMessage("session", payload.type, { type: "session", message: payload });
+      this.sendJsonMessage(
+        "session",
+        payload.type,
+        { type: "session", message: payload },
+        onDispatched,
+      );
       return Promise.resolve();
     }
 
@@ -1900,7 +1927,7 @@ export class DaemonClient {
           reject(new Error(`Timed out waiting for connection to send message`));
         }, DEFAULT_SEND_QUEUE_TIMEOUT_MS);
 
-        this.pendingSendQueue.push({ message, resolve, reject, timeoutHandle });
+        this.pendingSendQueue.push({ message, onDispatched, resolve, reject, timeoutHandle });
       });
     }
 
@@ -1920,7 +1947,12 @@ export class DaemonClient {
       try {
         if (this.transport && this.connectionState.status === "connected") {
           const payload = SessionInboundMessageSchema.parse(pending.message);
-          this.sendJsonMessage("session", payload.type, { type: "session", message: payload });
+          this.sendJsonMessage(
+            "session",
+            payload.type,
+            { type: "session", message: payload },
+            pending.onDispatched,
+          );
           pending.resolve();
         } else {
           pending.reject(new Error("Connection lost before message could be sent"));
@@ -1950,6 +1982,7 @@ export class DaemonClient {
     timeout?: number;
     signal?: AbortSignal;
     select: (msg: SessionOutboundMessage) => T | null;
+    onDispatched?: () => void;
     options?: { skipQueue?: boolean };
   }): Promise<T> {
     params.signal?.throwIfAborted();
@@ -1986,7 +2019,7 @@ export class DaemonClient {
     params.signal?.addEventListener("abort", onAbort, { once: true });
     try {
       try {
-        const sent = this.sendSessionMessageOrThrow(params.message);
+        const sent = this.sendSessionMessageOrThrow(params.message, params.onDispatched);
         if (params.signal) await Promise.race([sent, promise]);
         else await sent;
       } catch (error) {
@@ -2959,6 +2992,7 @@ export class DaemonClient {
     const status = await this.sendRequest({
       requestId,
       message,
+      onDispatched: options.onDispatched,
       // OMP conversation startup may make one bounded 30-second retry.
       timeout: 75_000,
       options: { skipQueue: true },
@@ -3985,6 +4019,7 @@ export class DaemonClient {
     const payload = await this.sendRequest({
       requestId,
       message,
+      onDispatched: options?.onDispatched,
       options: { skipQueue: true },
       select: (msg) => {
         if (msg.type !== "send_agent_message_response") {
@@ -8290,6 +8325,7 @@ function resolveAgentConfig(options: CreateAgentRequestOptions): AgentSessionCon
     worktreeName: _worktreeName,
     requestId: _requestId,
     labels: _labels,
+    onDispatched: _onDispatched,
     ...overrides
   } = options;
 

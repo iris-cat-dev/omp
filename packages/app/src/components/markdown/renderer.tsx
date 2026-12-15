@@ -45,6 +45,7 @@ import { MarkdownLinkText } from "./link-text";
 import { markdownMathPlugin } from "./math/plugin";
 import { createMarkdownMathRules } from "./math/rules";
 import { markdownTableCellStyle } from "./table-cell-style";
+import { withMarkdownStructureRules } from "./structure-rules";
 
 export type MarkdownStyles = Record<string, TextStyle & ViewStyle & { [key: string]: unknown }>;
 
@@ -99,7 +100,10 @@ export function MarkdownRenderer({
   topLevelMaxExceededItem,
   enableHtmlish = true,
 }: MarkdownRendererProps) {
-  const markdownRules = useMemo(() => rules ?? createSharedMarkdownRules(), [rules]);
+  const markdownRules = useMemo(
+    () => withMarkdownStructureRules(rules ?? createSharedMarkdownRules()),
+    [rules],
+  );
   const parts = useMemo(
     () => (enableHtmlish ? splitHtmlishMarkdown(text) : [{ kind: "markdown" as const, text }]),
     [enableHtmlish, text],

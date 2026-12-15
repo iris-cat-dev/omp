@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import type { AgentTimelinePromptIndexPayload } from "@omp-desktop/client/internal/daemon-client";
 import { isWeb } from "@/constants/platform";
 import { useStableEvent } from "@/hooks/use-stable-event";
@@ -15,7 +15,6 @@ import {
 } from "./model";
 
 const NO_PROMPTS: ChatOutlinePrompt[] = [];
-const NO_STREAM_ITEMS: StreamItem[] = [];
 
 interface PendingPromptJump {
   requestId: number;
@@ -33,7 +32,7 @@ export interface UseChatOutlineInput {
   enabled: boolean;
   viewportRef: RefObject<StreamViewportHandle | null>;
   onJumpError: () => void;
-  visibleItemIds?: ReadonlySet<string>;
+  visibleItemIds?: Pick<ReadonlySet<string>, "has">;
   revealLoadedItem?: (itemId: string) => boolean;
 }
 
@@ -62,7 +61,10 @@ export function useChatOutline({
   const readingRowIdRef = useRef<string | null>(null);
   const nextJumpRequestIdRef = useRef(0);
   const nextIndexRequestIdRef = useRef(0);
-  const loadedItems = useMemo(() => [...tail, ...(head ?? NO_STREAM_ITEMS)], [head, tail]);
+  const findLoadedItem = useCallback(
+    (match: (item: StreamItem) => boolean) => tail.find(match) ?? head?.find(match),
+    [head, tail],
+  );
   const prompts = enabled ? (index?.prompts ?? NO_PROMPTS) : NO_PROMPTS;
 
   useEffect(() => {
@@ -114,7 +116,7 @@ export function useChatOutline({
     const anchorSeq =
       rowId === null
         ? null
-        : (loadedItems.find((item) => item.id === rowId)?.timelineCursor?.seq ?? null);
+        : (findLoadedItem((item) => item.id === rowId)?.timelineCursor?.seq ?? null);
     activePrompt.publish(resolveActivePromptSeq(prompts, anchorSeq));
   });
 
@@ -134,11 +136,11 @@ export function useChatOutline({
   // who never scrolls would otherwise sit on an unmarked rail.
   useEffect(() => {
     publishActivePrompt();
-  }, [loadedItems, prompts, publishActivePrompt]);
+  }, [findLoadedItem, prompts, publishActivePrompt]);
 
   useEffect(() => {
     if (pendingJump === null) return;
-    const target = loadedItems.find((item) => item.timelineCursor?.seq === pendingJump.seq);
+    const target = findLoadedItem((item) => item.timelineCursor?.seq === pendingJump.seq);
     if (target) {
       if (pendingJump.hasScrolled) return;
       if (visibleItemIds?.has(target.id) === false) {
@@ -153,13 +155,13 @@ export function useChatOutline({
       return;
     }
     if (pendingJump.fetchSettled) setPendingJump(null);
-  }, [loadedItems, pendingJump, revealLoadedItem, viewportRef, visibleItemIds]);
+  }, [findLoadedItem, pendingJump, revealLoadedItem, viewportRef, visibleItemIds]);
 
   const jumpToPrompt = useCallback(
     (seq: number) => {
       nextJumpRequestIdRef.current += 1;
       setPendingJump(null);
-      const loaded = loadedItems.find((item) => item.timelineCursor?.seq === seq);
+      const loaded = findLoadedItem((item) => item.timelineCursor?.seq === seq);
       if (loaded) {
         if (revealLoadedItem?.(loaded.id)) {
           const requestId = nextJumpRequestIdRef.current;
@@ -185,7 +187,7 @@ export function useChatOutline({
           });
         });
     },
-    [agentId, index, loadedItems, onJumpError, revealLoadedItem, serverId, viewportRef],
+    [agentId, findLoadedItem, index, onJumpError, revealLoadedItem, serverId, viewportRef],
   );
 
   return { prompts, activePrompt, jumpToPrompt, reportReadingPosition };

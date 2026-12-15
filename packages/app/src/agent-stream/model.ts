@@ -47,6 +47,7 @@ const EMPTY_AUXILIARY: StreamRenderAuxiliary = {
   turnFooter: null,
 };
 
+const historyWindowCache = new WeakMap<StreamItem[], Map<string, StreamItem[]>>();
 const orderedTailCache = new WeakMap<StreamItem[], Map<string, StreamItem[]>>();
 const orderedHeadCache = new WeakMap<StreamItem[], Map<string, StreamItem[]>>();
 const splitHistoryCache = new WeakMap<
@@ -163,7 +164,15 @@ export function buildAgentStreamRenderModel(
     isMobileBreakpoint: input.isMobileBreakpoint,
   });
   const orderingCacheKey = `${input.platform}:${input.isMobileBreakpoint}`;
-  const renderedTail = input.historyStart ? input.tail.slice(input.historyStart) : input.tail;
+  const historyStart = input.historyStart ?? 0;
+  // Cache the slice independently of the live head. A revealed history window
+  // is still the same history when a prompt or a stream chunk arrives.
+  const renderedTail = getOrderedItems({
+    cache: historyWindowCache,
+    source: input.tail,
+    cacheKey: String(historyStart),
+    order: (items) => (historyStart > 0 ? items.slice(historyStart) : items),
+  });
   const orderedTail = getOrderedItems({
     cache: orderedTailCache,
     source: renderedTail,

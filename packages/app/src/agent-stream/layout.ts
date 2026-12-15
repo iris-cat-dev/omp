@@ -49,6 +49,8 @@ export interface StreamLayoutInput {
   isTurnActive: boolean;
   history: StreamItem[];
   liveHead: StreamItem[];
+  /** Stable un-grouped tail, for completed interior history rows. */
+  rawHistory?: StreamItem[];
   /** Un-grouped tail+head the footers scan for turn file changes. */
   rawItems: StreamItem[];
   timingByAssistantId: Map<string, TurnTiming>;
@@ -242,68 +244,138 @@ function getSegmentNeighbor(input: {
   return null;
 }
 
-function layoutSegment(input: LayoutSegmentInput): StreamLayoutItem[] {
-  return input.items.map((item, index) => {
-    const aboveItem = getSegmentNeighbor({
-      strategy: input.strategy,
-      items: input.items,
-      index,
-      relation: "above",
-      boundaryIndex: input.boundaryIndex,
-      boundaryItem: input.boundaryAboveItem,
-    });
-    const belowItem = getSegmentNeighbor({
-      strategy: input.strategy,
-      items: input.items,
-      index,
-      relation: "below",
-      boundaryIndex: input.boundaryIndex,
-      boundaryItem: input.boundaryBelowItem,
-    });
-    const completedFooter = resolveCompletedFooter({
-      strategy: input.strategy,
-      items: input.items,
-      index,
-      item,
-      belowItem,
-      rawItems: input.rawItems,
-      timingByAssistantId: input.timingByAssistantId,
-      auxiliaryTurnFooter: input.auxiliaryTurnFooter,
-      boundaryAboveItems: input.boundaryAboveItems,
-      boundaryAboveIndex: input.boundaryAboveIndex,
-    });
-    const assistantSpacing = getAssistantBlockSpacing({
-      item,
-      aboveItem,
-      belowItem,
-      hasFooterBelow: completedFooter !== null || (input.hasAuxiliaryFooter && belowItem === null),
-    });
-
-    return {
-      item,
-      index,
-      items: input.items,
-      aboveItem,
-      belowItem,
-      gapBelow: completedFooter ? 0 : getGapBetweenStreamItems(item, belowItem),
-      assistantSpacing,
-      completedFooter,
-      toolSequence: getToolSequence({ item, aboveItem, belowItem }),
-      isFirstInUserGroup: item.kind === "user_message" && aboveItem?.kind !== "user_message",
-      isLastInUserGroup: item.kind === "user_message" && belowItem?.kind !== "user_message",
-      isLastInToolSequence:
-        isToolSequenceItem(item) &&
-        !(isToolSequenceItem(belowItem) && continuesTurn(item, belowItem)),
-      frameOrder: input.frameOrder,
-      phase: input.phase,
-    };
+function layoutItem(input: LayoutSegmentInput, item: StreamItem, index: number): StreamLayoutItem {
+  const aboveItem = getSegmentNeighbor({
+    strategy: input.strategy,
+    items: input.items,
+    index,
+    relation: "above",
+    boundaryIndex: input.boundaryIndex,
+    boundaryItem: input.boundaryAboveItem,
   });
+  const belowItem = getSegmentNeighbor({
+    strategy: input.strategy,
+    items: input.items,
+    index,
+    relation: "below",
+    boundaryIndex: input.boundaryIndex,
+    boundaryItem: input.boundaryBelowItem,
+  });
+  const completedFooter = resolveCompletedFooter({
+    strategy: input.strategy,
+    items: input.items,
+    index,
+    item,
+    belowItem,
+    rawItems: input.rawItems,
+    timingByAssistantId: input.timingByAssistantId,
+    auxiliaryTurnFooter: input.auxiliaryTurnFooter,
+    boundaryAboveItems: input.boundaryAboveItems,
+    boundaryAboveIndex: input.boundaryAboveIndex,
+  });
+  const assistantSpacing = getAssistantBlockSpacing({
+    item,
+    aboveItem,
+    belowItem,
+    hasFooterBelow: completedFooter !== null || (input.hasAuxiliaryFooter && belowItem === null),
+  });
+
+  return {
+    item,
+    index,
+    items: input.items,
+    aboveItem,
+    belowItem,
+    gapBelow: completedFooter ? 0 : getGapBetweenStreamItems(item, belowItem),
+    assistantSpacing,
+    completedFooter,
+    toolSequence: getToolSequence({ item, aboveItem, belowItem }),
+    isFirstInUserGroup: item.kind === "user_message" && aboveItem?.kind !== "user_message",
+    isLastInUserGroup: item.kind === "user_message" && belowItem?.kind !== "user_message",
+    isLastInToolSequence:
+      isToolSequenceItem(item) &&
+      !(isToolSequenceItem(belowItem) && continuesTurn(item, belowItem)),
+    frameOrder: input.frameOrder,
+    phase: input.phase,
+  };
 }
 
-// Keyed by history array identity; inner key encodes the inputs that affect history layout.
-// History layout is stable across text-chunk flushes because the liveHead boundary item's
-// kind and id don't change when only its text grows.
-const historyLayoutCache = new WeakMap<StreamItem[], Map<string, StreamLayoutItem[]>>();
+function layoutSegment(input: LayoutSegmentInput): StreamLayoutItem[] {
+  return input.items.map((item, index) => layoutItem(input, item, index));
+}
+
+// A live row can only affect its immediate history neighbor. Cache the
+// interior once per history snapshot; do not retain a full layout per send.
+const historyLayoutCache = new WeakMap<
+  StreamItem[],
+  {
+    strategy: StreamStrategy;
+    rawHistory: StreamItem[];
+    rows: StreamLayoutItem[];
+    boundary?: { key: string; rows: StreamLayoutItem[] };
+  }
+>();
+
+function layoutHistory(
+  input: StreamLayoutInput,
+  edge: {
+    index: number;
+    below: StreamItem | null;
+    auxiliaryTurnFooter: TurnFooterHost | null;
+    hasAuxiliaryFooter: boolean;
+  } | null,
+): StreamLayoutItem[] {
+  if (input.history.length === 0) return [];
+  const rawHistory = input.rawHistory ?? input.rawItems;
+  const historyInput: LayoutSegmentInput = {
+    strategy: input.strategy,
+    items: input.history,
+    rawItems: rawHistory,
+    timingByAssistantId: input.timingByAssistantId,
+    auxiliaryTurnFooter: null,
+    hasAuxiliaryFooter: false,
+    frameOrder: input.strategy.getFrameChildOrder(),
+    boundaryIndex: null,
+    boundaryAboveItem: null,
+    boundaryBelowItem: null,
+    boundaryAboveItems: null,
+    boundaryAboveIndex: null,
+    phase: "complete",
+  };
+  let cached = historyLayoutCache.get(input.history);
+  if (cached?.strategy !== input.strategy || cached.rawHistory !== rawHistory) {
+    cached = { strategy: input.strategy, rawHistory, rows: layoutSegment(historyInput) };
+    historyLayoutCache.set(input.history, cached);
+  }
+  if (!edge || (!edge.below && !edge.hasAuxiliaryFooter)) return cached.rows;
+
+  const { below, index, auxiliaryTurnFooter, hasAuxiliaryFooter } = edge;
+  const key = JSON.stringify([
+    below?.id,
+    below?.kind,
+    below?.turnId,
+    below?.kind === "assistant_message" ? below.blockGroupId : null,
+    isToolSequenceItem(below),
+    auxiliaryTurnFooter?.itemId,
+    hasAuxiliaryFooter,
+  ]);
+  if (cached.boundary?.key !== key) {
+    const item = layoutItem(
+      {
+        ...historyInput,
+        rawItems: input.rawItems,
+        auxiliaryTurnFooter,
+        hasAuxiliaryFooter,
+        boundaryIndex: index,
+        boundaryBelowItem: below,
+      },
+      input.history[index],
+      index,
+    );
+    cached.boundary = { key, rows: cached.rows.with(index, item) };
+  }
+  return cached.boundary.rows;
+}
 
 export function layoutStream(input: StreamLayoutInput): StreamLayout {
   const auxiliaryTurnFooter = resolveAuxiliaryTurnFooter(input);
@@ -314,51 +386,17 @@ export function layoutStream(input: StreamLayoutInput): StreamLayout {
     historyBoundaryIndex === null ? null : (input.history[historyBoundaryIndex] ?? null);
   const liveHeadBoundaryItem =
     liveHeadBoundaryIndex === null ? null : (input.liveHead[liveHeadBoundaryIndex] ?? null);
-  const frameOrder = input.strategy.getFrameChildOrder();
-
-  let history: StreamLayoutItem[];
-  if (input.history.length > 0) {
-    // The cache key encodes every input that can change history layout. The boundary turn ID
-    // is membership, so changing it must not reuse a layout from the adjacent turn.
-    const historyCacheKey = [
-      frameOrder,
-      historyBoundaryIndex ?? "null",
-      liveHeadBoundaryItem?.id ?? "null",
-      liveHeadBoundaryItem?.kind ?? "null",
-      isToolSequenceItem(liveHeadBoundaryItem) ? "tool-sequence" : "standalone",
-      liveHeadBoundaryItem?.turnId ?? "null",
-      auxiliaryTurnFooter?.itemId ?? "null",
-      hasAuxiliaryFooter ? "footer" : "no-footer",
-    ].join(":");
-    let byKey = historyLayoutCache.get(input.history);
-    if (!byKey) {
-      byKey = new Map();
-      historyLayoutCache.set(input.history, byKey);
-    }
-    const cached = byKey.get(historyCacheKey);
-    if (cached) {
-      history = cached;
-    } else {
-      history = layoutSegment({
-        strategy: input.strategy,
-        items: input.history,
-        rawItems: input.rawItems,
-        timingByAssistantId: input.timingByAssistantId,
-        auxiliaryTurnFooter,
-        hasAuxiliaryFooter,
-        frameOrder,
-        boundaryIndex: historyBoundaryIndex,
-        boundaryAboveItem: null,
-        boundaryBelowItem: liveHeadBoundaryItem,
-        boundaryAboveItems: null,
-        boundaryAboveIndex: null,
-        phase: "complete",
-      });
-      byKey.set(historyCacheKey, history);
-    }
-  } else {
-    history = [];
-  }
+  const history = layoutHistory(
+    input,
+    historyBoundaryIndex === null
+      ? null
+      : {
+          index: historyBoundaryIndex,
+          below: liveHeadBoundaryItem,
+          auxiliaryTurnFooter,
+          hasAuxiliaryFooter,
+        },
+  );
 
   const liveHead = layoutSegment({
     strategy: input.strategy,
@@ -367,7 +405,7 @@ export function layoutStream(input: StreamLayoutInput): StreamLayout {
     timingByAssistantId: input.timingByAssistantId,
     auxiliaryTurnFooter,
     hasAuxiliaryFooter,
-    frameOrder,
+    frameOrder: input.strategy.getFrameChildOrder(),
     boundaryIndex: liveHeadBoundaryIndex,
     boundaryAboveItem: historyBoundaryItem,
     boundaryBelowItem: null,
