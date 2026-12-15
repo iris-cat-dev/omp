@@ -85,8 +85,55 @@ function githubMethodDescription(host: AddProjectHost, t: TFunction): string {
   return t("addProjectFlow.methods.github.manualDescription");
 }
 
+export function isWindowsDriveRoot(path: string): boolean {
+  return /^[A-Za-z]:[\\/]$/u.test(path.trim());
+}
+
+export function extractWindowsDriveRoot(path: string): string | null {
+  const match = /^([A-Za-z]):(?:[\\/]|$)/u.exec(path.trim());
+  return match?.[1] ? `${match[1].toUpperCase()}:\\` : null;
+}
+
+export function normalizeBrowserDirectoryPath(input: string): string {
+  const trimmed = input.trim();
+  if (!trimmed) return "";
+  if (trimmed === "~" || /^~[\\/]+$/u.test(trimmed)) return "~";
+  if (/^\/+$/u.test(trimmed)) return "/";
+  const bareDrive = /^([A-Za-z]):[\\/]*$/u.exec(trimmed);
+  if (bareDrive?.[1]) {
+    return `${bareDrive[1].toUpperCase()}:\\`;
+  }
+  if (/^[A-Za-z]:[\\/]/u.test(trimmed)) {
+    const normalizedDrive = `${trimmed.slice(0, 1).toUpperCase()}${trimmed.slice(1)}`;
+    return normalizedDrive.replace(/[\\/]+$/u, "");
+  }
+  if (/^\\\\[^\\/]+\\[^\\/]+/u.test(trimmed)) {
+    return trimmed.replace(/[\\/]+$/u, "");
+  }
+  return trimmed.replace(/\/+$/u, "");
+}
+
+export function parseBrowserJumpPath(query: string): string | null {
+  const trimmed = query.trim();
+  if (!trimmed) return null;
+  if (
+    trimmed === "~" ||
+    trimmed.startsWith("~/") ||
+    trimmed.startsWith("~\\") ||
+    trimmed.startsWith("/") ||
+    /^\\\\[^\\/]+\\[^\\/]+/u.test(trimmed) ||
+    /^[A-Za-z]:(?:[\\/]|$)/u.test(trimmed)
+  ) {
+    return normalizeBrowserDirectoryPath(trimmed);
+  }
+  return null;
+}
+
 export function pathBaseName(path: string): string {
-  const trimmed = path.replace(/[\\/]+$/, "");
+  const raw = path.trim();
+  if (raw === "/" || /^\/+$/u.test(raw)) return "/";
+  if (isWindowsDriveRoot(raw)) return `${raw.slice(0, 1).toUpperCase()}:${raw.slice(2, 3)}`;
+  const trimmed = raw.replace(/[\\/]+$/, "");
   const parts = trimmed.split(/[\\/]/);
   return parts[parts.length - 1] ?? trimmed;
 }
@@ -124,17 +171,105 @@ export function buildManualGithubRepositoryChoices(query: string): GithubReposit
 }
 
 export function parentDirectory(path: string): string | null {
-  const trimmed = path.replace(/[\\/]+$/, "");
+  const raw = path.trim();
+  if (!raw || raw === "~" || raw === "/" || /^\/+$/u.test(raw)) return null;
+  if (
+    isWindowsDriveRoot(raw) ||
+    /^[A-Za-z]:$/u.test(raw) ||
+    /^\\\\[^\\/]+\\[^\\/]+\\?$/u.test(raw)
+  ) {
+    return null;
+  }
+  const trimmed = raw.replace(/[\\/]+$/, "");
   const index = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
   if (index < 0) return null;
   if (index === 0) return trimmed.slice(0, 1);
-  return trimmed.slice(0, index);
+  const candidate = trimmed.slice(0, index);
+  if (/^[A-Za-z]:$/u.test(candidate)) {
+    const separator = trimmed[index] === "/" ? "/" : "\\";
+    return `${candidate}${separator}`;
+  }
+  return candidate;
 }
 
 export function joinDirectoryPath(parent: string, name: string): string {
+  const separator =
+    (parent.includes("\\") || /^[A-Za-z]:$/u.test(parent)) && !parent.includes("/") ? "\\" : "/";
   const trimmedParent = parent.replace(/[\\/]+$/, "");
-  const separator = trimmedParent.includes("\\") && !trimmedParent.includes("/") ? "\\" : "/";
-  return `${trimmedParent}${separator}${name}`;
+  const normalizedName = separator === "\\" ? name.replace(/\//g, "\\") : name;
+  return `${trimmedParent}${separator}${normalizedName}`;
+}
+
+export function isSameDirectoryPath(
+  left: string | null | undefined,
+  right: string | null | undefined,
+): boolean {
+  if (!left || !right) return false;
+  return (
+    pathIdentity(normalizeBrowserDirectoryPath(left)) ===
+    pathIdentity(normalizeBrowserDirectoryPath(right))
+  );
+}
+
+export function isPathOnFilesystemRoot(path: string | null | undefined, root: string): boolean {
+  if (!path) return false;
+  const normalizedPath = normalizeBrowserDirectoryPath(path);
+  const normalizedRoot = normalizeBrowserDirectoryPath(root);
+  if (normalizedRoot === "/") {
+    return normalizedPath.startsWith("/");
+  }
+  const pathDrive = extractWindowsDriveRoot(normalizedPath);
+  const rootDrive = extractWindowsDriveRoot(normalizedRoot);
+  if (pathDrive && rootDrive) {
+    return pathDrive === rootDrive;
+  }
+  return isSameDirectoryPath(normalizedPath, normalizedRoot);
+}
+
+export interface DirectoryBrowserShortcut {
+  id: string;
+  label: string;
+  path: string;
+  kind: "home" | "root";
+  active: boolean;
+}
+
+export function buildDirectoryBrowserShortcuts(input: {
+  homePath: string | null;
+  roots: readonly string[];
+  currentPath: string | null;
+  homeLabel: string;
+}): DirectoryBrowserShortcut[] {
+  if (input.roots.length === 0) return [];
+  const homeTarget = input.homePath ?? "~";
+  const atHome =
+    input.currentPath !== null &&
+    (input.currentPath === "~" ||
+      (input.homePath !== null && isSameDirectoryPath(input.currentPath, input.homePath)));
+
+  const shortcuts: DirectoryBrowserShortcut[] = [
+    {
+      id: "home",
+      label: input.homeLabel,
+      path: homeTarget,
+      kind: "home",
+      active: atHome,
+    },
+  ];
+
+  for (const root of input.roots) {
+    const normalizedRoot = normalizeBrowserDirectoryPath(root);
+    if (!normalizedRoot) continue;
+    shortcuts.push({
+      id: `root:${normalizedRoot}`,
+      label: normalizedRoot,
+      path: normalizedRoot,
+      kind: "root",
+      active: !atHome && isPathOnFilesystemRoot(input.currentPath, normalizedRoot),
+    });
+  }
+
+  return shortcuts;
 }
 
 export function buildSuggestedParentDirectories(projectPaths: string[]): string[] {
@@ -179,8 +314,9 @@ export function buildCloneLocationOptions(input: {
 }
 
 function pathIdentity(path: string): string {
-  const normalized = shortenPath(path.trim()).replace(/\\/g, "/").replace(/\/+$/u, "");
-  return /^[A-Za-z]:\//u.test(normalized) || normalized.startsWith("//")
+  const trimmed = shortenPath(path.trim()).replace(/\\/g, "/");
+  const normalized = trimmed === "/" ? "/" : trimmed.replace(/\/+$/u, "");
+  return /^[A-Za-z]:(?:\/|$)/u.test(normalized) || normalized.startsWith("//")
     ? normalized.toLowerCase()
     : normalized;
 }

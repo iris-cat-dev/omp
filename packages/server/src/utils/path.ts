@@ -6,9 +6,9 @@ import nodePath from "node:path";
  * Expand tilde in path to home directory
  */
 export function expandTilde(path: string): string {
-  if (path.startsWith("~/")) {
+  if (path.startsWith("~/") || path.startsWith("~\\")) {
     const homeDir = process.env.HOME || os.homedir();
-    return path.replace("~", homeDir);
+    return `${homeDir}${path.slice(1)}`;
   }
   if (path === "~") {
     return process.env.HOME || os.homedir();

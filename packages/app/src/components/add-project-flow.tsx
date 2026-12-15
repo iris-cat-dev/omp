@@ -5,11 +5,13 @@ import { createPortal } from "react-dom";
 import type { WorkspaceProjectDescriptorPayload } from "@omp-desktop/protocol/messages";
 import {
   ArrowLeft,
+  ArrowUp,
   Folder,
   FolderOpen,
   FolderPlus,
   Github,
   HardDrive,
+  Home,
   Plus,
   Search,
   Server,
@@ -37,7 +39,7 @@ import {
   type EditingTextInputHandle,
 } from "@/components/ui/text-input";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { setCssColorAlpha } from "@/appearance/color"
+import { setCssColorAlpha } from "@/appearance/color";
 import {
   applyAvailableAddProjectHosts,
   backAddProjectPage,
@@ -64,13 +66,20 @@ import {
   buildAddProjectMethods,
   addProjectMethodEmptyText,
   buildCloneLocationOptions,
+  buildDirectoryBrowserShortcuts,
   buildManualGithubRepositoryChoices,
   buildSuggestedParentDirectories,
   filterAddProjectHosts,
+  isSameDirectoryPath,
+  isWindowsDriveRoot,
   joinDirectoryPath,
+  parentDirectory,
+  parseBrowserJumpPath,
   pathBaseName,
   type AddProjectMethodId,
+  type DirectoryBrowserShortcut,
 } from "@/add-project-flow/options";
+import { fetchHostFilesystemRoots } from "@/add-project-flow/host-roots";
 import {
   buildProjectPickerOptions,
   type ProjectPickerOption,
@@ -136,6 +145,9 @@ function FlowIcon({ icon: Icon, size, color }: FlowIconProps) {
 const MutedFlowIcon = withUnistyles(FlowIcon, (theme) => ({
   color: theme.colors.foregroundMuted,
 }));
+const ForegroundFlowIcon = withUnistyles(FlowIcon, (theme) => ({
+  color: theme.colors.foreground,
+}));
 const ThemedArrowLeft = withUnistyles(ArrowLeft);
 const ThemedTextInput = withUnistyles(TextInput, (theme) => ({
   placeholderTextColor: theme.colors.foregroundMuted,
@@ -193,7 +205,11 @@ function emptyText(page: AddProjectPage, host: AddProjectHost | null, t: TFuncti
   if (page.kind === "host") return "No connected hosts";
   if (page.kind === "github-search") return "Enter a GitHub URL or owner/repo";
   if (page.kind === "method") return addProjectMethodEmptyText(host, t);
-  if (page.kind === "directory-browser") return "No directories in this folder";
+  if (page.kind === "directory-browser") {
+    if (page.path === null) return t("addProjectFlow.methods.browse.noDrives");
+    if (page.query.trim()) return t("addProjectFlow.noMatchingOptions");
+    return "No directories in this folder";
+  }
   return "No matching options";
 }
 
@@ -240,17 +256,16 @@ function pageTitle(page: AddProjectPage, t: TFunction): string {
   }
 }
 
-type AddProjectInputPage = Exclude<
-  AddProjectPage,
-  { kind: "method" } | { kind: "directory-browser" }
->;
+type AddProjectInputPage = Exclude<AddProjectPage, { kind: "method" }>;
 
-function pagePlaceholder(page: AddProjectInputPage): string {
+function pagePlaceholder(page: AddProjectInputPage, t: TFunction): string {
   switch (page.kind) {
     case "host":
       return "Search hosts...";
     case "directory-search":
       return "Search directories or enter a path...";
+    case "directory-browser":
+      return t("addProjectFlow.methods.browse.placeholder");
     case "github-search":
       return "Search or enter a GitHub repository...";
     case "github-location":
@@ -308,6 +323,186 @@ function FlowRow({ option, active }: { option: FlowRowOption; active: boolean })
   );
 }
 
+const SELECTED_ACCESSIBILITY_STATE = { selected: true };
+const UNSELECTED_ACCESSIBILITY_STATE = { selected: false };
+
+function resolveBrowserJumpTarget(targetPath: string, resolvedHomePath: string | null): string {
+  if (targetPath === "~" && resolvedHomePath) return resolvedHomePath;
+  if (targetPath.startsWith("~/") || targetPath.startsWith("~\\")) {
+    const relative = targetPath.slice(2);
+    if (resolvedHomePath) return joinDirectoryPath(resolvedHomePath, relative);
+    if (targetPath.startsWith("~\\")) return `~/${relative.replace(/\\/g, "/")}`;
+  }
+  return targetPath;
+}
+
+function filterBrowserDirectories(
+  paths: readonly string[],
+  trimmedQuery: string,
+  lowerQuery: string,
+  jumpPath: string | null,
+): readonly string[] {
+  if (!trimmedQuery) return paths;
+  if (!jumpPath) {
+    return paths.filter((path) => pathBaseName(path).toLowerCase().includes(lowerQuery));
+  }
+  return paths.filter(
+    (path) =>
+      !isSameDirectoryPath(path, jumpPath) &&
+      (pathBaseName(path).toLowerCase().includes(lowerQuery) ||
+        path.toLowerCase().includes(lowerQuery)),
+  );
+}
+
+function buildDirectoryBrowserRows(input: {
+  hostId: string;
+  query: string;
+  resolvedBrowserPath: string | null;
+  hostRoots: readonly string[];
+  directoryBrowserPaths: readonly string[];
+  t: TFunction;
+  onJump: (path: string) => void;
+  onNavigate: (hostId: string, path: string | null) => void;
+  onSelectCurrent: (path: string) => void;
+}): FlowRowOption[] {
+  const {
+    hostId,
+    query,
+    resolvedBrowserPath,
+    hostRoots,
+    directoryBrowserPaths,
+    t,
+    onJump,
+    onNavigate,
+    onSelectCurrent,
+  } = input;
+  const trimmedQuery = query.trim();
+  const lowerQuery = trimmedQuery.toLowerCase();
+  const jumpPath = parseBrowserJumpPath(query);
+  const browserRows: FlowRowOption[] = [];
+
+  if (jumpPath) {
+    browserRows.push({
+      id: `jump:${jumpPath}`,
+      title: t("addProjectFlow.methods.browse.goToPath", { path: shortenPath(jumpPath) }),
+      subtitle: jumpPath,
+      icon: isWindowsDriveRoot(jumpPath) ? HardDrive : FolderOpen,
+      testID: "add-project-flow-browser-jump",
+      select: () => onJump(jumpPath),
+    });
+  }
+
+  if (resolvedBrowserPath === null) {
+    const matchingRoots = lowerQuery
+      ? hostRoots.filter((root) => root.toLowerCase().includes(lowerQuery))
+      : hostRoots;
+    for (const root of matchingRoots) {
+      if (jumpPath && isSameDirectoryPath(jumpPath, root)) continue;
+      browserRows.push({
+        id: `drive:${root}`,
+        title: root,
+        subtitle: null,
+        icon: HardDrive,
+        testID: pathTestId(root),
+        select: () => onNavigate(hostId, root),
+      });
+    }
+    return browserRows;
+  }
+
+  if (!trimmedQuery) {
+    browserRows.push({
+      id: `select:${resolvedBrowserPath}`,
+      title: t("addProjectFlow.methods.browse.selectCurrent"),
+      subtitle: shortenPath(resolvedBrowserPath),
+      icon: FolderOpen,
+      testID: "add-project-flow-browser-select-current",
+      select: () => onSelectCurrent(resolvedBrowserPath),
+    });
+
+    const parent = parentDirectory(resolvedBrowserPath);
+    if (parent) {
+      browserRows.push({
+        id: `parent:${parent}`,
+        title: t("addProjectFlow.methods.browse.parentDirectory"),
+        subtitle: shortenPath(parent),
+        icon: ArrowUp,
+        testID: "add-project-flow-browser-parent",
+        select: () => onNavigate(hostId, parent),
+      });
+    } else if (isWindowsDriveRoot(resolvedBrowserPath) && hostRoots.length > 0) {
+      browserRows.push({
+        id: "parent:drives",
+        title: t("addProjectFlow.methods.browse.allDrives"),
+        subtitle: t("addProjectFlow.methods.browse.switchDrive"),
+        icon: HardDrive,
+        testID: "add-project-flow-browser-all-drives",
+        select: () => onNavigate(hostId, null),
+      });
+    }
+  }
+
+  const visibleDirectories = filterBrowserDirectories(
+    directoryBrowserPaths,
+    trimmedQuery,
+    lowerQuery,
+    jumpPath,
+  );
+  for (const path of visibleDirectories) {
+    browserRows.push({
+      id: path,
+      title: pathBaseName(path),
+      subtitle: shortenPath(path),
+      icon: Folder,
+      testID: pathTestId(path),
+      select: () => onNavigate(hostId, path),
+    });
+  }
+
+  return browserRows;
+}
+
+function BrowserShortcutChip({
+  shortcut,
+  onSelect,
+}: {
+  shortcut: DirectoryBrowserShortcut;
+  onSelect: (path: string) => void;
+}) {
+  const icon = shortcut.kind === "home" ? Home : HardDrive;
+  const handlePress = useCallback(() => onSelect(shortcut.path), [onSelect, shortcut.path]);
+  const chipStyle = useCallback(
+    ({ hovered = false, pressed }: PressableStateCallbackType & { hovered?: boolean }) => [
+      styles.shortcutChip,
+      (shortcut.active || hovered || pressed) && styles.shortcutChipActive,
+    ],
+    [shortcut.active],
+  );
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityState={
+        shortcut.active ? SELECTED_ACCESSIBILITY_STATE : UNSELECTED_ACCESSIBILITY_STATE
+      }
+      onPress={handlePress}
+      style={chipStyle}
+      testID={`add-project-flow-browser-shortcut-${encodeURIComponent(shortcut.id)}`}
+    >
+      {shortcut.active ? (
+        <ForegroundFlowIcon icon={icon} size={13} />
+      ) : (
+        <MutedFlowIcon icon={icon} size={13} />
+      )}
+      <Text
+        style={[styles.shortcutChipText, shortcut.active && styles.shortcutChipTextActive]}
+        numberOfLines={1}
+      >
+        {shortcut.label}
+      </Text>
+    </Pressable>
+  );
+}
+
 function FlowHint({ keys, action }: { keys: string[]; action: string }) {
   const shortcutsAvailable = useKeyboardShortcutsAvailable();
   if (!shortcutsAvailable) return null;
@@ -349,6 +544,8 @@ export function AddProjectFlow({ request, onClose }: AddProjectFlowProps) {
   const githubOAuthConfiguredByHost = useHostFeatureMap(hostIds, "githubOAuthConfigured");
   // COMPAT(projectCreateDirectory): added in v0.1.108, remove gate after 2027-01-15.
   const createDirectoryByHost = useHostFeatureMap(hostIds, "projectCreateDirectory");
+  // COMPAT(filesystemRoots): added 2026-12-15, remove gate after older daemons expire.
+  const filesystemRootsByHost = useHostFeatureMap(hostIds, "filesystemRoots");
 
   const availableHosts = useMemo<AddProjectHost[]>(
     () =>
@@ -398,18 +595,17 @@ export function AddProjectFlow({ request, onClose }: AddProjectFlowProps) {
   const inputRef = useRef<EditingTextInputHandle>(null);
   const submissionInFlightRef = useRef(false);
   const browseInFlightRef = useRef(false);
+  const jumpInFlightRef = useRef(false);
   const browserPath = page.kind === "directory-browser" ? page.path : null;
+  const supportsFilesystemRoots = Boolean(hostId && filesystemRootsByHost.get(hostId) === true);
   const query =
     page.kind === "new-directory-name" ||
     page.kind === "method" ||
     page.kind === "directory-browser"
       ? ""
       : page.query;
-  const pageInputValueRef = useRef(
-    page.kind === "method" || page.kind === "directory-browser" ? "" : pageInput(page),
-  );
-  pageInputValueRef.current =
-    page.kind === "method" || page.kind === "directory-browser" ? "" : pageInput(page);
+  const pageInputValueRef = useRef(page.kind === "method" ? "" : pageInput(page));
+  pageInputValueRef.current = page.kind === "method" ? "" : pageInput(page);
   const [debouncedQuery, setDebouncedQuery] = useState(query);
 
   useEffect(() => {
@@ -424,12 +620,12 @@ export function AddProjectFlow({ request, onClose }: AddProjectFlowProps) {
   }, [query]);
 
   useEffect(() => {
-    if (page.kind !== "method" && page.kind !== "directory-browser") {
+    if (page.kind !== "method") {
       inputRef.current?.replaceText(pageInputValueRef.current);
       const timer = setTimeout(() => inputRef.current?.focus(), 0);
       return () => clearTimeout(timer);
     }
-  }, [page.kind]);
+  }, [page.kind, state.pages.length]);
 
   const searchesDirectories =
     page.kind === "directory-search" ||
@@ -457,10 +653,27 @@ export function AddProjectFlow({ request, onClose }: AddProjectFlowProps) {
     retry: false,
     staleTimeMs: 15_000,
   });
+  const hostFilesystemRootsQuery = useFetchQuery({
+    queryKey: ["add-project-flow-filesystem-roots", hostId, supportsFilesystemRoots],
+    queryFn: async () => {
+      if (!client) return { homePath: null as string | null, roots: [] as string[] };
+      return fetchHostFilesystemRoots({ client, supportsFilesystemRoots });
+    },
+    enabled: Boolean(client && page.kind === "directory-browser"),
+    dataShape: "value",
+    retry: false,
+    staleTimeMs: 30_000,
+  });
+  const resolvedHomePath = hostFilesystemRootsQuery.data?.homePath ?? null;
+  const hostRoots = hostFilesystemRootsQuery.data?.roots ?? EMPTY_PATHS;
+  const resolvedBrowserPath =
+    browserPath === "~" && resolvedHomePath ? resolvedHomePath : browserPath;
   const directoryBrowserQuery = useFetchQuery({
     queryKey: ["add-project-flow-directory-browser", hostId, browserPath],
     queryFn: async () => {
-      if (!client || !browserPath) return { path: browserPath, directories: [] as string[] };
+      if (!client || browserPath === null) {
+        return { path: browserPath, entryNames: [] as string[] };
+      }
       const payload = await client.getDirectorySuggestions({
         cwd: browserPath,
         query: "",
@@ -471,12 +684,12 @@ export function AddProjectFlow({ request, onClose }: AddProjectFlowProps) {
       if (payload.error) throw new Error(payload.error);
       return {
         path: browserPath,
-        directories: payload.entries.flatMap((entry) =>
-          entry.kind === "directory" ? [joinDirectoryPath(browserPath, entry.path)] : [],
+        entryNames: payload.entries.flatMap((entry) =>
+          entry.kind === "directory" ? [entry.path] : [],
         ),
       };
     },
-    enabled: Boolean(client && browserPath),
+    enabled: Boolean(client && browserPath !== null),
     dataShape: "value",
     retry: false,
     staleTimeMs: 8_000,
@@ -588,12 +801,82 @@ export function AddProjectFlow({ request, onClose }: AddProjectFlowProps) {
     () => (directoryQuery.data?.query === query ? directoryQuery.data.paths : EMPTY_PATHS),
     [directoryQuery.data, query],
   );
-  const directoryBrowserPaths = useMemo(
+  const directoryBrowserPaths = useMemo(() => {
+    if (resolvedBrowserPath === null || directoryBrowserQuery.data?.path !== browserPath) {
+      return EMPTY_PATHS;
+    }
+    return directoryBrowserQuery.data.entryNames.map((entryName) =>
+      joinDirectoryPath(resolvedBrowserPath, entryName),
+    );
+  }, [browserPath, directoryBrowserQuery.data, resolvedBrowserPath]);
+  const browserShortcuts = useMemo(
     () =>
-      directoryBrowserQuery.data?.path === browserPath
-        ? directoryBrowserQuery.data.directories
-        : EMPTY_PATHS,
-    [browserPath, directoryBrowserQuery.data],
+      page.kind === "directory-browser"
+        ? buildDirectoryBrowserShortcuts({
+            homePath: resolvedHomePath,
+            roots: hostRoots,
+            currentPath: resolvedBrowserPath,
+            homeLabel: t("addProjectFlow.methods.browse.home"),
+          })
+        : [],
+    [hostRoots, page.kind, resolvedBrowserPath, resolvedHomePath, t],
+  );
+  const jumpToBrowserPath = useCallback(
+    async (targetPath: string) => {
+      if (!hostId || !client || jumpInFlightRef.current) return;
+      const normalizedTarget = resolveBrowserJumpTarget(targetPath, resolvedHomePath);
+      if (
+        resolvedBrowserPath !== null &&
+        isSameDirectoryPath(resolvedBrowserPath, normalizedTarget)
+      ) {
+        setState((current) => setAddProjectPageInput(current, ""));
+        inputRef.current?.replaceText("");
+        return;
+      }
+      jumpInFlightRef.current = true;
+      setState((current) => setPageStatus(current, "directory-browser", { error: null }));
+      try {
+        const exists = await client.directoryExists(normalizedTarget);
+        if (!exists) {
+          setState((current) =>
+            setPageStatus(current, "directory-browser", {
+              error: t("addProjectFlow.methods.browse.directoryNotFound"),
+            }),
+          );
+          return;
+        }
+        setState((current) => {
+          const activePage = currentAddProjectPage(current);
+          if (activePage.kind !== "directory-browser" || activePage.hostId !== hostId) {
+            return current;
+          }
+          return openDirectoryBrowserPage(current, hostId, normalizedTarget);
+        });
+      } catch {
+        setState((current) =>
+          setPageStatus(current, "directory-browser", {
+            error: "Unable to browse this directory",
+          }),
+        );
+      } finally {
+        jumpInFlightRef.current = false;
+      }
+    },
+    [client, hostId, resolvedBrowserPath, resolvedHomePath, t],
+  );
+  const selectBrowserShortcut = useCallback(
+    (targetPath: string) => {
+      if (!hostId) return;
+      if (resolvedBrowserPath !== null && isSameDirectoryPath(resolvedBrowserPath, targetPath)) {
+        if (page.kind === "directory-browser" && page.query) {
+          setState((current) => setAddProjectPageInput(current, ""));
+          inputRef.current?.replaceText("");
+        }
+        return;
+      }
+      setState((current) => openDirectoryBrowserPage(current, hostId, targetPath));
+    },
+    [hostId, page, resolvedBrowserPath],
   );
   const pathOptions = useMemo(
     () =>
@@ -694,24 +977,18 @@ export function AddProjectFlow({ request, onClose }: AddProjectFlowProps) {
       });
     }
     if (page.kind === "directory-browser") {
-      return [
-        {
-          id: `select:${page.path}`,
-          title: t("addProjectFlow.methods.browse.selectCurrent"),
-          subtitle: shortenPath(page.path),
-          icon: FolderOpen,
-          testID: "add-project-flow-browser-select-current",
-          select: () => void openAddedProject(page.path, "directory-browser"),
-        },
-        ...directoryBrowserPaths.map((path) => ({
-          id: path,
-          title: pathBaseName(path),
-          subtitle: shortenPath(path),
-          icon: Folder,
-          testID: pathTestId(path),
-          select: () => setState((current) => openDirectoryBrowserPage(current, page.hostId, path)),
-        })),
-      ];
+      return buildDirectoryBrowserRows({
+        hostId: page.hostId,
+        query: page.query,
+        resolvedBrowserPath,
+        hostRoots,
+        directoryBrowserPaths,
+        t,
+        onJump: (targetPath) => void jumpToBrowserPath(targetPath),
+        onNavigate: (targetHostId, targetPath) =>
+          setState((current) => openDirectoryBrowserPage(current, targetHostId, targetPath)),
+        onSelectCurrent: (targetPath) => void openAddedProject(targetPath, "directory-browser"),
+      });
     }
     if (page.kind === "github-search") {
       const search = githubQuery.data?.query === page.query ? githubQuery.data.payload : null;
@@ -782,11 +1059,14 @@ export function AddProjectFlow({ request, onClose }: AddProjectFlowProps) {
     directoryBrowserPaths,
     githubQuery.data,
     host,
+    hostRoots,
+    jumpToBrowserPath,
     onClose,
     openAddedProject,
     page,
     pathOptions,
     recommendedPaths,
+    resolvedBrowserPath,
     selectMethod,
     state.hosts,
     t,
@@ -908,7 +1188,10 @@ export function AddProjectFlow({ request, onClose }: AddProjectFlowProps) {
       ? githubQuery.data.payload
       : null;
   const loading =
-    (page.kind === "directory-browser" && directoryBrowserQuery.isFetching) ||
+    (page.kind === "directory-browser" &&
+      (page.path === null
+        ? hostFilesystemRootsQuery.isFetching && !hostFilesystemRootsQuery.data
+        : directoryBrowserQuery.isFetching)) ||
     (searchesDirectories && (query !== debouncedQuery || directoryQuery.isFetching)) ||
     (page.kind === "github-search" &&
       host?.canSearchGithubRepositories === true &&
@@ -916,7 +1199,9 @@ export function AddProjectFlow({ request, onClose }: AddProjectFlowProps) {
   const queryError = queryErrorText({
     searchesDirectories,
     directoryFailed: directoryQuery.isError,
-    browserFailed: page.kind === "directory-browser" && directoryBrowserQuery.isError,
+    browserFailed:
+      page.kind === "directory-browser" &&
+      (page.path === null ? hostFilesystemRootsQuery.isError : directoryBrowserQuery.isError),
     githubFailed: page.kind === "github-search" && githubQuery.isError,
     githubAvailable: currentGithubSearch?.available ?? null,
     githubError: currentGithubSearch?.error ?? null,
@@ -979,7 +1264,7 @@ export function AddProjectFlow({ request, onClose }: AddProjectFlowProps) {
                 ) : null}
               </View>
             </View>
-            {(page.kind === "method" || page.kind === "directory-browser") && isNative ? (
+            {page.kind === "method" && isNative ? (
               // Native hardware-keyboard events need a focused responder even without a visible field.
               <TextInput
                 ref={inputRef}
@@ -996,14 +1281,14 @@ export function AddProjectFlow({ request, onClose }: AddProjectFlowProps) {
                 testID="add-project-flow-keyboard-capture"
               />
             ) : null}
-            {page.kind !== "method" && page.kind !== "directory-browser" ? (
+            {page.kind !== "method" ? (
               <ThemedTextInput
                 ref={inputRef}
                 initialValue={pageInput(page)}
                 onChangeText={handleInputChange}
                 onKeyPress={isWeb ? undefined : handleNativeKeyPress}
                 onSubmitEditing={isWeb ? undefined : submitActive}
-                placeholder={pagePlaceholder(page)}
+                placeholder={pagePlaceholder(page, t)}
                 style={styles.input}
                 autoCapitalize="none"
                 autoCorrect={false}
@@ -1011,6 +1296,17 @@ export function AddProjectFlow({ request, onClose }: AddProjectFlowProps) {
                 returnKeyType="go"
                 testID="add-project-flow-input"
               />
+            ) : null}
+            {page.kind === "directory-browser" && browserShortcuts.length > 0 ? (
+              <View style={styles.shortcutBar} testID="add-project-flow-browser-shortcuts">
+                {browserShortcuts.map((shortcut) => (
+                  <BrowserShortcutChip
+                    key={shortcut.id}
+                    shortcut={shortcut}
+                    onSelect={selectBrowserShortcut}
+                  />
+                ))}
+              </View>
             ) : null}
           </View>
           <ScrollView
@@ -1173,6 +1469,33 @@ const styles = StyleSheet.create((theme) => ({
     paddingVertical: theme.spacing[1],
     outlineStyle: "none",
   } as object,
+  shortcutBar: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    alignItems: "center",
+    gap: theme.spacing[1.5],
+  },
+  shortcutChip: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[1.5],
+    paddingHorizontal: theme.spacing[2],
+    paddingVertical: theme.spacing[1],
+    borderRadius: theme.borderRadius.md,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+  },
+  shortcutChipActive: {
+    backgroundColor: theme.colors.surface1,
+    borderColor: theme.colors.foregroundMuted,
+  },
+  shortcutChipText: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
+  },
+  shortcutChipTextActive: {
+    color: theme.colors.foreground,
+  },
   keyboardCapture: {
     position: "absolute",
     width: 1,

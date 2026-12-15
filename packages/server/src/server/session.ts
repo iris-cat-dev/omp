@@ -260,6 +260,10 @@ import {
   searchDirectoryEntries,
   WORKSPACE_SEARCH_HIDDEN_DIRECTORIES,
 } from "../utils/directory-suggestions.js";
+import {
+  getHostFilesystemRoots,
+  resolveDirectorySuggestionScope,
+} from "../utils/filesystem-roots.js";
 import type { CheckoutDiffManager } from "./checkout-diff-manager.js";
 import type pino from "pino";
 import type { ScheduleBackend } from "./plugins/schedule-backend.js";
@@ -2696,7 +2700,8 @@ export class Session {
           source
             ? this.supportsForSource(CLIENT_CAPS.selectiveAgentTimeline, source) ||
               this.supportsForSource(CLIENT_CAPS.agentBtw, source)
-            : this.supports(CLIENT_CAPS.selectiveAgentTimeline) || this.supports(CLIENT_CAPS.agentBtw)
+            : this.supports(CLIENT_CAPS.selectiveAgentTimeline) ||
+              this.supports(CLIENT_CAPS.agentBtw)
         ) {
           this.replaceAgentTimelineSubscription(source, agentIds);
         }
@@ -2903,6 +2908,8 @@ export class Session {
         return undefined;
       case "directory_exists_request":
         return this.handleDirectoryExistsRequest(msg);
+      case "filesystem_roots_request":
+        return this.handleFilesystemRootsRequest(msg);
       case "subscribe_checkout_diff_request":
         return this.checkoutSession.handleSubscribeDiffRequest(msg);
       case "unsubscribe_checkout_diff_request":
@@ -5089,20 +5096,20 @@ export class Session {
     const { query, limit, requestId, cwd, includeFiles, includeDirectories, matchMode } = msg;
 
     try {
-      const workspaceCwd = cwd?.trim();
-      const searchesWorkspace = Boolean(workspaceCwd);
+      const scope = resolveDirectorySuggestionScope({ cwd, query });
       const entries = await searchDirectoryEntries({
-        root: workspaceCwd ? expandTilde(workspaceCwd) : (process.env.HOME ?? homedir()),
-        query,
-        pathFormat: searchesWorkspace ? "relative" : "absolute",
-        pathQueryPolicy: searchesWorkspace ? "slashes" : "rooted",
-        blankQueryBehavior: searchesWorkspace ? "children" : "none",
-        rootAliases: searchesWorkspace ? [] : ["~"],
-        traversableHiddenDirectoryNames: searchesWorkspace
+        root: scope.root,
+        query: scope.query,
+        pathFormat: scope.pathFormat,
+        pathQueryPolicy: scope.pathQueryPolicy,
+        blankQueryBehavior: scope.blankQueryBehavior,
+        rootAliases: scope.rootAliases,
+        traversableHiddenDirectoryNames: scope.searchesWorkspace
           ? WORKSPACE_SEARCH_HIDDEN_DIRECTORIES
           : [],
-        confidentResultScanThreshold: searchesWorkspace ? undefined : 5_000,
-        respectGitIgnore: searchesWorkspace,
+        confidentResultScanThreshold: scope.searchesWorkspace ? undefined : 5_000,
+        respectGitIgnore: scope.searchesWorkspace,
+        ...(scope.maxDepth !== undefined ? { maxDepth: scope.maxDepth } : {}),
         includeFiles,
         includeDirectories,
         matchMode,
@@ -5224,6 +5231,33 @@ export class Session {
           cwd,
           exists: false,
           error: errorMessage,
+          requestId: msg.requestId,
+        },
+      });
+    }
+  }
+
+  private async handleFilesystemRootsRequest(
+    msg: Extract<SessionInboundMessage, { type: "filesystem_roots_request" }>,
+  ): Promise<void> {
+    try {
+      const { homePath, roots } = await getHostFilesystemRoots();
+      this.emit({
+        type: "filesystem_roots_response",
+        payload: {
+          homePath,
+          roots,
+          error: null,
+          requestId: msg.requestId,
+        },
+      });
+    } catch (error) {
+      this.emit({
+        type: "filesystem_roots_response",
+        payload: {
+          homePath: "",
+          roots: [],
+          error: error instanceof Error ? error.message : String(error),
           requestId: msg.requestId,
         },
       });
@@ -8666,7 +8700,10 @@ export class Session {
     } catch (error) {
       result = { type: "error", message: errorToFriendlyMessage(error) };
     }
-    this.emitForSource({ type: "agent_btw_response", payload: { agentId, requestId, result } }, source);
+    this.emitForSource(
+      { type: "agent_btw_response", payload: { agentId, requestId, result } },
+      source,
+    );
   }
 
   private async handleBackgroundProcessRequest(

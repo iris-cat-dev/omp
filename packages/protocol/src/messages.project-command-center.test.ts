@@ -207,6 +207,46 @@ describe("project command-center protocol", () => {
     expect(parsed.features?.projectCreateDirectory).toBeUndefined();
     expect(parsed.features?.githubNativeAuth).toBeUndefined();
     expect(parsed.features?.githubOAuthConfigured).toBeUndefined();
+    expect(parsed.features?.filesystemRoots).toBeUndefined();
+  });
+
+  it("parses filesystem_roots request, response, and capability flag", () => {
+    expect(
+      SessionInboundMessageSchema.parse({
+        type: "filesystem_roots_request",
+        requestId: "req-roots",
+      }),
+    ).toEqual({
+      type: "filesystem_roots_request",
+      requestId: "req-roots",
+    });
+
+    expect(
+      SessionOutboundMessageSchema.parse({
+        type: "filesystem_roots_response",
+        payload: {
+          homePath: "C:\\Users\\Alice",
+          roots: ["C:\\", "D:\\"],
+          error: null,
+          requestId: "req-roots",
+        },
+      }),
+    ).toEqual({
+      type: "filesystem_roots_response",
+      payload: {
+        homePath: "C:\\Users\\Alice",
+        roots: ["C:\\", "D:\\"],
+        error: null,
+        requestId: "req-roots",
+      },
+    });
+
+    const parsed = parseServerInfoStatusPayload({
+      status: "server_info",
+      serverId: "server-win",
+      features: { filesystemRoots: true },
+    });
+    expect(parsed.features?.filesystemRoots).toBe(true);
   });
 
   it("parses the agent thinking update capability", () => {

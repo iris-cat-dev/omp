@@ -1,5 +1,13 @@
 import { execSync } from "child_process";
-import { existsSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "fs";
 import { promises as fs } from "node:fs";
 import { tmpdir } from "os";
 import { join } from "path";
@@ -2495,6 +2503,72 @@ describe("workspace file access (behavior preservation)", () => {
           exists: false,
           error: null,
           requestId: "req-missing",
+        },
+      },
+    ]);
+  });
+
+  test("filesystem_roots_request returns resolved home path and filesystem roots", async () => {
+    const messages: SessionOutboundMessage[] = [];
+    const session = createSessionForTest({ messages });
+
+    await session.handleMessage({
+      type: "filesystem_roots_request",
+      requestId: "req-roots",
+    });
+
+    expect(messages).toHaveLength(1);
+    const response = messages[0];
+    expect(response?.type).toBe("filesystem_roots_response");
+    if (response?.type === "filesystem_roots_response") {
+      expect(response.payload.requestId).toBe("req-roots");
+      expect(response.payload.error).toBeNull();
+      expect(response.payload.homePath.length).toBeGreaterThan(0);
+      expect(response.payload.roots.length).toBeGreaterThan(0);
+    }
+  });
+
+  test("directory_suggestions_request lists explicit absolute directories outside home", async () => {
+    const outsideParent = realpathSync(makeDir("outside-home-parent-"));
+    const childDir = join(outsideParent, "alpha-project");
+    mkdirSync(childDir, { recursive: true });
+    const messages: SessionOutboundMessage[] = [];
+    const session = createSessionForTest({ messages });
+
+    await session.handleMessage({
+      type: "directory_suggestions_request",
+      query: `${outsideParent}/`,
+      includeDirectories: true,
+      includeFiles: false,
+      limit: 20,
+      requestId: "req-outside-children",
+    });
+    await session.handleMessage({
+      type: "directory_suggestions_request",
+      query: join(outsideParent, "alpha"),
+      includeDirectories: true,
+      includeFiles: false,
+      limit: 20,
+      requestId: "req-outside-prefix",
+    });
+
+    expect(messages).toEqual([
+      {
+        type: "directory_suggestions_response",
+        payload: {
+          directories: [childDir],
+          entries: [{ path: childDir, kind: "directory" }],
+          error: null,
+          requestId: "req-outside-children",
+        },
+      },
+      {
+        type: "directory_suggestions_response",
+        payload: {
+          directories: [childDir],
+          entries: [{ path: childDir, kind: "directory" }],
+          error: null,
+          requestId: "req-outside-prefix",
         },
       },
     ]);

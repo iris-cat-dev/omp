@@ -21,7 +21,13 @@ import {
   addProjectMethodEmptyText,
   buildAddProjectMethods,
   buildCloneLocationOptions,
+  buildDirectoryBrowserShortcuts,
   buildManualGithubRepositoryChoices,
+  joinDirectoryPath,
+  normalizeBrowserDirectoryPath,
+  parentDirectory,
+  parseBrowserJumpPath,
+  pathBaseName,
 } from "./options";
 
 const t = i18n.getFixedT("en");
@@ -72,16 +78,26 @@ describe("Add Project navigation", () => {
   it("tracks remote directory browsing as navigable page history", () => {
     let state = openAddProjectFlow({ hosts: [HOST] });
     state = openDirectoryBrowserPage(state, HOST.serverId);
+    state = setAddProjectPageInput(state, "proj");
     state = openDirectoryBrowserPage(state, HOST.serverId, "~/projects");
+    state = openDirectoryBrowserPage(state, HOST.serverId, null);
 
     expect(currentAddProjectPage(state)).toMatchObject({
       kind: "directory-browser",
+      path: null,
+      query: "",
+    });
+    state = backAddProjectPage(state) ?? state;
+    expect(currentAddProjectPage(state)).toMatchObject({
+      kind: "directory-browser",
       path: "~/projects",
+      query: "",
     });
     state = backAddProjectPage(state) ?? state;
     expect(currentAddProjectPage(state)).toMatchObject({
       kind: "directory-browser",
       path: "~",
+      query: "proj",
     });
   });
 
@@ -245,6 +261,71 @@ describe("Add Project options", () => {
         secondaryText: "Parent directory: /Users/moboudra/dev",
         disabled: false,
       },
+    ]);
+  });
+
+  it("handles Windows drive roots, UNC roots, and POSIX parents without losing separators", () => {
+    expect(parentDirectory("C:\\Users\\Alice")).toBe("C:\\Users");
+    expect(parentDirectory("C:\\Users")).toBe("C:\\");
+    expect(parentDirectory("C:/Users")).toBe("C:/");
+    expect(parentDirectory("C:\\")).toBeNull();
+    expect(parentDirectory("\\\\nas\\share\\repos")).toBe("\\\\nas\\share");
+    expect(parentDirectory("\\\\nas\\share")).toBeNull();
+    expect(parentDirectory("/Users/alice")).toBe("/Users");
+    expect(parentDirectory("/Users")).toBe("/");
+    expect(parentDirectory("/")).toBeNull();
+
+    expect(joinDirectoryPath("C:\\", "Projects")).toBe("C:\\Projects");
+    expect(joinDirectoryPath("C:\\Users", "Alice")).toBe("C:\\Users\\Alice");
+    expect(joinDirectoryPath("C:/", "Projects")).toBe("C:/Projects");
+    expect(joinDirectoryPath("/", "Volumes")).toBe("/Volumes");
+    expect(joinDirectoryPath("\\\\nas\\share\\", "repos")).toBe("\\\\nas\\share\\repos");
+
+    expect(pathBaseName("C:\\")).toBe("C:\\");
+    expect(pathBaseName("/")).toBe("/");
+    expect(pathBaseName("D:\\Projects\\app")).toBe("app");
+  });
+
+  it("parses and normalizes browser jump paths including bare Windows drive letters", () => {
+    expect(normalizeBrowserDirectoryPath("d:")).toBe("D:\\");
+    expect(normalizeBrowserDirectoryPath("d:/")).toBe("D:\\");
+    expect(normalizeBrowserDirectoryPath("d:\\Projects\\")).toBe("D:\\Projects");
+    expect(parseBrowserJumpPath("e:")).toBe("E:\\");
+    expect(parseBrowserJumpPath("D:\\Work\\")).toBe("D:\\Work");
+    expect(parseBrowserJumpPath("\\\\nas\\share\\")).toBe("\\\\nas\\share");
+    expect(parseBrowserJumpPath("/Volumes/SSD/")).toBe("/Volumes/SSD");
+    expect(parseBrowserJumpPath("~")).toBe("~");
+    expect(parseBrowserJumpPath("projects")).toBeNull();
+    expect(parseBrowserJumpPath("c:relative")).toBeNull();
+  });
+
+  it("builds active home and drive shortcuts for Windows and POSIX hosts", () => {
+    expect(
+      buildDirectoryBrowserShortcuts({
+        homePath: "C:\\Users\\Alice",
+        roots: ["C:\\", "D:\\", "E:\\"],
+        currentPath: "C:\\Users\\Alice",
+        homeLabel: "Home",
+      }),
+    ).toEqual([
+      { id: "home", label: "Home", path: "C:\\Users\\Alice", kind: "home", active: true },
+      { id: "root:C:\\", label: "C:\\", path: "C:\\", kind: "root", active: false },
+      { id: "root:D:\\", label: "D:\\", path: "D:\\", kind: "root", active: false },
+      { id: "root:E:\\", label: "E:\\", path: "E:\\", kind: "root", active: false },
+    ]);
+
+    expect(
+      buildDirectoryBrowserShortcuts({
+        homePath: "C:\\Users\\Alice",
+        roots: ["C:\\", "D:\\", "E:\\"],
+        currentPath: "D:\\Projects",
+        homeLabel: "Home",
+      }),
+    ).toEqual([
+      { id: "home", label: "Home", path: "C:\\Users\\Alice", kind: "home", active: false },
+      { id: "root:C:\\", label: "C:\\", path: "C:\\", kind: "root", active: false },
+      { id: "root:D:\\", label: "D:\\", path: "D:\\", kind: "root", active: true },
+      { id: "root:E:\\", label: "E:\\", path: "E:\\", kind: "root", active: false },
     ]);
   });
 });

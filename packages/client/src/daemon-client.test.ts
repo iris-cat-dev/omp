@@ -717,7 +717,11 @@ test("cancels an image request on the host using its original request ID", async
   const generation = images.generate(input, { signal: controller.signal });
   const rejected = expect(generation).rejects.toMatchObject({ name: "AbortError" });
   const request = parseSentFrame(mock.sent[0]);
-  expect(request).toEqual({ type: "images.generate.request", requestId: expect.any(String), input });
+  expect(request).toEqual({
+    type: "images.generate.request",
+    requestId: expect.any(String),
+    input,
+  });
   controller.abort();
   await rejected;
   expect(parseSentFrame(mock.sent[1])).toEqual({
@@ -732,14 +736,18 @@ test("cancels an image request on the host using its original request ID", async
   const result = images.generate(input);
   const next = parseSentFrame(mock.sent[2]);
   const image = { data: "aGVsbG8=", mimeType: "image/png" };
-  mock.triggerMessage(wrapSessionMessage({
-    type: "images.generate.response",
-    payload: { requestId: request.requestId, ok: true, image: { ...image, data: "QQ==" } },
-  }));
-  mock.triggerMessage(wrapSessionMessage({
-    type: "images.generate.response",
-    payload: { requestId: next.requestId, ok: true, image },
-  }));
+  mock.triggerMessage(
+    wrapSessionMessage({
+      type: "images.generate.response",
+      payload: { requestId: request.requestId, ok: true, image: { ...image, data: "QQ==" } },
+    }),
+  );
+  mock.triggerMessage(
+    wrapSessionMessage({
+      type: "images.generate.response",
+      payload: { requestId: next.requestId, ok: true, image },
+    }),
+  );
   await expect(result).resolves.toEqual(image);
 });
 
@@ -755,12 +763,14 @@ test("scoped workspace files cannot fall back to a legacy empty create", async (
   mock.triggerOpen();
   await connecting;
 
-  await expect(createOmpApi(client).workspaceFiles.create({
-    workspaceId: "workspace-1",
-    scope: "project",
-    path: "canvases/diagram.canva.json",
-    content: '{"name":"Diagram"}',
-  })).rejects.toThrow("Update the host to use scoped workspace files");
+  await expect(
+    createOmpApi(client).workspaceFiles.create({
+      workspaceId: "workspace-1",
+      scope: "project",
+      path: "canvases/diagram.canva.json",
+      content: '{"name":"Diagram"}',
+    }),
+  ).rejects.toThrow("Update the host to use scoped workspace files");
   expect(mock.sent).toEqual([]);
 });
 
@@ -1079,6 +1089,51 @@ test("checks whether a project directory exists", async () => {
   );
 
   await expect(existsPromise).resolves.toBe(false);
+});
+
+test("requests and returns host filesystem roots", async () => {
+  const logger = createMockLogger();
+  const mock = createMockTransport();
+
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_unit_test",
+    logger,
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+
+  const connectPromise = client.connect();
+  mock.triggerOpen();
+  await connectPromise;
+
+  const rootsPromise = client.getFilesystemRoots();
+  const request = parseSentFrame(mock.sent[0]);
+  expect(request).toMatchObject({
+    type: "filesystem_roots_request",
+  });
+
+  mock.triggerMessage(
+    JSON.stringify({
+      type: "session",
+      message: {
+        type: "filesystem_roots_response",
+        payload: {
+          homePath: "C:\\Users\\Alice",
+          roots: ["C:\\", "D:\\"],
+          error: null,
+          requestId: request.requestId,
+        },
+      },
+    }),
+  );
+
+  await expect(rootsPromise).resolves.toEqual({
+    homePath: "C:\\Users\\Alice",
+    roots: ["C:\\", "D:\\"],
+    error: null,
+    requestId: request.requestId,
+  });
 });
 
 test("dedupes in-flight checkout status requests per agentId", async () => {
@@ -2108,9 +2163,7 @@ test.each([
   mock.triggerOpen({ features });
   await connected;
 
-  await expect(client.archiveWorkspace("workspace", options)).rejects.toThrow(
-    "Update the host",
-  );
+  await expect(client.archiveWorkspace("workspace", options)).rejects.toThrow("Update the host");
   expect(mock.sent).toEqual([]);
 });
 

@@ -3242,6 +3242,11 @@ export const DirectoryExistsRequestSchema = z.object({
   requestId: z.string(),
 });
 
+export const FilesystemRootsRequestSchema = z.object({
+  type: z.literal("filesystem_roots_request"),
+  requestId: z.string(),
+});
+
 export const PaseoWorktreeListRequestSchema = z.object({
   type: z.literal("paseo_worktree_list_request"),
   cwd: z.string().optional(),
@@ -4194,6 +4199,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   WorkspaceTextSearchRequestSchema,
   WorkspaceTextSearchCancelSchema,
   DirectoryExistsRequestSchema,
+  FilesystemRootsRequestSchema,
   PaseoWorktreeListRequestSchema,
   PaseoWorktreeArchiveRequestSchema,
   CreatePaseoWorktreeRequestSchema,
@@ -4514,6 +4520,8 @@ export const ServerInfoStatusPayloadSchema = z
         checkoutDiffSummary: z.boolean().optional(),
         // COMPAT(agentConfigApply): added in v0.3.2, remove gate after 2027-02-11.
         agentConfigApply: z.boolean().optional(),
+        // COMPAT(filesystemRoots): added 2026-12-15, remove gate after older daemons expire.
+        filesystemRoots: z.boolean().optional(),
       })
       .optional(),
   })
@@ -6751,6 +6759,16 @@ export const DirectoryExistsResponseSchema = z.object({
   }),
 });
 
+export const FilesystemRootsResponseSchema = z.object({
+  type: z.literal("filesystem_roots_response"),
+  payload: z.object({
+    homePath: z.string(),
+    roots: z.array(z.string()),
+    error: z.string().nullable(),
+    requestId: z.string(),
+  }),
+});
+
 const PaseoWorktreeSchema = z.object({
   worktreePath: z.string(),
   createdAt: z.string(),
@@ -8323,6 +8341,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   DirectorySuggestionsResponseSchema,
   WorkspaceTextSearchResponseSchema,
   DirectoryExistsResponseSchema,
+  FilesystemRootsResponseSchema,
   PaseoWorktreeListResponseSchema,
   PaseoWorktreeArchiveResponseSchema,
   CreatePaseoWorktreeResponseSchema,
@@ -8967,6 +8986,8 @@ export type WorkspaceTextSearchCancel = z.infer<typeof WorkspaceTextSearchCancel
 export type WorkspaceTextSearchResponse = z.infer<typeof WorkspaceTextSearchResponseSchema>;
 export type DirectoryExistsRequest = z.infer<typeof DirectoryExistsRequestSchema>;
 export type DirectoryExistsResponse = z.infer<typeof DirectoryExistsResponseSchema>;
+export type FilesystemRootsRequest = z.infer<typeof FilesystemRootsRequestSchema>;
+export type FilesystemRootsResponse = z.infer<typeof FilesystemRootsResponseSchema>;
 export type PaseoWorktreeListRequest = z.infer<typeof PaseoWorktreeListRequestSchema>;
 export type PaseoWorktreeListResponse = z.infer<typeof PaseoWorktreeListResponseSchema>;
 export type PaseoWorktreeArchiveRequest = z.infer<typeof PaseoWorktreeArchiveRequestSchema>;

@@ -1953,6 +1953,8 @@ export class PaseoWebSocketServer {
         checkoutDiffSummary: true,
         // COMPAT(agentConfigApply): added in v0.3.2, remove gate after 2027-02-11.
         agentConfigApply: true,
+        // COMPAT(filesystemRoots): added 2026-12-15, remove gate after older daemons expire.
+        filesystemRoots: true,
       },
     };
   }

@@ -104,6 +104,7 @@ import type {
   WorkspaceTextSearchRequest,
   WorkspaceTextSearchResponse,
   DirectoryExistsResponse,
+  FilesystemRootsResponse,
   PaseoWorktreeListResponse,
   PaseoWorktreeArchiveResponse,
   ProjectIconSource,
@@ -536,6 +537,7 @@ type GitHubSearchPayload = GitHubSearchResponse["payload"];
 type DirectorySuggestionsPayload = DirectorySuggestionsResponse["payload"];
 type WorkspaceTextSearchPayload = WorkspaceTextSearchResponse["payload"];
 type DirectoryExistsPayload = DirectoryExistsResponse["payload"];
+type FilesystemRootsPayload = FilesystemRootsResponse["payload"];
 type PaseoWorktreeListPayload = PaseoWorktreeListResponse["payload"];
 type PaseoWorktreeArchivePayload = PaseoWorktreeArchiveResponse["payload"];
 type CreatePaseoWorktreePayload = Extract<
@@ -5269,6 +5271,16 @@ export class DaemonClient {
       throw new Error(payload.error);
     }
     return payload.exists;
+  }
+
+  async getFilesystemRoots(requestId?: string): Promise<FilesystemRootsPayload> {
+    return this.sendCorrelatedSessionRequest({
+      requestId,
+      message: {
+        type: "filesystem_roots_request",
+      },
+      responseType: "filesystem_roots_response",
+    });
   }
 
   // ============================================================================
