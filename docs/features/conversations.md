@@ -13,6 +13,7 @@ Run, steer, queue, organize, and stop conversations, manage independent agents, 
   - [Team workflow](#team-workflow)
 - [Steering and stopping](#steering-and-stopping)
 - [Queued messages](#queued-messages)
+- [Side questions (`/btw`)](#side-questions-btw)
 - [Questions and background processes](#questions-and-background-processes)
 - [Conversation organization and history](#conversation-organization-and-history)
 - [Independent agents](#independent-agents)
@@ -218,6 +219,14 @@ Hold and drag a queued message's handle; the highlighted row and moving gap prev
 Edits and additions during a drag retain their latest contents and order. A drop moves only the chosen message relative to a current queue neighbor; if either has been sent or removed, the drop is ignored and cannot restore it. Text, attachments, identity, and enqueue order are preserved unless explicitly moved. Submitted or executing messages are not sortable, and reordering does not send or interrupt a turn.
 
 After normal completion, the next queued message starts automatically, even if completion precedes the previous submission acknowledgement. Each message is submitted once in queue order. Failed submission retains its original text and attachments for retry. A cancellation-refused item pauses automatic dispatch at its position, including after runtime recovery; use its existing send arrow or edit action to retry. The arrow's tooltip names the selected steering, interrupt-and-send, or ordinary-send action. Automatic dispatch also waits for cancellation and pending submission acknowledgements to settle.
+
+## Side questions (`/btw`)
+
+In an existing, non-sandbox OMP SDK conversation outside Team, type `/btw <question>` and send it. Desktop opens **Side questions** and streams the answer as Markdown. The side question can see the current turn, even while it is streaming. It does not execute tools, steer or stop the main turn, or add anything to the conversation transcript.
+
+Send `/btw` without a question or click **/btw** beside the composer to open the panel without making a model request. Choose **New topic** to ask separately, or select a topic and use **Follow up** to include that topic’s previous questions and answers. **Copy answer** copies the Markdown source. Only one side question can run per conversation; **Cancel side question** stops it and keeps the partial answer. Closing the panel does not cancel it.
+
+Desktop and the OMP terminal UI share the native side-question history on the host. Reopening the panel or reconnecting reloads that history, including any in-progress answer; archived conversations expose it read-only. Desktop accepts text-only side questions. Team, sandbox and Antigravity conversations do not offer the command.
 
 ## Questions and background processes
 

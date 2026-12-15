@@ -123,17 +123,53 @@ export function resolveOmpBackend(
     : "cli";
 }
 
+function resolveOmpSdkRoot(
+  settings?: Pick<ProviderRuntimeSettings, "ompSdkPath" | "env">,
+  env?: Readonly<Record<string, string | undefined>>,
+): string | undefined {
+  return (
+    settings?.ompSdkPath ??
+    (env
+      ? env[OMP_SDK_ROOT_ENV]
+      : (settings?.env?.[OMP_SDK_ROOT_ENV] ?? process.env[OMP_SDK_ROOT_ENV])) ??
+    resolveInstalledSdkRoot()
+  );
+}
+
+/** Cold capability for the pinned Desktop build; custom SDKs must answer the native probe. */
+export function supportsBundledOmpBtwSdk(
+  settings: ProviderRuntimeSettings | undefined,
+  env: Readonly<Record<string, string | undefined>>,
+): boolean {
+  if (
+    process.env.PASEO_DESKTOP_MANAGED !== "1" ||
+    settings?.ompSdkPath !== undefined ||
+    settings?.env?.[OMP_SDK_ROOT_ENV] !== undefined ||
+    env[OMP_SDK_ROOT_ENV] !== process.env[OMP_SDK_ROOT_ENV]
+  )
+    return false;
+  try {
+    const root = resolveOmpSdkRoot(settings, env);
+    if (!root || !path.isAbsolute(root)) return false;
+    const manifest = desktopSdkMetadata.parse(
+      JSON.parse(readFileSync(path.join(root, "package.json"), "utf8")),
+    );
+    // 18.14.0 is the checked-in Desktop SDK baseline with native side-question RPC.
+    const match = /^(\d+)\.(\d+)\.\d+(?:[-+][\w.+-]+)?$/.exec(manifest.version);
+    if (!match) return false;
+    const major = Number(match[1]);
+    return major > 18 || (major === 18 && Number(match[2]) >= 14);
+  } catch {
+    return false;
+  }
+}
+
 /** Locate the selected SDK, never substituting a CLI executable or another package. */
 export async function resolveOmpSdkInstallation(
   settings?: Pick<ProviderRuntimeSettings, "ompSdkPath" | "env">,
   env?: Readonly<Record<string, string | undefined>>,
 ): Promise<OmpSdkInstallation> {
-  let root =
-    settings?.ompSdkPath ??
-    (env
-      ? env[OMP_SDK_ROOT_ENV]
-      : (settings?.env?.[OMP_SDK_ROOT_ENV] ?? process.env[OMP_SDK_ROOT_ENV]));
-  root ??= resolveInstalledSdkRoot();
+  const root = resolveOmpSdkRoot(settings, env);
   if (!root) {
     throw new Error(
       "No built OMP Node SDK is installed. The SDK backend and cold-history reads (including standalone CLI history) require a built SDK package with an indexed journal module. Set agents.providers.omp.ompSdkPath to that package root, build the project SDK, or package it with OMP_DESKTOP_SDK_SOURCE.",

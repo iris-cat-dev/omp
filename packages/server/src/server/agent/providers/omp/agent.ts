@@ -17,6 +17,7 @@ import equal from "fast-deep-equal";
 import type { Logger } from "pino";
 import stripAnsi from "strip-ansi";
 import { z } from "zod";
+import type { AgentBtwEvent } from "@omp-desktop/protocol/agent-btw";
 import type {
   AgentGoalSnapshot,
   OmpCustomProviderInput,
@@ -38,6 +39,7 @@ import { type Document, isMap, parseDocument } from "yaml";
 
 import {
   OmpProviderLoginInputRequiredError,
+  type AgentBtwControls,
   type AgentCapabilityFlags,
   type OmpProviderManagement,
   type OmpProviderLoginStart,
@@ -217,7 +219,12 @@ import {
   type OmpToolResult,
   type OmpTrackedToolCall,
 } from "./tool-call-detail.js";
-import { mapOmpAvailableCommandsUpdate, mapOmpRuntimeSlashCommands } from "./commands.js";
+import {
+  mapOmpAvailableCommandsUpdate,
+  mapOmpRuntimeSlashCommands,
+  OMP_BTW_SLASH_COMMAND,
+  readOmpBtwCommand,
+} from "./commands.js";
 import {
   readOmpHistoryPage,
   streamOmpHistory,
@@ -1541,6 +1548,7 @@ function buildResumeStartInput(input: {
     sandbox: input.resumeConfig.config.sandbox,
     proxyPolicy: input.resumeConfig.config.proxyPolicy,
     protocolMode: "rpc-ui",
+    enableBtw: input.resumeConfig.config.internal !== true,
     env: input.launchContext?.env,
     getImageGenerationConfig: input.launchContext?.getImageGenerationConfig,
     session: input.sessionFile,
@@ -2176,7 +2184,7 @@ export class OmpAgentSession implements AgentSession {
   private outOfBandCompactionEmit: ((event: AgentStreamEvent) => void) | null = null;
   private outOfBandCompactionStarted = false;
   private outOfBandCompactionCompleted = false;
-  private commandCache: AgentSlashCommand[] | null = null;
+  private commandCache: { commands: AgentSlashCommand[]; withBtw: AgentSlashCommand[] } | null = null;
   private readonly subagentIndex = new OmpSubagentIndex();
   private readonly subagentCardTracker: OmpSubagentCardTracker;
   private readonly subagentSubscription: Promise<void>;
@@ -2238,6 +2246,23 @@ export class OmpAgentSession implements AgentSession {
   private readonly legacyBackgroundOwnerIds: readonly string[];
   private backgroundOwnershipTransition = false;
   private runtimeUnloading = 0;
+  private btwRevision = 0;
+  private btwRuntimeExited = false;
+  private pendingBtwAsks = 0;
+  private btwStream?: { recordId: string; turnIndex: number; offset: number };
+  private readonly btwControls: AgentBtwControls = {
+    ask: async (question, recordId) => {
+      const native = this.requireBtwControls();
+      this.pendingBtwAsks++;
+      try {
+        return await this.runBtwRequest(() => native.ask(question, recordId));
+      } finally {
+        this.pendingBtwAsks--;
+      }
+    },
+    cancel: (recordId) => this.runBtwRequest(() => this.requireBtwControls().cancel(recordId)),
+    history: () => this.runBtwRequest(() => this.requireBtwControls().history()),
+  };
   private readonly observeClaudeCompletion?: OmpAgentSessionOptions["observeClaudeCompletion"];
   private streamedClaudeCompletionKey: string | null = null;
   private streamedClaudeCompletionMessage: OmpAgentMessage | null = null;
@@ -2252,6 +2277,15 @@ export class OmpAgentSession implements AgentSession {
     this.live = options.live ?? true;
     this.purpose = options.purpose;
     this.desktopTeam = options.desktopTeam;
+    if (
+      this.runtimeSession.btw &&
+      !this.config.sandbox &&
+      !this.config.internal &&
+      !this.desktopTeam?.worker &&
+      options.initialState.desktopTeamWorker !== true
+    ) {
+      this.capabilities.supportsBtw = true;
+    }
     this.desktopTeamAccountId = options.desktopTeam?.accountId ?? null;
     this.disabledBuiltInTools = options.disabledBuiltInTools ?? [];
     this.activeHostTools = options.initialHostTools;
@@ -2349,6 +2383,46 @@ export class OmpAgentSession implements AgentSession {
     );
   }
 
+  get btw(): AgentBtwControls | undefined {
+    if (
+      this.capabilities.supportsBtw &&
+      !this.closed &&
+      !this.btwRuntimeExited &&
+      !this.runtimeUnloading &&
+      !this.backgroundOwnershipTransition &&
+      !this.teamWorkflowChanging &&
+      this.toolPresentation !== null &&
+      !this.isDesktopTeamSession()
+    ) {
+      return this.btwControls;
+    }
+    return undefined;
+  }
+
+  hasPendingBtw(): boolean {
+    return this.pendingBtwAsks > 0 || this.btwStream !== undefined;
+  }
+
+  private requireBtwControls(): AgentBtwControls {
+    // The manager checks current archive state; a history-purpose runtime can
+    // survive unarchive, so its original launch purpose is not a write fence.
+    this.assertRuntimeWorkAllowed();
+    if (!this.btw || !this.runtimeSession.btw) {
+      throw new Error("/btw is unavailable in this OMP session");
+    }
+    return this.runtimeSession.btw;
+  }
+
+  private async runBtwRequest<T>(run: () => Promise<T>): Promise<T> {
+    const revision = this.btwRevision;
+    const sessionId = this.state.sessionId;
+    const result = await run();
+    if (!this.btw || revision !== this.btwRevision || sessionId !== this.state.sessionId) {
+      throw new Error("The OMP session changed while handling /btw");
+    }
+    return result;
+  }
+
   private assertToolPresentationReady(): void {
     if (this.teamWorkflowChanging || this.toolPresentation === null) {
       throw new Error("OMP Team tool configuration is not ready");
@@ -2422,6 +2496,8 @@ export class OmpAgentSession implements AgentSession {
   beginRuntimeUnload(): () => void {
     if (this.closed || this.backgroundOwnershipTransition)
       throw new Error("OMP runtime cannot unload during another lifecycle transition");
+    if (this.hasPendingBtw()) throw new Error("OMP runtime cannot unload while /btw is running");
+    this.btwRevision++;
     this.runtimeUnloading++;
     this.modelControlRevision += 1;
     let released = false;
@@ -2529,6 +2605,7 @@ export class OmpAgentSession implements AgentSession {
   }
 
   async startTurn(prompt: AgentPromptInput, options?: AgentRunOptions): Promise<StartTurnResult> {
+    if (readOmpBtwCommand(prompt)) throw new Error("/btw must be submitted as a side question");
     if (this.activeTurnId || this.pendingTurnAdmission || this.resolvingPlanApproval) {
       throw new Error("An OMP turn is already active");
     }
@@ -2742,6 +2819,7 @@ export class OmpAgentSession implements AgentSession {
     prompt: AgentPromptInput,
     options: SteerActiveTurnOptions,
   ): Promise<SteerResult> {
+    if (readOmpBtwCommand(prompt)) throw new Error("/btw cannot steer the main conversation");
     if (this.desktopTeam?.worker) return { status: "unavailable", reason: "unsupported" };
     this.assertToolPresentationReady();
     if (
@@ -2968,6 +3046,7 @@ export class OmpAgentSession implements AgentSession {
       this.activeTurnId !== null ||
       this.pendingTurnAdmission !== null ||
       this.activeRuntimeToolCalls.size > 0;
+    const sideQuestionActive = this.hasPendingBtw();
     for (const resource of resources) {
       if (this.backgroundOwnerId.startsWith("desktop:"))
         resource.ownerAgentId = this.backgroundOwnerId.slice("desktop:".length);
@@ -2981,6 +3060,11 @@ export class OmpAgentSession implements AgentSession {
         if (!resource.retentionReasons.includes("background_dependency"))
           resource.retentionReasons.push("background_dependency");
       }
+      if (sideQuestionActive) {
+        resource.releasable = false;
+        if (!resource.retentionReasons.includes("side_question"))
+          resource.retentionReasons.push("side_question");
+      }
     }
     return resources;
   }
@@ -2992,6 +3076,7 @@ export class OmpAgentSession implements AgentSession {
     if (
       !resource?.releasable ||
       this.backgroundOwnershipTransition ||
+      this.hasPendingBtw() ||
       this.runtimeUnloading ||
       this.closed
     )
@@ -3123,6 +3208,10 @@ export class OmpAgentSession implements AgentSession {
     ) {
       throw new Error("Wait for the current turn or review decision before changing Team mode");
     }
+    if (teamTransition && this.hasPendingBtw()) {
+      throw new Error("Wait for the side question to finish or cancel it before changing Team mode");
+    }
+    if (teamTransition) this.btwRevision++;
     this.teamWorkflowChanging = teamTransition;
     try {
       if (selection !== "team" && teamTransition && this.desktopTeamAccountId !== null) {
@@ -3930,7 +4019,8 @@ export class OmpAgentSession implements AgentSession {
         ...(this.config.model ? { model: this.config.model } : {}),
         ...(this.config.thinkingOptionId ? { thinkingOptionId: this.config.thinkingOptionId } : {}),
         ...(this.currentModeId ? { modeId: this.currentModeId } : {}),
-        ...(this.commandCache ? { commands: this.commandCache } : {}),
+        // Safe for draft command discovery; /btw needs an actual Desktop session.
+        ...(this.commandCache ? { commands: this.commandCache.commands } : {}),
       },
     };
   }
@@ -4103,6 +4193,7 @@ export class OmpAgentSession implements AgentSession {
       throw new Error("OMP rewind requires a user message id");
     }
     this.backgroundOwnershipTransition = true;
+    this.btwRevision++;
     try {
       // The supervisor owner and its broker subscription never change. Only the
       // native transcript association moves, while retirement stays fenced.
@@ -4172,6 +4263,7 @@ export class OmpAgentSession implements AgentSession {
   }
 
   private clearOmpSessionState(): void {
+    this.btwStream = undefined;
     this.activeRuntimeToolCalls.clear();
     this.activeToolCalls.clear();
     this.lastWorkingIntent = null;
@@ -4211,13 +4303,19 @@ export class OmpAgentSession implements AgentSession {
 
   async listCommands(): Promise<AgentSlashCommand[]> {
     if (this.isDesktopTeamSession() || this.teamWorkflowChanging) return [];
-    if (this.commandCache) {
-      return this.commandCache;
+    if (!this.commandCache) {
+      const commands = await this.runtimeSession.getCommands();
+      if (this.isDesktopTeamSession() || this.teamWorkflowChanging) return [];
+      this.commandCache ??= this.createCommandCache(mapOmpRuntimeSlashCommands(commands));
     }
-    const commands = await this.runtimeSession.getCommands();
-    if (this.isDesktopTeamSession() || this.teamWorkflowChanging) return [];
-    this.commandCache = mapOmpRuntimeSlashCommands(commands);
-    return this.commandCache;
+    return this.btw ? this.commandCache.withBtw : this.commandCache.commands;
+  }
+
+  private createCommandCache(commands: AgentSlashCommand[]): NonNullable<typeof this.commandCache> {
+    return {
+      commands,
+      withBtw: this.capabilities.supportsBtw ? [...commands, OMP_BTW_SLASH_COMMAND] : commands,
+    };
   }
 
   private assertNativeCommandsAllowed(): void {
@@ -4233,6 +4331,26 @@ export class OmpAgentSession implements AgentSession {
   ): {
     run(ctx: { emit: (event: AgentStreamEvent) => void }): Promise<void>;
   } | null {
+    const sideQuestion = readOmpBtwCommand(prompt);
+    if (sideQuestion) {
+      return {
+        run: async ({ emit }) => {
+          try {
+            if (sideQuestion.hasAttachments) throw new Error("/btw only accepts text");
+            if (!sideQuestion.question) return;
+            const btw = this.btw;
+            if (!btw) throw new Error("/btw is unavailable in this OMP session");
+            await btw.ask(sideQuestion.question);
+          } catch (error) {
+            emit({
+              type: "btw",
+              provider: this.provider,
+              event: { type: "notice", message: toDiagnosticErrorMessage(error) },
+            });
+          }
+        },
+      };
+    }
     this.assertRuntimeWorkAllowed();
     if (this.isDesktopTeamSession()) return null;
     this.assertToolPresentationReady();
@@ -5080,7 +5198,7 @@ export class OmpAgentSession implements AgentSession {
       if (this.isDesktopTeamSession() || this.teamWorkflowChanging) return true;
       const commands = mapOmpAvailableCommandsUpdate(event);
       if (commands) {
-        this.commandCache = commands;
+        this.commandCache = this.createCommandCache(commands);
       } else {
         this.logger.debug({ event }, "Dropped malformed OMP command update event");
       }
@@ -5420,8 +5538,45 @@ export class OmpAgentSession implements AgentSession {
     }
   }
 
+  private emitBtwEvent(event: AgentBtwEvent): void {
+    this.emit({ type: "btw", provider: this.provider, event });
+  }
+
+  private handleBtwRuntimeEvent(event: OmpRuntimeEvent): boolean {
+    if (event.type === "btw_record") {
+      if (!this.capabilities.supportsBtw || this.isDesktopTeamSession()) return true;
+      const { record } = event;
+      const turnIndex = record.followUps?.length ?? 0;
+      const turn = record.followUps?.at(-1) ?? record;
+      if (turn.status === "running") {
+        this.btwStream = { recordId: record.id, turnIndex, offset: turn.answer.length };
+      } else if (this.btwStream?.recordId === record.id) {
+        this.btwStream = undefined;
+      }
+      this.emitBtwEvent({ type: "record", record });
+      return true;
+    }
+    if (event.type === "btw_delta") {
+      const stream = this.btwStream;
+      if (stream?.recordId === event.recordId) {
+        const { recordId, turnIndex, offset } = stream;
+        stream.offset += event.delta.length;
+        this.emitBtwEvent({ type: "delta", recordId, turnIndex, offset, delta: event.delta });
+      }
+      return true;
+    }
+    if (event.type === "notice" && event.source === "btw-history") {
+      if (this.capabilities.supportsBtw && !this.isDesktopTeamSession()) {
+        this.emitBtwEvent({ type: "notice", message: event.message });
+      }
+      return true;
+    }
+    return false;
+  }
+
   private handleRuntimeEvent(event: OmpRuntimeEvent): void {
     if (this.closed) return;
+    if (this.handleBtwRuntimeEvent(event)) return;
     if (event.type === "model_changed") {
       if (this.runtimeUnloading) return;
       void this.runModelControl(async () => {
@@ -5520,6 +5675,11 @@ export class OmpAgentSession implements AgentSession {
   }
 
   private handleProcessExit(error: string): void {
+    this.btwRuntimeExited = true;
+    if (this.btwStream) {
+      this.btwStream = undefined;
+      this.emitBtwEvent({ type: "notice", message: `OMP stopped during the side question: ${error}` });
+    }
     this.usagePoller.stopTurn();
     this.finishNativeUsage();
     this.stopAutomaticCredentialResolution();
@@ -6491,7 +6651,7 @@ export class OmpAgentSession implements AgentSession {
 
 export class OmpAgentClient implements AgentClient {
   readonly provider: AgentProvider = OMP_PROVIDER;
-  readonly capabilities: AgentCapabilityFlags = { ...OMP_AGENT_CAPABILITIES };
+  readonly capabilities: AgentCapabilityFlags;
 
   private readonly logger: Logger;
   private readonly runtimeSettings?: ProviderRuntimeSettings;
@@ -6578,10 +6738,15 @@ export class OmpAgentClient implements AgentClient {
         runtimeProviderParams.disabledBuiltInTools,
         options.localModelBridge,
       );
-    this.capabilities.supportsDesktopTeamWorkflow =
-      this.runtime.supportsDesktopTeamWorkflow === true;
-    this.capabilities.supportsDesktopTeamAccountSelection =
-      this.runtime.supportsDesktopTeamAccountSelection === true;
+    const runtime = this.runtime;
+    this.capabilities = {
+      ...OMP_AGENT_CAPABILITIES,
+      get supportsBtw() {
+        return runtime.supportsBtw;
+      },
+      supportsDesktopTeamWorkflow: runtime.supportsDesktopTeamWorkflow === true,
+      supportsDesktopTeamAccountSelection: runtime.supportsDesktopTeamAccountSelection === true,
+    };
     if (!(this.runtime instanceof OmpSdkRuntime)) {
       ensureManagedOmpOnPath();
     }
@@ -6957,6 +7122,7 @@ export class OmpAgentClient implements AgentClient {
       sandbox: config.sandbox,
       proxyPolicy: config.proxyPolicy,
       protocolMode: "rpc-ui",
+      enableBtw: config.internal !== true,
       model: config.model,
       thinkingOptionId: normalizeOmpThinkingOption(config.thinkingOptionId) ?? undefined,
       noSession: config.internal === true || options?.persistSession === false,

@@ -16,6 +16,7 @@ export const ptBR: TranslationResources = {
   nativePlugin: en.nativePlugin,
   providerUsage: providerUsage["pt-BR"],
   backgroundProcesses: en.backgroundProcesses,
+  agentBtw: en.agentBtw,
   visualFeedback: en.visualFeedback,
   runtimeRetention: en.runtimeRetention,
   runtimeResources: en.runtimeResources,

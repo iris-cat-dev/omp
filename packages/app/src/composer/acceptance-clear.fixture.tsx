@@ -43,6 +43,7 @@ interface ComposerAcceptanceFixtureProps {
   draftKey: string;
   cwd: string;
   onSubmitMessage?: (payload: MessagePayload) => Promise<void>;
+  onBtwCommand?: (question: string) => boolean;
   onSendStatusChange?: (status: ComposerSendStatus | null) => void;
   onDraft: (draft: AgentInputDraft) => void;
 }
@@ -54,6 +55,7 @@ export function ComposerAcceptanceFixture({
   draftKey,
   cwd,
   onSubmitMessage,
+  onBtwCommand,
   onSendStatusChange,
   onDraft,
 }: ComposerAcceptanceFixtureProps) {
@@ -77,6 +79,7 @@ export function ComposerAcceptanceFixture({
         cwd={cwd}
         submitButtonTestID="acceptance-send"
         onSubmitMessage={onSubmitMessage}
+        onBtwCommand={onBtwCommand}
         onSendStatusChange={onSendStatusChange}
       />
     </KeyboardShiftContext.Provider>

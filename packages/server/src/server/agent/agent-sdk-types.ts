@@ -2,6 +2,7 @@ import type {
   BackgroundProcess,
   BackgroundProcessOutput,
 } from "@omp-desktop/protocol/background-processes";
+import type { AgentBtwEvent, AgentBtwRecord } from "@omp-desktop/protocol/agent-btw";
 import type {
   AgentProviderNotice,
   AgentTaskItem,
@@ -215,6 +216,7 @@ export interface AgentCapabilityFlags {
   supportsSessionPersistence: boolean;
   supportsProxyPolicy?: boolean;
   supportsSessionListing?: boolean;
+  supportsBtw?: boolean;
   supportsDynamicModes: boolean;
   supportsMcpServers: boolean;
   supportsNativePaseoTools?: boolean;
@@ -514,6 +516,7 @@ export type AgentStreamEvent =
       turnId?: string;
     }
   | { type: "turn_canceled"; provider: AgentProvider; reason: string; turnId?: string }
+  | { type: "btw"; provider: AgentProvider; event: AgentBtwEvent }
   | {
       type: "timeline";
       item: AgentTimelineItem;
@@ -734,11 +737,20 @@ export interface AgentPermissionResult {
   followUpPrompt?: AgentPromptInput;
 }
 
+export interface AgentBtwControls {
+  ask(question: string, recordId?: string): Promise<AgentBtwRecord>;
+  cancel(recordId?: string): Promise<boolean>;
+  history(): Promise<AgentBtwRecord[]>;
+}
+
 export interface AgentSession {
   readonly provider: AgentProvider;
   readonly id: string | null;
   readonly capabilities: AgentCapabilityFlags;
   readonly features?: AgentFeature[];
+  readonly btw?: AgentBtwControls;
+  /** Side-question work retains the runtime without occupying a foreground turn. */
+  hasPendingBtw?(): boolean;
   run(prompt: AgentPromptInput, options?: AgentRunOptions): Promise<AgentRunResult>;
   startTurn(prompt: AgentPromptInput, options?: AgentRunOptions): Promise<{ turnId: string }>;
   steerActiveTurn?(prompt: AgentPromptInput, options: SteerActiveTurnOptions): Promise<SteerResult>;

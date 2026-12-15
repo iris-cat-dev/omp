@@ -5,6 +5,7 @@ import { ompProviderSettings } from "./omp-provider-settings";
 import { ompMemorySettings } from "./omp-memory-settings";
 import { providerUsage } from "./provider-usage";
 import { backgroundProcesses } from "./background-processes";
+import { agentBtw } from "./agent-btw";
 import { wallpaperLibrary } from "./wallpaper-library";
 import { visualFeedback } from "./visual-feedback";
 import { unifiedPluginSettings, nativePluginDetails } from "./unified-plugin-settings";
@@ -19,6 +20,7 @@ export const zhCN: TranslationResources = {
   nativePlugin: { details: nativePluginDetails["zh-CN"] },
   providerUsage: providerUsage["zh-CN"],
   backgroundProcesses: backgroundProcesses["zh-CN"],
+  agentBtw: agentBtw.zhCN,
   visualFeedback: visualFeedback.zhCN,
   promptAnalysis: {
     title: "上下文分析",

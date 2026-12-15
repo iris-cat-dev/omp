@@ -1498,6 +1498,218 @@ describe("OMP CLI runtime", () => {
     });
   });
 
+  test("streams native side questions, protects in-flight work, and never uses main prompt RPC", async () => {
+    const child = createOmpChild();
+    const commands: Record<string, unknown>[] = [];
+    const emitFrame = (event: unknown) => child.stdout.write(`${JSON.stringify(event)}\n`);
+    const previous = {
+      id: "topic",
+      leafId: "leaf",
+      question: "Initial TUI question",
+      answer: "Initial answer",
+      status: "complete",
+      createdAt: 1,
+      updatedAt: 2,
+    };
+    const pendingTurn = {
+      question: "And why?",
+      answer: "",
+      status: "running",
+      createdAt: 3,
+      updatedAt: 3,
+    };
+    const running = { ...previous, followUps: [pendingTurn] };
+    const cancelled = {
+      ...previous,
+      followUps: [{ ...pendingTurn, answer: "🌊 again", status: "cancelled", updatedAt: 4 }],
+    };
+    replyToCommands(child, (command) => {
+      commands.push(withoutRequestId(command));
+      switch (command.type) {
+        case "btw":
+          emitFrame({ type: "btw_record", record: running });
+          return { record: running };
+        case "btw_cancel":
+          if (command.recordId !== "topic") return { cancelled: false };
+          emitFrame({ type: "btw_record", record: cancelled });
+          return { cancelled: true };
+        case "get_btw_history":
+          return { records: [previous] };
+        case "get_available_commands":
+          return { commands: [] };
+        default:
+          return {};
+      }
+    });
+    const logger = pino({ level: "silent" });
+    const runtimeSession = await startOmpRpcSession({
+      launch: { cwd: tmpdir(), argv: [process.execPath] },
+      logger,
+      spawnProcess: () => child,
+      enableNativeBtw: true,
+    });
+    const session = new OmpAgentSession({
+      runtimeSession,
+      initialState: {
+        model: null,
+        isStreaming: false,
+        isCompacting: false,
+        sessionId: "side-questions",
+        messageCount: 0,
+        queuedMessageCount: 0,
+      },
+      config: { provider: "omp", cwd: tmpdir() },
+      logger,
+    });
+    const events: AgentStreamEvent[] = [];
+    session.subscribe((event) => events.push(event));
+    try {
+      expect(session.capabilities.supportsBtw).toBe(true);
+      expect(await session.listCommands()).toContainEqual(
+        expect.objectContaining({ name: "btw", argumentHint: "[question]" }),
+      );
+      expect(session.describePersistence()?.metadata?.commands).not.toContainEqual(
+        expect.objectContaining({ name: "btw" }),
+      );
+      emitFrame({ type: "available_commands_update", commands: [{ name: "test-command" }] });
+      expect(await session.listCommands()).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ name: "test-command" }),
+          expect.objectContaining({ name: "btw" }),
+        ]),
+      );
+
+      const controls = session.btw!;
+      expect(await controls.history()).toEqual([previous]);
+      const started = controls.ask("And why?", "topic");
+      expect(session.hasPendingBtw()).toBe(true);
+      expect(() => session.beginRuntimeUnload()).toThrow("/btw is running");
+      expect(await started).toEqual(running);
+      expect(session.hasPendingBtw()).toBe(true);
+
+      emitFrame({ type: "btw_delta", recordId: "unrelated", delta: "ignored" });
+      emitFrame({ type: "btw_delta", recordId: "topic", delta: "🌊" });
+      emitFrame({ type: "btw_delta", recordId: "topic", delta: " again" });
+      expect(await controls.cancel("topic")).toBe(true);
+      emitFrame({
+        type: "notice",
+        source: "btw-history",
+        level: "error",
+        message: "Could not save the side question",
+      });
+      expect(session.hasPendingBtw()).toBe(false);
+      expect(events).toEqual(
+        [
+          { type: "record", record: running },
+          { type: "delta", recordId: "topic", turnIndex: 1, offset: 0, delta: "🌊" },
+          { type: "delta", recordId: "topic", turnIndex: 1, offset: 2, delta: " again" },
+          { type: "record", record: cancelled },
+          { type: "notice", message: "Could not save the side question" },
+        ].map((event) => ({ type: "btw", provider: "omp", event })),
+      );
+      expect(commands).toEqual([
+        { type: "btw_cancel", recordId: "desktop-capability-probe" },
+        { type: "set_subagent_subscription", level: "events" },
+        { type: "get_available_commands" },
+        { type: "get_btw_history" },
+        { type: "btw", question: "And why?", recordId: "topic" },
+        { type: "btw_cancel", recordId: "topic" },
+      ]);
+      const oldHistory = expect(controls.history()).rejects.toThrow("session changed");
+      const release = session.beginRuntimeUnload();
+      expect(session.btw).toBeUndefined();
+      await expect(controls.ask("Cannot start while unloading")).rejects.toThrow("changing lifecycle");
+      release();
+      await oldHistory;
+    } finally {
+      await session.close();
+    }
+  });
+
+  test("leaves side-question controls disabled when an SDK does not recognize the probe", async () => {
+    const child = createOmpChild();
+    child.stdin.once("data", (chunk: Buffer) => {
+      const command = JSON.parse(chunk.toString()) as { id: string; type: string };
+      child.stdout.write(
+        `${JSON.stringify({
+          type: "response",
+          id: command.id,
+          command: command.type,
+          success: false,
+          error: "Unknown command: btw_cancel",
+        })}\n`,
+      );
+    });
+    const runtimeSession = await startOmpRpcSession({
+      launch: { cwd: tmpdir(), argv: [process.execPath] },
+      logger: pino({ level: "silent" }),
+      spawnProcess: () => child,
+      enableNativeBtw: true,
+    });
+    try {
+      expect(runtimeSession.btw).toBeUndefined();
+    } finally {
+      await runtimeSession.close();
+    }
+  });
+
+  test("reserves /btw on a legacy CLI without advertising or forwarding it", async () => {
+    const child = createOmpChild();
+    const commands: Record<string, unknown>[] = [];
+    replyToCommands(child, (command) => {
+      commands.push(withoutRequestId(command));
+      return command.type === "get_available_commands"
+        ? { commands: [{ name: "btw", source: "extension" }] }
+        : {};
+    });
+    const runtimeSession = await createRuntime(child).startSession({ cwd: tmpdir() });
+    const session = new OmpAgentSession({
+      runtimeSession,
+      initialState: {
+        model: null,
+        isStreaming: false,
+        isCompacting: false,
+        sessionId: "legacy-side-questions",
+        messageCount: 0,
+        queuedMessageCount: 0,
+      },
+      config: { provider: "omp", cwd: tmpdir() },
+      logger: pino({ level: "silent" }),
+    });
+    const events: AgentStreamEvent[] = [];
+    const emit = (event: AgentStreamEvent) => events.push(event);
+    try {
+      expect(runtimeSession.btw).toBeUndefined();
+      expect(session.btw).toBeUndefined();
+      expect(await session.listCommands()).not.toContainEqual(expect.objectContaining({ name: "btw" }));
+      await session.tryHandleOutOfBand("/btw")!.run({ emit });
+      expect(events).toEqual([]);
+      await session.tryHandleOutOfBand(" /BTW ask something ")!.run({ emit });
+      await session.tryHandleOutOfBand([
+        { type: "image", data: "aGVsbG8=", mimeType: "image/png" },
+        { type: "text", text: "/btw attached" },
+      ])!.run({ emit });
+      expect(events).toEqual([
+        {
+          type: "btw",
+          provider: "omp",
+          event: { type: "notice", message: "/btw is unavailable in this OMP session" },
+        },
+        { type: "btw", provider: "omp", event: { type: "notice", message: "/btw only accepts text" } },
+      ]);
+      await expect(session.startTurn("/btw anywhere")).rejects.toThrow("side question");
+      await expect(
+        session.steerActiveTurn("/btw anywhere", { expectedTurnId: "turn" }),
+      ).rejects.toThrow("cannot steer");
+      expect(commands.map((command) => command.type)).toEqual([
+        "set_subagent_subscription",
+        "get_available_commands",
+      ]);
+    } finally {
+      await session.close();
+    }
+  });
+
   test("keeps an owned retirement handle when protocol negotiation and its first process close fail", async () => {
     const child = createOmpChild({ supportedProtocolVersions: [1, 2] });
     let owned: OmpRuntimeRetirement | undefined;

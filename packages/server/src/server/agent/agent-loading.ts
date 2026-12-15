@@ -128,6 +128,15 @@ export async function ensureAgentHistoryLoaded(
   return ensureAgentLoadedInternal(agentId, deps, true);
 }
 
+/** Join an existing restore without starting a runtime just to cancel work. */
+export async function getAgentAfterPendingInitialization(
+  agentId: string,
+  manager: Pick<AgentLoaderManager, "getAgent">,
+): Promise<ManagedAgent | null> {
+  await pendingAgentInitializations.get(agentId)?.promise;
+  return manager.getAgent(agentId);
+}
+
 async function ensureAgentLoadedInternal(
   agentId: string,
   deps: EnsureAgentLoadedDeps,

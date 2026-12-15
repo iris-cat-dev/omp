@@ -1,4 +1,5 @@
 import type { ProxyPolicy } from "@omp-desktop/protocol/provider-config";
+import type { AgentSandbox } from "@omp-desktop/protocol/agent-sandbox";
 import type { AgentRuntimeRetention } from "@omp-desktop/protocol/runtime-resources";
 import equal from "fast-deep-equal";
 import { create } from "zustand";
@@ -118,6 +119,7 @@ export interface Agent {
   features?: AgentFeature[];
   thinkingOptionId?: string | null;
   proxyPolicy?: ProxyPolicy;
+  sandbox?: AgentSandbox;
   requiresAttention?: boolean;
   attentionReason?: "finished" | "error" | "permission" | null;
   attentionTimestamp?: Date | null;

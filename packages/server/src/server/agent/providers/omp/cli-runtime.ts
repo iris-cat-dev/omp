@@ -33,6 +33,7 @@ import { ProxyPolicySchema, type ProxyPolicy } from "@omp-desktop/protocol/provi
 import {
   JSONL_RPC_DEFAULT_TIMEOUT_MS,
   JsonlRpcProcess,
+  JsonlRpcRequestRejectedError,
   JSONL_RPC_NO_TIMEOUT,
   supportsJsonlRpcProtocolV2,
 } from "../jsonl-rpc-process.js";
@@ -65,6 +66,9 @@ import {
   type OmpApprovalMode,
   OmpBranchResultSchema,
   OmpCommandsResultSchema,
+  OmpBtwCancelResultSchema,
+  OmpBtwHistoryResultSchema,
+  OmpBtwResultSchema,
   OmpFastModeResultSchema,
   OmpActiveToolsResultSchema,
   OmpHostToolsResultSchema,
@@ -394,6 +398,7 @@ export interface OmpRpcSessionOptions {
   /** SDK hosts must enable grouped ask before exposing a usable session. */
   enableAskDialog?: boolean;
   enableNativePlan?: boolean;
+  enableNativeBtw?: boolean;
   /** Only the Desktop SDK runtime supplies this private role capability. */
   desktopTeam?: "lead-capable" | "worker";
   spawnProcess?: (launch: OmpRuntimeLaunch) => ChildProcessWithoutNullStreams;
@@ -466,6 +471,7 @@ export async function startOmpRpcSession(
       options.signal?.throwIfAborted();
     }
     if (options.enableNativePlan) await session.enableNativePlan();
+    if (options.enableNativeBtw) await session.enableNativeBtw();
     await session.refreshImageSettings();
     return session;
   } catch (error) {
@@ -575,6 +581,7 @@ function imageToolAllowedByArguments(argv: readonly string[]): boolean {
 class OmpCliRuntimeSession implements OmpRuntimeSession {
   private readonly subscribers = new Set<(event: OmpRuntimeEvent) => void>();
   plan?: OmpRuntimeSession["plan"];
+  btw?: OmpRuntimeSession["btw"];
   activeBranchEntryId?: string;
   private backgroundJobsBridge: BackgroundJobsBridge = { status: "pending" };
   private backgroundJobsGeneration = -1;
@@ -856,6 +863,40 @@ class OmpCliRuntimeSession implements OmpRuntimeSession {
         OmpPlanStateSchema.parse(
           await this.request({ type: "resolve_plan_review", reviewId, choice }),
         ),
+    };
+  }
+
+  async enableNativeBtw(): Promise<void> {
+    try {
+      // A fresh host has no owned question. A nonmatching topic confirms the
+      // RPC without loading sidecar history or starting model work.
+      const result = OmpBtwCancelResultSchema.safeParse(
+        await this.request({ type: "btw_cancel", recordId: "desktop-capability-probe" }),
+      );
+      if (!result.success || result.data.cancelled) return;
+    } catch (error) {
+      if (
+        error instanceof JsonlRpcRequestRejectedError &&
+        error.message === "Unknown command: btw_cancel"
+      )
+        return;
+      throw error;
+    }
+    this.btw = {
+      ask: async (question, recordId) => {
+        this.assertModelSource();
+        // A host timeout would not withdraw an ask waiting for native admission.
+        const result = await this.request(
+          { type: "btw", question, recordId },
+          JSONL_RPC_NO_TIMEOUT,
+        );
+        return OmpBtwResultSchema.parse(result).record;
+      },
+      cancel: async (recordId) =>
+        OmpBtwCancelResultSchema.parse(await this.request({ type: "btw_cancel", recordId }))
+          .cancelled,
+      history: async () =>
+        OmpBtwHistoryResultSchema.parse(await this.request({ type: "get_btw_history" })).records,
     };
   }
 

@@ -5,6 +5,7 @@ import type {
 import type { RuntimeResource } from "@omp-desktop/protocol/runtime-resources";
 import type { AgentPromptContext } from "@omp-desktop/protocol/prompt-context";
 import type { AgentSandbox } from "@omp-desktop/protocol/messages";
+import type { AgentBtwControls } from "../../agent-sdk-types.js";
 import type {
   OmpAbortAndRestoreQueueResult,
   OmpApprovalMode,
@@ -73,6 +74,8 @@ export interface OmpStartSessionInput {
   localModelGateway?: boolean;
   env?: Record<string, string>;
   protocolMode?: "rpc" | "rpc-ui";
+  /** Enable native side-question RPC for conversation sessions, not provider probes. */
+  enableBtw?: boolean;
   /** Enable the private credential IPC only on an SDK management session. */
   providerApiKeyManagement?: true;
   /** Private Desktop worker launch. Never translate this into CLI arguments. */
@@ -113,6 +116,7 @@ export interface OmpPlanControl {
 export interface OmpRuntimeSession {
   onEvent(callback: (event: OmpRuntimeEvent) => void): () => void;
   plan?: OmpPlanControl;
+  readonly btw?: AgentBtwControls;
   controlGoal(
     op: "get" | "create" | "resume" | "pause" | "drop",
     objective?: string,
@@ -194,6 +198,7 @@ export interface OmpRuntimeSession {
 }
 
 export interface OmpRuntime {
+  readonly supportsBtw?: boolean;
   /** True only when the backend can provide the Desktop Team execution controls. */
   readonly supportsDesktopTeamWorkflow?: boolean;
   readonly supportsDesktopTeamAccountSelection?: boolean;

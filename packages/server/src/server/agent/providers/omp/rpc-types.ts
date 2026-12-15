@@ -1,6 +1,10 @@
 import { z } from "zod";
+import { AgentBtwRecordSchema } from "@omp-desktop/protocol/agent-btw";
 import { ProxyPolicySchema } from "@omp-desktop/protocol/provider-config";
 export const OmpSessionAnnotationResultSchema = z.object({ entryId: z.string().min(1) });
+export const OmpBtwResultSchema = z.object({ record: AgentBtwRecordSchema });
+export const OmpBtwCancelResultSchema = z.object({ cancelled: z.boolean() });
+export const OmpBtwHistoryResultSchema = z.object({ records: z.array(AgentBtwRecordSchema) });
 
 export const OmpThinkingLevelSchema = z.enum([
   "off",
@@ -747,6 +751,8 @@ export const OmpPlanStateSchema = z.object({
 export const OmpRuntimeEventSchema = z.discriminatedUnion("type", [
   ...OmpAgentSessionEventSchema.options,
   OmpExtensionUiRequestSchema,
+  z.object({ type: z.literal("btw_record"), record: AgentBtwRecordSchema }),
+  z.object({ type: z.literal("btw_delta"), recordId: z.string(), delta: z.string() }),
   z.object({ type: z.literal("desktop_plugin_prompt_request"), id: z.string() }),
   z.object({ type: z.literal("plan_review"), review: OmpPlanReviewSchema }),
   z
@@ -797,6 +803,14 @@ export const OmpRuntimeEventSchema = z.discriminatedUnion("type", [
 
 const OmpCommandBase = { id: z.string().optional() };
 export const OmpRpcCommandSchema = z.discriminatedUnion("type", [
+  z.object({
+    ...OmpCommandBase,
+    type: z.literal("btw"),
+    question: z.string(),
+    recordId: z.string().optional(),
+  }),
+  z.object({ ...OmpCommandBase, type: z.literal("btw_cancel"), recordId: z.string().optional() }),
+  z.object({ ...OmpCommandBase, type: z.literal("get_btw_history") }),
   z.object({
     ...OmpCommandBase,
     type: z.literal("append_session_annotation"),

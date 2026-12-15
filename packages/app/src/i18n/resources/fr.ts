@@ -16,6 +16,7 @@ export const fr: TranslationResources = {
   nativePlugin: en.nativePlugin,
   providerUsage: providerUsage.fr,
   backgroundProcesses: en.backgroundProcesses,
+  agentBtw: en.agentBtw,
   visualFeedback: en.visualFeedback,
   runtimeRetention: en.runtimeRetention,
   runtimeResources: en.runtimeResources,

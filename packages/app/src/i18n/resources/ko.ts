@@ -16,6 +16,7 @@ export const ko: TranslationResources = {
   nativePlugin: en.nativePlugin,
   providerUsage: providerUsage.ko,
   backgroundProcesses: en.backgroundProcesses,
+  agentBtw: en.agentBtw,
   visualFeedback: en.visualFeedback,
   runtimeRetention: en.runtimeRetention,
   runtimeResources: en.runtimeResources,

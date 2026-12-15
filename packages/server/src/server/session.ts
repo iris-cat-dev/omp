@@ -23,6 +23,8 @@ import {
   type FirstAgentContext,
   type SessionInboundMessage,
   type SessionOutboundMessage,
+  type AgentBtwRequestMessage,
+  type AgentBtwResponseMessage,
   type GitSetupOptions,
   type StartWorkspaceScriptRequest,
   type WorkspaceScriptListRequest,
@@ -53,15 +55,18 @@ import {
 } from "./persistence-hooks.js";
 import {
   ensureAgentHistoryLoaded,
+  getAgentAfterPendingInitialization,
   ensureAgentLoaded,
   ensureUnarchivedAgentLoaded,
   trySetOmpWorkflow,
+  type EnsureAgentLoadedDeps,
 } from "./agent/agent-loading.js";
 import { readPersistedAgentHistory } from "./agent/persisted-agent-history.js";
 import {
   generateWorkflowImage,
   WorkflowImageError,
 } from "./agent/providers/omp/generate-workflow-image.js";
+import { OMP_BTW_SLASH_COMMAND, readOmpBtwCommand } from "./agent/providers/omp/commands.js";
 import {
   createOmpWorkflowFeature,
   OMP_WORKFLOW_FEATURE_ID,
@@ -1219,7 +1224,11 @@ export class Session {
     if (source) {
       this.clientCapabilitiesBySource.set(source, this.clientCapabilities);
     }
-    if (!source && !this.supports(CLIENT_CAPS.selectiveAgentTimeline)) {
+    if (
+      !source &&
+      !this.supports(CLIENT_CAPS.selectiveAgentTimeline) &&
+      !this.supports(CLIENT_CAPS.agentBtw)
+    ) {
       this.viewedTimelineAgentIdsBySource.clear();
       this.viewedTimelineAgentIds.clear();
     }
@@ -1287,6 +1296,31 @@ export class Session {
           [...ids].sort().map((subagentId) => ({ parentAgentId, subagentId })),
         ),
     };
+  }
+
+  private forwardAgentBtw({
+    agentId,
+    event,
+  }: Extract<AgentManagerEvent, { type: "agent_btw" }>): void {
+    const message: SessionOutboundMessage = {
+      type: "agent_btw_event",
+      payload: { agentId, event },
+    };
+    if (!isSessionRpcAllowed(this.scopes, message.type)) return;
+    if (this.clientCapabilitiesBySource.size === 0 || !this.onMessageToSource) {
+      if (this.supports(CLIENT_CAPS.agentBtw) && this.viewedTimelineAgentIds.has(agentId)) {
+        this.emit(message);
+      }
+      return;
+    }
+    for (const [source, capabilities] of this.clientCapabilitiesBySource) {
+      if (
+        capabilities.has(CLIENT_CAPS.agentBtw) &&
+        this.viewedTimelineAgentIdsBySource.get(source)?.has(agentId)
+      ) {
+        this.onMessageToSource(source, message);
+      }
+    }
   }
 
   private forwardProviderSubagentUpdate(payload: ProviderSubagentUpdatePayload): void {
@@ -1881,6 +1915,11 @@ export class Session {
           return;
         }
 
+        if (event.type === "agent_btw") {
+          this.forwardAgentBtw(event);
+          return;
+        }
+
         const serializedEvent = serializeAgentStreamEvent(event.event);
         if (!serializedEvent) {
           return;
@@ -2121,15 +2160,18 @@ export class Session {
       if (!isSessionRpcAllowed(this.scopes, msg.type)) {
         const requestId = sessionRequestId(msg);
         if (requestId) {
-          this.emit({
-            type: "rpc_error",
-            payload: {
-              requestId,
-              requestType: msg.type,
-              error: `Session is not authorized for ${msg.type}`,
-              code: "access_denied",
+          this.emitForSource(
+            {
+              type: "rpc_error",
+              payload: {
+                requestId,
+                requestType: msg.type,
+                error: `Session is not authorized for ${msg.type}`,
+                code: "access_denied",
+              },
             },
-          });
+            msg.type === "agent_btw_request" ? source : undefined,
+          );
         }
         return;
       }
@@ -2200,6 +2242,7 @@ export class Session {
 
   private async dispatchInboundMessage(msg: SessionInboundMessage, source?: object): Promise<void> {
     if (msg.type === "agent.team.request") return this.teamSession.handle(msg, source);
+    if (msg.type === "agent_btw_request") return this.handleAgentBtwRequest(msg, source);
     const promise =
       this.dispatchControlMessage(msg) ??
       this.dispatchAgentRewindMessage(msg) ??
@@ -2651,8 +2694,9 @@ export class Session {
         const agentIds = [...new Set(msg.agentIds)].sort();
         if (
           source
-            ? this.supportsForSource(CLIENT_CAPS.selectiveAgentTimeline, source)
-            : this.supports(CLIENT_CAPS.selectiveAgentTimeline)
+            ? this.supportsForSource(CLIENT_CAPS.selectiveAgentTimeline, source) ||
+              this.supportsForSource(CLIENT_CAPS.agentBtw, source)
+            : this.supports(CLIENT_CAPS.selectiveAgentTimeline) || this.supports(CLIENT_CAPS.agentBtw)
         ) {
           this.replaceAgentTimelineSubscription(source, agentIds);
         }
@@ -4926,7 +4970,12 @@ export class Session {
         );
         let commands: AgentSlashCommand[];
         if (cached.success) {
-          commands = cached.data;
+          commands =
+            this.canUseAgentBtw(stored) &&
+            this.agentManager.supportsOmpBtw() &&
+            !cached.data.some(({ name }) => name === OMP_BTW_SLASH_COMMAND.name)
+              ? [...cached.data, OMP_BTW_SLASH_COMMAND]
+              : cached.data;
         } else if (resumeIfNeeded) {
           const loaded = await ensureUnarchivedAgentLoaded(agentId, {
             agentManager: this.agentManager,
@@ -8521,6 +8570,105 @@ export class Session {
     }
   }
 
+  private canUseAgentBtw(
+    agent: Pick<StoredAgentRecord | ManagedAgent, "provider" | "config" | "internal" | "labels">,
+  ): boolean {
+    return (
+      agent.provider === "omp" &&
+      !agent.internal &&
+      !agent.config?.sandbox &&
+      agent.config?.featureValues?.[OMP_WORKFLOW_FEATURE_ID] !== "team" &&
+      !Object.hasOwn(agent.labels ?? {}, TEAM_WORKER_LABEL)
+    );
+  }
+
+  private async performAgentBtwAction(
+    agentId: string,
+    action: AgentBtwRequestMessage["action"],
+  ): Promise<Exclude<AgentBtwResponseMessage["payload"]["result"], { type: "error" }>> {
+    const record = await this.agentStorage.get(agentId);
+    const live = this.agentManager.getAgent(agentId);
+    const agent = live ?? record;
+    if (!agent || agent.internal) throw new Error(`Agent not found: ${agentId}`);
+    const unavailable = "/btw is unavailable for this conversation";
+    if (!this.canUseAgentBtw(agent) || (!live?.session && !this.agentManager.supportsOmpBtw())) {
+      throw new Error(unavailable);
+    }
+    const deps = {
+      agentManager: this.agentManager,
+      agentStorage: this.agentStorage,
+      logger: this.sessionLogger,
+    };
+    switch (action.type) {
+      case "ask": {
+        const loaded = await ensureUnarchivedAgentLoaded(agentId, deps);
+        const btw = loaded.session?.btw;
+        if (!btw) throw new Error(unavailable);
+        return { type: "ask", record: await btw.ask(action.question, action.recordId) };
+      }
+      case "cancel": {
+        if (record?.archivedAt) throw new Error(`Agent is archived: ${agentId}`);
+        const loaded = await getAgentAfterPendingInitialization(agentId, this.agentManager);
+        if (!loaded?.session) return { type: "cancel", cancelled: false };
+        const btw = loaded.session.btw;
+        if (!btw) throw new Error(unavailable);
+        return { type: "cancel", cancelled: await btw.cancel(action.recordId) };
+      }
+      case "history":
+        return {
+          type: "history",
+          records: await this.readAgentBtwHistory(agentId, live, record?.persistence, deps),
+        };
+    }
+  }
+
+  private async readAgentBtwHistory(
+    agentId: string,
+    live: ManagedAgent | null,
+    persistence: StoredAgentRecord["persistence"],
+    deps: EnsureAgentLoadedDeps,
+  ) {
+    if (!live?.session) {
+      // A conversation without a native session has no sidecar.
+      if (!persistence) return [];
+      if (persistence.provider !== "omp" || !toAgentPersistenceHandle(["omp"], persistence)) {
+        throw new Error("The OMP session could not be restored to read /btw history");
+      }
+    }
+    const loaded = await ensureAgentHistoryLoaded(agentId, deps);
+    const btw = loaded?.session?.btw;
+    if (!btw) throw new Error("/btw is unavailable for this conversation");
+    return btw.history();
+  }
+
+  private async handleAgentBtwRequest(
+    { agentId, requestId, action }: AgentBtwRequestMessage,
+    source?: object,
+  ): Promise<void> {
+    if (!isSessionRpcAllowed(this.scopes, "agent_btw_response")) {
+      this.emitForSource(
+        {
+          type: "rpc_error",
+          payload: {
+            requestId,
+            requestType: "agent_btw_request",
+            error: "Session is not authorized for agent_btw_response",
+            code: "access_denied",
+          },
+        },
+        source,
+      );
+      return;
+    }
+    let result: AgentBtwResponseMessage["payload"]["result"];
+    try {
+      result = await this.performAgentBtwAction(agentId, action);
+    } catch (error) {
+      result = { type: "error", message: errorToFriendlyMessage(error) };
+    }
+    this.emitForSource({ type: "agent_btw_response", payload: { agentId, requestId, result } }, source);
+  }
+
   private async handleBackgroundProcessRequest(
     msg: Extract<
       SessionInboundMessage,
@@ -8926,6 +9074,13 @@ export class Session {
     }
     const active = this.agentManager.getAgent(agentId);
     const record = msg.sourceKind || !active ? await this.agentStorage.get(agentId) : null;
+    if (
+      msg.type === "run_agent_request" &&
+      (active?.provider ?? record?.provider) === "omp" &&
+      readOmpBtwCommand(msg.text)
+    ) {
+      throw new Error("Use the /btw side question endpoint instead of requesting a foreground run");
+    }
     if (msg.sourceKind && record?.archivedAt) throw new Error(`Agent ${agentId} is archived`);
     if (Object.hasOwn(active?.labels ?? record?.labels ?? {}, TEAM_WORKER_LABEL)) {
       throw new Error("Only the team can send work to a Team Worker");
@@ -9026,6 +9181,34 @@ export class Session {
     }
   }
 
+  // Reserve the command before the normal send path can queue, steer, or interrupt.
+  private async dispatchBtwFromSend(
+    msg: Extract<SessionInboundMessage, { type: "send_agent_message_request" }>,
+    agentId: string,
+    question: string,
+  ): Promise<boolean> {
+    const provider =
+      this.agentManager.getAgent(agentId)?.provider ??
+      (await this.agentStorage.get(agentId))?.provider;
+    if (provider !== "omp") return false;
+    if (
+      this.serviceOrigin ||
+      msg.sourceKind ||
+      !isSessionRpcAllowed(this.scopes, "agent_btw_request")
+    ) {
+      throw new Error("/btw requires an authorized interactive session");
+    }
+    if (msg.images?.length || msg.attachments?.length) {
+      throw new Error("/btw does not support attachments");
+    }
+    if (question) await this.performAgentBtwAction(agentId, { type: "ask", question });
+    this.emit({
+      type: "send_agent_message_response",
+      payload: { requestId: msg.requestId, agentId, accepted: true, error: null },
+    });
+    return true;
+  }
+
   private async handleSendAgentMessageRequest(
     msg: Extract<SessionInboundMessage, { type: "send_agent_message_request" }>,
   ): Promise<void> {
@@ -9046,6 +9229,8 @@ export class Session {
 
     try {
       const agentId = resolved.agentId;
+      const command = readOmpBtwCommand(msg.text);
+      if (command && (await this.dispatchBtwFromSend(msg, agentId, command.question))) return;
       let workflowLocale: OmpWorkflowLocale | undefined;
       if (msg.workflowLocale !== undefined) {
         if (this.serviceOrigin || msg.sourceKind) {

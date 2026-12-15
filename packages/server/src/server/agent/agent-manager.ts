@@ -1,4 +1,6 @@
 import { ProxyPolicySchema, type ProxyPolicy } from "@omp-desktop/protocol/provider-config";
+import type { AgentBtwEvent } from "@omp-desktop/protocol/agent-btw";
+import { readOmpBtwCommand } from "./providers/omp/commands.js";
 import { randomUUID } from "node:crypto";
 import equal from "fast-deep-equal";
 import { ListCommandsResponseSchema, type AgentGoalSnapshot } from "@omp-desktop/protocol/messages";
@@ -266,6 +268,7 @@ export type AgentManagerEvent =
   | { type: "agent_state"; agent: ManagedAgent }
   | { type: "stored_agent_state"; record: StoredAgentRecord }
   | { type: "agent_deleted"; agentId: string; workspaceId: string | null; internal: boolean }
+  | { type: "agent_btw"; agentId: string; event: AgentBtwEvent }
   | { type: "provider_subagent"; event: ProviderSubagentStoreEvent }
   | { type: "provider_subagents_reset"; parentAgentId: string }
   | {
@@ -1083,6 +1086,13 @@ export class AgentManager {
       this.providerEnabled.get("omp") !== false &&
       client?.capabilities.supportsNativePaseoTools === true &&
       client.capabilities.supportsDesktopTeamWorkflow === true
+    );
+  }
+
+  supportsOmpBtw(): boolean {
+    return (
+      this.providerEnabled.get("omp") !== false &&
+      this.clients.get("omp")?.capabilities.supportsBtw === true
     );
   }
 
@@ -2667,6 +2677,7 @@ export class AgentManager {
       this.sessionEventTails.has(candidate.id) ||
       this.durableTimelineWrites.has(candidate.id) ||
       candidate.session?.hasBackgroundOwnershipTransition?.() ||
+      candidate.session?.hasPendingBtw?.() ||
       (candidate.id !== ignoredCloseId && this.inFlightAgentCloses.has(candidate.id)),
     );
   }
@@ -3685,6 +3696,30 @@ export class AgentManager {
    */
   tryRunOutOfBand(agentId: string, prompt: AgentPromptInput, options?: AgentRunOptions): boolean {
     const agent = this.requireSessionAgent(agentId);
+    if (agent.provider === "omp" && readOmpBtwCommand(prompt)) {
+      const emit = (event: AgentBtwEvent) => {
+        if (this.agents.get(agentId) === agent && !this.recoveryBlockedAgentIds.has(agentId)) {
+          this.dispatch({ type: "agent_btw", agentId, event });
+        }
+      };
+      void (async () => {
+        try {
+          const handler = agent.session.tryHandleOutOfBand?.(prompt, options);
+          if (!handler) throw new Error("/btw is unavailable for this conversation");
+          await handler.run({
+            emit: (event) => {
+              if (event.type === "btw") emit(event.event);
+            },
+          });
+        } catch (error) {
+          emit({
+            type: "notice",
+            message: error instanceof Error ? error.message : "Side question failed",
+          });
+        }
+      })();
+      return true;
+    }
     if (
       agent.labels?.[TEAM_WORKER_LABEL] ||
       agent.config.featureValues?.[OMP_WORKFLOW_FEATURE_ID] === "team"
@@ -5722,6 +5757,10 @@ export class AgentManager {
     const agentId = agent.id;
     const unsubscribe = agent.session.subscribe((event: AgentStreamEvent) => {
       if (this.agents.get(agentId) !== agent || this.recoveryBlockedAgentIds.has(agentId)) return;
+      if (event.type === "btw") {
+        this.dispatch({ type: "agent_btw", agentId, event: event.event });
+        return;
+      }
       this.enqueueSessionEvent(agentId, event);
     });
     agent.unsubscribeSession = unsubscribe;
@@ -7451,7 +7490,7 @@ export class AgentManager {
     for (const subscriber of this.subscribers) {
       if (
         subscriber.agentId &&
-        (event.type === "agent_stream" || event.type === "agent_deleted") &&
+        (event.type === "agent_stream" || event.type === "agent_deleted" || event.type === "agent_btw") &&
         subscriber.agentId !== event.agentId
       ) {
         continue;
@@ -7499,7 +7538,8 @@ export class AgentManager {
     if (event.type === "agent_state") return event.agent.internal === true;
     if (event.type === "stored_agent_state") return event.record.internal === true;
     if (event.type === "agent_deleted") return event.internal;
-    if (event.type === "agent_stream") return this.agents.get(event.agentId)?.internal === true;
+    if (event.type === "agent_stream" || event.type === "agent_btw")
+      return this.agents.get(event.agentId)?.internal === true;
     if (event.type === "provider_subagents_reset") {
       return this.agents.get(event.parentAgentId)?.internal === true;
     }

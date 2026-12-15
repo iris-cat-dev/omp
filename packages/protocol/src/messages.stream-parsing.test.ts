@@ -9,8 +9,53 @@ import {
   SessionOutboundMessageSchema,
   WSOutboundMessageSchema,
 } from "./messages.js";
+import { validateWSOutboundMessage } from "./validation/ws-outbound.js";
 
 describe("shared messages stream parsing", () => {
+  it("validates side question RPCs and live deltas independently of agent_stream", () => {
+    const record = {
+      id: "topic",
+      leafId: null,
+      question: "Why?",
+      answer: "Because.",
+      status: "complete",
+      createdAt: 100,
+      updatedAt: 102,
+      followUps: [
+        {
+          question: "How?",
+          answer: "",
+          status: "running",
+          createdAt: 103,
+          updatedAt: 103,
+        },
+      ],
+    };
+    const request = {
+      type: "agent_btw_request",
+      agentId: "agent-a",
+      requestId: "ask",
+      action: { type: "ask", question: "How?", recordId: "topic" },
+    };
+    expect(SessionInboundMessageSchema.parse(request)).toEqual(request);
+    for (const message of [
+      {
+        type: "agent_btw_response",
+        payload: { agentId: "agent-a", requestId: "ask", result: { type: "ask", record } },
+      },
+      {
+        type: "agent_btw_event",
+        payload: {
+          agentId: "agent-a",
+          event: { type: "delta", recordId: "topic", turnIndex: 1, offset: 0, delta: "First, " },
+        },
+      },
+    ]) {
+      const wrapped = { type: "session", message };
+      expect(validateWSOutboundMessage(wrapped)).toMatchObject({ success: true, data: wrapped });
+    }
+  });
+
   it("retains same-named phase identity and open/closed statuses on live and history todos", () => {
     const item = {
       type: "todo",

@@ -16,6 +16,7 @@ export const ja: TranslationResources = {
   nativePlugin: en.nativePlugin,
   providerUsage: providerUsage.ja,
   backgroundProcesses: en.backgroundProcesses,
+  agentBtw: en.agentBtw,
   visualFeedback: en.visualFeedback,
   runtimeRetention: en.runtimeRetention,
   runtimeResources: en.runtimeResources,

@@ -6235,6 +6235,201 @@ test("acknowledges a timeline subscription only to its socket source", async () 
   ]);
 });
 
+test("routes side questions only to interested capable sockets and keeps RPCs isolated", async () => {
+  const messages: SessionOutboundMessage[] = [];
+  const targetedMessages: Array<{ source: object; message: SessionOutboundMessage }> = [];
+  const listeners: Array<(event: AgentManagerEvent) => void> = [];
+  const detailSocket = {};
+  const unrelatedSocket = {};
+  const legacySocket = {};
+  const record = {
+    id: "topic",
+    leafId: null,
+    question: "What changed?",
+    answer: "",
+    status: "running" as const,
+    createdAt: 1,
+    updatedAt: 1,
+  };
+  const ask = vi.fn(async () => {
+    for (const listener of listeners) {
+      listener({ type: "agent_btw", agentId: "agent-a", event: { type: "record", record } });
+    }
+    return record;
+  });
+  const cancel = vi.fn(async () => true);
+  const history = vi.fn(async () => [record]);
+  const session = createSessionForTest({
+    messages,
+    targetedMessages,
+    agentManager: {
+      waitForAgentClose: async () => {},
+      getAgent: (id: string) =>
+        id === "agent-a"
+          ? { provider: "omp", session: { btw: { ask, cancel, history } } }
+          : { provider: "codex" },
+      subscribe: (listener: (event: AgentManagerEvent) => void) => {
+        listeners.push(listener);
+        return () => {};
+      },
+    },
+  });
+  session.updateClientCapabilities({ [CLIENT_CAPS.agentBtw]: true }, detailSocket);
+  session.updateClientCapabilities({ [CLIENT_CAPS.agentBtw]: true }, unrelatedSocket);
+  session.updateClientCapabilities({ [CLIENT_CAPS.selectiveAgentTimeline]: true }, legacySocket);
+  for (const socket of [detailSocket, legacySocket]) {
+    await session.handleMessage(
+      { type: "agent.timeline.set_subscription.request", agentIds: ["agent-a"], requestId: "view" },
+      socket,
+    );
+  }
+  targetedMessages.length = 0;
+  await session.handleMessage(
+    {
+      type: "agent_btw_request",
+      agentId: "agent-a",
+      requestId: "ask",
+      action: { type: "ask", question: record.question },
+    },
+    detailSocket,
+  );
+  await session.handleMessage(
+    {
+      type: "agent_btw_request",
+      agentId: "agent-a",
+      requestId: "cancel",
+      action: { type: "cancel", recordId: record.id },
+    },
+    detailSocket,
+  );
+  await session.handleMessage(
+    {
+      type: "agent_btw_request",
+      agentId: "agent-a",
+      requestId: "history",
+      action: { type: "history" },
+    },
+    detailSocket,
+  );
+  await session.handleMessage(
+    {
+      type: "agent_btw_request",
+      agentId: "agent-b",
+      requestId: "unsupported",
+      action: { type: "history" },
+    },
+    unrelatedSocket,
+  );
+  expect(messages).toEqual([]);
+  expect(targetedMessages).toEqual([
+    {
+      source: detailSocket,
+      message: {
+        type: "agent_btw_event",
+        payload: { agentId: "agent-a", event: { type: "record", record } },
+      },
+    },
+    ...[
+      ["ask", { type: "ask", record }],
+      ["cancel", { type: "cancel", cancelled: true }],
+      ["history", { type: "history", records: [record] }],
+    ].map(([requestId, result]) => ({
+      source: detailSocket,
+      message: { type: "agent_btw_response", payload: { agentId: "agent-a", requestId, result } },
+    })),
+    {
+      source: unrelatedSocket,
+      message: {
+        type: "agent_btw_response",
+        payload: {
+          agentId: "agent-b",
+          requestId: "unsupported",
+          result: { type: "error", message: "/btw is unavailable for this conversation" },
+        },
+      },
+    },
+  ]);
+  session.clearAgentTimelineSubscription(detailSocket);
+  for (const listener of listeners) {
+    listener({ type: "agent_btw", agentId: "agent-a", event: { type: "notice", message: "done" } });
+  }
+  expect(targetedMessages).toHaveLength(5);
+});
+
+test("reads archived side question history through the native session without unarchiving", async () => {
+  const messages: SessionOutboundMessage[] = [];
+  const archivedAt = "2026-01-01T00:00:00.000Z";
+  const archived = {
+    id: "agent-archived",
+    provider: "omp",
+    persistence: { provider: "omp", sessionId: "omp-session" },
+    cwd: "/tmp",
+    archivedAt,
+    createdAt: archivedAt,
+    updatedAt: archivedAt,
+  };
+  const topic = {
+    id: "earlier-topic",
+    leafId: null,
+    question: "What shipped?",
+    answer: "A previous reply.",
+    status: "complete" as const,
+    createdAt: 1,
+    updatedAt: 2,
+  };
+  const resumeAgentFromPersistence = vi.fn(async () => ({
+    provider: "omp",
+    session: { btw: { history: async () => [topic] } },
+  }));
+  const hydrateTimelineFromProvider = vi.fn(async () => {});
+  const unarchiveSnapshot = vi.fn();
+  const session = createSessionForTest({
+    messages,
+    agentStorage: { get: vi.fn(async () => archived) },
+    agentManager: {
+      waitForAgentClose: async () => {},
+      getAgent: () => null,
+      getRegisteredProviderIds: () => ["omp"],
+      supportsOmpBtw: () => true,
+      hasRetainedAntigravityTimeline: () => false,
+      resumeAgentFromPersistence,
+      hydrateTimelineFromProvider,
+      unarchiveSnapshot,
+    },
+  });
+  await session.handleMessage({
+    type: "agent_btw_request",
+    agentId: archived.id,
+    requestId: "history",
+    action: { type: "history" },
+  });
+  await session.handleMessage({
+    type: "agent_btw_request",
+    agentId: archived.id,
+    requestId: "ask",
+    action: { type: "ask", question: "Will this unarchive?" },
+  });
+  expect(unarchiveSnapshot).not.toHaveBeenCalled();
+  expect(messages).toEqual([
+    {
+      type: "agent_btw_response",
+      payload: {
+        agentId: archived.id,
+        requestId: "history",
+        result: { type: "history", records: [topic] },
+      },
+    },
+    {
+      type: "agent_btw_response",
+      payload: {
+        agentId: archived.id,
+        requestId: "ask",
+        result: { type: "error", message: `Agent is archived: ${archived.id}` },
+      },
+    },
+  ]);
+});
+
 test("scopes provider child streams per socket and stops delivery after unsubscribe", async () => {
   const messages: SessionOutboundMessage[] = [];
   const targetedMessages: Array<{ source: object; message: SessionOutboundMessage }> = [];

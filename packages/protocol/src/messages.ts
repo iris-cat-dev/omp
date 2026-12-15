@@ -1,4 +1,7 @@
 import { z } from "zod";
+import { AgentBtwEventSchema, AgentBtwRecordSchema } from "./agent-btw.js";
+export { AgentBtwEventSchema, AgentBtwRecordSchema, AgentBtwTurnSchema } from "./agent-btw.js";
+export type { AgentBtwEvent, AgentBtwRecord, AgentBtwTurn } from "./agent-btw.js";
 import {
   DesktopPluginMetadataSchema,
   DesktopPluginApprovalSchema,
@@ -504,6 +507,7 @@ const AgentCapabilityFlagsSchema: z.ZodType<AgentCapabilityFlags> = z
     supportsStreaming: z.boolean(),
     supportsSessionPersistence: z.boolean(),
     supportsProxyPolicy: z.boolean().optional(),
+    supportsBtw: z.boolean().optional(),
     supportsSessionListing: z.boolean().optional(),
     supportsDynamicModes: z.boolean(),
     supportsMcpServers: z.boolean(),
@@ -2833,6 +2837,23 @@ export const AgentPermissionResponseMessageSchema = z.object({
   response: AgentPermissionResponseSchema,
 });
 
+export const AgentBtwRequestMessageSchema = z.object({
+  type: z.literal("agent_btw_request"),
+  agentId: z.string(),
+  requestId: z.string(),
+  action: z.discriminatedUnion("type", [
+    z.object({
+      type: z.literal("ask"),
+      question: z.string(),
+      recordId: z.string().optional(),
+    }),
+    z.object({ type: z.literal("cancel"), recordId: z.string().optional() }),
+    z.object({ type: z.literal("history") }),
+  ]),
+});
+
+export type AgentBtwRequestMessage = z.infer<typeof AgentBtwRequestMessageSchema>;
+
 const CheckoutErrorCodeSchema = z.enum([
   "NOT_GIT_REPO",
   "NOT_ALLOWED",
@@ -4133,6 +4154,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   AgentRewindRequestMessageSchema,
   AgentRewindSyncRequestMessageSchema,
   AgentPermissionResponseMessageSchema,
+  AgentBtwRequestMessageSchema,
   CheckoutStatusRequestSchema,
   SubscribeCheckoutDiffRequestSchema,
   UnsubscribeCheckoutDiffRequestSchema,
@@ -4435,6 +4457,7 @@ export const ServerInfoStatusPayloadSchema = z
         agentForkContextCursor: z.boolean().optional(),
         // COMPAT(providerSubagents): added in v0.1.107, remove gate after 2027-01-12.
         providerSubagents: z.boolean().optional(),
+        agentBtw: z.boolean().optional(),
         // COMPAT(workspacePinning): added in v0.1.107, remove gate after 2027-01-12.
         workspacePinning: z.boolean().optional(),
         // COMPAT(hubRelationship): added in v0.1.X, drop the gate when floor >= v0.1.X.
@@ -5839,6 +5862,28 @@ export const AgentPermissionResolvedMessageSchema = z.object({
     resolution: AgentPermissionResponseSchema,
   }),
 });
+
+export const AgentBtwResponseMessageSchema = z.object({
+  type: z.literal("agent_btw_response"),
+  payload: z.object({
+    agentId: z.string(),
+    requestId: z.string(),
+    result: z.discriminatedUnion("type", [
+      z.object({ type: z.literal("ask"), record: AgentBtwRecordSchema }),
+      z.object({ type: z.literal("cancel"), cancelled: z.boolean() }),
+      z.object({ type: z.literal("history"), records: z.array(AgentBtwRecordSchema) }),
+      z.object({ type: z.literal("error"), message: z.string() }),
+    ]),
+  }),
+});
+
+export const AgentBtwEventMessageSchema = z.object({
+  type: z.literal("agent_btw_event"),
+  payload: z.object({ agentId: z.string(), event: AgentBtwEventSchema }),
+});
+
+export type AgentBtwResponseMessage = z.infer<typeof AgentBtwResponseMessageSchema>;
+export type AgentBtwEventMessage = z.infer<typeof AgentBtwEventMessageSchema>;
 
 export const AgentDeletedMessageSchema = z.object({
   type: z.literal("agent_deleted"),
@@ -8234,6 +8279,8 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   QuickAskResponseSchema,
   AgentPermissionRequestMessageSchema,
   AgentPermissionResolvedMessageSchema,
+  AgentBtwResponseMessageSchema,
+  AgentBtwEventMessageSchema,
   AgentDeletedMessageSchema,
   AgentArchivedMessageSchema,
   CloseItemsResponseSchema,
@@ -9047,6 +9094,7 @@ export const WSHelloMessageSchema = z.object({
       [CLIENT_CAPS.customModeIcons]: z.boolean().optional(),
       [CLIENT_CAPS.terminalReflowableSnapshot]: z.boolean().optional(),
       [CLIENT_CAPS.providerSubagents]: z.boolean().optional(),
+      [CLIENT_CAPS.agentBtw]: z.boolean().optional(),
       [CLIENT_CAPS.projectUpdates]: z.boolean().optional(),
       [CLIENT_CAPS.compactProviderSnapshots]: z.boolean().optional(),
       [CLIENT_CAPS.chunkedJsonMessages]: z.boolean().optional(),

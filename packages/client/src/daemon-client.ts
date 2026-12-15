@@ -1,4 +1,9 @@
 import type { ProxyPolicy } from "@omp-desktop/protocol/provider-config";
+import type { AgentBtwEvent, AgentBtwRecord } from "@omp-desktop/protocol/agent-btw";
+import type {
+  AgentBtwRequestMessage,
+  AgentBtwResponseMessage,
+} from "@omp-desktop/protocol/messages";
 import type { TeamRequest, TeamResult } from "@omp-desktop/protocol/agent-team";
 import {
   IMAGE_GENERATION_TIMEOUT_MS,
@@ -2058,6 +2063,62 @@ export class DaemonClient {
     });
   }
 
+  private async requestAgentBtw<const Action extends AgentBtwRequestMessage["action"]>(
+    agentId: string,
+    action: Action,
+  ): Promise<Extract<AgentBtwResponseMessage["payload"]["result"], { type: Action["type"] }>> {
+    if (this.lastServerInfoMessage && !this.lastServerInfoMessage.features?.agentBtw) {
+      throw new Error("This daemon does not support /btw");
+    }
+    if (action.type !== "cancel" && this.leasedTimelineSubscriptions.has(agentId)) {
+      await this.timelineSubscriptionUpdates;
+    }
+    const result = await this.sendCorrelatedSessionRequest({
+      message: { type: "agent_btw_request", agentId, action },
+      responseType: "agent_btw_response",
+      selectPayload: (payload) => (payload.agentId === agentId ? payload.result : null),
+    });
+    if (result.type === "error") throw new Error(result.message);
+    if (result.type !== action.type) throw new Error("Unexpected /btw response");
+    return result as Extract<typeof result, { type: Action["type"] }>;
+  }
+
+  async askAgentBtw(agentId: string, question: string, recordId?: string): Promise<AgentBtwRecord> {
+    return (await this.requestAgentBtw(agentId, { type: "ask", question, recordId })).record;
+  }
+
+  async cancelAgentBtw(agentId: string, recordId?: string): Promise<boolean> {
+    return (await this.requestAgentBtw(agentId, { type: "cancel", recordId })).cancelled;
+  }
+
+  async getAgentBtwHistory(agentId: string): Promise<AgentBtwRecord[]> {
+    return (await this.requestAgentBtw(agentId, { type: "history" })).records;
+  }
+
+  onAgentBtwEvent(agentId: string, callback: (event: AgentBtwEvent) => void): () => void {
+    let closed = false;
+    let releaseSubscription: (() => void) | undefined;
+    const off = this.on("agent_btw_event", (message) => {
+      if (message.type === "agent_btw_event" && message.payload.agentId === agentId) {
+        callback(message.payload.event);
+      }
+    });
+    void (async () => {
+      try {
+        const release = await this.acquireAgentTimelineSubscription(agentId);
+        if (closed) release();
+        else releaseSubscription = release;
+      } catch (error) {
+        this.logger.warn({ err: error }, "Side question subscription failed");
+      }
+    })();
+    return () => {
+      closed = true;
+      off();
+      releaseSubscription?.();
+    };
+  }
+
   private sendNamespacedCorrelatedSessionRequest<
     TResponseType extends CorrelatedResponseType,
     TResult = CorrelatedResponsePayload<TResponseType>,
@@ -3730,7 +3791,10 @@ export class DaemonClient {
     // COMPAT(selectiveAgentTimeline): added in v0.1.106. Old daemons keep their
     // legacy global stream and do not understand this RPC. Remove after
     // 2027-01-12 once the supported daemon floor is >= v0.1.106.
-    if (!this.lastServerInfoMessage?.features?.selectiveAgentTimeline) {
+    if (
+      !this.lastServerInfoMessage?.features?.selectiveAgentTimeline &&
+      !this.lastServerInfoMessage?.features?.agentBtw
+    ) {
       return;
     }
 
@@ -7381,6 +7445,7 @@ export class DaemonClient {
           [CLIENT_CAPS.reasoningMergeEnum]: true,
           [CLIENT_CAPS.terminalReflowableSnapshot]: true,
           [CLIENT_CAPS.providerSubagents]: true,
+          [CLIENT_CAPS.agentBtw]: true,
           [CLIENT_CAPS.projectUpdates]: true,
           [CLIENT_CAPS.compactProviderSnapshots]: true,
           [CLIENT_CAPS.chunkedJsonMessages]: true,
@@ -7979,6 +8044,11 @@ export class DaemonClient {
           this.resubscribeCheckoutDiffSubscriptions();
           this.resubscribeTerminalDirectorySubscriptions();
           this.resubscribeFileSubscriptions();
+          if (serverInfo.features?.agentBtw && this.leasedTimelineSubscriptions.size > 0) {
+            void this.updateTimelineSubscriptions().catch((error: unknown) => {
+              this.logger.warn({ err: error }, "Side question resubscribe failed");
+            });
+          }
           if (this.providerSubagentParentLeases.size > 0) {
             void this.syncProviderSubagentSubscriptions().catch((error: unknown) => {
               this.logger.warn({ err: error }, "Provider subagent resubscribe failed");

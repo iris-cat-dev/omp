@@ -15,9 +15,10 @@ import { useWorkspaceAgentRecoveryPending } from "@/workspace-recovery/use-works
 interface ArchivedAgentCalloutProps {
   serverId: string;
   agentId: string;
+  onOpenBtw?: () => void;
 }
 
-export function ArchivedAgentCallout({ serverId, agentId }: ArchivedAgentCalloutProps) {
+export function ArchivedAgentCallout({ serverId, agentId, onOpenBtw }: ArchivedAgentCalloutProps) {
   const { t } = useTranslation();
   const insets = useSafeAreaInsets();
   const client = useHostRuntimeClient(serverId);
@@ -55,6 +56,16 @@ export function ArchivedAgentCallout({ serverId, agentId }: ArchivedAgentCallout
           <View style={styles.calloutStack}>
             <View style={styles.callout}>
               <Text style={styles.calloutText}>{t("agentPanel.archived.callout")}</Text>
+              {onOpenBtw ? (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onPress={onOpenBtw}
+                  testID="agent-btw-open"
+                >
+                  {t("agentBtw.openHistory")}
+                </Button>
+              ) : null}
               <Button
                 size="sm"
                 variant="secondary"
@@ -96,6 +107,7 @@ const styles = StyleSheet.create((theme: Theme) => ({
   },
   callout: {
     flexDirection: "row",
+    flexWrap: "wrap",
     alignItems: "center",
     justifyContent: "center",
     gap: theme.spacing[3],

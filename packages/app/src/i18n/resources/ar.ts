@@ -16,6 +16,7 @@ export const ar: TranslationResources = {
   nativePlugin: en.nativePlugin,
   providerUsage: providerUsage.ar,
   backgroundProcesses: en.backgroundProcesses,
+  agentBtw: en.agentBtw,
   visualFeedback: en.visualFeedback,
   runtimeRetention: en.runtimeRetention,
   runtimeResources: en.runtimeResources,

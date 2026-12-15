@@ -99,6 +99,8 @@ export interface MessageInputProps {
   value: string;
   onChangeText: (text: string) => void;
   onSubmit: (payload: MessagePayload) => void;
+  /** Handle a send intent locally before queueing, steering, or invoking the primary action. */
+  onSubmitOverride?: (text: string) => boolean;
   /** When true, the submit button is enabled even without text or images (e.g. external attachment selected). */
   hasExternalContent?: boolean;
   /** When true, the submit button stays visible and can submit even with no content. */
@@ -339,6 +341,7 @@ interface DesktopKeyPressContext {
   isSubmitDisabled: boolean;
   isSubmitLoading: boolean;
   disabled: boolean;
+  onSubmitOverride: ((text: string) => boolean) | undefined;
   handleAlternateSendAction: () => void;
   handleDefaultSendAction: () => void;
 }
@@ -363,6 +366,10 @@ function handleDesktopKeyPressImpl(
   if (event.nativeEvent.key !== "Enter") return;
   if (!ctx.submitOnEnter) return;
   if (shiftKey) return;
+  if (!ctx.disabled && ctx.onSubmitOverride?.(ctx.input.text)) {
+    event.preventDefault();
+    return;
+  }
 
   if ((metaKey || ctrlKey) && ctx.isAgentRunning && ctx.onQueue) {
     if (ctx.isSubmitDisabled || ctx.isSubmitLoading || ctx.disabled) return;
@@ -783,6 +790,7 @@ interface ResolvedMessageInputProps {
   value: string;
   onChangeText: (text: string) => void;
   onSubmit: (payload: MessagePayload) => void;
+  onSubmitOverride: ((text: string) => boolean) | undefined;
   hasExternalContent: boolean;
   allowEmptySubmit: boolean;
   submitButtonAccessibilityLabel: string | undefined;
@@ -829,6 +837,7 @@ function resolveMessageInputProps(props: MessageInputProps): ResolvedMessageInpu
     value: props.value,
     onChangeText: props.onChangeText,
     onSubmit: props.onSubmit,
+    onSubmitOverride: props.onSubmitOverride,
     hasExternalContent: props.hasExternalContent ?? false,
     allowEmptySubmit: props.allowEmptySubmit ?? false,
     submitButtonAccessibilityLabel: props.submitButtonAccessibilityLabel,
@@ -877,6 +886,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       value,
       onChangeText,
       onSubmit,
+      onSubmitOverride,
       hasExternalContent,
       allowEmptySubmit,
       submitButtonAccessibilityLabel,
@@ -986,10 +996,14 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       getInputSnapshot: () =>
         getComposerInputSnapshot(textInputRef.current, valueRef.current, selectionRef.current),
       replaceText,
-      runKeyboardAction: (action) =>
-        runMessageInputKeyboardAction(action, {
+      runKeyboardAction: (action) => {
+        if (action === "send" && !disabled && !readOnly) {
+          return onSubmitOverride?.(textInputRef.current?.getText() ?? valueRef.current) ?? false;
+        }
+        return runMessageInputKeyboardAction(action, {
           focusInput: () => textInputRef.current?.focus(),
-        }),
+        });
+      },
       getNativeElement: () => (isWeb ? getTextInputNativeElement(textInputRef.current) : null),
     }));
 
@@ -1054,6 +1068,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     );
 
     const handleDefaultSendAction = useCallback(() => {
+      if (onSubmitOverride?.(textInputRef.current?.getText() ?? valueRef.current)) return;
       runDefaultSendAction({
         defaultSendBehavior,
         isAgentRunning,
@@ -1061,7 +1076,14 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         handleSendMessage,
         handleQueueMessage,
       });
-    }, [defaultSendBehavior, isAgentRunning, onQueue, handleQueueMessage, handleSendMessage]);
+    }, [
+      defaultSendBehavior,
+      isAgentRunning,
+      onQueue,
+      handleQueueMessage,
+      handleSendMessage,
+      onSubmitOverride,
+    ]);
 
     const handleAlternateSendAction = useCallback(() => {
       runAlternateSendAction({
@@ -1072,6 +1094,11 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         handleQueueMessage,
       });
     }, [defaultSendBehavior, isAgentRunning, handleSendMessage, handleQueueMessage, onQueue]);
+
+    const handleSubmitLoadingPress = useCallback(() => {
+      if (onSubmitOverride?.(textInputRef.current?.getText() ?? valueRef.current)) return;
+      onSubmitLoadingPress?.();
+    }, [onSubmitLoadingPress, onSubmitOverride]);
 
     const getWebTextArea = useCallback(
       (): TextAreaHandle | null => getWebTextAreaImpl(textInputRef.current),
@@ -1128,6 +1155,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         isSubmitDisabled,
         isSubmitLoading,
         disabled,
+        onSubmitOverride,
         handleAlternateSendAction,
         handleDefaultSendAction,
       });
@@ -1320,7 +1348,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
                 activeActionContent={activeActionContent}
                 shouldShow
                 canPressLoadingButton={canPressLoadingButton}
-                onSubmitLoadingPress={onSubmitLoadingPress}
+                onSubmitLoadingPress={handleSubmitLoadingPress}
                 onDefaultSendAction={handleDefaultSendAction}
                 isSendButtonDisabled={isPrimarySendButtonDisabled}
                 submitAccessibilityLabel={submitAccessibilityLabel}

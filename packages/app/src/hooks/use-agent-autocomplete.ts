@@ -36,6 +36,7 @@ interface UseAgentAutocompleteInput {
   onAutocompleteApplied?: () => void;
   onClientSlashCommand?: (command: ClientSlashCommand) => void;
   canExecuteClientSlashCommand?: boolean;
+  btwSupported?: boolean;
 }
 
 interface AgentAutocompleteKeyPressEvent {
@@ -188,6 +189,7 @@ interface BuildAutocompleteOptionsInput {
   mode: AutocompleteMode;
   commands: AgentSlashCommand[];
   isDraftContext: boolean;
+  btwSupported: boolean;
   commandFilterQuery: string;
   activeSlashCommand: SlashCommandRange | null;
   activeFileMention: FileMentionRange | null;
@@ -201,9 +203,19 @@ function buildCommandAutocompleteOptions(input: BuildAutocompleteOptionsInput) {
   }
 
   if (input.mode === "command") {
-    const providerCommands = input.commands.map(
-      (command): AvailableCommand => ({ source: "provider", command }),
-    );
+    const providerCommands = input.commands
+      .filter((command) => command.name.toLowerCase() !== "btw")
+      .map((command): AvailableCommand => ({ source: "provider", command }));
+    if (!input.isDraftContext && input.btwSupported) {
+      providerCommands.push({
+        source: "provider",
+        command: {
+          name: "btw",
+          argumentHint: input.t("agentBtw.argumentHint"),
+          description: input.t("agentBtw.completion"),
+        },
+      });
+    }
     const clientCommandNames = new Set(CLIENT_SLASH_COMMANDS.map((command) => command.name));
     const rootCommands: AvailableCommand[] = input.isDraftContext
       ? providerCommands
@@ -330,6 +342,7 @@ export function useAgentAutocomplete(input: UseAgentAutocompleteInput): AgentAut
     onAutocompleteApplied,
     onClientSlashCommand,
     canExecuteClientSlashCommand,
+    btwSupported = false,
   } = input;
 
   const activeSlashCommand = useMemo(
@@ -402,7 +415,7 @@ export function useAgentAutocomplete(input: UseAgentAutocompleteInput): AgentAut
     draftConfig: queryDraftConfig,
   });
 
-  const isVisible = canShowAutocomplete && !(mode === "command" && isCommandsLoading);
+  const isVisible = canShowAutocomplete && !(mode === "command" && isCommandsLoading && !btwSupported);
 
   const fileSuggestionsQuery = useQuery({
     queryKey: [
@@ -449,6 +462,7 @@ export function useAgentAutocomplete(input: UseAgentAutocompleteInput): AgentAut
         activeSlashCommand,
         fileSuggestions: fileSuggestionsQuery.data ?? [],
         isDraftContext,
+        btwSupported,
         isVisible,
         mode,
         t,
@@ -460,6 +474,7 @@ export function useAgentAutocomplete(input: UseAgentAutocompleteInput): AgentAut
       commands,
       fileSuggestionsQuery.data,
       isDraftContext,
+      btwSupported,
       isVisible,
       mode,
       t,

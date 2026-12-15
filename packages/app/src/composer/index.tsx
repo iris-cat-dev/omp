@@ -181,6 +181,7 @@ import {
   VisualFeedbackAttachmentPreview,
 } from "@/visual-feedback/attachment-card";
 import { ExternalTextAttachmentPill, usePluginAttachmentPicker } from "@/plugins/attachments";
+import { parseBtwQuestion } from "@/panels/agent-btw-state";
 
 const composerImageAttachmentPersister: Pick<
   AttachmentPersister,
@@ -903,6 +904,7 @@ interface ComposerProps {
   isPaneFocused: boolean;
   onSubmitMessage?: (payload: MessagePayload) => Promise<void>;
   onClientSlashCommand?: (command: ClientSlashCommand) => Promise<void>;
+  onBtwCommand?: (question: string) => boolean;
   /** When true, the submit button is enabled even without text or images (e.g. external attachment selected). */
   hasExternalContent?: boolean;
   /** When true, the composer can submit even with no text or attachments. */
@@ -1052,6 +1054,7 @@ function ComposerContentImpl({
   workspaceId,
   onSubmitMessage,
   onClientSlashCommand,
+  onBtwCommand,
   hasExternalContent = false,
   allowEmptySubmit = false,
   submitButtonAccessibilityLabel,
@@ -1204,6 +1207,7 @@ function ComposerContentImpl({
         readOnly ||
         teamSelected ||
         inputMode !== "chat" ||
+        parseBtwQuestion(text) !== null ||
         processingTargetRef.current === composerTarget ||
         !text.trim()
       ) {
@@ -1286,6 +1290,37 @@ function ComposerContentImpl({
     },
     [onChangeText],
   );
+  const handleBtwSubmit = useCallback(
+    (text: string): boolean => {
+      if (inputMode !== "chat") return false;
+      const question = parseBtwQuestion(text);
+      if (question === null) return false;
+      if (!onBtwCommand) {
+        setSendError(t("agentBtw.unsupported"));
+      } else if (
+        draftContentRef.current.attachments.length > 0 ||
+        hasExternalContent ||
+        isUploadingFile ||
+        pendingNativeImagePastes > 0
+      ) {
+        setSendError(t("agentBtw.textOnly"));
+      } else {
+        setSendError(null);
+        if (onBtwCommand(question)) replaceUserInput("");
+      }
+      return true;
+    },
+    [
+      hasExternalContent,
+      inputMode,
+      isUploadingFile,
+      onBtwCommand,
+      pendingNativeImagePastes,
+      replaceUserInput,
+      setSendError,
+      t,
+    ],
+  );
 
   const runClientSlashCommand = useCallback(
     (command: ClientSlashCommand): boolean => {
@@ -1334,6 +1369,7 @@ function ComposerContentImpl({
     serverId,
     agentId,
     draftConfig: commandDraftConfig,
+    btwSupported: Boolean(onBtwCommand),
     canExecuteClientSlashCommand:
       !teamSelected && buildOutgoingAttachments(attachments).length === 0,
     onClientSlashCommand: runClientSlashCommand,
@@ -2188,8 +2224,17 @@ function ComposerContentImpl({
 
   // Handle keyboard navigation for command autocomplete.
   const handleCommandKeyPress = useCallback(
-    (event: ComposerKeyPressEvent) => autocompleteOnKeyPressRef.current(event),
-    [],
+    (event: ComposerKeyPressEvent) => {
+      if (
+        inputMode === "chat" &&
+        event.key === "Enter" &&
+        parseBtwQuestion(event.input.text) !== null
+      ) {
+        return false;
+      }
+      return autocompleteOnKeyPressRef.current(event);
+    },
+    [inputMode],
   );
 
   const cancelButtonStyle = useMemo(
@@ -2614,6 +2659,7 @@ function ComposerContentImpl({
     teamSendBlocked ||
     isSubmitLoadingVisible ||
     (waitForGithubAutoAttachOnSubmit && githubAutoAttach.isResolving);
+  const isBtwInput = inputMode === "chat" && parseBtwQuestion(userInput) !== null;
 
   const messageInputAutoFocus = autoFocus && isDesktopWebBreakpoint;
   const submitLoadingPressHandler =
@@ -2660,6 +2706,24 @@ function ComposerContentImpl({
       onWorkspaceFile: handleWorkspaceFileDropped,
     }),
     [addImages, handleGenericFileItems, handleWorkspaceFileDropped],
+  );
+  const openBtw = useCallback(() => {
+    onBtwCommand?.("");
+  }, [onBtwCommand]);
+  const btwShortcut = useMemo(
+    () =>
+      onBtwCommand ? (
+        <Button
+          size="xs"
+          variant="ghost"
+          accessibilityLabel={t("agentBtw.open")}
+          onPress={openBtw}
+          testID="agent-btw-open"
+        >
+          /btw
+        </Button>
+      ) : undefined,
+    [onBtwCommand, openBtw, t],
   );
 
   return (
@@ -2729,13 +2793,16 @@ function ComposerContentImpl({
                   value={userInput}
                   onChangeText={handleUserInputChange}
                   onSubmit={handleSubmit}
+                  onSubmitOverride={handleBtwSubmit}
                   hasExternalContent={hasExternalContent}
                   allowEmptySubmit={allowEmptySubmit}
-                  submitButtonAccessibilityLabel={submitButtonAccessibilityLabel}
+                  submitButtonAccessibilityLabel={
+                    isBtwInput ? t("agentBtw.submitCommand") : submitButtonAccessibilityLabel
+                  }
                   submitButtonTestID={submitButtonTestID}
                   submitIcon={submitIcon}
-                  isSubmitDisabled={isSubmitDisabled}
-                  isSubmitLoading={isSubmitLoadingVisible}
+                  isSubmitDisabled={!isBtwInput && isSubmitDisabled}
+                  isSubmitLoading={!isBtwInput && isSubmitLoadingVisible}
                   preserveHeightOnSubmit={submitBehavior === "preserve-and-lock"}
                   attachments={selectedAttachments}
                   cwd={cwd}
@@ -2754,11 +2821,12 @@ function ComposerContentImpl({
                   disabled={isSubmitLoading}
                   leftContent={leftContent}
                   rightLeadingContent={rightLeadingContent}
+                  rightContent={btwShortcut}
                   activeActionContent={activeActionContent}
                   isAgentRunning={isAgentRunning}
                   defaultSendBehavior={activeSendBehavior}
                   onQueue={teamSelected ? undefined : handleQueue}
-                  onSubmitLoadingPress={submitLoadingPressHandler}
+                  onSubmitLoadingPress={isBtwInput ? undefined : submitLoadingPressHandler}
                   onKeyPress={handleCommandKeyPress}
                   onSelectionChange={handleSelectionChange}
                   onFocusChange={handleFocusChange}

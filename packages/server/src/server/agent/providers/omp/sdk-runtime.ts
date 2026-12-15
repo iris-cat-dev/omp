@@ -28,6 +28,7 @@ import {
   type OmpLocalModelGatewaySource,
 } from "./local-model-gateway.js";
 import {
+  supportsBundledOmpBtwSdk,
   supportsOmpDesktopTeamSdk,
   resolveOmpSdkInstallation,
   resolveOmpSdkBrokerEndpoint,
@@ -64,7 +65,17 @@ export interface OmpSdkRuntimeOptions {
 
 /** SDK state stays in a Node child while all Desktop RPC/event contracts remain shared. */
 export class OmpSdkRuntime implements OmpRuntime {
+  private configuredBtwSupport?: boolean;
+
   constructor(readonly options: OmpSdkRuntimeOptions) {}
+
+  get supportsBtw(): boolean {
+    const runtimeSettings = this.options.runtimeSettings;
+    return (this.configuredBtwSupport ??= supportsBundledOmpBtwSdk(
+      runtimeSettings,
+      createProviderEnv({ runtimeSettings }),
+    ));
+  }
 
   get supportsDesktopTeamWorkflow(): boolean {
     return supportsOmpDesktopTeamSdk(this.options.runtimeSettings);
@@ -226,10 +237,17 @@ export class OmpSdkRuntime implements OmpRuntime {
       input.onActivity?.("prepareMs", performance.now() - preparationStartedAt);
       const startStartedAt = performance.now();
       let credentialWorker: ChildProcess | undefined;
+      const enableNativeBtw =
+        input.enableBtw === true &&
+        !input.sandbox &&
+        !input.desktopTeamWorker &&
+        !credentialManagement &&
+        launch.protocolMode === "rpc-ui";
       const session = await startOmpRpcSession({
         launch,
         enableAskDialog: !input.sandbox,
         enableNativePlan: !input.sandbox && !input.noSession && !input.desktopTeamWorker,
+        enableNativeBtw,
         desktopTeam: input.desktopTeamWorker
           ? "worker"
           : enableDesktopTeamWorkflow
@@ -267,6 +285,14 @@ export class OmpSdkRuntime implements OmpRuntime {
         serviceTierToken,
         cleanup,
       });
+      if (
+        enableNativeBtw &&
+        (runtimeSettings?.ompSdkPath !== undefined ||
+          input.env?.[OMP_SDK_ROOT_ENV] === undefined)
+      ) {
+        // A session-specific SDK override cannot change the provider's cold capability.
+        this.configuredBtwSupport = !!session.btw;
+      }
       if (credentialWorker) {
         const worker = credentialWorker;
         session.manageProviderApiKeys = (operation) =>

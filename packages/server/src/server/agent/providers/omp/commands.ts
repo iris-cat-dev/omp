@@ -1,6 +1,38 @@
-import type { AgentSlashCommand, AgentSlashCommandKind } from "../../agent-sdk-types.js";
+import type {
+  AgentPromptInput,
+  AgentSlashCommand,
+  AgentSlashCommandKind,
+} from "../../agent-sdk-types.js";
 import type { OmpRpcSlashCommand } from "./rpc-types.js";
 import { OmpAvailableCommandsUpdateEventSchema, type OmpAvailableCommand } from "./rpc-types.js";
+
+const BTW_COMMAND_PREFIX = /^\s*\/btw(?=\s|$)/i;
+export const OMP_BTW_SLASH_COMMAND = {
+  name: "btw",
+  description: "Ask a side question without changing the conversation",
+  argumentHint: "[question]",
+  kind: "command",
+} as const satisfies AgentSlashCommand;
+
+export function readOmpBtwCommand(
+  prompt: AgentPromptInput,
+): { question: string; hasAttachments: boolean } | null {
+  if (typeof prompt === "string") {
+    const prefix = BTW_COMMAND_PREFIX.exec(prompt);
+    return prefix
+      ? { question: prompt.slice(prefix[0].length).trim(), hasAttachments: false }
+      : null;
+  }
+  const firstText = prompt.find((block) => block.type === "text" && block.text.trimStart());
+  if (firstText?.type !== "text" || !BTW_COMMAND_PREFIX.test(firstText.text)) return null;
+  const text: string[] = [];
+  let hasAttachments = false;
+  for (const block of prompt) {
+    if (block.type === "text") text.push(block.text);
+    else hasAttachments = true;
+  }
+  return { question: text.join("\n\n").replace(BTW_COMMAND_PREFIX, "").trim(), hasAttachments };
+}
 
 export const OMP_HANDLED_BUILTIN_SLASH_COMMANDS: readonly AgentSlashCommand[] = [
   {
@@ -40,6 +72,8 @@ export function mapOmpSlashCommands(commands: readonly OmpAvailableCommand[]): A
     OMP_HANDLED_BUILTIN_SLASH_COMMANDS.map((command) => [command.name, { ...command }]),
   );
   for (const command of commands) {
+    // /btw is always reserved in Desktop, never an extension alias or legacy prompt.
+    if (command.name.toLowerCase() === "btw") continue;
     const knownCommand = mappedCommands.get(command.name);
     mappedCommands.set(command.name, {
       name: command.name,

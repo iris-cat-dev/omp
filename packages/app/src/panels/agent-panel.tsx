@@ -104,6 +104,8 @@ import { AgentTracks, hasAgentTracks } from "@/panels/agent-tracks";
 import { useBackgroundProcesses } from "@/background-processes/query";
 import { hasVisibleBackgroundProcessState } from "@/background-processes/track";
 import { AGENT_TASK_PANEL_MIN_PANE_WIDTH, useAgentTaskPanel } from "@/panels/agent-task-panel";
+import { AgentBtwPanel, type AgentBtwPanelHandle } from "@/panels/agent-btw-panel";
+import { useHostFeature } from "@/runtime/host-features";
 import { useCreateFlowStore } from "@/stores/create-flow-store";
 import { buildDraftStoreKey, generateDraftId } from "@/stores/draft-keys";
 import { useDraftStore } from "@/stores/draft-store";
@@ -169,6 +171,7 @@ interface ChatAgentSelectedState extends ChatAgentStateShape {
   attentionReason: Agent["attentionReason"] | null;
   parentAgentId?: string | null;
   teamWorkerLeadId?: string;
+  isSandbox: boolean;
 }
 
 function resolveChatAgentFromSession(
@@ -204,6 +207,7 @@ const EMPTY_CHAT_AGENT_STATE: ChatAgentSelectedState = {
   archivedAt: null,
   requiresAttention: false,
   attentionReason: null,
+  isSandbox: false,
 };
 
 function selectChatAgentState(
@@ -232,6 +236,7 @@ function selectChatAgentState(
     attentionReason: agent.attentionReason ?? null,
     parentAgentId: agent.parentAgentId,
     teamWorkerLeadId: agent.labels[TEAM_WORKER_LABEL],
+    isSandbox: Boolean(agent.sandbox),
   };
 }
 
@@ -1354,6 +1359,22 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
       (feature) =>
         feature.type === "select" && feature.id === "workflow_mode" && feature.value === "team",
     ) === true;
+  const hostSupportsBtw = useHostFeature(serverId, "agentBtw");
+  const btwSupported =
+    hostSupportsBtw &&
+    agentState.provider === "omp" &&
+    !agentState.isSandbox &&
+    !isTeamWorker &&
+    !agentState.features?.some(
+      (feature) =>
+        feature.type === "select" && feature.id === "workflow_mode" && feature.value === "team",
+    ) &&
+    !historyUnavailable &&
+    !isArchivingCurrentAgent &&
+    // Cold snapshots written before capability negotiation do not include this flag.
+    agentState.capabilities?.supportsBtw !== false;
+  const btwPanelRef = useRef<AgentBtwPanelHandle>(null);
+  const openBtw = useCallback((question?: string) => btwPanelRef.current?.open(question) ?? false, []);
   const possibleLeadId = teamHistorySupported
     ? (teamWorkerLeadId ?? (canBeTeamLead ? agentId : null))
     : null;
@@ -1909,6 +1930,7 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
         onSendStatusChange={setSendStatus}
         teamSetup={teamSetup}
         teamSendBlocked={teamSendBlocked}
+        onBtwCommand={btwSupported ? openBtw : undefined}
       />
     </RenderProfile>
   );
@@ -2071,6 +2093,16 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
           <View style={styles.conversationBody}>
             {contentContainer}
             {taskPanelContent}
+            {btwSupported ? (
+              <AgentBtwPanel
+                key={`${serverId}:${agentId}`}
+                ref={btwPanelRef}
+                serverId={serverId}
+                agentId={agentId}
+                readOnly={Boolean(agentState.archivedAt)}
+                overlay={paneWidth < 800}
+              />
+            ) : null}
           </View>
 
           {showHistorySyncError ? (
@@ -2334,6 +2366,7 @@ const AgentComposerSection = memo(function AgentComposerSection({
   onSendStatusChange,
   teamSetup,
   teamSendBlocked,
+  onBtwCommand,
 }: {
   agentId?: string;
   serverId: string;
@@ -2350,12 +2383,22 @@ const AgentComposerSection = memo(function AgentComposerSection({
   onSendStatusChange: (status: ComposerSendStatus | null) => void;
   teamSetup?: LiveTeamSetup;
   teamSendBlocked: boolean;
+  onBtwCommand?: (question?: string) => boolean;
 }) {
+  const openBtwHistory = useCallback(() => {
+    onBtwCommand?.();
+  }, [onBtwCommand]);
   if (!agentId) {
     return null;
   }
   if (archivedAt) {
-    return <ArchivedAgentCallout serverId={serverId} agentId={agentId} />;
+    return (
+      <ArchivedAgentCallout
+        serverId={serverId}
+        agentId={agentId}
+        onOpenBtw={onBtwCommand ? openBtwHistory : undefined}
+      />
+    );
   }
   if (isArchivingCurrentAgent) {
     return null;
@@ -2376,6 +2419,7 @@ const AgentComposerSection = memo(function AgentComposerSection({
       onSendStatusChange={onSendStatusChange}
       teamSetup={teamSetup}
       teamSendBlocked={teamSendBlocked}
+      onBtwCommand={onBtwCommand}
     />
   );
 });
@@ -2394,6 +2438,7 @@ function ActiveAgentComposer({
   onSendStatusChange,
   teamSetup,
   teamSendBlocked,
+  onBtwCommand,
 }: {
   agentId: string;
   serverId: string;
@@ -2408,6 +2453,7 @@ function ActiveAgentComposer({
   onSendStatusChange: (status: ComposerSendStatus | null) => void;
   teamSetup?: LiveTeamSetup;
   teamSendBlocked: boolean;
+  onBtwCommand?: (question: string) => boolean;
 }) {
   const insets = useSafeAreaInsets();
   const isCompactFormFactor = useIsCompactFormFactor();
@@ -2528,6 +2574,7 @@ function ActiveAgentComposer({
         onMessageSent={onMessageSent}
         onSendStatusChange={onSendStatusChange}
         onClientSlashCommand={handleClientSlashCommand}
+        onBtwCommand={onBtwCommand}
         teamSetup={teamSetup}
         teamSendBlocked={teamSendBlocked}
         isCompactLayout={isCompactComposerLayout}
