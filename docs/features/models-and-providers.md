@@ -23,6 +23,8 @@ Use the connection method shown for your host: browser sign-in opens the provide
 
 Use **Model connections** to connect and manage providers. To start a chat, open a new conversation in your project and choose a model in the composer.
 
+For Gemini 4 Neon, Hydrogen, Carbon, or Gemini 3.5 Flash-Lite, search for **Google Gemini** in **Model connections** and choose **Use API key**. Add a [Gemini API key](https://aistudio.google.com/apikey), then select the model and its **Thinking** level in the composer. Neon and Carbon require the paid Gemini API tier. API requests use your key's Google Cloud project and do not draw from the Google AI Ultra third-party pilot allowance. OMP Desktop does not offer Google AI Ultra subscription sign-in.
+
 **Antigravity CLI** is listed separately in **Model connections** and the provider directory. It uses Google's official `agy` on the conversation host (discovering real models via `agy models` without touching OAuth tokens or `models.yml`). Use its entry to check detected models, view installation or `agy acp --login` instructions, and recheck detection, then select its models in the sidebar or conversation model picker. See [Antigravity conversations](conversations.md#antigravity-conversations).
 
 Fresh configurations can list built-in sign-in providers without API keys or custom providers. If OMP exits with `No models available` or `No default model selected`, Desktop retries RPC startup with an internal keyless bootstrap model while preserving existing provider settings and YAML comments. That hidden entry is excluded from provider settings, the YAML editor, and selectable catalogs; it cannot run conversations.
