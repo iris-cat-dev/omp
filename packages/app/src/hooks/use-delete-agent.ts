@@ -29,7 +29,10 @@ export async function deleteAgentOrWorkspace(
     for (const [workspaceKey, layout] of Object.entries(layoutStore.layoutByWorkspace)) {
       if (!workspaceKey.startsWith(serverPrefix)) continue;
       for (const tab of collectAllTabs(layout.root)) {
-        if (tab.target.kind === "agent" && tab.target.agentId === input.agentId) {
+        if (
+          (tab.target.kind === "agent" || tab.target.kind === "agent_btw") &&
+          tab.target.agentId === input.agentId
+        ) {
           layoutStore.closeTab(workspaceKey, tab.tabId);
         }
       }

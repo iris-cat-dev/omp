@@ -318,6 +318,9 @@ function getFallbackTabOptionLabel(
   if (tab.target.kind === "commit_diff") {
     return tab.target.sha.slice(0, 7);
   }
+  if (tab.target.kind === "agent_btw") {
+    return i18n.t("agentBtw.title");
+  }
   return labels.agent;
 }
 
@@ -358,6 +361,9 @@ function getFallbackTabOptionDescription(
   }
   if (tab.target.kind === "prompt_analysis") {
     return i18n.t("promptAnalysis.title");
+  }
+  if (tab.target.kind === "agent_btw") {
+    return i18n.t("agentBtw.title");
   }
   if (tab.target.kind === "commit_diff") {
     return tab.target.sha.slice(0, 7);
@@ -559,7 +565,11 @@ function MobileWorkspaceTabOption({
     }),
     [t],
   );
-  const pluginEntries = usePluginTabMenuEntries({ hostId: normalizedServerId, workspaceId: normalizedWorkspaceId, target: tab.target });
+  const pluginEntries = usePluginTabMenuEntries({
+    hostId: normalizedServerId,
+    workspaceId: normalizedWorkspaceId,
+    target: tab.target,
+  });
   const menuTestIDBase = `workspace-tab-menu-${tab.tabId}`;
   const menuEntries = buildWorkspaceTabMenuEntries({
     surface: "mobile",
@@ -1506,6 +1516,7 @@ function WorkspaceScreenContent({
       const session = useSessionStore.getState().sessions[normalizedServerId];
       const agentId =
         target.kind === "agent" ||
+        target.kind === "agent_btw" ||
         target.kind === "background_process" ||
         target.kind === "prompt_analysis"
           ? target.agentId
@@ -2001,7 +2012,12 @@ function WorkspaceScreenContent({
     }
     // Sidebar deletion can archive before this route finishes leaving. Read the
     // shared state at effect time so reconciliation cannot recreate its draft.
-    if (isWorkspaceArchivePending({ serverId: normalizedServerId, workspaceId: normalizedWorkspaceId })) {
+    if (
+      isWorkspaceArchivePending({
+        serverId: normalizedServerId,
+        workspaceId: normalizedWorkspaceId,
+      })
+    ) {
       return;
     }
 
@@ -3639,25 +3655,25 @@ function WorkspaceScreenContent({
   const workspaceHeaderActions = useMemo(
     () => (
       <>
-      <PluginWorkspaceMenu hostId={normalizedServerId} workspaceId={toolWorkspaceId} />
-      <WorkspaceHeaderActions
-        showPanels={Boolean(toolWorkspaceDirectory)}
-        showNewTab={Boolean(persistenceKey)}
-        bottomPaneOpen={isHeaderBottomPaneOpen}
-        onToggleBottomPane={handleToggleTerminalBelowFocusedPane}
-        bottomPaneKeys={splitPaneDownKeys?.[0] ?? []}
-        onToggleSidePanel={handleToggleSidePanel}
-        sidePanelLabel={sidePanelToggleLabel}
-        sidePanelOpen={sidePanelToggleAccessibilityState.expanded}
-        sidePanelKeys={EXPLORER_TOGGLE_KEYS}
-      >
-        <WorkspaceNewTabMenuContent
-          serverId={normalizedServerId}
-          purpose="primary"
-          paneId={focusedPaneIdOrUndefined}
-          align="end"
-        />
-      </WorkspaceHeaderActions>
+        <PluginWorkspaceMenu hostId={normalizedServerId} workspaceId={toolWorkspaceId} />
+        <WorkspaceHeaderActions
+          showPanels={Boolean(toolWorkspaceDirectory)}
+          showNewTab={Boolean(persistenceKey)}
+          bottomPaneOpen={isHeaderBottomPaneOpen}
+          onToggleBottomPane={handleToggleTerminalBelowFocusedPane}
+          bottomPaneKeys={splitPaneDownKeys?.[0] ?? []}
+          onToggleSidePanel={handleToggleSidePanel}
+          sidePanelLabel={sidePanelToggleLabel}
+          sidePanelOpen={sidePanelToggleAccessibilityState.expanded}
+          sidePanelKeys={EXPLORER_TOGGLE_KEYS}
+        >
+          <WorkspaceNewTabMenuContent
+            serverId={normalizedServerId}
+            purpose="primary"
+            paneId={focusedPaneIdOrUndefined}
+            align="end"
+          />
+        </WorkspaceHeaderActions>
       </>
     ),
     [

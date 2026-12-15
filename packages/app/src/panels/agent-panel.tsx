@@ -104,7 +104,7 @@ import { AgentTracks, hasAgentTracks } from "@/panels/agent-tracks";
 import { useBackgroundProcesses } from "@/background-processes/query";
 import { hasVisibleBackgroundProcessState } from "@/background-processes/track";
 import { AGENT_TASK_PANEL_MIN_PANE_WIDTH, useAgentTaskPanel } from "@/panels/agent-task-panel";
-import { AgentBtwPanel, type AgentBtwPanelHandle } from "@/panels/agent-btw-panel";
+import { dispatchAgentBtwCommand, openAgentBtwSplitTab } from "@/panels/agent-btw-controller";
 import { useHostFeature } from "@/runtime/host-features";
 import { useCreateFlowStore } from "@/stores/create-flow-store";
 import { buildDraftStoreKey, generateDraftId } from "@/stores/draft-keys";
@@ -1329,6 +1329,7 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
     [onTaskPaneLayout, onTeamPaneLayout],
   );
   const client = useHostRuntimeClient(serverId);
+  const isHostConnected = useHostRuntimeIsConnected(serverId);
   const [
     teamSupported,
     teamHistorySupported,
@@ -1373,8 +1374,6 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
     !isArchivingCurrentAgent &&
     // Cold snapshots written before capability negotiation do not include this flag.
     agentState.capabilities?.supportsBtw !== false;
-  const btwPanelRef = useRef<AgentBtwPanelHandle>(null);
-  const openBtw = useCallback((question?: string) => btwPanelRef.current?.open(question) ?? false, []);
   const possibleLeadId = teamHistorySupported
     ? (teamWorkerLeadId ?? (canBeTeamLead ? agentId : null))
     : null;
@@ -1660,6 +1659,29 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
   const approvalStage = workerApprovalStage ?? (hasNativeWorkerPermission ? "human" : null);
   const { tabId, openTab, workspaceId: paneWorkspaceId } = usePaneContext();
   const canSplitTeamWorker = supportsDesktopPaneSplits() && !compactFormFactor;
+  const openBtw = useCallback(
+    (question = ""): boolean => {
+      if (
+        !openAgentBtwSplitTab({
+          serverId,
+          agentId,
+          workspaceId,
+          paneWorkspaceId,
+          sourceTabId: tabId,
+          compactFormFactor: !canSplitTeamWorker,
+        })
+      ) {
+        return false;
+      }
+      return dispatchAgentBtwCommand({
+        serverId,
+        agentId,
+        question,
+        connected: isHostConnected,
+      });
+    },
+    [agentId, canSplitTeamWorker, isHostConnected, paneWorkspaceId, serverId, tabId, workspaceId],
+  );
   const handleBackToTeamLead = useCallback(() => {
     if (!teamWorkerLeadId) return;
     navigateToAgent({
@@ -2093,16 +2115,6 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
           <View style={styles.conversationBody}>
             {contentContainer}
             {taskPanelContent}
-            {btwSupported ? (
-              <AgentBtwPanel
-                key={`${serverId}:${agentId}`}
-                ref={btwPanelRef}
-                serverId={serverId}
-                agentId={agentId}
-                readOnly={Boolean(agentState.archivedAt)}
-                overlay={paneWidth < 800}
-              />
-            ) : null}
           </View>
 
           {showHistorySyncError ? (

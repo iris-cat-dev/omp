@@ -1493,6 +1493,43 @@ describe("workspace-layout-store actions", () => {
     ).toBe(chatId);
   });
 
+  it("persists and restores a split side-questions tab without losing its conversation owner", async () => {
+    await AsyncStorage.removeItem("workspace-layout-state");
+    const workspaceKey = createWorkspaceKey();
+    const source = createWorkspaceLayoutStore(createDeterministicWorkspaceLayoutIds());
+    await source.persist.rehydrate();
+    const chatTarget = { kind: "agent", agentId: "conversation", workspaceId: "checkout" } as const;
+    const btwTarget = {
+      kind: "agent_btw",
+      agentId: "conversation",
+      workspaceId: "checkout",
+    } as const;
+    source.getState().openTab({ workspaceKey, target: chatTarget, intent: "reveal" });
+    const btwId = source.getState().openTab({
+      workspaceKey,
+      target: btwTarget,
+      intent: "background",
+      placement: { mode: "pane", paneId: "main" },
+    })!;
+    const rightPaneId = source.getState().splitPane(workspaceKey, {
+      tabId: btwId,
+      targetPaneId: "main",
+      position: "right",
+    })!;
+    await vi.waitFor(async () => {
+      const stored = JSON.parse((await AsyncStorage.getItem("workspace-layout-state")) ?? "{}");
+      expect(collectAllTabs(stored.state.layoutByWorkspace[workspaceKey].root)).toMatchObject([
+        { target: chatTarget },
+        { target: btwTarget },
+      ]);
+    });
+    const restored = createWorkspaceLayoutStore(createDeterministicWorkspaceLayoutIds());
+    await restored.persist.rehydrate();
+    const layout = restored.getState().layoutByWorkspace[workspaceKey];
+    expect(findPaneContainingTab(layout.root, btwId)?.id).toBe(rightPaneId);
+    expect(layout.focusedPaneId).toBe(rightPaneId);
+  });
+
   it("persists and rehydrates independent Changes state through validated storage", async () => {
     await AsyncStorage.removeItem("workspace-layout-state");
     const workspaceKey = createWorkspaceKey();

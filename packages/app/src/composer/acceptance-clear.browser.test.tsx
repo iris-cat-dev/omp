@@ -146,7 +146,11 @@ function submitMessage(payload: MessagePayload): Promise<void> {
   return promise;
 }
 
-function Harness({ agentId, directSend, onBtwCommand }: {
+function Harness({
+  agentId,
+  directSend,
+  onBtwCommand,
+}: {
   agentId: string;
   directSend?: boolean;
   onBtwCommand?: (question: string) => boolean;
@@ -283,27 +287,43 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it.each([false, true])("handles /btw locally during an active turn (modified Enter: %s)", async (ctrlKey) => {
-  sendSettings.sendBehavior = "steer";
-  const agentId = "agent-a";
-  const store = useSessionStore.getState();
-  store.initializeSession(serverId, null as unknown as DaemonClient);
-  store.applyAgentTurnLiveness(serverId, agentId, {
-    type: "stream_open",
-    turn: { turnId: "main-turn", startedAt: new Date() },
-  });
-  const onBtwCommand = vi.fn(() => true);
-  await act(async () => root.render(<Harness agentId={agentId} onBtwCommand={onBtwCommand} />));
+it.each([false, true])(
+  "handles /btw locally during an active turn without rendering a /btw composer button (modified Enter: %s)",
+  async (ctrlKey) => {
+    sendSettings.sendBehavior = "steer";
+    const agentId = "agent-a";
+    const store = useSessionStore.getState();
+    store.initializeSession(serverId, null as unknown as DaemonClient);
+    store.applyAgentTurnLiveness(serverId, agentId, {
+      type: "stream_open",
+      turn: { turnId: "main-turn", startedAt: new Date() },
+    });
+    const onBtwCommand = vi.fn(() => true);
+    await act(async () => root.render(<Harness agentId={agentId} onBtwCommand={onBtwCommand} />));
 
-  act(() => {
-    edit("/btw Why?");
-    enter(ctrlKey);
-  });
-  expect(onBtwCommand).toHaveBeenCalledExactlyOnceWith("Why?");
-  expect(submissions).toEqual([]);
-  expect(useSessionStore.getState().sessions[serverId]?.queuedMessages.get(agentId) ?? []).toEqual([]);
-  expect(textarea().value).toBe("");
-});
+    expect(container.querySelector('[data-testid="agent-btw-open"]')).toBeNull();
+    expect(container.textContent).not.toContain("/btw");
+
+    act(() => {
+      edit("/btw");
+      enter(ctrlKey);
+    });
+    expect(onBtwCommand).toHaveBeenCalledExactlyOnceWith("");
+    expect(textarea().value).toBe("");
+
+    onBtwCommand.mockClear();
+    act(() => {
+      edit("/btw Why?");
+      enter(ctrlKey);
+    });
+    expect(onBtwCommand).toHaveBeenCalledExactlyOnceWith("Why?");
+    expect(submissions).toEqual([]);
+    expect(
+      useSessionStore.getState().sessions[serverId]?.queuedMessages.get(agentId) ?? [],
+    ).toEqual([]);
+    expect(textarea().value).toBe("");
+  },
+);
 
 it("does not send or clear an unsupported draft /btw invocation", async () => {
   const agentId = "agent-a";
@@ -466,8 +486,9 @@ it("prepares an unloaded conversation only when edited and shows restoration whi
   const waiting = divider.getByText(i18n.t("composer.input.waitingForMessageConfirmation"));
   await expect.element(waiting).toBeVisible();
   await act(async () => {
-    const submission = useSessionStore.getState().sessions[serverId]!.messageSubmissions
-      .get(agentId)![0]!;
+    const submission = useSessionStore
+      .getState()
+      .sessions[serverId]!.messageSubmissions.get(agentId)![0]!;
     store.setAgentStreamState(serverId, agentId, {
       acknowledgedClientMessageIds: [submission.clientMessageId],
     });

@@ -116,6 +116,33 @@ describe("prompt analysis tab identity", () => {
   });
 });
 
+describe("agent btw tab identity", () => {
+  it("normalizes, compares, and separates side-question tabs from their conversation", () => {
+    const target = normalizeWorkspaceTabTarget({
+      kind: "agent_btw",
+      agentId: " conversation-a ",
+      workspaceId: " checkout-a ",
+    });
+    expect(target).toEqual({
+      kind: "agent_btw",
+      agentId: "conversation-a",
+      workspaceId: "checkout-a",
+    });
+    const btw = {
+      kind: "agent_btw",
+      agentId: "conversation-a",
+      workspaceId: "checkout-a",
+    } as const;
+    expect(workspaceTabTargetsEqual(btw, btw)).toBe(true);
+    expect(workspaceTabTargetsEqual(btw, { ...btw, agentId: "conversation-b" })).toBe(false);
+    expect(workspaceTabTargetsEqual(btw, { ...btw, workspaceId: "checkout-b" })).toBe(false);
+    expect(buildDeterministicWorkspaceTabId(btw)).not.toBe(
+      buildDeterministicWorkspaceTabId({ kind: "agent", agentId: btw.agentId }),
+    );
+    expect(normalizeWorkspaceTabTarget({ kind: "agent_btw", agentId: " " })).toBeNull();
+  });
+});
+
 describe("provider subagent tab identity", () => {
   test("normalizes and compares the parent and provider child as one tab identity", () => {
     const target = normalizeWorkspaceTabTarget({

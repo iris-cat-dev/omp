@@ -1,15 +1,15 @@
 import type { AgentBtwEvent, AgentBtwRecord, AgentBtwTurn } from "@omp-desktop/protocol/agent-btw";
 import * as Clipboard from "expo-clipboard";
+import { ArrowUp, Check, Copy, MessageSquareQuote, Plus, Square } from "lucide-react-native";
 import {
   memo,
   useCallback,
   useEffect,
-  useImperativeHandle,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
-  type Ref,
+  type RefObject,
 } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -19,20 +19,33 @@ import {
   View,
   type NativeScrollEvent,
   type NativeSyntheticEvent,
+  type TextInputKeyPressEventData,
 } from "react-native";
 import Animated from "react-native-reanimated";
-import { StyleSheet } from "react-native-unistyles";
+import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import invariant from "tiny-invariant";
 import { MarkdownRenderer } from "@/components/markdown/renderer";
 import { Button } from "@/components/ui/button";
 import { EditingTextInput, type EditingTextInputHandle } from "@/components/ui/text-input";
+import { MAX_CONTENT_WIDTH } from "@/constants/layout";
+import { isWeb } from "@/constants/platform";
 import { useKeyboardShiftStyle } from "@/hooks/use-keyboard-shift-style";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
+import { useSessionStore } from "@/stores/session-store";
+import { proseLineHeight } from "@/styles/markdown-styles";
+import { ICON_SIZE, type Theme } from "@/styles/theme";
 import { toErrorMessage } from "@/utils/error-messages";
+import { isImeComposingKeyboardEvent } from "@/utils/keyboard-ime";
+import {
+  consumePendingAgentBtwCommand,
+  peekPendingAgentBtwCommand,
+  registerAgentBtwPanelHandler,
+  setAgentBtwRunning,
+  useAgentBtwIsRunning,
+} from "./agent-btw-controller";
 import { applyBtwEvent, latestBtwTurn } from "./agent-btw-state";
-
-export interface AgentBtwPanelHandle {
-  open(question?: string): boolean;
-}
+import { usePaneContext } from "./pane-context";
+import type { PanelDescriptor, PanelDescriptorContext, PanelRegistration } from "./panel-registry";
 
 type RecordEvent = Exclude<AgentBtwEvent, { type: "notice" }>;
 
@@ -41,20 +54,51 @@ interface AskAttempt {
   cancelledWhileStarting: boolean;
 }
 
-interface AgentBtwPanelProps {
-  ref: Ref<AgentBtwPanelHandle>;
-  agentId: string;
-  serverId: string;
-  readOnly: boolean;
-  overlay: boolean;
+type WebKeyPressEvent = NativeSyntheticEvent<
+  TextInputKeyPressEventData & {
+    shiftKey?: boolean;
+    metaKey?: boolean;
+    ctrlKey?: boolean;
+    isComposing?: boolean;
+    keyCode?: number;
+  }
+>;
+
+const ThemedArrowUp = withUnistyles(ArrowUp);
+const ThemedSquare = withUnistyles(Square);
+const ThemedPlus = withUnistyles(Plus);
+const ThemedCopy = withUnistyles(Copy);
+const ThemedCheck = withUnistyles(Check);
+const ThemedQuoteIcon = withUnistyles(MessageSquareQuote);
+const BtwTextInput = withUnistyles(EditingTextInput, (theme) => ({
+  placeholderTextColor: theme.colors.foregroundMuted,
+}));
+
+const foregroundIconMapping = (theme: Theme) => ({ color: theme.colors.foreground });
+const mutedIconMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
+
+function AgentBtwPanel() {
+  const { serverId, target } = usePaneContext();
+  invariant(target.kind === "agent_btw", "AgentBtwPanel requires agent_btw target");
+  return (
+    <AgentBtwPanelContent
+      key={JSON.stringify([serverId, target.agentId])}
+      serverId={serverId}
+      agentId={target.agentId}
+    />
+  );
 }
 
-export function AgentBtwPanel({ ref, agentId, serverId, readOnly, overlay }: AgentBtwPanelProps) {
+function AgentBtwPanelContent({ serverId, agentId }: { serverId: string; agentId: string }) {
   const { t } = useTranslation();
   const client = useHostRuntimeClient(serverId);
   const connected = useHostRuntimeIsConnected(serverId);
+  const readOnly = useSessionStore((state) => {
+    const session = state.sessions[serverId];
+    const agent = session?.agents.get(agentId) ?? session?.agentDetails.get(agentId);
+    return Boolean(agent?.archivedAt);
+  });
   const { style: keyboardStyle } = useKeyboardShiftStyle({ mode: "padding" });
-  const [open, setOpen] = useState(false);
   const [records, setRecords] = useState<AgentBtwRecord[]>([]);
   const [historyVersion, setHistoryVersion] = useState(0);
   const [historyLoading, setHistoryLoading] = useState(true);
@@ -76,11 +120,25 @@ export function AgentBtwPanel({ ref, agentId, serverId, readOnly, overlay }: Age
   const selected =
     selectedId === undefined ? records[0] : records.find(({ id }) => id === selectedId);
   const selectedTopicId = selected?.id;
+  const busy = starting !== null || Boolean(running);
+
+  useEffect(() => {
+    setAgentBtwRunning(serverId, agentId, busy);
+    return () => setAgentBtwRunning(serverId, agentId, false);
+  }, [agentId, busy, serverId]);
 
   const replaceQuestion = useCallback((text: string) => {
     setQuestion(text);
     questionInput.current?.replaceText(text);
   }, []);
+
+  const focusQuestionInput = useCallback(() => {
+    if (readOnly) return;
+    questionInput.current?.focus();
+    if (isWeb && typeof requestAnimationFrame === "function") {
+      requestAnimationFrame(() => questionInput.current?.focus());
+    }
+  }, [readOnly]);
 
   const receive = useCallback((event: AgentBtwEvent) => {
     if (event.type === "notice") {
@@ -91,6 +149,14 @@ export function AgentBtwPanel({ ref, agentId, serverId, readOnly, overlay }: Age
     const nextRecords = applyBtwEvent(recordsRef.current, event);
     recordsRef.current = nextRecords;
     setRecords(nextRecords);
+    if (
+      event.type === "record" &&
+      attemptRef.current &&
+      attemptRef.current.recordId === undefined &&
+      latestBtwTurn(event.record).status === "running"
+    ) {
+      setSelectedId(event.record.id);
+    }
   }, []);
 
   // Install the live listener before requesting any history, including after reconnect.
@@ -100,7 +166,7 @@ export function AgentBtwPanel({ ref, agentId, serverId, readOnly, overlay }: Age
   }, [agentId, client, connected, receive]);
 
   useEffect(() => {
-    if (!open || !client || !connected) return;
+    if (!client || !connected) return;
     const events: RecordEvent[] = [];
     retryBuffer.current = events;
     setHistoryLoading(true);
@@ -125,7 +191,7 @@ export function AgentBtwPanel({ ref, agentId, serverId, readOnly, overlay }: Age
     return () => {
       if (retryBuffer.current === events) retryBuffer.current = null;
     };
-  }, [agentId, client, connected, historyVersion, open]);
+  }, [agentId, client, connected, historyVersion]);
 
   const ask = useCallback(
     (text: string, recordId?: string): boolean => {
@@ -163,21 +229,42 @@ export function AgentBtwPanel({ ref, agentId, serverId, readOnly, overlay }: Age
     [agentId, client, connected, readOnly, receive, replaceQuestion, t],
   );
 
-  useImperativeHandle(
-    ref,
-    () => ({
-      open(text) {
-        setOpen(true);
-        if (!text) return true;
-        if (!client || !connected) {
-          setActionError(t("agentBtw.disconnected"));
-          return false;
-        }
-        return ask(text);
-      },
-    }),
-    [ask, client, connected, t],
+  const handleExternalCommand = useCallback(
+    (text: string): boolean => {
+      if (!text) {
+        focusQuestionInput();
+        return true;
+      }
+      if (readOnly) return false;
+      if (!client || !connected) {
+        setActionError(t("agentBtw.disconnected"));
+        return false;
+      }
+      return ask(text);
+    },
+    [ask, client, connected, focusQuestionInput, readOnly, t],
   );
+
+  useLayoutEffect(() => {
+    return registerAgentBtwPanelHandler(serverId, agentId, handleExternalCommand);
+  }, [agentId, handleExternalCommand, serverId]);
+
+  useEffect(() => {
+    const pending = peekPendingAgentBtwCommand(serverId, agentId);
+    if (!pending) return;
+    if (!pending.question) {
+      consumePendingAgentBtwCommand(serverId, agentId);
+      focusQuestionInput();
+      return;
+    }
+    if (readOnly) {
+      consumePendingAgentBtwCommand(serverId, agentId);
+      return;
+    }
+    if (!client || !connected) return;
+    consumePendingAgentBtwCommand(serverId, agentId);
+    ask(pending.question);
+  }, [agentId, ask, client, connected, focusQuestionInput, readOnly, serverId]);
 
   const cancel = useCallback(async () => {
     if (!client || !connected || cancelling) return;
@@ -207,29 +294,30 @@ export function AgentBtwPanel({ ref, agentId, serverId, readOnly, overlay }: Age
       setActionError(null);
       setCancelledWhileStarting(false);
       followAnswer.current = true;
+      focusQuestionInput();
     },
-    [replaceQuestion],
+    [focusQuestionInput, replaceQuestion],
   );
 
   useLayoutEffect(() => {
-    if (open && selectedTopicId) scrollRef.current?.scrollToEnd({ animated: false });
-  }, [open, selectedTopicId]);
+    if (selectedTopicId) scrollRef.current?.scrollToEnd({ animated: false });
+  }, [selectedTopicId]);
 
   const copyAnswer = useCallback(
-    async (answer: string) => {
+    async (answer: string): Promise<boolean> => {
       try {
-        if (!(await Clipboard.setStringAsync(answer))) setActionError(t("agentBtw.copyFailed"));
+        const ok = await Clipboard.setStringAsync(answer);
+        if (!ok) setActionError(t("agentBtw.copyFailed"));
+        return ok;
       } catch (error) {
         setActionError(toErrorMessage(error));
+        return false;
       }
     },
     [t],
   );
 
-  const busy = starting !== null || Boolean(running);
   const canAsk = connected && !busy && !cancelling;
-  const inputLabel = t(selected ? "agentBtw.followUpPlaceholder" : "agentBtw.askPlaceholder");
-  const closePanel = useCallback(() => setOpen(false), []);
   const retryHistory = useCallback(() => setHistoryVersion((current) => current + 1), []);
   const handleScroll = useCallback(({ nativeEvent }: NativeSyntheticEvent<NativeScrollEvent>) => {
     const { contentOffset, contentSize, layoutMeasurement } = nativeEvent;
@@ -243,33 +331,37 @@ export function AgentBtwPanel({ ref, agentId, serverId, readOnly, overlay }: Age
     if (text && canAsk) ask(text, selectedTopicId);
   }, [ask, canAsk, question, selectedTopicId]);
 
-  if (!open) return null;
+  const handleKeyPress = useCallback(
+    (event: WebKeyPressEvent) => {
+      if (!isWeb) return;
+      if (isImeComposingKeyboardEvent(event.nativeEvent)) return;
+      if (event.nativeEvent.key === "Enter" && !event.nativeEvent.shiftKey) {
+        event.preventDefault();
+        submitQuestion();
+      }
+    },
+    [submitQuestion],
+  );
+
+  const startNewTopic = useCallback(() => selectTopic(null), [selectTopic]);
+  const rootStyle = useMemo(() => [styles.root, keyboardStyle], [keyboardStyle]);
+  const scrollContentStyle = useMemo(
+    () => [styles.scrollContent, !selected && styles.scrollContentEmpty],
+    [selected],
+  );
 
   return (
-    <Animated.View
-      style={[styles.panel, overlay && styles.overlay, keyboardStyle]}
-      testID="agent-btw-panel"
-    >
-      <View style={styles.header}>
-        <Text accessibilityRole="header" style={styles.title}>
-          {t("agentBtw.title")}
-        </Text>
-        {!readOnly && busy ? (
-          <Button
-            size="xs"
-            variant="secondary"
-            onPress={cancel}
-            disabled={!connected || cancelling}
-            testID="agent-btw-cancel"
-          >
-            {cancelling ? t("agentBtw.cancelling") : t("agentBtw.cancel")}
-          </Button>
-        ) : null}
-        <Button size="xs" variant="ghost" onPress={closePanel} testID="agent-btw-close">
-          {t("common.actions.close")}
-        </Button>
-      </View>
-      <Text style={styles.muted}>{t(readOnly ? "agentBtw.readOnly" : "agentBtw.description")}</Text>
+    <Animated.View style={rootStyle} testID="agent-btw-panel">
+      {records.length > 0 ? (
+        <BtwTopics
+          records={records}
+          selectedId={selectedTopicId}
+          readOnly={readOnly}
+          disabled={starting !== null}
+          onSelect={selectTopic}
+        />
+      ) : null}
+
       <BtwFeedback
         connected={connected}
         starting={starting !== null}
@@ -281,54 +373,173 @@ export function AgentBtwPanel({ ref, agentId, serverId, readOnly, overlay }: Age
         historyError={historyError}
         onRetry={retryHistory}
       />
-      <BtwTopics
-        records={records}
-        selectedId={selectedTopicId}
-        readOnly={readOnly}
-        disabled={starting !== null}
-        onSelect={selectTopic}
-      />
+
       <ScrollView
         ref={scrollRef}
         style={styles.grow}
-        contentContainerStyle={styles.turns}
+        contentContainerStyle={scrollContentStyle}
         keyboardShouldPersistTaps="handled"
         scrollEventThrottle={16}
         onScroll={handleScroll}
         onContentSizeChange={scrollToAnswer}
       >
-        <BtwAnswers
-          record={selected}
-          connected={connected}
-          loading={historyLoading}
-          readOnly={readOnly}
-          onCopy={copyAnswer}
-        />
+        <View style={styles.centeredContent}>
+          <BtwAnswers
+            record={selected}
+            connected={connected}
+            loading={historyLoading}
+            readOnly={readOnly}
+            onCopy={copyAnswer}
+          />
+        </View>
       </ScrollView>
-      {!readOnly ? (
-        <View style={styles.askRow}>
-          <EditingTextInput
-            ref={questionInput}
+
+      <BtwComposer
+        readOnly={readOnly}
+        questionInputRef={questionInput}
+        hasSelectedTopic={Boolean(selected)}
+        question={question}
+        starting={starting !== null}
+        busy={busy}
+        connected={connected}
+        cancelling={cancelling}
+        canAsk={canAsk}
+        onChangeText={setQuestion}
+        onKeyPress={isWeb ? handleKeyPress : undefined}
+        onStartNewTopic={startNewTopic}
+        onCancel={cancel}
+        onSubmit={submitQuestion}
+      />
+    </Animated.View>
+  );
+}
+
+function BtwComposer({
+  readOnly,
+  questionInputRef,
+  hasSelectedTopic,
+  question,
+  starting,
+  busy,
+  connected,
+  cancelling,
+  canAsk,
+  onChangeText,
+  onKeyPress,
+  onStartNewTopic,
+  onCancel,
+  onSubmit,
+}: {
+  readOnly: boolean;
+  questionInputRef: RefObject<EditingTextInputHandle | null>;
+  hasSelectedTopic: boolean;
+  question: string;
+  starting: boolean;
+  busy: boolean;
+  connected: boolean;
+  cancelling: boolean;
+  canAsk: boolean;
+  onChangeText: (text: string) => void;
+  onKeyPress?: (event: WebKeyPressEvent) => void;
+  onStartNewTopic: () => void;
+  onCancel: () => void;
+  onSubmit: () => void;
+}) {
+  const { t } = useTranslation();
+  const modeChipStyle = useMemo(
+    () => [styles.modeChip, starting && styles.disabledOpacity],
+    [starting],
+  );
+  const cancelDisabled = !connected || cancelling;
+  const cancelButtonStyle = useMemo(
+    () => [styles.actionCircle, cancelDisabled && styles.disabledOpacity],
+    [cancelDisabled],
+  );
+  const askDisabled = !canAsk || !question.trim();
+  const askButtonStyle = useMemo(
+    () => [styles.actionCircle, askDisabled && styles.disabledOpacity],
+    [askDisabled],
+  );
+
+  if (readOnly) {
+    return (
+      <View style={styles.readOnlyFooter}>
+        <Text style={styles.muted}>{t("agentBtw.readOnly")}</Text>
+      </View>
+    );
+  }
+
+  const inputLabel = t(
+    hasSelectedTopic ? "agentBtw.followUpPlaceholder" : "agentBtw.askPlaceholder",
+  );
+
+  return (
+    <View style={styles.composerRail}>
+      <View style={styles.centeredContent}>
+        <View style={styles.composerCard}>
+          <BtwTextInput
+            ref={questionInputRef}
+            multiline
+            blurOnSubmit={false}
             accessibilityLabel={inputLabel}
             placeholder={inputLabel}
             initialValue={question}
-            onChangeText={setQuestion}
-            onSubmitEditing={submitQuestion}
+            onChangeText={onChangeText}
+            onKeyPress={onKeyPress}
             editable={!starting}
-            style={styles.input}
+            style={styles.composerInput}
             testID="agent-btw-input"
           />
-          <Button
-            size="sm"
-            onPress={submitQuestion}
-            disabled={!canAsk || !question.trim()}
-            testID="agent-btw-ask"
-          >
-            {t(selected ? "agentBtw.followUp" : "agentBtw.ask")}
-          </Button>
+          <View style={styles.composerToolbar}>
+            <View style={styles.composerLeftGroup}>
+              {hasSelectedTopic ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={t("agentBtw.newTopic")}
+                  onPress={onStartNewTopic}
+                  disabled={starting}
+                  style={modeChipStyle}
+                >
+                  <ThemedPlus size={ICON_SIZE.sm} uniProps={mutedIconMapping} />
+                  <Text style={styles.modeChipText}>{t("agentBtw.newTopic")}</Text>
+                </Pressable>
+              ) : (
+                <View style={styles.scopeBadge}>
+                  <ThemedQuoteIcon size={ICON_SIZE.sm} uniProps={mutedIconMapping} />
+                  <Text style={styles.scopeBadgeText}>{t("agentBtw.title")}</Text>
+                </View>
+              )}
+            </View>
+
+            <View style={styles.composerRightGroup}>
+              {busy ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={cancelling ? t("agentBtw.cancelling") : t("agentBtw.cancel")}
+                  onPress={onCancel}
+                  disabled={cancelDisabled}
+                  style={cancelButtonStyle}
+                  testID="agent-btw-cancel"
+                >
+                  <ThemedSquare size={12} uniProps={foregroundIconMapping} />
+                </Pressable>
+              ) : (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={t(hasSelectedTopic ? "agentBtw.followUp" : "agentBtw.ask")}
+                  onPress={onSubmit}
+                  disabled={askDisabled}
+                  style={askButtonStyle}
+                  testID="agent-btw-ask"
+                >
+                  <ThemedArrowUp size={ICON_SIZE.md} uniProps={foregroundIconMapping} />
+                </Pressable>
+              )}
+            </View>
+          </View>
         </View>
-      ) : null}
-    </Animated.View>
+      </View>
+    </View>
   );
 }
 
@@ -348,9 +559,10 @@ function BtwTopics({
   const { t } = useTranslation();
   if (readOnly && records.length === 0) return null;
   return (
-    <View style={styles.topics}>
+    <View style={styles.topicsBar}>
       <ScrollView
         horizontal
+        showsHorizontalScrollIndicator={false}
         keyboardShouldPersistTaps="handled"
         contentContainerStyle={styles.topicList}
       >
@@ -389,17 +601,33 @@ function BtwAnswers({
   connected: boolean;
   loading: boolean;
   readOnly: boolean;
-  onCopy: (answer: string) => Promise<void>;
+  onCopy: (answer: string) => Promise<boolean>;
 }) {
   const { t } = useTranslation();
   if (record) {
-    return [record, ...(record.followUps ?? [])].map((turn) => (
-      <BtwTurn key={`${record.id}:${turn.createdAt}`} turn={turn} onCopy={onCopy} />
-    ));
+    return (
+      <View style={styles.turns}>
+        {[record, ...(record.followUps ?? [])].map((turn) => (
+          <BtwTurn key={`${record.id}:${turn.createdAt}`} turn={turn} onCopy={onCopy} />
+        ))}
+      </View>
+    );
   }
-  let label = readOnly ? "agentBtw.emptyHistory" : "agentBtw.empty";
-  if (connected && loading) label = "agentBtw.loading";
-  return <Text style={styles.muted}>{t(label)}</Text>;
+  let description: string;
+  if (connected && loading) {
+    description = t("agentBtw.loading");
+  } else if (readOnly) {
+    description = t("agentBtw.emptyHistory");
+  } else {
+    description = t("agentBtw.description");
+  }
+  return (
+    <View style={styles.emptyState}>
+      <ThemedQuoteIcon size={ICON_SIZE.lg} uniProps={mutedIconMapping} />
+      <Text style={styles.emptyTitle}>{t("agentBtw.title")}</Text>
+      <Text style={styles.emptyDescription}>{description}</Text>
+    </View>
+  );
 }
 
 function BtwFeedback({
@@ -430,34 +658,42 @@ function BtwFeedback({
   else if (runningId && runningId !== selectedId) status = t("agentBtw.status.running");
   else if (cancelledWhileStarting && !starting) status = t("agentBtw.status.cancelled");
 
+  if (!status && !notice && !actionError && !historyError) {
+    return null;
+  }
+
   return (
-    <>
-      {status ? (
-        <Text role="status" style={styles.muted}>
-          {status}
-        </Text>
-      ) : null}
-      {notice ? (
-        <Text accessibilityRole="alert" style={styles.error} testID="agent-btw-notice">
-          {t("agentBtw.persistenceError", { message: notice })}
-        </Text>
-      ) : null}
-      {actionError ? (
-        <Text accessibilityRole="alert" style={styles.error}>
-          {actionError}
-        </Text>
-      ) : null}
-      {historyError ? (
-        <View style={styles.historyError}>
-          <Text accessibilityRole="alert" style={[styles.error, styles.grow]}>
-            {t("agentBtw.historyError", { message: historyError })}
-          </Text>
-          <Button size="xs" variant="secondary" onPress={onRetry} disabled={!connected}>
-            {t("common.actions.retry")}
-          </Button>
+    <View style={styles.feedbackRail}>
+      <View style={styles.centeredContent}>
+        <View style={styles.feedbackStack}>
+          {status ? (
+            <Text role="status" style={styles.muted}>
+              {status}
+            </Text>
+          ) : null}
+          {notice ? (
+            <Text accessibilityRole="alert" style={styles.error} testID="agent-btw-notice">
+              {t("agentBtw.persistenceError", { message: notice })}
+            </Text>
+          ) : null}
+          {actionError ? (
+            <Text accessibilityRole="alert" style={styles.error}>
+              {actionError}
+            </Text>
+          ) : null}
+          {historyError ? (
+            <View style={styles.historyError}>
+              <Text accessibilityRole="alert" style={[styles.error, styles.grow]}>
+                {t("agentBtw.historyError", { message: historyError })}
+              </Text>
+              <Button size="xs" variant="secondary" onPress={onRetry} disabled={!connected}>
+                {t("common.actions.retry")}
+              </Button>
+            </View>
+          ) : null}
         </View>
-      ) : null}
-    </>
+      </View>
+    </View>
   );
 }
 
@@ -486,7 +722,8 @@ function TopicButton({
       style={[styles.topic, active && styles.topicSelected]}
       testID={id === null ? "agent-btw-new" : `agent-btw-topic-${id}`}
     >
-      <Text numberOfLines={1} style={styles.text}>
+      {id === null ? <ThemedPlus size={12} uniProps={mutedIconMapping} /> : null}
+      <Text numberOfLines={1} style={[styles.topicText, active && styles.topicTextSelected]}>
         {text}
       </Text>
     </Pressable>
@@ -498,16 +735,52 @@ const BtwTurn = memo(function BtwTurn({
   onCopy,
 }: {
   turn: AgentBtwTurn;
-  onCopy: (answer: string) => Promise<void>;
+  onCopy: (answer: string) => Promise<boolean>;
 }) {
   const { t } = useTranslation();
-  const copy = useCallback(() => void onCopy(turn.answer), [onCopy, turn.answer]);
+  const [copied, setCopied] = useState(false);
+  const copyTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+
+  useEffect(() => {
+    return () => {
+      clearTimeout(copyTimer.current);
+    };
+  }, []);
+
+  const resetCopied = useCallback(() => setCopied(false), []);
+  const runCopy = useCallback(async () => {
+    if (!(await onCopy(turn.answer))) return;
+    setCopied(true);
+    clearTimeout(copyTimer.current);
+    copyTimer.current = setTimeout(resetCopied, 1500);
+  }, [onCopy, resetCopied, turn.answer]);
+  const copy = useCallback(() => {
+    void runCopy();
+  }, [runCopy]);
+
   return (
     <View style={styles.turn} testID="agent-btw-turn">
-      <Text selectable style={styles.question}>
-        {turn.question}
-      </Text>
-      <View style={styles.turnActions}>
+      <View style={styles.questionRow}>
+        <View style={styles.questionBubble}>
+          <Text selectable style={styles.questionText}>
+            {turn.question}
+          </Text>
+        </View>
+      </View>
+
+      {turn.answer ? (
+        <View style={styles.answerBody}>
+          <MarkdownRenderer variant="conversation" text={turn.answer} />
+        </View>
+      ) : null}
+
+      {turn.error ? (
+        <Text accessibilityRole="alert" style={styles.error}>
+          {turn.error}
+        </Text>
+      ) : null}
+
+      <View style={styles.turnFooter}>
         <Text
           role="status"
           style={turn.status === "error" ? styles.error : styles.muted}
@@ -516,74 +789,295 @@ const BtwTurn = memo(function BtwTurn({
           {t(`agentBtw.status.${turn.status}`)}
         </Text>
         {turn.answer ? (
-          <Button size="xs" variant="ghost" onPress={copy} testID="agent-btw-copy">
-            {t("agentBtw.copy")}
-          </Button>
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t("agentBtw.copy")}
+            onPress={copy}
+            style={styles.copyButton}
+            testID="agent-btw-copy"
+          >
+            {copied ? (
+              <ThemedCheck size={13} uniProps={mutedIconMapping} />
+            ) : (
+              <ThemedCopy size={13} uniProps={mutedIconMapping} />
+            )}
+            <Text style={styles.copyButtonText}>{t("agentBtw.copy")}</Text>
+          </Pressable>
         ) : null}
       </View>
-      {turn.answer ? <MarkdownRenderer variant="compact" text={turn.answer} /> : null}
-      {turn.error ? (
-        <Text accessibilityRole="alert" style={styles.error}>
-          {turn.error}
-        </Text>
-      ) : null}
     </View>
   );
 });
 
+function useAgentBtwDescriptor(
+  target: { kind: "agent_btw"; agentId: string },
+  context: PanelDescriptorContext,
+): PanelDescriptor {
+  const { t } = useTranslation();
+  const agentTitle = useSessionStore((state) => {
+    const session = state.sessions[context.serverId];
+    return (
+      session?.agents.get(target.agentId)?.title ??
+      session?.agentDetails.get(target.agentId)?.title ??
+      null
+    );
+  });
+  const isRunning = useAgentBtwIsRunning(context.serverId, target.agentId);
+  const title = t("agentBtw.title");
+
+  return {
+    label: title,
+    subtitle: agentTitle ?? title,
+    tooltip: agentTitle ? `${title} · ${agentTitle}` : title,
+    titleState: "ready",
+    icon: MessageSquareQuote,
+    statusBucket: isRunning ? "running" : null,
+  };
+}
+
+export const agentBtwPanelRegistration: PanelRegistration<"agent_btw"> = {
+  kind: "agent_btw",
+  resourceKey: (target) => target.agentId,
+  component: AgentBtwPanel,
+  useDescriptor: useAgentBtwDescriptor,
+};
+
 const styles = StyleSheet.create((theme) => ({
-  panel: {
-    width: 400,
-    flexShrink: 0,
+  root: {
+    flex: 1,
     minHeight: 0,
     backgroundColor: theme.colors.surface0,
-    borderLeftWidth: theme.borderWidth[1],
+  },
+  centeredContent: {
+    width: "100%",
+    maxWidth: MAX_CONTENT_WIDTH,
+    alignSelf: "center",
+  },
+  topicsBar: {
+    flexShrink: 0,
+    borderBottomWidth: theme.borderWidth[1],
     borderColor: theme.colors.border,
-    padding: theme.spacing[3],
+    paddingHorizontal: theme.spacing[4],
+    paddingVertical: theme.spacing[2],
+  },
+  topicList: {
+    flexDirection: "row",
+    alignItems: "center",
     gap: theme.spacing[2],
   },
-  overlay: { position: "absolute", inset: 0, width: "100%", borderLeftWidth: 0, zIndex: 2 },
-  header: { flexDirection: "row", alignItems: "center", gap: theme.spacing[2] },
-  historyError: { flexDirection: "row", alignItems: "center", gap: theme.spacing[2] },
-  title: {
-    flex: 1,
-    color: theme.colors.foreground,
-    fontSize: theme.fontSize.lg,
-    fontWeight: "600",
-  },
-  text: { color: theme.colors.foreground },
-  muted: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
-  error: { color: theme.colors.statusDanger, fontSize: theme.fontSize.sm },
-  grow: { flex: 1, minHeight: 0 },
-  topics: { flexShrink: 0 },
-  topicList: { gap: theme.spacing[2] },
   topic: {
-    maxWidth: 208,
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[1],
+    maxWidth: 220,
     paddingHorizontal: theme.spacing[2],
     paddingVertical: theme.spacing[1],
     borderRadius: theme.borderRadius.md,
     borderWidth: theme.borderWidth[1],
     borderColor: theme.colors.border,
+    backgroundColor: theme.colors.surface0,
   },
-  topicSelected: { backgroundColor: theme.colors.surface2, borderColor: theme.colors.borderAccent },
-  turns: { gap: theme.spacing[2] },
-  turn: {
-    gap: theme.spacing[1],
-    paddingVertical: theme.spacing[2],
-    borderBottomWidth: theme.borderWidth[1],
-    borderColor: theme.colors.border,
+  topicSelected: {
+    backgroundColor: theme.colors.surface2,
+    borderColor: theme.colors.borderAccent,
   },
-  question: { color: theme.colors.foreground, fontWeight: "600" },
-  turnActions: { flexDirection: "row", justifyContent: "space-between", alignItems: "center" },
-  askRow: { flexDirection: "row", alignItems: "center", gap: theme.spacing[2] },
-  input: {
-    flex: 1,
-    minWidth: 0,
-    paddingHorizontal: theme.spacing[2],
-    paddingVertical: theme.spacing[2],
-    borderWidth: theme.borderWidth[1],
-    borderColor: theme.colors.border,
-    borderRadius: theme.borderRadius.md,
+  topicText: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
+    flexShrink: 1,
+  },
+  topicTextSelected: {
     color: theme.colors.foreground,
+    fontWeight: theme.fontWeight.medium,
+  },
+  feedbackRail: {
+    flexShrink: 0,
+    paddingHorizontal: theme.spacing[4],
+    paddingTop: theme.spacing[2],
+  },
+  feedbackStack: {
+    gap: theme.spacing[1.5],
+  },
+  historyError: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[2],
+  },
+  grow: {
+    flex: 1,
+    minHeight: 0,
+  },
+  scrollContent: {
+    flexGrow: 1,
+    paddingHorizontal: theme.spacing[4],
+    paddingVertical: theme.spacing[4],
+  },
+  scrollContentEmpty: {
+    justifyContent: "center",
+  },
+  emptyState: {
+    alignItems: "center",
+    justifyContent: "center",
+    gap: theme.spacing[2],
+    paddingVertical: theme.spacing[8],
+    paddingHorizontal: theme.spacing[4],
+  },
+  emptyTitle: {
+    color: theme.colors.foreground,
+    fontSize: theme.fontSize.lg,
+    fontWeight: theme.fontWeight.semibold,
+  },
+  emptyDescription: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.base,
+    textAlign: "center",
+    maxWidth: 420,
+  },
+  turns: {
+    gap: theme.spacing[6],
+  },
+  turn: {
+    gap: theme.spacing[3],
+  },
+  questionRow: {
+    flexDirection: "row",
+    justifyContent: "flex-end",
+    ...(isWeb ? { userSelect: "text" as const } : {}),
+  },
+  questionBubble: {
+    maxWidth: "85%",
+    backgroundColor: theme.colors.surfaceUserMessage,
+    borderRadius: theme.borderRadius["2xl"],
+    borderTopRightRadius: theme.borderRadius.sm,
+    paddingHorizontal: theme.spacing[4],
+    paddingVertical: theme.spacing[3],
+  },
+  questionText: {
+    color: theme.colors.foreground,
+    fontSize: theme.fontSize.content,
+    fontWeight: theme.fontWeight.medium,
+    ...(isWeb
+      ? {
+          lineHeight: proseLineHeight(theme.fontSize.content),
+          overflowWrap: "anywhere" as const,
+        }
+      : {}),
+  },
+  answerBody: {
+    minWidth: 0,
+  },
+  turnFooter: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[3],
+  },
+  copyButton: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[1],
+    paddingHorizontal: theme.spacing[1.5],
+    paddingVertical: theme.spacing[0.5],
+    borderRadius: theme.borderRadius.sm,
+  },
+  copyButtonText: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
+  },
+  muted: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
+  },
+  error: {
+    color: theme.colors.statusDanger,
+    fontSize: theme.fontSize.sm,
+  },
+  composerRail: {
+    flexShrink: 0,
+    paddingHorizontal: theme.spacing[4],
+    paddingTop: theme.spacing[2],
+    paddingBottom: theme.spacing[4],
+  },
+  composerCard: {
+    backgroundColor: theme.colors.surfaceComposer,
+    borderWidth: theme.borderWidth[1],
+    borderColor: theme.colors.borderAccent,
+    borderRadius: theme.borderRadius.xl,
+    ...theme.shadow.sm,
+    paddingHorizontal: theme.spacing[4],
+    paddingVertical: theme.spacing[3],
+    gap: theme.spacing[2],
+  },
+  composerInput: {
+    width: "100%",
+    minHeight: isWeb ? 44 : 30,
+    maxHeight: 160,
+    color: theme.colors.foreground,
+    fontSize: theme.fontSize.content,
+    fontWeight: theme.fontWeight.normal,
+    lineHeight: theme.fontSize.content * 1.4,
+    ...(isWeb
+      ? ({
+          outlineStyle: "none",
+          outlineWidth: 0,
+          outlineColor: "transparent",
+        } as object)
+      : {}),
+  },
+  composerToolbar: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: theme.spacing[2],
+  },
+  composerLeftGroup: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[2],
+  },
+  composerRightGroup: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[2],
+  },
+  scopeBadge: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[1.5],
+  },
+  scopeBadgeText: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
+  },
+  modeChip: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[1],
+    paddingHorizontal: theme.spacing[2],
+    paddingVertical: theme.spacing[1],
+    borderRadius: theme.borderRadius.md,
+    backgroundColor: theme.colors.surface2,
+  },
+  modeChipText: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
+  },
+  actionCircle: {
+    width: 28,
+    height: 28,
+    borderRadius: theme.borderRadius.full,
+    backgroundColor: theme.colors.surface4,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  disabledOpacity: {
+    opacity: 0.45,
+  },
+  readOnlyFooter: {
+    flexShrink: 0,
+    borderTopWidth: theme.borderWidth[1],
+    borderColor: theme.colors.border,
+    paddingHorizontal: theme.spacing[4],
+    paddingVertical: theme.spacing[3],
+    alignItems: "center",
   },
 }));

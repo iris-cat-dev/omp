@@ -51,6 +51,7 @@ export function closeWorkspaceAgentTabs(snapshot: WorkspaceTabCleanupSnapshot): 
       const target = tab.target;
       const ownerAgentId =
         target.kind === "agent" ||
+        target.kind === "agent_btw" ||
         target.kind === "background_process" ||
         target.kind === "prompt_analysis"
           ? target.agentId

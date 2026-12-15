@@ -1,3 +1,4 @@
+import { agentBtwPanelRegistration } from "@/panels/agent-btw-panel";
 import { agentPanelRegistration } from "@/panels/agent-panel";
 import { commitDiffPanelRegistration, workingDiffPanelRegistration } from "@/panels/diff-panel";
 import { draftPanelRegistration } from "@/panels/draft-panel";
@@ -24,6 +25,7 @@ export function ensurePanelsRegistered(): void {
   registerPanel(draftPanelRegistration);
   registerPanel(newTabPanelRegistration);
   registerPanel(agentPanelRegistration);
+  registerPanel(agentBtwPanelRegistration);
   registerPanel(providerSubagentPanelRegistration);
   registerPanel(promptAnalysisPanelRegistration);
   registerPanel(setupPanelRegistration);

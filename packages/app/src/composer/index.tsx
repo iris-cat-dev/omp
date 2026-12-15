@@ -2734,24 +2734,6 @@ function ComposerContentImpl({
     }),
     [addImages, handleGenericFileItems, handleWorkspaceFileDropped],
   );
-  const openBtw = useCallback(() => {
-    onBtwCommand?.("");
-  }, [onBtwCommand]);
-  const btwShortcut = useMemo(
-    () =>
-      onBtwCommand ? (
-        <Button
-          size="xs"
-          variant="ghost"
-          accessibilityLabel={t("agentBtw.open")}
-          onPress={openBtw}
-          testID="agent-btw-open"
-        >
-          /btw
-        </Button>
-      ) : undefined,
-    [onBtwCommand, openBtw, t],
-  );
 
   return (
     <>
@@ -2848,7 +2830,6 @@ function ComposerContentImpl({
                   disabled={isSubmitLoading}
                   leftContent={leftContent}
                   rightLeadingContent={rightLeadingContent}
-                  rightContent={btwShortcut}
                   activeActionContent={activeActionContent}
                   isAgentRunning={isAgentRunning}
                   defaultSendBehavior={activeSendBehavior}

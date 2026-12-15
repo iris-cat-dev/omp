@@ -67,6 +67,10 @@ function normalizeSimpleWorkspaceTabTarget(value: WorkspaceTabTarget): Workspace
       const agentId = trimNonEmpty(value.agentId);
       return agentId ? { kind: "agent", agentId } : null;
     }
+    case "agent_btw": {
+      const agentId = trimNonEmpty(value.agentId);
+      return agentId ? { kind: "agent_btw", agentId } : null;
+    }
     case "prompt_analysis": {
       const agentId = trimNonEmpty(value.agentId);
       return agentId ? { kind: "prompt_analysis", agentId } : null;
@@ -144,6 +148,9 @@ export function workspaceTabTargetsEqual(
     );
   }
   if (left.kind === "agent" && right.kind === "agent") {
+    return left.agentId === right.agentId;
+  }
+  if (left.kind === "agent_btw" && right.kind === "agent_btw") {
     return left.agentId === right.agentId;
   }
   if (left.kind === "provider_subagent" && right.kind === "provider_subagent") {
@@ -268,9 +275,21 @@ function buildUnboundWorkspaceTabId(target: WorkspaceTabTarget): string {
   if (target.kind === "agent") {
     return `agent_${target.agentId}`;
   }
+  if (target.kind === "agent_btw") {
+    return `agent_btw_${target.agentId}`;
+  }
   if (target.kind === "prompt_analysis") {
     return `prompt_analysis_${target.agentId}`;
   }
+  return buildSecondaryUnboundWorkspaceTabId(target);
+}
+
+function buildSecondaryUnboundWorkspaceTabId(
+  target: Exclude<
+    WorkspaceTabTarget,
+    { kind: "new_tab" | "draft" | "agent" | "agent_btw" | "prompt_analysis" }
+  >,
+): string {
   if (target.kind === "provider_subagent") {
     return `provider_subagent_${target.parentAgentId.length}_${target.parentAgentId}_${target.subagentId.length}_${target.subagentId}`;
   }

@@ -25,6 +25,11 @@ describe("deleteAgentOrWorkspace", () => {
 
   it.each([true, false])("closes an agent-only deletion with active=%s", async (active) => {
     openAgent("server-a:workspace-1", "agent-1");
+    useWorkspaceLayoutStore.getState().openTab({
+      workspaceKey: "server-a:workspace-1",
+      target: { kind: "agent_btw", agentId: "agent-1" },
+      intent: "background",
+    });
     openAgent("server-a:workspace-1", "survivor");
     if (active) openAgent("server-a:workspace-1", "agent-1");
     openAgent("server-b:workspace-1", "agent-1");
@@ -39,7 +44,7 @@ describe("deleteAgentOrWorkspace", () => {
     const layout = useWorkspaceLayoutStore.getState().layoutByWorkspace["server-a:workspace-1"];
     expect(
       collectAllTabs(layout.root)
-        .filter((tab) => tab.target.kind === "agent")
+        .filter((tab) => tab.target.kind === "agent" || tab.target.kind === "agent_btw")
         .map((tab) => tab.target),
     ).toEqual([{ kind: "agent", agentId: "survivor" }]);
     expect(useWorkspaceLayoutStore.getState().layoutByWorkspace["server-b:workspace-1"]).toBe(
