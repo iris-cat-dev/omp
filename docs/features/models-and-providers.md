@@ -23,7 +23,9 @@ Use the connection method shown for your host: browser sign-in opens the provide
 
 Use **Model connections** to connect and manage providers. To start a chat, open a new conversation in your project and choose a model in the composer.
 
-For Gemini 4 Neon, Hydrogen, Carbon, or Gemini 3.5 Flash-Lite, search for **Google Gemini** in **Model connections** and choose **Use API key**. Add a [Gemini API key](https://aistudio.google.com/apikey), then select the model and its **Thinking** level in the composer. Neon and Carbon require the paid Gemini API tier. API requests use your key's Google Cloud project and do not draw from the Google AI Ultra third-party pilot allowance. OMP Desktop does not offer Google AI Ultra subscription sign-in.
+For Gemini 4 Neon, Hydrogen, Carbon, or Gemini 3.5 Flash-Lite, open **Google** in **Model connections** and choose either **Sign in with Google (AI Ultra)** (`google-ai-ultra`, browser OAuth with device-bound DPoP credentials billed to your shared monthly Google AI Ultra third-party allowance) or **Google Gemini → Use API key** with a [Gemini API key](https://aistudio.google.com/apikey) (billed to your Google Cloud project, where Neon and Carbon require the paid Gemini API tier). Then select the model and its **Thinking** level in the composer.
+
+AI Ultra sign-in is disabled by default. The OMP host must have `OMP_GOOGLE_AI_ULTRA_CLIENT_ID` and `OMP_GOOGLE_AI_ULTRA_CLIENT_SECRET` set to a fork-owned Google Desktop OAuth client approved for AI Ultra plan access. Restart the host after setting them. The Google Gemini API-key connection does not need these settings.
 
 **Antigravity CLI** is listed separately in **Model connections** and the provider directory. It uses Google's official `agy` on the conversation host (discovering real models via `agy models` without touching OAuth tokens or `models.yml`). Use its entry to check detected models, view installation or `agy acp --login` instructions, and recheck detection, then select its models in the sidebar or conversation model picker. See [Antigravity conversations](conversations.md#antigravity-conversations).
 

@@ -25,7 +25,7 @@ const CODEX_DEVICE = "openai-codex-device";
 const BRANDS: Record<string, { name: string; ids: string[]; product?: string }> = {
   openai: { name: "OpenAI", product: "ChatGPT · GPT", ids: [CODEX, CODEX_DEVICE, "openai"] },
   anthropic: { name: "Anthropic", product: "Claude", ids: ["anthropic"] },
-  google: { name: "Google", product: "Gemini", ids: ["google", "google-gemini-cli", "google-antigravity", "google-vertex"] },
+  google: { name: "Google", product: "Gemini", ids: ["google-ai-ultra", "google", "google-gemini-cli", "google-antigravity", "google-vertex"] },
   deepseek: { name: "DeepSeek", ids: ["deepseek"] },
   cursor: { name: "Cursor", ids: ["cursor"] },
   moonshot: { name: "Kimi", product: "Moonshot AI", ids: ["kimi-code", "moonshot", "moonshot-cn"] },

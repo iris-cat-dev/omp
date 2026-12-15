@@ -8,6 +8,7 @@ const OMP_BROWSER_LOGIN_PROVIDERS: Readonly<Record<string, true>> = {
   devin: true,
   "gitlab-duo": true,
   "gitlab-duo-agent": true,
+  "google-ai-ultra": true,
   "google-antigravity": true,
   "google-gemini-cli": true,
   kilo: true,

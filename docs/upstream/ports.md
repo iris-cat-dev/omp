@@ -2,6 +2,21 @@
 
 本文件按时间倒序记录从 [`can1357/oh-my-pi`](https://github.com/can1357/oh-my-pi) 选择性合入到 `iris-cat-dev/omp-sdk` 与 `omp-desktop` 的变更。迁移前须遵守 [必须保留的 fork 合同](README.md#必须保留的-fork-合同)。
 
+## 2026-12-15 — Google AI Ultra 订阅登录、Interactions 传输与搜索/图片预算
+
+- **上游提交**：
+  - 主提交：[`28d999a1b096`](https://github.com/can1357/oh-my-pi/commit/28d999a1b096beb5f5790340038ef2549b40b13c)（`feat(ai): added Google AI Ultra plan sign-in with DPoP-bound OAuth credentials`），及所需前置基础设施（`81472a22dc`、`80b772a5b1`、`b9dc25eeca`、`3c7c414788`、`2a834009b6`、`47f579a73a`、`716431d06e`、`833cf7d9ee`、`611ab7a8a2`、`feb4dc3ca1` 的相关切片）。
+  - 搜索接入：[`ac4d15ae2c2f`](https://github.com/can1357/oh-my-pi/commit/ac4d15ae2c2f045da81a76618ae9f8af41be98de) 的 `google-ai-ultra` 切片（`google_search` grounding 经 `interactions:createPerUserQuota`，复用 `isRetryableInteractionResponse` / `interactionRefusal` 与 UTF-8 字节偏移引用解析）。
+  - 图片预算与分词：[`63830ac5773c`](https://github.com/can1357/oh-my-pi/commit/63830ac5773c6210852d6e80243eb870879734c6)（PR [#22388](https://github.com/can1357/oh-my-pi/pull/22388)），为官方 `google-interactions` 端点设置 200 张图片计数上限、120 MB 内联图片字节上限与实测 1,089 token/图 计费率。
+- **SDK 提交**：`87b2e3c80a`；Desktop 同批固定子模块引用。
+- **SDK 与 Desktop 范围**：
+  - `omp-sdk` 新增 `google-interactions` API、`dpop.ts`、`google-ai-ultra` DPoP OAuth（含 re-consent 持久化、7 天 grant、`window-ms 300000` 提前刷新与 `sign-out` 吊销）、`google-ai-ultra` 用量查询与排程策略、4 个捆绑模型（Gemini 4 Hydrogen / Neon / Carbon、Gemini 3.5 Flash-Lite，沿用 `google` 挂牌价）、`web_search` 接地搜索以及 `packages/ai/LICENSE` 中的 Fork 声明。
+  - Desktop 同步更新 `OMP_BROWSER_LOGIN_PROVIDERS`、`BRANDS.google` 分组、内置目录投影 `omp-provider-model-index.json` 与功能文档。
+- **Fork 适配与保留边界**：
+  - `google-ai-ultra-consent.ts` 改用 `node:fs/promises` 替代 `Bun.file`/`Bun.write`，保持 Node.js 24+ 可移植性；`signOut` 钩子经 `withProxyProvider` 接入每供应商代理策略；`gemini.ts` 搜索继续保留 `portableFetch` 与既有 `google-gemini-cli` 路径。
+  - 未合入 `ac4d15ae2c2f` 中未移植的 `antigravity-cli` 生图通道与无关的 Nano Banana 3 默认生图模型切换；未更改 `auth/google.kdl` 的纯 API key 合同；未更改远程 SDK 发布固定；Desktop 独立 Usage 面板仍沿用自有 fetcher 列表。
+  - 不保留上游专用 OAuth 客户端。AI Ultra 登录与刷新需要在 OMP 宿主配置获批的 fork 自有客户端：`OMP_GOOGLE_AI_ULTRA_CLIENT_ID` 和 `OMP_GOOGLE_AI_ULTRA_CLIENT_SECRET`。真实 Google 授权未验证；Desktop Node SDK 已离线验证缺少配置时不打开授权页，以及使用测试客户端时生成 PKCE 授权链接并正确处理本地取消回调。
+
 ## 2026-12-12 — Astra 6.3、Codex 回放与 Gemini/Vertex 恢复
 
 - **SDK 提交**：[`b83542b`](https://github.com/iris-cat-dev/omp-sdk/commit/b83542b)；Desktop 同批更新 submodule 固定引用和内置模型目录投影。
