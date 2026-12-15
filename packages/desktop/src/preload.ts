@@ -1,7 +1,17 @@
 import { contextBridge, ipcRenderer, webUtils } from "electron";
-import type { LocalPluginPatch, LocalPluginSnapshot, LocalPluginDirectoryInstall, LocalPluginDirectoryInspection, LocalPluginLogEntry } from "@omp-desktop/protocol/desktop-local-plugins";
+import type {
+  LocalPluginPatch,
+  LocalPluginSnapshot,
+  LocalPluginDirectoryInstall,
+  LocalPluginDirectoryInspection,
+  LocalPluginLogEntry,
+} from "@omp-desktop/protocol/desktop-local-plugins";
 import type { VisualFeedbackImage } from "@omp-desktop/protocol/visual-feedback";
-import type { PluginClientTrustInstallation, PluginClientTrustRequest } from "@omp-desktop/protocol/plugin-client-trust";
+import type {
+  PluginClientTrustInstallation,
+  PluginClientTrustRequest,
+} from "@omp-desktop/protocol/plugin-client-trust";
+import type { RendererTimings } from "./diagnostics/rendering-diagnostics.js";
 
 // This preload runs in Electron's sandbox and is tsc-compiled (not bundled), so it MUST
 // NOT emit any runtime module load other than "electron" — a require() of a local or
@@ -10,7 +20,7 @@ import type { PluginClientTrustInstallation, PluginClientTrustRequest } from "@o
 
 type EventHandler = (payload: unknown) => void;
 let pluginDocumentBinding: Promise<{ documentEpoch: number }> | undefined;
-const bindPluginDocument = () => pluginDocumentBinding ??= ipcRenderer.invoke("omp:plugins:bind");
+const bindPluginDocument = () => (pluginDocumentBinding ??= ipcRenderer.invoke("omp:plugins:bind"));
 
 contextBridge.exposeInMainWorld("paseoDesktop", {
   platform: process.platform,
@@ -29,31 +39,60 @@ contextBridge.exposeInMainWorld("paseoDesktop", {
   plugins: {
     startupReady: () => ipcRenderer.invoke("omp:plugins:startup-ready") as Promise<void>,
     getSnapshot: () => ipcRenderer.invoke("omp:plugins:get") as Promise<LocalPluginSnapshot>,
-    patch: (input: LocalPluginPatch) => ipcRenderer.invoke("omp:plugins:patch", input) as Promise<LocalPluginSnapshot>,
-    selectBackground: (input: { provider: { installationId: string; extensionId: string } | null; expectedRevision: number }) => ipcRenderer.invoke("omp:plugins:selectBackground", input) as Promise<LocalPluginSnapshot>,
-    reload: (input: { installationId: string; expectedRevision: number }) => ipcRenderer.invoke("omp:plugins:reload", input) as Promise<LocalPluginSnapshot>,
-    remove: (input: { installationId: string; expectedRevision: number }) => ipcRenderer.invoke("omp:plugins:remove", input) as Promise<LocalPluginSnapshot>,
-    reinstall: (input: { installationId: string; expectedRevision: number }) => ipcRenderer.invoke("omp:plugins:reinstall", input) as Promise<LocalPluginSnapshot>,
-    clearData: (input: { installationId: string; expectedRevision: number }) => ipcRenderer.invoke("omp:plugins:clearData", input) as Promise<LocalPluginSnapshot>,
-    inspectDirectory: (input: { directory: string }) => ipcRenderer.invoke("omp:plugins:inspectDirectory", input) as Promise<LocalPluginDirectoryInspection>,
-    installDirectory: (input: LocalPluginDirectoryInstall) => ipcRenderer.invoke("omp:plugins:installDirectory", {
-      directory: input.directory,
-      expectedRevision: input.expectedRevision,
-      // mini-electron's context bridge transports explicit undefined values as null.
-      // Omit absent optional properties before the request reaches the strict IPC schema.
-      ...(input.installationId == null ? {} : { installationId: input.installationId }),
-      ...(input.approval == null ? {} : { approval: input.approval }),
-    }) as Promise<LocalPluginSnapshot>,
-    getLogs: (input: { installationId: string }) => ipcRenderer.invoke("omp:plugins:getLogs", input) as Promise<LocalPluginLogEntry[]>,
-    publish: async (input: { installationId: string; generation: number; clientActivationId: string; method: string; input?: unknown }) => {
+    patch: (input: LocalPluginPatch) =>
+      ipcRenderer.invoke("omp:plugins:patch", input) as Promise<LocalPluginSnapshot>,
+    selectBackground: (input: {
+      provider: { installationId: string; extensionId: string } | null;
+      expectedRevision: number;
+    }) => ipcRenderer.invoke("omp:plugins:selectBackground", input) as Promise<LocalPluginSnapshot>,
+    reload: (input: { installationId: string; expectedRevision: number }) =>
+      ipcRenderer.invoke("omp:plugins:reload", input) as Promise<LocalPluginSnapshot>,
+    remove: (input: { installationId: string; expectedRevision: number }) =>
+      ipcRenderer.invoke("omp:plugins:remove", input) as Promise<LocalPluginSnapshot>,
+    reinstall: (input: { installationId: string; expectedRevision: number }) =>
+      ipcRenderer.invoke("omp:plugins:reinstall", input) as Promise<LocalPluginSnapshot>,
+    clearData: (input: { installationId: string; expectedRevision: number }) =>
+      ipcRenderer.invoke("omp:plugins:clearData", input) as Promise<LocalPluginSnapshot>,
+    inspectDirectory: (input: { directory: string }) =>
+      ipcRenderer.invoke(
+        "omp:plugins:inspectDirectory",
+        input,
+      ) as Promise<LocalPluginDirectoryInspection>,
+    installDirectory: (input: LocalPluginDirectoryInstall) =>
+      ipcRenderer.invoke("omp:plugins:installDirectory", {
+        directory: input.directory,
+        expectedRevision: input.expectedRevision,
+        // mini-electron's context bridge transports explicit undefined values as null.
+        // Omit absent optional properties before the request reaches the strict IPC schema.
+        ...(input.installationId == null ? {} : { installationId: input.installationId }),
+        ...(input.approval == null ? {} : { approval: input.approval }),
+      }) as Promise<LocalPluginSnapshot>,
+    getLogs: (input: { installationId: string }) =>
+      ipcRenderer.invoke("omp:plugins:getLogs", input) as Promise<LocalPluginLogEntry[]>,
+    publish: async (input: {
+      installationId: string;
+      generation: number;
+      clientActivationId: string;
+      method: string;
+      input?: unknown;
+    }) => {
       const { documentEpoch } = await bindPluginDocument();
       return ipcRenderer.invoke("omp:plugins:invoke", { ...input, documentEpoch });
     },
-    openClientScope: async (input: { installationId: string; generation: number; clientActivationId: string; mode: "manage" | "active" }) => {
+    openClientScope: async (input: {
+      installationId: string;
+      generation: number;
+      clientActivationId: string;
+      mode: "manage" | "active";
+    }) => {
       const { documentEpoch } = await bindPluginDocument();
       await ipcRenderer.invoke("omp:plugins:openClientScope", { ...input, documentEpoch });
     },
-    releaseClientScope: async (input: { installationId: string; generation: number; clientActivationId: string }) => {
+    releaseClientScope: async (input: {
+      installationId: string;
+      generation: number;
+      clientActivationId: string;
+    }) => {
       const { documentEpoch } = await bindPluginDocument();
       await ipcRenderer.invoke("omp:plugins:releaseClientScope", { ...input, documentEpoch });
     },
@@ -62,8 +101,10 @@ contextBridge.exposeInMainWorld("paseoDesktop", {
     access: (request: PluginClientTrustRequest) =>
       ipcRenderer.invoke("omp:plugin-client-trust", request) as Promise<boolean | null>,
     onChanged: (handler: (installation: PluginClientTrustInstallation) => void) => {
-      const listener = (_event: Electron.IpcRendererEvent, installation: PluginClientTrustInstallation) =>
-        handler(installation);
+      const listener = (
+        _event: Electron.IpcRendererEvent,
+        installation: PluginClientTrustInstallation,
+      ) => handler(installation);
       ipcRenderer.on("omp:plugin-client-trust-changed", listener);
       return () => ipcRenderer.removeListener("omp:plugin-client-trust-changed", listener);
     },
@@ -204,3 +245,65 @@ contextBridge.exposeInMainWorld("paseoDesktop", {
       ipcRenderer.invoke("paseo:menu:set-capturing-shortcut", capturing),
   },
 });
+
+// Observe only slow entries. No input hook, frame loop or IPC for ordinary keystrokes.
+if (
+  process.platform === "win32" &&
+  process.env.OMP_RENDER_DIAGNOSTICS !== "0" &&
+  typeof PerformanceObserver !== "undefined"
+) {
+  let timings: RendererTimings = {};
+  let scheduled = false;
+  const observer = new PerformanceObserver((list) => {
+    for (const entry of list.getEntries()) {
+      const event = entry.entryType === "event" ? (entry as PerformanceEventTiming) : null;
+      let kind: keyof RendererTimings = "longtask";
+      if (event) {
+        const { name, target } = event;
+        if (name === "click") {
+          const element = target instanceof Element ? target : target?.parentElement;
+          if (element?.closest('[data-testid^="file-explorer-row-"]')) {
+            kind = "filesClick";
+          } else if (
+            element?.closest(
+              '[data-testid="changes-file-tree"],[data-testid="changes-staging-tree"]',
+            )
+          ) {
+            kind = "changesClick";
+          } else {
+            kind = "click";
+          }
+        } else if (name === "keydown" || name === "input" || name === "pointerdown") {
+          kind = name;
+        } else continue;
+      }
+      const previous = timings[kind];
+      if (previous && previous.durationMs >= entry.duration) {
+        previous.count++;
+        continue;
+      }
+      timings[kind] = {
+        count: (previous?.count ?? 0) + 1,
+        startEpochMs: Math.round(performance.timeOrigin + entry.startTime),
+        durationMs: entry.duration,
+        ...(event && {
+          inputDelayMs: Math.round(event.processingStart - event.startTime),
+          processingMs: Math.round(event.processingEnd - event.processingStart),
+        }),
+      };
+      if (!scheduled) {
+        scheduled = true;
+        window.setTimeout(() => {
+          ipcRenderer.send("omp:rendering-timings", timings);
+          timings = {};
+          scheduled = false;
+        }, 2_000);
+      }
+    }
+  });
+  const eventOptions = { type: "event", durationThreshold: 64 };
+  if (PerformanceObserver.supportedEntryTypes.includes("event")) observer.observe(eventOptions);
+  if (PerformanceObserver.supportedEntryTypes.includes("longtask")) {
+    observer.observe({ type: "longtask" });
+  }
+}

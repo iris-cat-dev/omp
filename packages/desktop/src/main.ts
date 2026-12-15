@@ -9,6 +9,7 @@ import type * as AppUpdater from "./features/auto-updater.js";
 import type * as CliInstall from "./integrations/cli-install/install.js";
 
 import path from "node:path";
+import os from "node:os";
 import { pathToFileURL } from "node:url";
 import { existsSync } from "node:fs";
 import { execFileSync } from "node:child_process";
@@ -24,8 +25,10 @@ import {
   protocol,
   screen,
   session,
+  shell,
   Tray,
   type NativeImage,
+  type Display,
 } from "electron";
 import { parsePassthroughCliArgsFromArgv, runPassthroughCli } from "./daemon/cli/passthrough.js";
 import { closeAllTransportSessions } from "./daemon/local-transport.js";
@@ -112,6 +115,7 @@ import {
   onPluginNativeTrayItemsChanged,
   handlePluginNativeDocument,
 } from "./plugins/native-entry.js";
+import { RenderingDiagnostics } from "./diagnostics/rendering-diagnostics.js";
 
 const DEV_SERVER_URL = process.env.EXPO_DEV_URL ?? "http://localhost:8081";
 const APP_SCHEME = "omp-desktop";
@@ -121,6 +125,8 @@ const UPDATE_QUIT_DEADLINE_MS = 5_000;
 const isPetCreationCli = process.argv.includes("--desktop-pet-install");
 const agentNavigationInbox = new AgentNavigationInbox();
 const closeChoiceRequests = new CloseChoiceRequestBroker();
+let renderingDiagnostics: RenderingDiagnostics | null = null;
+let removeRenderingDiagnosticObservers: (() => void) | null = null;
 let ownsDesktopInstance = false;
 let mainWindowsQuitting = false;
 const presentedMainWindows = new WeakSet<BrowserWindow>();
@@ -764,6 +770,60 @@ async function bootstrap(): Promise<void> {
   }
 
   await app.whenReady();
+  renderingDiagnostics = new RenderingDiagnostics({
+    directory: path.join(app.getPath("userData"), "logs", "rendering"),
+    enabled: process.platform === "win32" && process.env.OMP_RENDER_DIAGNOSTICS !== "0",
+    identity: {
+      appVersion: app.getVersion(),
+      packaged: app.isPackaged,
+      platform: process.platform,
+      arch: process.arch,
+      osRelease: os.release(),
+      mainPid: process.pid,
+      versions: {
+        miniElectron: process.versions.miniElectron,
+        electron: process.versions.electron,
+        chromium: process.versions.chrome,
+        node: process.versions.node,
+        v8: process.versions.v8,
+      },
+    },
+    runtimeDirectory: path.dirname(process.execPath),
+    logger: log,
+    getDisplayForBounds: (bounds) => screen.getDisplayMatching(bounds),
+    openDirectory: (directory) => shell.openPath(directory),
+  });
+  if (renderingDiagnostics.enabled) {
+    const onWindowCreated = (...args: unknown[]) => {
+      const window = args.find((value): value is BrowserWindow => value instanceof BrowserWindow);
+      if (window) renderingDiagnostics?.observeWindow(window);
+    };
+    const onDisplayAdded = (_event: unknown, display: Display) =>
+      renderingDiagnostics?.recordDisplayEvent("display-added", display);
+    const onDisplayRemoved = (_event: unknown, display: Display) =>
+      renderingDiagnostics?.recordDisplayEvent("display-removed", display);
+    const onDisplayChanged = (_event: unknown, display: Display) =>
+      renderingDiagnostics?.recordDisplayEvent("display-metrics-changed", display);
+    const onTimings = (event: Electron.IpcMainEvent, payload: unknown) => {
+      const frame = event.senderFrame;
+      if (!frame || frame.detached || frame !== event.sender.mainFrame) return;
+      const window = getMainWindows().find((candidate) => candidate.webContents === event.sender);
+      if (window) renderingDiagnostics?.recordRendererTimings(window, payload);
+    };
+    ipcMain.on("omp:rendering-timings", onTimings);
+    app.on("browser-window-created", onWindowCreated);
+    screen.on("display-added", onDisplayAdded);
+    screen.on("display-removed", onDisplayRemoved);
+    screen.on("display-metrics-changed", onDisplayChanged);
+    removeRenderingDiagnosticObservers = () => {
+      ipcMain.removeListener("omp:rendering-timings", onTimings);
+      app.removeListener("browser-window-created", onWindowCreated);
+      screen.removeListener("display-added", onDisplayAdded);
+      screen.removeListener("display-removed", onDisplayRemoved);
+      screen.removeListener("display-metrics-changed", onDisplayChanged);
+    };
+    for (const window of BrowserWindow.getAllWindows()) renderingDiagnostics.observeWindow(window);
+  }
 
   const appDistDir = getAppDistDir();
   protocol.handle(APP_SCHEME, async (request) => {
@@ -774,10 +834,17 @@ async function bootstrap(): Promise<void> {
       return handlePluginNativeDocument(decodedPath) ?? new Response("Not found", { status: 404 });
     }
 
-    const wallpaperResponse = await handleWallpaperProtocolRequest(request, url, app.isPackaged ? null : new URL(DEV_SERVER_URL).origin);
+    const wallpaperResponse = await handleWallpaperProtocolRequest(
+      request,
+      url,
+      app.isPackaged ? null : new URL(DEV_SERVER_URL).origin,
+    );
     if (wallpaperResponse) return wallpaperResponse;
     if (decodedPath.startsWith("/plugin-overlay/")) {
-      return localPlugins?.handleOverlay(hostname, decodedPath) ?? new Response("Not found", { status: 404 });
+      return (
+        localPlugins?.handleOverlay(hostname, decodedPath) ??
+        new Response("Not found", { status: 404 })
+      );
     }
 
     // Chromium can occasionally request the exported entrypoint directly.
@@ -815,13 +882,29 @@ async function bootstrap(): Promise<void> {
         log.error("[window] failed to create window from menu", error);
       });
     },
+    renderingDiagnosticsEnabled: renderingDiagnostics.enabled,
+    onRecordRenderingIssue: (window) => {
+      void renderingDiagnostics?.recordIssue(window);
+    },
+    onOpenRenderingLogs: () => {
+      void renderingDiagnostics?.openLogs();
+    },
   });
   ensureNotificationCenterRegistration();
-  localPlugins = registerLocalPluginHost({
-    startupBarrier: bootstrapComplete,
-    openApp: async () => { await bootstrapComplete; await focusOrCreateWindow(); },
-    openAgent: async (target) => { await bootstrapComplete; focusExistingWindowOnAgent(target); },
-  }, firstMainWindowPresented);
+  localPlugins = registerLocalPluginHost(
+    {
+      startupBarrier: bootstrapComplete,
+      openApp: async () => {
+        await bootstrapComplete;
+        await focusOrCreateWindow();
+      },
+      openAgent: async (target) => {
+        await bootstrapComplete;
+        focusExistingWindowOnAgent(target);
+      },
+    },
+    firstMainWindowPresented,
+  );
   registerDaemonManager({ prepareForAppUpdate: prepareDesktopToQuit, localPlugins });
   registerWindowManager();
   registerDialogHandlers();
@@ -901,7 +984,9 @@ async function bootstrap(): Promise<void> {
 
 void (async () => {
   if (isPetCreationCli) {
-    throw new Error("--desktop-pet-install is no longer supported. Install plugins from a folder in Desktop settings.");
+    throw new Error(
+      "--desktop-pet-install is no longer supported. Install plugins from a folder in Desktop settings.",
+    );
   }
   await runDesktopStartup({
     hasPendingGuiLaunchRequest: Boolean(pendingOpenProjectPath || pendingAgentNavigation),
@@ -909,9 +994,10 @@ void (async () => {
     inheritLoginShellEnv: () => startLoginShellEnvInheritance(),
     bootstrapGui: bootstrap,
   });
-})().catch((error) => {
+})().catch(async (error) => {
   const message = error instanceof Error ? (error.stack ?? error.message) : String(error);
   process.stderr.write(`${message}\n`);
+  await renderingDiagnostics?.shutdown();
   process.exit(1);
 });
 
@@ -927,6 +1013,8 @@ async function prepareDesktopToQuit(): Promise<void> {
   rendererLossRecoveryController.beginShutdown();
   beginMainWindowShutdown();
   backgroundModeController.markAppQuitting();
+  removeRenderingDiagnosticObservers?.();
+  await renderingDiagnostics?.shutdown();
 }
 
 const quitLifecycle = createQuitLifecycle({
@@ -971,7 +1059,10 @@ electronAutoUpdater.on("before-quit-for-update", () => {
 app.on("before-quit", (event) => {
   // A failed-lock relaunch must not stop the primary GUI's daemon or updater.
   if (!ownsDesktopInstance) return;
-  void getDefaultIsolatedLoginManager().cleanupAll().catch(() => undefined);
+  void getDefaultIsolatedLoginManager()
+    .cleanupAll()
+    .catch(() => undefined);
+  renderingDiagnostics?.recordAppEvent("quit-requested");
   quitLifecycle.handleBeforeQuit(event);
 });
 registerExternalQuitSignals({ signals: process, quit: () => app.quit() });
