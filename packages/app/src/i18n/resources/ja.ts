@@ -2360,6 +2360,13 @@ export const ja: TranslationResources = {
     },
     diagnostics: {
       title: "診断",
+      rendering: {
+        title: "画面の遅延や残像",
+        hint: "問題が発生したとき、このウィンドウの描画診断をローカルログに保存します。",
+        record: "描画の問題を記録",
+        saved: "{{time}} にローカル診断ログに問題を記録しました。",
+        failed: "診断ログに書き込めません。ディスクの空き容量と書き込み権限を確認してください。",
+      },
       legacyTerminalRenderer: {
         label: "以前のターミナルレンダラーを使用",
         description: "ターミナルを開き直した後、以前の WebView ターミナルを使用します",

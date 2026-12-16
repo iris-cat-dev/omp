@@ -2352,6 +2352,13 @@ export const ko: TranslationResources = {
     },
     diagnostics: {
       title: "진단",
+      rendering: {
+        title: "화면 지연 또는 잔상",
+        hint: "문제가 발생하면 현재 창의 렌더링 진단 정보를 로컬 로그에 저장하세요.",
+        record: "렌더링 문제 기록",
+        saved: "{{time}}에 로컬 진단 로그에 문제를 기록했습니다.",
+        failed: "진단 로그에 쓸 수 없습니다. 디스크 공간과 쓰기 권한을 확인하세요.",
+      },
       legacyTerminalRenderer: {
         label: "레거시 터미널 렌더러 사용",
         description: "터미널을 다시 열 때 이전 WebView 터미널을 사용합니다.",

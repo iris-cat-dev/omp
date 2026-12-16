@@ -804,19 +804,27 @@ async function bootstrap(): Promise<void> {
       renderingDiagnostics?.recordDisplayEvent("display-removed", display);
     const onDisplayChanged = (_event: unknown, display: Display) =>
       renderingDiagnostics?.recordDisplayEvent("display-metrics-changed", display);
-    const onTimings = (event: Electron.IpcMainEvent, payload: unknown) => {
+    const diagnosticWindow = (event: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent) => {
       const frame = event.senderFrame;
       if (!frame || frame.detached || frame !== event.sender.mainFrame) return;
-      const window = getMainWindows().find((candidate) => candidate.webContents === event.sender);
+      return getMainWindows().find((candidate) => candidate.webContents === event.sender);
+    };
+    const onTimings = (event: Electron.IpcMainEvent, payload: unknown) => {
+      const window = diagnosticWindow(event);
       if (window) renderingDiagnostics?.recordRendererTimings(window, payload);
     };
     ipcMain.on("omp:rendering-timings", onTimings);
+    ipcMain.handle("omp:record-rendering-issue", (event) => {
+      const window = diagnosticWindow(event);
+      return window && renderingDiagnostics ? renderingDiagnostics.recordIssue(window) : false;
+    });
     app.on("browser-window-created", onWindowCreated);
     screen.on("display-added", onDisplayAdded);
     screen.on("display-removed", onDisplayRemoved);
     screen.on("display-metrics-changed", onDisplayChanged);
     removeRenderingDiagnosticObservers = () => {
       ipcMain.removeListener("omp:rendering-timings", onTimings);
+      ipcMain.removeHandler("omp:record-rendering-issue");
       app.removeListener("browser-window-created", onWindowCreated);
       screen.removeListener("display-added", onDisplayAdded);
       screen.removeListener("display-removed", onDisplayRemoved);

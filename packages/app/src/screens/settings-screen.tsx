@@ -74,7 +74,7 @@ import { DesktopNotificationsSection } from "@/desktop/components/desktop-notifi
 import { DesktopStartupSection } from "@/desktop/components/desktop-startup-section";
 import { DesktopBrowserSection } from "@/desktop/components/desktop-browser-section";
 import { useDesktopSettings } from "@/desktop/settings/desktop-settings";
-import { isElectronRuntime } from "@/desktop/host";
+import { getDesktopHost, isElectronRuntime } from "@/desktop/host";
 import { formatVersionWithPrefix } from "@/desktop/updates/desktop-updates";
 import { useDesktopUpdate } from "@/desktop/updates/desktop-update-provider";
 import { useCurrentAppVersion } from "@/utils/app-version";
@@ -477,6 +477,47 @@ function GeneralSection({
   );
 }
 
+function RenderingDiagnosticRow({ recordIssue }: { recordIssue: () => Promise<boolean> }) {
+  const { t } = useTranslation();
+  const [status, setStatus] = useState<"idle" | "saving" | "failed" | Date>("idle");
+
+  const record = useCallback(async () => {
+    setStatus("saving");
+    try {
+      setStatus((await recordIssue()) ? new Date() : "failed");
+    } catch {
+      setStatus("failed");
+    }
+  }, [recordIssue]);
+
+  let hint = t("settings.diagnostics.rendering.hint");
+  if (status instanceof Date) {
+    hint = t("settings.diagnostics.rendering.saved", { time: status.toLocaleTimeString() });
+  } else if (status === "failed") {
+    hint = t("settings.diagnostics.rendering.failed");
+  }
+
+  return (
+    <View style={[settingsStyles.row, settingsStyles.rowBorder]}>
+      <View style={settingsStyles.rowContent}>
+        <Text style={settingsStyles.rowTitle}>{t("settings.diagnostics.rendering.title")}</Text>
+        <Text style={settingsStyles.rowHint} accessibilityLiveRegion="polite">
+          {hint}
+        </Text>
+      </View>
+      <Button
+        variant="secondary"
+        size="sm"
+        testID="record-rendering-issue"
+        loading={status === "saving"}
+        onPress={record}
+      >
+        {t("settings.diagnostics.rendering.record")}
+      </Button>
+    </View>
+  );
+}
+
 interface DiagnosticsSectionProps {
   useLegacyTerminalRenderer: boolean;
   onUseLegacyTerminalRendererChange: (value: boolean) => void;
@@ -488,6 +529,7 @@ function DiagnosticsSection({
 }: DiagnosticsSectionProps) {
   const { t } = useTranslation();
   const openAppDiagnostic = useAppDiagnosticStore((state) => state.open);
+  const recordRenderingIssue = getDesktopHost()?.recordRenderingIssue;
   return (
     <SettingsSection title={t("settings.diagnostics.title")}>
       <View style={settingsStyles.card}>
@@ -520,6 +562,9 @@ function DiagnosticsSection({
             {t("settings.diagnostics.app.run")}
           </Button>
         </View>
+        {recordRenderingIssue ? (
+          <RenderingDiagnosticRow recordIssue={recordRenderingIssue} />
+        ) : null}
       </View>
     </SettingsSection>
   );

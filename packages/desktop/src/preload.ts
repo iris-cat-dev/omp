@@ -21,10 +21,16 @@ import type { RendererTimings } from "./diagnostics/rendering-diagnostics.js";
 type EventHandler = (payload: unknown) => void;
 let pluginDocumentBinding: Promise<{ documentEpoch: number }> | undefined;
 const bindPluginDocument = () => (pluginDocumentBinding ??= ipcRenderer.invoke("omp:plugins:bind"));
+const renderingDiagnosticsEnabled =
+  process.platform === "win32" && process.env.OMP_RENDER_DIAGNOSTICS !== "0";
 
 contextBridge.exposeInMainWorld("paseoDesktop", {
   platform: process.platform,
   loginShell: process.env.SHELL,
+  ...(renderingDiagnosticsEnabled && {
+    recordRenderingIssue: () =>
+      ipcRenderer.invoke("omp:record-rendering-issue") as Promise<boolean>,
+  }),
   invoke: (command: string, args?: Record<string, unknown>) =>
     ipcRenderer.invoke("paseo:invoke", command, args),
   getPendingOpenProject: () =>
@@ -247,11 +253,7 @@ contextBridge.exposeInMainWorld("paseoDesktop", {
 });
 
 // Observe only slow entries. No input hook, frame loop or IPC for ordinary keystrokes.
-if (
-  process.platform === "win32" &&
-  process.env.OMP_RENDER_DIAGNOSTICS !== "0" &&
-  typeof PerformanceObserver !== "undefined"
-) {
+if (renderingDiagnosticsEnabled && typeof PerformanceObserver !== "undefined") {
   let timings: RendererTimings = {};
   let scheduled = false;
   const observer = new PerformanceObserver((list) => {

@@ -613,9 +613,9 @@ export class RenderingDiagnostics {
   }
 
   /** Persists the marker before invoking any native API; never waits for a renderer. */
-  async recordIssue(window?: BrowserWindow | null): Promise<void> {
+  async recordIssue(window?: BrowserWindow | null): Promise<boolean> {
     const state = window ? this.windows.get(window) : undefined;
-    await this.record(
+    const written = await this.record(
       "issue-marker",
       {
         ...(state ? this.windowMetadata(state) : { windowUnavailable: true }),
@@ -625,7 +625,8 @@ export class RenderingDiagnostics {
       state,
       true,
     );
-    if (state) this.sample(state, "manual");
+    if (written && state) this.sample(state, "manual");
+    return written;
   }
 
   private sample(state: ObservedWindow, reason: string): void {

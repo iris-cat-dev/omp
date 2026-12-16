@@ -2403,6 +2403,13 @@ export const es: TranslationResources = {
     },
     diagnostics: {
       title: "Diagnóstico",
+      rendering: {
+        title: "Lentitud o imágenes fantasma",
+        hint: "Cuando ocurra, guarda el diagnóstico de renderizado de esta ventana en el registro local.",
+        record: "Registrar problema visual",
+        saved: "Problema marcado en el registro local de diagnóstico a las {{time}}.",
+        failed: "No se pudo escribir en el registro local. Comprueba el espacio y los permisos.",
+      },
       legacyTerminalRenderer: {
         label: "Usar el renderizador de terminal anterior",
         description: "Usa el terminal WebView anterior al volver a abrir un terminal",

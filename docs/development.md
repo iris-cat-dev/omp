@@ -71,7 +71,7 @@ Node consumers import release-operation and activation-scope APIs from `@omp-des
 
 Main-process code keeps Electron-compatible `electron` imports; the stock `electron` package is retained only for TypeScript declarations. Project scripts do not download or substitute its runtime. Native runtime version selection and platform constraints are documented in [packaging](packaging.md#native-runtime-selection).
 
-On Windows, Desktop records bounded rendering metadata, slow input/click timings and long tasks locally by default. Before refreshing or resizing an affected window, use **View → Record Rendering Issue** (`Ctrl+Alt+Shift+D`). See [Windows rendering diagnostics](windows-rendering-diagnostics.md) for long-session capture, privacy/retention limits and the next-incident procedure. Published Windows mini-electron `0.1.50` provides the required `compositorDiagnostics` capability.
+On Windows, Desktop records bounded rendering metadata, slow input/click timings and long tasks locally by default. Before refreshing or resizing an affected window, use **Settings → General → Diagnostics → Record rendering issue** or **View → Record Rendering Issue** (`Ctrl+Alt+Shift+D`). See [Windows rendering diagnostics](windows-rendering-diagnostics.md) for long-session capture, privacy/retention limits and the next-incident procedure. Published Windows mini-electron `0.1.50` provides the required `compositorDiagnostics` capability.
 
 The daemon decodes OMP's JSONL stdout and diagnostic stderr as UTF-8 streams, preserving Chinese characters and emoji even when their bytes span pipe data blocks. JSONL line framing and protocol-v2 chunk reassembly remain unchanged.
 

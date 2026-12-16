@@ -99,7 +99,9 @@ Records are capped at 128 KiB; oversized records become omission markers. The wr
 
 Native queries time out for recording after 5 seconds, but retain their single-flight slot until the underlying request actually settles. This prevents a stuck renderer from accumulating requests. Late replies from closed windows or retired documents are discarded. Shutdown allows up to 2 seconds for local-file flushing and does not wait for renderer replies.
 
-Use **View → Record Rendering Issue** or **Ctrl+Alt+Shift+D** before attempting recovery. Recording does not reload, resize or open a modal/folder. **View → Open Rendering Logs** is a separate action.
+In the affected window, go to **Settings → General → Diagnostics → Record rendering issue**. The button appears on Windows when recording is enabled. The time shown confirms that the `issue-marker` was written locally, not that the native query has finished. A failed write shows an error instead.
+
+If changing screens would hide the problem or Settings is unresponsive, use **View → Record Rendering Issue** or **Ctrl+Alt+Shift+D**. All three actions use the same recorder without reloading, resizing or opening a modal/folder. **View → Open Rendering Logs** is a separate action.
 
 ### Reading slow interactions
 
@@ -120,7 +122,7 @@ Metadata queries do not capture pixels, read GPU textures back, flush the GPU or
 ## Next-incident procedure
 
 1. **Preserve the fault first.** Do not refresh, resize, minimize, change DPI/monitor, restart the application or change driver settings before marking it. Those operations can alter or discard evidence.
-2. Record the issue using the menu/shortcut. Write down the approximate local time, affected Settings section or Files/Changes tab, whether the window is maximized, and whether an old row/hover remnant persists after the pointer leaves. Do not assume scrolling is involved.
+2. Select **Record rendering issue** in Settings or use the menu/shortcut. Note the approximate local time of the symptom, affected Settings section or Files/Changes tab, whether the window is maximized, and whether an old row/hover remnant persists after the pointer leaves. Do not assume scrolling is involved.
 3. If feasible, use an external camera. Note the screenshot method separately. `capturePage()` reads a renderer-side surface and can change GPU synchronization timing; a clean capture does not establish that physical display output was correct.
 4. Keep the current and rotated JSONL files together. Correlate the manual marker with window/document epochs, renderer/output-device identity, producer source and frame, imported and presented identities, dimensions/DPI, last damage, pending waits, Present results and resource-replacement events.
 5. Only after the marker, perform **one** controlled intervention and record its time and visual result. Prefer page reload before backing recreation when preserving that distinction is important. Mark again afterward, rather than combining several recovery actions without observations.

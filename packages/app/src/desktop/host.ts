@@ -1,8 +1,17 @@
 import { Platform } from "react-native";
 import { getElectronHost } from "@/desktop/electron/host";
-import type { LocalPluginPatch, LocalPluginSnapshot, LocalPluginDirectoryInstall, LocalPluginDirectoryInspection, LocalPluginLogEntry } from "@omp-desktop/protocol/desktop-local-plugins";
+import type {
+  LocalPluginPatch,
+  LocalPluginSnapshot,
+  LocalPluginDirectoryInstall,
+  LocalPluginDirectoryInspection,
+  LocalPluginLogEntry,
+} from "@omp-desktop/protocol/desktop-local-plugins";
 import type { VisualFeedbackImage } from "@omp-desktop/protocol/visual-feedback";
-import type { PluginClientTrustInstallation, PluginClientTrustRequest } from "@omp-desktop/protocol/plugin-client-trust";
+import type {
+  PluginClientTrustInstallation,
+  PluginClientTrustRequest,
+} from "@omp-desktop/protocol/plugin-client-trust";
 
 export type DesktopNotificationPermission = "granted" | "denied" | "default";
 
@@ -89,7 +98,10 @@ export interface DesktopOpenerBridge {
   cleanupIsolatedLogin?: (flowId: string) => Promise<void>;
   openPath?: (input: { path: string; workspaceRoot: string }) => Promise<void>;
   openWindowsChatPath?: (input: { path: string; locale: string }) => Promise<void>;
-  previewWindowsChatPath?: (input: { path: string; locale: string }) => Promise<
+  previewWindowsChatPath?: (input: {
+    path: string;
+    locale: string;
+  }) => Promise<
     { bytes: Uint8Array<ArrayBuffer> } | { error: "unsupported" | "tooLarge" } | undefined
   >;
   revealPath?: (input: { path: string; workspaceRoot: string }) => Promise<void>;
@@ -292,23 +304,48 @@ export interface DesktopPluginsBridge {
   startupReady(): Promise<void>;
   getSnapshot(): Promise<LocalPluginSnapshot>;
   patch(input: LocalPluginPatch): Promise<LocalPluginSnapshot>;
-  selectBackground(input: { provider: { installationId: string; extensionId: string } | null; expectedRevision: number }): Promise<LocalPluginSnapshot>;
+  selectBackground(input: {
+    provider: { installationId: string; extensionId: string } | null;
+    expectedRevision: number;
+  }): Promise<LocalPluginSnapshot>;
   reload(input: { installationId: string; expectedRevision: number }): Promise<LocalPluginSnapshot>;
   remove(input: { installationId: string; expectedRevision: number }): Promise<LocalPluginSnapshot>;
-  reinstall(input: { installationId: string; expectedRevision: number }): Promise<LocalPluginSnapshot>;
-  clearData(input: { installationId: string; expectedRevision: number }): Promise<LocalPluginSnapshot>;
+  reinstall(input: {
+    installationId: string;
+    expectedRevision: number;
+  }): Promise<LocalPluginSnapshot>;
+  clearData(input: {
+    installationId: string;
+    expectedRevision: number;
+  }): Promise<LocalPluginSnapshot>;
   inspectDirectory(input: { directory: string }): Promise<LocalPluginDirectoryInspection>;
   installDirectory(input: LocalPluginDirectoryInstall): Promise<LocalPluginSnapshot>;
   getLogs(input: { installationId: string }): Promise<LocalPluginLogEntry[]>;
-  publish(input: { installationId: string; generation: number; clientActivationId: string; method: string; input?: unknown }): Promise<unknown>;
-  openClientScope(input: { installationId: string; generation: number; clientActivationId: string; mode: "manage" | "active" }): Promise<void>;
-  releaseClientScope(input: { installationId: string; generation: number; clientActivationId: string }): Promise<void>;
+  publish(input: {
+    installationId: string;
+    generation: number;
+    clientActivationId: string;
+    method: string;
+    input?: unknown;
+  }): Promise<unknown>;
+  openClientScope(input: {
+    installationId: string;
+    generation: number;
+    clientActivationId: string;
+    mode: "manage" | "active";
+  }): Promise<void>;
+  releaseClientScope(input: {
+    installationId: string;
+    generation: number;
+    clientActivationId: string;
+  }): Promise<void>;
 }
 
 export interface DesktopHostBridge {
   platform?: string;
   loginShell?: string;
   invoke?: DesktopInvokeBridge["invoke"];
+  recordRenderingIssue?: () => Promise<boolean>;
   getPendingOpenProject?: () => Promise<string | null>;
   agentNavigation?: DesktopAgentNavigationBridge;
   plugins?: DesktopPluginsBridge;

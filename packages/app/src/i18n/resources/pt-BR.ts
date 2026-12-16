@@ -2389,6 +2389,14 @@ export const ptBR: TranslationResources = {
     },
     diagnostics: {
       title: "Diagnósticos",
+      rendering: {
+        title: "Lentidão ou imagens fantasmas",
+        hint: "Quando ocorrer, salve o diagnóstico de renderização desta janela no registro local.",
+        record: "Registrar problema visual",
+        saved: "Problema marcado no registro de diagnóstico local às {{time}}.",
+        failed:
+          "Não foi possível gravar no registro local. Verifique o espaço em disco e as permissões.",
+      },
       legacyTerminalRenderer: {
         label: "Usar renderizador de terminal anterior",
         description: "Usa o terminal WebView anterior após reabrir um terminal",

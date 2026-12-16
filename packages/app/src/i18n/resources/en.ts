@@ -2622,6 +2622,13 @@ export const en = {
     },
     diagnostics: {
       title: "Diagnostics",
+      rendering: {
+        title: "Interface lag or ghosting",
+        hint: "When it happens, save rendering diagnostics for this window to the local log.",
+        record: "Record rendering issue",
+        saved: "Issue marked in the local diagnostic log at {{time}}.",
+        failed: "Could not write to the local diagnostic log. Check disk space and permissions.",
+      },
       legacyTerminalRenderer: {
         label: "Use legacy terminal renderer",
         description: "Use the previous WebView terminal after reopening a terminal",

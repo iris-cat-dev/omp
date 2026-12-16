@@ -2520,6 +2520,13 @@ export const zhCN: TranslationResources = {
     },
     diagnostics: {
       title: "诊断",
+      rendering: {
+        title: "界面卡顿或拖影",
+        hint: "出现问题时，点击按钮将当前窗口的渲染诊断写入本地日志。",
+        record: "记录渲染问题",
+        saved: "已于 {{time}} 将问题标记写入本地诊断日志。",
+        failed: "无法写入本地诊断日志，请检查磁盘空间和写入权限。",
+      },
       legacyTerminalRenderer: {
         label: "使用旧版终端渲染器",
         description: "重新打开终端后使用之前的 WebView 终端",

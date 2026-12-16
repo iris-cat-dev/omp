@@ -2395,6 +2395,14 @@ export const fr: TranslationResources = {
     },
     diagnostics: {
       title: "Diagnostic",
+      rendering: {
+        title: "Lenteurs ou images rémanentes",
+        hint: "En cas de problème, enregistrez le diagnostic de rendu de cette fenêtre dans le journal local.",
+        record: "Consigner le problème",
+        saved: "Problème signalé dans le journal de diagnostic local à {{time}}.",
+        failed:
+          "Écriture impossible dans le journal local. Vérifiez l’espace disque et les droits.",
+      },
       legacyTerminalRenderer: {
         label: "Utiliser l’ancien rendu du terminal",
         description: "Utilise l’ancien terminal WebView après la réouverture d’un terminal",
