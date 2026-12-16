@@ -27,6 +27,8 @@ const en = {
   followUp: "Follow up",
   askPlaceholder: "Ask a side question",
   followUpPlaceholder: "Ask a follow-up question",
+  followConversation: "Follow conversation model",
+  followConversationHint: "Match the main conversation to reuse prompt cache",
   copy: "Copy answer",
   copyFailed: "Could not copy the answer.",
   status: {
@@ -64,6 +66,8 @@ const zhCN: typeof en = {
   followUp: "追问",
   askPlaceholder: "输入侧问",
   followUpPlaceholder: "输入追问",
+  followConversation: "跟随当前对话模型",
+  followConversationHint: "与主对话保持一致，可复用提示词缓存",
   copy: "复制回答",
   copyFailed: "无法复制回答。",
   status: {

@@ -737,8 +737,13 @@ export interface AgentPermissionResult {
   followUpPrompt?: AgentPromptInput;
 }
 
+export interface AgentBtwAskOptions {
+  modelId?: string;
+  thinkingOptionId?: string;
+}
+
 export interface AgentBtwControls {
-  ask(question: string, recordId?: string): Promise<AgentBtwRecord>;
+  ask(question: string, recordId?: string, options?: AgentBtwAskOptions): Promise<AgentBtwRecord>;
   cancel(recordId?: string): Promise<boolean>;
   history(): Promise<AgentBtwRecord[]>;
 }

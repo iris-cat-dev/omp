@@ -39,6 +39,7 @@ import { type Document, isMap, parseDocument } from "yaml";
 
 import {
   OmpProviderLoginInputRequiredError,
+  type AgentBtwAskOptions,
   type AgentBtwControls,
   type AgentCapabilityFlags,
   type OmpProviderManagement,
@@ -186,6 +187,8 @@ import {
   readOmpImportSessionConfig,
 } from "./session-descriptor.js";
 import type {
+  OmpBtwAskOptions,
+  OmpBtwControls,
   OmpRuntime,
   OmpRuntimeRetirement,
   OmpRuntimeSession,
@@ -1322,6 +1325,32 @@ function parseModelReference(modelId: string | null): OmpModelReference | null {
   return { id: modelId };
 }
 
+function resolveOmpBtwAskOptions(options?: AgentBtwAskOptions): OmpBtwAskOptions | undefined {
+  if (!options) return undefined;
+  const resolved: OmpBtwAskOptions = {};
+  if (options.modelId !== undefined) {
+    const trimmed = options.modelId.trim();
+    if (trimmed) {
+      const parsedReference = parseModelReference(trimmed);
+      if (!parsedReference?.provider) {
+        throw new Error(`OMP model id must include a provider: ${options.modelId}`);
+      }
+      resolved.provider = parsedReference.provider;
+      resolved.modelId = parsedReference.id;
+    }
+  }
+  if (options.thinkingOptionId !== undefined) {
+    const thinkingLevel = normalizeOmpThinkingOption(options.thinkingOptionId);
+    if (!thinkingLevel) {
+      throw new Error(`Invalid OMP thinking level: ${options.thinkingOptionId}`);
+    }
+    resolved.thinkingLevel = thinkingLevel;
+  }
+  return resolved.provider !== undefined || resolved.thinkingLevel !== undefined
+    ? resolved
+    : undefined;
+}
+
 /** Catalog-only defaults: never captures an active session's tier or account selection. */
 export function createOmpDraftFeatures(input: {
   model: OmpModel;
@@ -2184,7 +2213,8 @@ export class OmpAgentSession implements AgentSession {
   private outOfBandCompactionEmit: ((event: AgentStreamEvent) => void) | null = null;
   private outOfBandCompactionStarted = false;
   private outOfBandCompactionCompleted = false;
-  private commandCache: { commands: AgentSlashCommand[]; withBtw: AgentSlashCommand[] } | null = null;
+  private commandCache: { commands: AgentSlashCommand[]; withBtw: AgentSlashCommand[] } | null =
+    null;
   private readonly subagentIndex = new OmpSubagentIndex();
   private readonly subagentCardTracker: OmpSubagentCardTracker;
   private readonly subagentSubscription: Promise<void>;
@@ -2251,11 +2281,12 @@ export class OmpAgentSession implements AgentSession {
   private pendingBtwAsks = 0;
   private btwStream?: { recordId: string; turnIndex: number; offset: number };
   private readonly btwControls: AgentBtwControls = {
-    ask: async (question, recordId) => {
+    ask: async (question, recordId, options) => {
       const native = this.requireBtwControls();
+      const nativeOptions = resolveOmpBtwAskOptions(options);
       this.pendingBtwAsks++;
       try {
-        return await this.runBtwRequest(() => native.ask(question, recordId));
+        return await this.runBtwRequest(() => native.ask(question, recordId, nativeOptions));
       } finally {
         this.pendingBtwAsks--;
       }
@@ -2403,7 +2434,7 @@ export class OmpAgentSession implements AgentSession {
     return this.pendingBtwAsks > 0 || this.btwStream !== undefined;
   }
 
-  private requireBtwControls(): AgentBtwControls {
+  private requireBtwControls(): OmpBtwControls {
     // The manager checks current archive state; a history-purpose runtime can
     // survive unarchive, so its original launch purpose is not a write fence.
     this.assertRuntimeWorkAllowed();
@@ -3209,7 +3240,9 @@ export class OmpAgentSession implements AgentSession {
       throw new Error("Wait for the current turn or review decision before changing Team mode");
     }
     if (teamTransition && this.hasPendingBtw()) {
-      throw new Error("Wait for the side question to finish or cancel it before changing Team mode");
+      throw new Error(
+        "Wait for the side question to finish or cancel it before changing Team mode",
+      );
     }
     if (teamTransition) this.btwRevision++;
     this.teamWorkflowChanging = teamTransition;
@@ -5678,7 +5711,10 @@ export class OmpAgentSession implements AgentSession {
     this.btwRuntimeExited = true;
     if (this.btwStream) {
       this.btwStream = undefined;
-      this.emitBtwEvent({ type: "notice", message: `OMP stopped during the side question: ${error}` });
+      this.emitBtwEvent({
+        type: "notice",
+        message: `OMP stopped during the side question: ${error}`,
+      });
     }
     this.usagePoller.stopTurn();
     this.finishNativeUsage();
@@ -8497,7 +8533,9 @@ export class OmpAgentClient implements AgentClient {
       if (event.method === "open_url" && event.url) {
         const proxyUrl = resolveProxyUrlForPolicy(this.defaultProxyPolicy, providerId);
         const strictProxy = Boolean(
-          proxyUrl && this.defaultProxyPolicy.enabled && this.defaultProxyPolicy.strictMode !== false,
+          proxyUrl &&
+          this.defaultProxyPolicy.enabled &&
+          this.defaultProxyPolicy.strictMode !== false,
         );
         resolveStart({
           flowId,

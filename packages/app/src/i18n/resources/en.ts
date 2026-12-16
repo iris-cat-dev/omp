@@ -362,7 +362,7 @@ export const en = {
   },
   quickAsk: {
     menuLabel: "Ask",
-    failed: "Could not open a side-by-side chat",
+    failed: "Could not open side questions",
   },
   agentControls: {
     provider: {
@@ -2514,9 +2514,9 @@ export const en = {
       defaultModelHint: "Workspace titles, branch names, and pull request drafts",
       commitMessageModel: "Commit messages",
       commitMessageModelHint: "Messages generated from staged Git changes",
-      quickAskModel: "Quick Ask",
-      quickAskModelHint: "Starting model for chats opened from selected text",
-      quickAskAutomaticHint: "Uses the current conversation model",
+      quickAskModel: "Side questions (/btw)",
+      quickAskModelHint: "Default model for /btw side questions and right-click Ask",
+      quickAskAutomaticHint: "Follows the current conversation model (reuses prompt cache)",
       selection: "Model selection",
       automatic: "Automatic",
       preferred: "Manual",

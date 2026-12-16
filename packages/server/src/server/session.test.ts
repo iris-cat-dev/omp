@@ -6363,10 +6363,19 @@ test("routes side questions only to interested capable sockets and keeps RPCs is
       type: "agent_btw_request",
       agentId: "agent-a",
       requestId: "ask",
-      action: { type: "ask", question: record.question },
+      action: {
+        type: "ask",
+        question: record.question,
+        modelId: "openai/gpt-5-mini",
+        thinkingOptionId: "low",
+      },
     },
     detailSocket,
   );
+  expect(ask).toHaveBeenCalledWith(record.question, undefined, {
+    modelId: "openai/gpt-5-mini",
+    thinkingOptionId: "low",
+  });
   await session.handleMessage(
     {
       type: "agent_btw_request",

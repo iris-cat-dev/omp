@@ -228,11 +228,13 @@ After normal completion, the next queued message starts automatically, even if c
 
 ## Side questions (`/btw`)
 
-In an existing, non-sandbox OMP SDK conversation outside Team, type `/btw <question>` and send it. Desktop opens **Side questions** in a right-hand split pane tab and streams the answer as Markdown. The side question can see the current turn, even while it is streaming. It does not execute tools, steer or stop the main turn, or add anything to the conversation transcript.
+In an existing, non-sandbox OMP SDK conversation outside Team, type `/btw <question>` and send it, or select transcript text and choose **Ask** from the right-click menu or selection action bar. Desktop opens **Side questions** in a right-hand split pane tab and streams the answer as Markdown. The side question sees the full main conversation context, including the active turn while it is streaming. It does not execute tools, steer or stop the main turn, or add anything to the conversation transcript.
 
-Send `/btw` without a question to open the **Side questions** split pane tab without making a model request. Choose **New topic** to ask separately, or select a topic and use **Follow up** to include that topic’s previous questions and answers. **Copy answer** copies the Markdown source. Only one side question can run per conversation; **Cancel side question** stops it and keeps the partial answer. Closing the tab does not cancel it.
+Selecting transcript text and choosing **Ask** attaches the excerpt as a removable quote pill in the **Side questions** composer and focuses the input without sending a request. Send `/btw` without a question to open the **Side questions** split pane tab directly. Choose **New topic** to ask separately, or select a topic and use **Follow up** to include that topic's previous questions and answers. **Copy answer** copies the Markdown source. Only one side question can run per conversation; **Cancel side question** stops it and keeps the partial answer. Closing the tab does not cancel it.
 
-Desktop and the OMP terminal UI share the native side-question history on the host. Reopening the tab or reconnecting reloads that history, including any in-progress answer; archived conversations expose it read-only. Desktop accepts text-only side questions. Team, sandbox and Antigravity conversations do not offer the command.
+The **Side questions** composer shows the active model and thinking level for the next side question. By default it follows the main conversation's active model and thinking level so the provider can reuse the main conversation's prompt cache. You can switch the side question's model or thinking level independently per request without modifying the main conversation, configure a default side-question model in **Settings → Metadata generation → Side questions (`/btw`)**, or choose **Follow conversation model** to return to matching the main conversation.
+
+Desktop and the OMP terminal UI share the native side-question history on the host. Reopening the tab or reconnecting reloads that history, including any in-progress answer; archived conversations expose it read-only. Desktop accepts text-only side questions. Team, sandbox, and Antigravity conversations do not offer `/btw` or the **Ask** selection action.
 
 ## Questions and background processes
 

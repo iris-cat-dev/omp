@@ -2846,6 +2846,8 @@ export const AgentBtwRequestMessageSchema = z.object({
       type: z.literal("ask"),
       question: z.string(),
       recordId: z.string().optional(),
+      modelId: z.string().optional(),
+      thinkingOptionId: z.string().optional(),
     }),
     z.object({ type: z.literal("cancel"), recordId: z.string().optional() }),
     z.object({ type: z.literal("history") }),

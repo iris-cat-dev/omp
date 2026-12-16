@@ -6,6 +6,7 @@ import {
   openAgentBtwSplitTab,
   peekPendingAgentBtwCommand,
   registerAgentBtwPanelHandler,
+  type PendingAgentBtwCommand,
 } from "./agent-btw-controller";
 import {
   collectAllPanes,
@@ -209,8 +210,64 @@ describe("dispatchAgentBtwCommand", () => {
     expect(consumePendingAgentBtwCommand("server-a", "agent-1")).toBeUndefined();
   });
 
+  it("queues and merges quoted selections before mount", () => {
+    expect(
+      dispatchAgentBtwCommand({
+        serverId: "server-a",
+        agentId: "agent-1",
+        question: "",
+        quotedText: "First selection",
+        connected: false,
+      }),
+    ).toBe(true);
+    expect(
+      dispatchAgentBtwCommand({
+        serverId: "server-a",
+        agentId: "agent-1",
+        question: "",
+        quotedText: "Second selection",
+        connected: false,
+      }),
+    ).toBe(true);
+    expect(
+      dispatchAgentBtwCommand({
+        serverId: "server-a",
+        agentId: "agent-1",
+        question: "",
+        quotedText: "   ",
+        connected: false,
+      }),
+    ).toBe(true);
+    expect(consumePendingAgentBtwCommand("server-a", "agent-1")).toEqual({
+      question: "",
+    });
+
+    expect(
+      dispatchAgentBtwCommand({
+        serverId: "server-a",
+        agentId: "agent-1",
+        question: "",
+        quotedText: "Alpha",
+        connected: true,
+      }),
+    ).toBe(true);
+    expect(
+      dispatchAgentBtwCommand({
+        serverId: "server-a",
+        agentId: "agent-1",
+        question: "",
+        quotedText: "Beta",
+        connected: true,
+      }),
+    ).toBe(true);
+    expect(consumePendingAgentBtwCommand("server-a", "agent-1")).toEqual({
+      question: "",
+      quotedTexts: ["Alpha", "Beta"],
+    });
+  });
+
   it("forwards directly to a mounted panel handler and preserves its busy/error return value", () => {
-    const handler = vi.fn((question: string) => question !== "Busy");
+    const handler = vi.fn((command: PendingAgentBtwCommand) => command.question !== "Busy");
     const unregister = registerAgentBtwPanelHandler("server-a", "agent-1", handler);
 
     expect(
@@ -225,11 +282,25 @@ describe("dispatchAgentBtwCommand", () => {
       dispatchAgentBtwCommand({
         serverId: "server-a",
         agentId: "agent-1",
+        question: "",
+        quotedText: "Quoted line",
+        connected: true,
+      }),
+    ).toBe(true);
+    expect(
+      dispatchAgentBtwCommand({
+        serverId: "server-a",
+        agentId: "agent-1",
         question: "Busy",
         connected: true,
       }),
     ).toBe(false);
-    expect(handler).toHaveBeenCalledTimes(2);
+    expect(handler).toHaveBeenNthCalledWith(1, { question: "Hello?" });
+    expect(handler).toHaveBeenNthCalledWith(2, {
+      question: "",
+      quotedTexts: ["Quoted line"],
+    });
+    expect(handler).toHaveBeenNthCalledWith(3, { question: "Busy" });
     expect(peekPendingAgentBtwCommand("server-a", "agent-1")).toBeUndefined();
 
     unregister();

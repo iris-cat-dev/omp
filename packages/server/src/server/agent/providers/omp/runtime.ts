@@ -5,7 +5,7 @@ import type {
 import type { RuntimeResource } from "@omp-desktop/protocol/runtime-resources";
 import type { AgentPromptContext } from "@omp-desktop/protocol/prompt-context";
 import type { AgentSandbox } from "@omp-desktop/protocol/messages";
-import type { AgentBtwControls } from "../../agent-sdk-types.js";
+import type { AgentBtwRecord } from "@omp-desktop/protocol/agent-btw";
 import type {
   OmpAbortAndRestoreQueueResult,
   OmpApprovalMode,
@@ -113,10 +113,22 @@ export interface OmpPlanControl {
   resolve(reviewId: string, choice: "approve" | "refine"): Promise<OmpPlanState>;
 }
 
+export interface OmpBtwAskOptions {
+  provider?: string;
+  modelId?: string;
+  thinkingLevel?: OmpThinkingLevel;
+}
+
+export interface OmpBtwControls {
+  ask(question: string, recordId?: string, options?: OmpBtwAskOptions): Promise<AgentBtwRecord>;
+  cancel(recordId?: string): Promise<boolean>;
+  history(): Promise<AgentBtwRecord[]>;
+}
+
 export interface OmpRuntimeSession {
   onEvent(callback: (event: OmpRuntimeEvent) => void): () => void;
   plan?: OmpPlanControl;
-  readonly btw?: AgentBtwControls;
+  readonly btw?: OmpBtwControls;
   controlGoal(
     op: "get" | "create" | "resume" | "pause" | "drop",
     objective?: string,

@@ -328,7 +328,7 @@ interface SelectionContextTargetProps {
   onActionPressStart: () => void;
   onActionPressCancel: () => void;
   onQuote: () => void;
-  onAsk: () => void;
+  onAsk?: () => void;
   onSelectionKeyDown: (event: { key: string }) => void;
   quoteLabel: string;
   askLabel: string;
@@ -437,13 +437,15 @@ function SelectionContextTarget({
             onActivate={onQuote}
             testID="quoted-selection-action-quote"
           />
-          <SelectionActionButton
-            label={askLabel}
-            onPressStart={onActionPressStart}
-            onPressCancel={onActionPressCancel}
-            onActivate={onAsk}
-            testID="quoted-selection-action-ask"
-          />
+          {onAsk ? (
+            <SelectionActionButton
+              label={askLabel}
+              onPressStart={onActionPressStart}
+              onPressCancel={onActionPressCancel}
+              onActivate={onAsk}
+              testID="quoted-selection-action-ask"
+            />
+          ) : null}
         </View>
       ) : null}
     </View>
@@ -457,7 +459,7 @@ export function QuotedSelectionContextMenu({
 }: {
   children: ReactNode;
   onQuote: (text: string) => void;
-  onAsk: (text: string) => void;
+  onAsk?: (text: string) => void;
 }) {
   const { t } = useTranslation();
   const showPersistentActions = useShowPersistentActions();
@@ -533,6 +535,7 @@ export function QuotedSelectionContextMenu({
     clearBrowserSelection();
   }, [clearBrowserSelection, onQuote, resolveActionSelection]);
   const handleAsk = useCallback(() => {
+    if (!onAsk) return;
     const text = resolveActionSelection();
     if (!text) return;
     onAsk(text);
@@ -568,7 +571,7 @@ export function QuotedSelectionContextMenu({
         onActionPressStart={handleActionPressStart}
         onActionPressCancel={handleActionPressCancel}
         onQuote={handleQuote}
-        onAsk={handleAsk}
+        onAsk={onAsk ? handleAsk : undefined}
         onSelectionKeyDown={handleSelectionKeyDown}
         quoteLabel={t("composer.attachments.quoteSelection")}
         askLabel={t("quickAsk.menuLabel")}
@@ -580,9 +583,11 @@ export function QuotedSelectionContextMenu({
           <ContextMenuItem onSelect={handleQuote} testID="quoted-selection-context-menu-quote">
             {t("composer.attachments.quoteSelection")}
           </ContextMenuItem>
-          <ContextMenuItem onSelect={handleAsk} testID="quoted-selection-context-menu-ask">
-            {t("quickAsk.menuLabel")}
-          </ContextMenuItem>
+          {onAsk ? (
+            <ContextMenuItem onSelect={handleAsk} testID="quoted-selection-context-menu-ask">
+              {t("quickAsk.menuLabel")}
+            </ContextMenuItem>
+          ) : null}
           <ContextMenuSeparator />
           <ContextMenuItem onSelect={handleCopy}>{t("common.actions.copy")}</ContextMenuItem>
         </View>

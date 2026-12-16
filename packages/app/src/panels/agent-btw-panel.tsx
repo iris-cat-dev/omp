@@ -24,6 +24,8 @@ import {
 import Animated from "react-native-reanimated";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import invariant from "tiny-invariant";
+import { generateAttachmentId } from "@/attachments/utils";
+import { AttachmentLabel, AttachmentPill } from "@/components/attachment-pill";
 import { MarkdownRenderer } from "@/components/markdown/renderer";
 import { Button } from "@/components/ui/button";
 import { EditingTextInput, type EditingTextInputHandle } from "@/components/ui/text-input";
@@ -42,7 +44,13 @@ import {
   registerAgentBtwPanelHandler,
   setAgentBtwRunning,
   useAgentBtwIsRunning,
+  type PendingAgentBtwCommand,
 } from "./agent-btw-controller";
+import {
+  AgentBtwModelControl,
+  useAgentBtwModelSelection,
+  type AgentBtwModelSelectionState,
+} from "./agent-btw-model-control";
 import { applyBtwEvent, latestBtwTurn } from "./agent-btw-state";
 import { usePaneContext } from "./pane-context";
 import type { PanelDescriptor, PanelDescriptorContext, PanelRegistration } from "./panel-registry";
@@ -64,6 +72,11 @@ type WebKeyPressEvent = NativeSyntheticEvent<
   }
 >;
 
+interface BtwQuotedContent {
+  id: string;
+  text: string;
+}
+
 const ThemedArrowUp = withUnistyles(ArrowUp);
 const ThemedSquare = withUnistyles(Square);
 const ThemedPlus = withUnistyles(Plus);
@@ -76,6 +89,27 @@ const BtwTextInput = withUnistyles(EditingTextInput, (theme) => ({
 
 const foregroundIconMapping = (theme: Theme) => ({ color: theme.colors.foreground });
 const mutedIconMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
+const quotedPillIcon = <ThemedQuoteIcon size={16} uniProps={mutedIconMapping} />;
+
+function noopCallback() {}
+
+export function formatBtwQuestionWithQuotes(
+  question: string,
+  quotedTexts: readonly string[],
+): string {
+  const trimmedQuestion = question.trim();
+  const cleanedQuotes = quotedTexts.map((text) => text.trim()).filter((text) => text.length > 0);
+  if (cleanedQuotes.length === 0) return trimmedQuestion;
+  const formattedQuotes = cleanedQuotes
+    .map((quote) =>
+      quote
+        .split(/\r?\n/u)
+        .map((line) => (line.length > 0 ? `> ${line}` : ">"))
+        .join("\n"),
+    )
+    .join("\n\n");
+  return trimmedQuestion ? `${formattedQuotes}\n\n${trimmedQuestion}` : formattedQuotes;
+}
 
 function AgentBtwPanel() {
   const { serverId, target } = usePaneContext();
@@ -108,11 +142,19 @@ function AgentBtwPanelContent({ serverId, agentId }: { serverId: string; agentId
   const [cancelledWhileStarting, setCancelledWhileStarting] = useState(false);
   const [selectedId, setSelectedId] = useState<string | null>();
   const [question, setQuestion] = useState("");
+  const [quotedContents, setQuotedContents] = useState<BtwQuotedContent[]>([]);
   const [starting, setStarting] = useState<AskAttempt | null>(null);
   const [cancelling, setCancelling] = useState(false);
+  const modelSelection = useAgentBtwModelSelection({ serverId, agentId });
   const attemptRef = useRef<AskAttempt | null>(null);
   const retryBuffer = useRef<RecordEvent[] | null>(null);
   const recordsRef = useRef(records);
+  const questionRef = useRef(question);
+  questionRef.current = question;
+  const quotedContentsRef = useRef(quotedContents);
+  quotedContentsRef.current = quotedContents;
+  const askOptionsRef = useRef(modelSelection.askOptions);
+  askOptionsRef.current = modelSelection.askOptions;
   const scrollRef = useRef<ScrollView>(null);
   const questionInput = useRef<EditingTextInputHandle>(null);
   const followAnswer = useRef(true);
@@ -121,6 +163,8 @@ function AgentBtwPanelContent({ serverId, agentId }: { serverId: string; agentId
     selectedId === undefined ? records[0] : records.find(({ id }) => id === selectedId);
   const selectedTopicId = selected?.id;
   const busy = starting !== null || Boolean(running);
+  const busyRef = useRef(busy);
+  busyRef.current = busy;
 
   useEffect(() => {
     setAgentBtwRunning(serverId, agentId, busy);
@@ -193,8 +237,32 @@ function AgentBtwPanelContent({ serverId, agentId }: { serverId: string; agentId
     };
   }, [agentId, client, connected, historyVersion]);
 
+  const appendQuotedTexts = useCallback(
+    (texts: readonly string[]) => {
+      const items = texts
+        .map((text) => text.trim())
+        .filter((text) => text.length > 0)
+        .map((text) => ({ id: generateAttachmentId(), text }));
+      if (items.length === 0) return;
+      const currentQuestion = (questionInput.current?.getText() ?? questionRef.current).trim();
+      const hasDraft = currentQuestion.length > 0 || quotedContentsRef.current.length > 0;
+      if (!hasDraft && !busyRef.current) {
+        setSelectedId(null);
+      }
+      setQuotedContents((current) => [...current, ...items]);
+      setActionError(null);
+      setCancelledWhileStarting(false);
+      focusQuestionInput();
+    },
+    [focusQuestionInput],
+  );
+
+  const removeQuotedContent = useCallback((index: number) => {
+    setQuotedContents((current) => current.filter((_, idx) => idx !== index));
+  }, []);
+
   const ask = useCallback(
-    (text: string, recordId?: string): boolean => {
+    (text: string, recordId?: string, options?: { syncInput?: boolean }): boolean => {
       if (readOnly || !client || !connected) return false;
       if (
         attemptRef.current ||
@@ -208,15 +276,21 @@ function AgentBtwPanelContent({ serverId, agentId }: { serverId: string; agentId
       setStarting(attempt);
       setActionError(null);
       setCancelledWhileStarting(false);
-      replaceQuestion(text);
+      if (options?.syncInput) {
+        replaceQuestion(text);
+      }
       setSelectedId(recordId ?? null);
       followAnswer.current = true;
+      const askOptions = askOptionsRef.current;
       void (async () => {
         try {
-          const record = await client.askAgentBtw(agentId, text, recordId);
+          const record = askOptions
+            ? await client.askAgentBtw(agentId, text, recordId, askOptions)
+            : await client.askAgentBtw(agentId, text, recordId);
           receive({ type: "record", record });
           setSelectedId(record.id);
           replaceQuestion("");
+          setQuotedContents([]);
         } catch (error) {
           if (!attempt.cancelledWhileStarting) setActionError(toErrorMessage(error));
         } finally {
@@ -230,8 +304,12 @@ function AgentBtwPanelContent({ serverId, agentId }: { serverId: string; agentId
   );
 
   const handleExternalCommand = useCallback(
-    (text: string): boolean => {
-      if (!text) {
+    (command: PendingAgentBtwCommand): boolean => {
+      if (command.quotedTexts?.length) {
+        if (readOnly) return false;
+        appendQuotedTexts(command.quotedTexts);
+      }
+      if (!command.question) {
         focusQuestionInput();
         return true;
       }
@@ -240,9 +318,9 @@ function AgentBtwPanelContent({ serverId, agentId }: { serverId: string; agentId
         setActionError(t("agentBtw.disconnected"));
         return false;
       }
-      return ask(text);
+      return ask(command.question, undefined, { syncInput: true });
     },
-    [ask, client, connected, focusQuestionInput, readOnly, t],
+    [appendQuotedTexts, ask, client, connected, focusQuestionInput, readOnly, t],
   );
 
   useLayoutEffect(() => {
@@ -254,7 +332,11 @@ function AgentBtwPanelContent({ serverId, agentId }: { serverId: string; agentId
     if (!pending) return;
     if (!pending.question) {
       consumePendingAgentBtwCommand(serverId, agentId);
-      focusQuestionInput();
+      if (pending.quotedTexts?.length && !readOnly) {
+        appendQuotedTexts(pending.quotedTexts);
+      } else {
+        focusQuestionInput();
+      }
       return;
     }
     if (readOnly) {
@@ -263,8 +345,8 @@ function AgentBtwPanelContent({ serverId, agentId }: { serverId: string; agentId
     }
     if (!client || !connected) return;
     consumePendingAgentBtwCommand(serverId, agentId);
-    ask(pending.question);
-  }, [agentId, ask, client, connected, focusQuestionInput, readOnly, serverId]);
+    ask(pending.question, undefined, { syncInput: true });
+  }, [agentId, appendQuotedTexts, ask, client, connected, focusQuestionInput, readOnly, serverId]);
 
   const cancel = useCallback(async () => {
     if (!client || !connected || cancelling) return;
@@ -291,6 +373,7 @@ function AgentBtwPanelContent({ serverId, agentId }: { serverId: string; agentId
     (id: string | null) => {
       setSelectedId(id);
       replaceQuestion("");
+      setQuotedContents([]);
       setActionError(null);
       setCancelledWhileStarting(false);
       followAnswer.current = true;
@@ -327,9 +410,13 @@ function AgentBtwPanelContent({ serverId, agentId }: { serverId: string; agentId
     if (followAnswer.current) scrollRef.current?.scrollToEnd({ animated: false });
   }, []);
   const submitQuestion = useCallback(() => {
-    const text = (questionInput.current?.getText() ?? question).trim();
-    if (text && canAsk) ask(text, selectedTopicId);
-  }, [ask, canAsk, question, selectedTopicId]);
+    const rawText = questionInput.current?.getText() ?? question;
+    const formatted = formatBtwQuestionWithQuotes(
+      rawText,
+      quotedContents.map((item) => item.text),
+    );
+    if (formatted && canAsk) ask(formatted, selectedTopicId);
+  }, [ask, canAsk, question, quotedContents, selectedTopicId]);
 
   const handleKeyPress = useCallback(
     (event: WebKeyPressEvent) => {
@@ -399,12 +486,15 @@ function AgentBtwPanelContent({ serverId, agentId }: { serverId: string; agentId
         questionInputRef={questionInput}
         hasSelectedTopic={Boolean(selected)}
         question={question}
+        quotedContents={quotedContents}
+        modelSelection={modelSelection}
         starting={starting !== null}
         busy={busy}
         connected={connected}
         cancelling={cancelling}
         canAsk={canAsk}
         onChangeText={setQuestion}
+        onRemoveQuotedContent={removeQuotedContent}
         onKeyPress={isWeb ? handleKeyPress : undefined}
         onStartNewTopic={startNewTopic}
         onCancel={cancel}
@@ -414,33 +504,56 @@ function AgentBtwPanelContent({ serverId, agentId }: { serverId: string; agentId
   );
 }
 
-function BtwComposer({
-  readOnly,
-  questionInputRef,
+function BtwQuotedAttachmentPill({
+  item,
+  index,
+  disabled,
+  onRemove,
+}: {
+  item: BtwQuotedContent;
+  index: number;
+  disabled: boolean;
+  onRemove: (index: number) => void;
+}) {
+  const { t } = useTranslation();
+  const handleRemove = useCallback(() => onRemove(index), [index, onRemove]);
+  return (
+    <AttachmentPill
+      testID="agent-btw-quoted-attachment-pill"
+      onOpen={noopCallback}
+      onRemove={handleRemove}
+      openAccessibilityLabel={t("composer.attachments.quotedContent")}
+      removeAccessibilityLabel={t("composer.attachments.removeQuotedContent")}
+      disabled={disabled}
+    >
+      <AttachmentLabel
+        icon={quotedPillIcon}
+        title={t("composer.attachments.quotedContent")}
+        subtitle={item.text}
+      />
+    </AttachmentPill>
+  );
+}
+
+function BtwComposerToolbar({
   hasSelectedTopic,
-  question,
+  modelSelection,
   starting,
   busy,
   connected,
   cancelling,
-  canAsk,
-  onChangeText,
-  onKeyPress,
+  askDisabled,
   onStartNewTopic,
   onCancel,
   onSubmit,
 }: {
-  readOnly: boolean;
-  questionInputRef: RefObject<EditingTextInputHandle | null>;
   hasSelectedTopic: boolean;
-  question: string;
+  modelSelection: AgentBtwModelSelectionState;
   starting: boolean;
   busy: boolean;
   connected: boolean;
   cancelling: boolean;
-  canAsk: boolean;
-  onChangeText: (text: string) => void;
-  onKeyPress?: (event: WebKeyPressEvent) => void;
+  askDisabled: boolean;
   onStartNewTopic: () => void;
   onCancel: () => void;
   onSubmit: () => void;
@@ -455,11 +568,97 @@ function BtwComposer({
     () => [styles.actionCircle, cancelDisabled && styles.disabledOpacity],
     [cancelDisabled],
   );
-  const askDisabled = !canAsk || !question.trim();
   const askButtonStyle = useMemo(
     () => [styles.actionCircle, askDisabled && styles.disabledOpacity],
     [askDisabled],
   );
+
+  return (
+    <View style={styles.composerToolbar}>
+      <View style={styles.composerLeftGroup}>
+        <AgentBtwModelControl selection={modelSelection} disabled={starting} />
+        {hasSelectedTopic ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t("agentBtw.newTopic")}
+            onPress={onStartNewTopic}
+            disabled={starting}
+            style={modeChipStyle}
+          >
+            <ThemedPlus size={ICON_SIZE.sm} uniProps={mutedIconMapping} />
+            <Text style={styles.modeChipText}>{t("agentBtw.newTopic")}</Text>
+          </Pressable>
+        ) : null}
+      </View>
+
+      <View style={styles.composerRightGroup}>
+        {busy ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={cancelling ? t("agentBtw.cancelling") : t("agentBtw.cancel")}
+            onPress={onCancel}
+            disabled={cancelDisabled}
+            style={cancelButtonStyle}
+            testID="agent-btw-cancel"
+          >
+            <ThemedSquare size={12} uniProps={foregroundIconMapping} />
+          </Pressable>
+        ) : (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t(hasSelectedTopic ? "agentBtw.followUp" : "agentBtw.ask")}
+            onPress={onSubmit}
+            disabled={askDisabled}
+            style={askButtonStyle}
+            testID="agent-btw-ask"
+          >
+            <ThemedArrowUp size={ICON_SIZE.md} uniProps={foregroundIconMapping} />
+          </Pressable>
+        )}
+      </View>
+    </View>
+  );
+}
+
+function BtwComposer({
+  readOnly,
+  questionInputRef,
+  hasSelectedTopic,
+  question,
+  quotedContents,
+  modelSelection,
+  starting,
+  busy,
+  connected,
+  cancelling,
+  canAsk,
+  onChangeText,
+  onRemoveQuotedContent,
+  onKeyPress,
+  onStartNewTopic,
+  onCancel,
+  onSubmit,
+}: {
+  readOnly: boolean;
+  questionInputRef: RefObject<EditingTextInputHandle | null>;
+  hasSelectedTopic: boolean;
+  question: string;
+  quotedContents: readonly BtwQuotedContent[];
+  modelSelection: AgentBtwModelSelectionState;
+  starting: boolean;
+  busy: boolean;
+  connected: boolean;
+  cancelling: boolean;
+  canAsk: boolean;
+  onChangeText: (text: string) => void;
+  onRemoveQuotedContent: (index: number) => void;
+  onKeyPress?: (event: WebKeyPressEvent) => void;
+  onStartNewTopic: () => void;
+  onCancel: () => void;
+  onSubmit: () => void;
+}) {
+  const { t } = useTranslation();
+  const askDisabled = !canAsk || (!question.trim() && quotedContents.length === 0);
 
   if (readOnly) {
     return (
@@ -477,6 +676,19 @@ function BtwComposer({
     <View style={styles.composerRail}>
       <View style={styles.centeredContent}>
         <View style={styles.composerCard}>
+          {quotedContents.length > 0 ? (
+            <View style={styles.quotedAttachmentsRow} testID="agent-btw-quoted-attachments">
+              {quotedContents.map((item, index) => (
+                <BtwQuotedAttachmentPill
+                  key={item.id}
+                  item={item}
+                  index={index}
+                  disabled={starting}
+                  onRemove={onRemoveQuotedContent}
+                />
+              ))}
+            </View>
+          ) : null}
           <BtwTextInput
             ref={questionInputRef}
             multiline
@@ -490,53 +702,18 @@ function BtwComposer({
             style={styles.composerInput}
             testID="agent-btw-input"
           />
-          <View style={styles.composerToolbar}>
-            <View style={styles.composerLeftGroup}>
-              {hasSelectedTopic ? (
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={t("agentBtw.newTopic")}
-                  onPress={onStartNewTopic}
-                  disabled={starting}
-                  style={modeChipStyle}
-                >
-                  <ThemedPlus size={ICON_SIZE.sm} uniProps={mutedIconMapping} />
-                  <Text style={styles.modeChipText}>{t("agentBtw.newTopic")}</Text>
-                </Pressable>
-              ) : (
-                <View style={styles.scopeBadge}>
-                  <ThemedQuoteIcon size={ICON_SIZE.sm} uniProps={mutedIconMapping} />
-                  <Text style={styles.scopeBadgeText}>{t("agentBtw.title")}</Text>
-                </View>
-              )}
-            </View>
-
-            <View style={styles.composerRightGroup}>
-              {busy ? (
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={cancelling ? t("agentBtw.cancelling") : t("agentBtw.cancel")}
-                  onPress={onCancel}
-                  disabled={cancelDisabled}
-                  style={cancelButtonStyle}
-                  testID="agent-btw-cancel"
-                >
-                  <ThemedSquare size={12} uniProps={foregroundIconMapping} />
-                </Pressable>
-              ) : (
-                <Pressable
-                  accessibilityRole="button"
-                  accessibilityLabel={t(hasSelectedTopic ? "agentBtw.followUp" : "agentBtw.ask")}
-                  onPress={onSubmit}
-                  disabled={askDisabled}
-                  style={askButtonStyle}
-                  testID="agent-btw-ask"
-                >
-                  <ThemedArrowUp size={ICON_SIZE.md} uniProps={foregroundIconMapping} />
-                </Pressable>
-              )}
-            </View>
-          </View>
+          <BtwComposerToolbar
+            hasSelectedTopic={hasSelectedTopic}
+            modelSelection={modelSelection}
+            starting={starting}
+            busy={busy}
+            connected={connected}
+            cancelling={cancelling}
+            askDisabled={askDisabled}
+            onStartNewTopic={onStartNewTopic}
+            onCancel={onCancel}
+            onSubmit={onSubmit}
+          />
         </View>
       </View>
     </View>
@@ -1007,6 +1184,12 @@ const styles = StyleSheet.create((theme) => ({
     paddingVertical: theme.spacing[3],
     gap: theme.spacing[2],
   },
+  quotedAttachmentsRow: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    alignItems: "center",
+    gap: theme.spacing[2],
+  },
   composerInput: {
     width: "100%",
     minHeight: isWeb ? 44 : 30,
@@ -1030,25 +1213,20 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[2],
   },
   composerLeftGroup: {
+    flex: 1,
+    minWidth: 0,
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[2],
   },
   composerRightGroup: {
+    flexShrink: 0,
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[2],
   },
-  scopeBadge: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: theme.spacing[1.5],
-  },
-  scopeBadgeText: {
-    color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.sm,
-  },
   modeChip: {
+    flexShrink: 0,
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[1],

@@ -8638,7 +8638,19 @@ export class Session {
         const loaded = await ensureUnarchivedAgentLoaded(agentId, deps);
         const btw = loaded.session?.btw;
         if (!btw) throw new Error(unavailable);
-        return { type: "ask", record: await btw.ask(action.question, action.recordId) };
+        const options =
+          action.modelId !== undefined || action.thinkingOptionId !== undefined
+            ? {
+                ...(action.modelId !== undefined ? { modelId: action.modelId } : {}),
+                ...(action.thinkingOptionId !== undefined
+                  ? { thinkingOptionId: action.thinkingOptionId }
+                  : {}),
+              }
+            : undefined;
+        return {
+          type: "ask",
+          record: await btw.ask(action.question, action.recordId, options),
+        };
       }
       case "cancel": {
         if (record?.archivedAt) throw new Error(`Agent is archived: ${agentId}`);

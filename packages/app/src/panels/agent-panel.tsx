@@ -56,10 +56,8 @@ import {
   supportsDesktopPaneSplits,
   useIsCompactFormFactor,
 } from "@/constants/layout";
-import { sanitizePersistentAgentFeatureValues } from "@/create-agent-preferences/preferences";
 import { isWeb } from "@/constants/platform";
 import { useAgentAttentionClear } from "@/hooks/use-agent-attention-clear";
-import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { useAgentInitialization } from "@/hooks/use-agent-initialization";
 import { useAgentInputDraft, type AgentInputDraft } from "@/composer/draft/input-draft";
 import {
@@ -108,7 +106,6 @@ import { dispatchAgentBtwCommand, openAgentBtwSplitTab } from "@/panels/agent-bt
 import { useHostFeature } from "@/runtime/host-features";
 import { useCreateFlowStore } from "@/stores/create-flow-store";
 import { buildDraftStoreKey, generateDraftId } from "@/stores/draft-keys";
-import { useDraftStore } from "@/stores/draft-store";
 import {
   selectAgentTimelineState,
   selectAgentTurnPresentation,
@@ -1660,7 +1657,7 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
   const { tabId, openTab, workspaceId: paneWorkspaceId } = usePaneContext();
   const canSplitTeamWorker = supportsDesktopPaneSplits() && !compactFormFactor;
   const openBtw = useCallback(
-    (question = ""): boolean => {
+    (question = "", quotedText?: string): boolean => {
       if (
         !openAgentBtwSplitTab({
           serverId,
@@ -1677,6 +1674,7 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
         serverId,
         agentId,
         question,
+        quotedText,
         connected: isHostConnected,
       });
     },
@@ -1780,8 +1778,6 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
     },
     [canSplitTeamWorker, handleOpenTeamWorker, paneWorkspaceId, serverId, tabId, workspaceId],
   );
-  const { config: daemonConfig } = useDaemonConfig(serverId);
-  const quickAskModel = daemonConfig?.quickAsk?.providers?.[0];
   const goalModeEnabled =
     agentState.features?.some(
       (feature) =>
@@ -2013,68 +2009,11 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
   );
   const handleAskSelection = useCallback(
     (selectedText: string) => {
-      const source = resolveChatAgentFromSession(useSessionStore.getState(), serverId, agentId);
-      const workspaceKey = resolveProjectLayoutKey({ serverId, workspaceId });
-      const layoutStore = useWorkspaceLayoutStore.getState();
-      const layout = workspaceKey ? layoutStore.layoutByWorkspace[workspaceKey] : null;
-      const pane = layout ? findPaneContainingTab(layout.root, tabId) : null;
-      if (!source || !workspaceKey || !pane) {
+      if (!openBtw("", selectedText)) {
         toastApi.error(t("quickAsk.failed"));
-        return;
       }
-
-      const initialSetup = buildDraftAgentSetup(source);
-      const sameProvider = !quickAskModel || quickAskModel.provider === initialSetup.provider;
-      const draftId = generateDraftId();
-      const draftTabId = layoutStore.openTab({
-        workspaceKey,
-        target: {
-          kind: "draft",
-          draftId,
-          workspaceId,
-          setup: {
-            ...initialSetup,
-            provider: quickAskModel?.provider ?? initialSetup.provider,
-            model: quickAskModel ? (quickAskModel.model ?? null) : initialSetup.model,
-            modeId: sameProvider ? initialSetup.modeId : null,
-            thinkingOptionId:
-              sameProvider && (!quickAskModel || quickAskModel.model === initialSetup.model)
-                ? initialSetup.thinkingOptionId
-                : null,
-            workflowMode: "chat",
-            callerAgentId: source.id,
-            featureValues: sameProvider
-              ? sanitizePersistentAgentFeatureValues(initialSetup.featureValues)
-              : {},
-          },
-        },
-        intent: "background",
-        placement: { mode: "pane", paneId: pane.id },
-      });
-      if (!draftTabId) {
-        toastApi.error(t("quickAsk.failed"));
-        return;
-      }
-      if (
-        !layoutStore.splitPane(workspaceKey, {
-          tabId: draftTabId,
-          targetPaneId: pane.id,
-          position: "right",
-        })
-      ) {
-        layoutStore.closeTab(workspaceKey, draftTabId);
-        toastApi.error(t("quickAsk.failed"));
-        return;
-      }
-      useDraftStore.getState().saveDraftInput({
-        draftKey: buildDraftStoreKey({ serverId, agentId: draftTabId, draftId }),
-        draft: {
-          text: "",
-          attachments: [{ kind: "quoted_content", id: generateAttachmentId(), text: selectedText }],
-        },
-      });
     },
-    [agentId, quickAskModel, serverId, t, tabId, toastApi, workspaceId],
+    [openBtw, t, toastApi],
   );
   const streamContainer = (
     <View
@@ -2085,7 +2024,10 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
     </View>
   );
   const contentContainer = hasActiveComposer ? (
-    <QuotedSelectionContextMenu onQuote={handleQuoteSelection} onAsk={handleAskSelection}>
+    <QuotedSelectionContextMenu
+      onQuote={handleQuoteSelection}
+      onAsk={btwSupported ? handleAskSelection : undefined}
+    >
       {streamContainer}
     </QuotedSelectionContextMenu>
   ) : (

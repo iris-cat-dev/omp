@@ -6,9 +6,10 @@ import { resolveProjectLayoutKey } from "@/workspace-tabs/project-scope";
 
 export interface PendingAgentBtwCommand {
   question: string;
+  quotedTexts?: string[];
 }
 
-type MountedBtwHandler = (question: string) => boolean;
+type MountedBtwHandler = (command: PendingAgentBtwCommand) => boolean;
 
 const handlersByKey = new Map<string, MountedBtwHandler>();
 const pendingCommandByKey = new Map<string, PendingAgentBtwCommand>();
@@ -37,17 +38,31 @@ export function dispatchAgentBtwCommand(input: {
   serverId: string;
   agentId: string;
   question: string;
+  quotedText?: string;
   connected: boolean;
 }): boolean {
   const key = buildBtwKey(input.serverId, input.agentId);
+  const quotedText = input.quotedText?.trim() ? input.quotedText : undefined;
+  const command: PendingAgentBtwCommand = {
+    question: input.question,
+    ...(quotedText ? { quotedTexts: [quotedText] } : {}),
+  };
   const handler = handlersByKey.get(key);
   if (handler) {
-    return handler(input.question);
+    return handler(command);
   }
   if (input.question.length > 0 && !input.connected) {
     return false;
   }
-  pendingCommandByKey.set(key, { question: input.question });
+  const existing = pendingCommandByKey.get(key);
+  if (quotedText && existing && existing.question.length === 0 && input.question.length === 0) {
+    pendingCommandByKey.set(key, {
+      question: "",
+      quotedTexts: [...(existing.quotedTexts ?? []), quotedText],
+    });
+    return true;
+  }
+  pendingCommandByKey.set(key, command);
   return true;
 }
 

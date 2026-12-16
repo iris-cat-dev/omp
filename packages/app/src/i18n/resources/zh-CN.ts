@@ -357,7 +357,7 @@ export const zhCN: TranslationResources = {
   },
   quickAsk: {
     menuLabel: "询问",
-    failed: "无法并列打开对话",
+    failed: "无法打开侧问面板",
   },
   agentControls: {
     provider: {
@@ -2415,9 +2415,9 @@ export const zhCN: TranslationResources = {
       defaultModelHint: "工作区标题、分支名称和拉取请求草稿",
       commitMessageModel: "提交消息",
       commitMessageModelHint: "根据已暂存 Git 变更生成的消息",
-      quickAskModel: "右键询问",
-      quickAskModelHint: "从选中文本打开新对话时使用的初始模型",
-      quickAskAutomaticHint: "使用当前对话的模型",
+      quickAskModel: "侧问（/btw 与右键询问）",
+      quickAskModelHint: "/btw 侧问与右键选中询问默认使用的模型",
+      quickAskAutomaticHint: "跟随当前对话的模型（可复用提示词缓存）",
       selection: "模型选择",
       automatic: "自动",
       preferred: "手动",

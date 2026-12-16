@@ -1,5 +1,10 @@
 import type { AgentBtwEvent, AgentBtwRecord } from "@omp-desktop/protocol/agent-btw";
+import type {
+  AgentModelDefinition,
+  ProviderSnapshotEntry,
+} from "@omp-desktop/protocol/agent-types";
 import type { DaemonClient } from "@omp-desktop/client/internal/daemon-client";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import type * as Reanimated from "react-native-reanimated";
@@ -17,6 +22,9 @@ interface MockBtwClient {
   getAgentBtwHistory: ReturnType<typeof vi.fn>;
   askAgentBtw: ReturnType<typeof vi.fn>;
   cancelAgentBtw: ReturnType<typeof vi.fn>;
+  getProvidersSnapshot: ReturnType<typeof vi.fn>;
+  refreshProvidersSnapshot: ReturnType<typeof vi.fn>;
+  getDaemonConfig: ReturnType<typeof vi.fn>;
   emit: (event: AgentBtwEvent) => void;
 }
 
@@ -52,7 +60,42 @@ vi.mock("@/runtime/host-runtime", () => ({
 const serverId = "server-a";
 const workspaceId = "workspace-1";
 const agentId = "agent-1";
-const mounted: { root: Root; container: HTMLDivElement }[] = [];
+const mounted: { root: Root; container: HTMLDivElement; queryClient: QueryClient }[] = [];
+
+const THINKING_OPTIONS = [
+  { id: "off", label: "Off" },
+  { id: "low", label: "Low" },
+  { id: "medium", label: "Medium", isDefault: true },
+  { id: "high", label: "High" },
+];
+
+const TEST_OMP_MODELS: AgentModelDefinition[] = [
+  {
+    provider: "omp",
+    id: "anthropic/claude-opus-4-6",
+    label: "Claude Opus 4.6",
+    isDefault: true,
+    thinkingOptions: THINKING_OPTIONS,
+    defaultThinkingOptionId: "medium",
+  },
+  {
+    provider: "omp",
+    id: "openai/gpt-5-mini",
+    label: "GPT-5 Mini",
+    thinkingOptions: THINKING_OPTIONS,
+    defaultThinkingOptionId: "medium",
+  },
+];
+
+const TEST_PROVIDER_ENTRIES: ProviderSnapshotEntry[] = [
+  {
+    provider: "omp",
+    status: "ready",
+    enabled: true,
+    label: "OMP",
+    models: TEST_OMP_MODELS,
+  },
+];
 
 function createBtwPaneValue() {
   return {
@@ -80,10 +123,52 @@ function createMockBtwClient(): MockBtwClient {
     getAgentBtwHistory: vi.fn(async () => []),
     askAgentBtw: vi.fn(),
     cancelAgentBtw: vi.fn(async () => true),
+    getProvidersSnapshot: vi.fn(async () => ({
+      entries: TEST_PROVIDER_ENTRIES,
+      notModified: false,
+    })),
+    refreshProvidersSnapshot: vi.fn(async () => ({
+      entries: TEST_PROVIDER_ENTRIES,
+    })),
+    getDaemonConfig: vi.fn(async () => ({
+      requestId: "cfg-1",
+      config: {
+        quickAsk: { providers: [] },
+      },
+    })),
     emit(event: AgentBtwEvent) {
       for (const listener of listeners) listener(event);
     },
   };
+}
+
+function seedActiveAgent(overrides: Partial<Agent> = {}) {
+  useSessionStore.getState().setAgents(
+    serverId,
+    new Map<string, Agent>([
+      [
+        agentId,
+        {
+          id: agentId,
+          provider: "omp",
+          status: "idle",
+          cwd: "/repo",
+          workspaceId,
+          model: "anthropic/claude-opus-4-6",
+          thinkingOptionId: "high",
+          runtimeInfo: {
+            provider: "omp",
+            sessionId: "sess-1",
+            model: "anthropic/claude-opus-4-6",
+            thinkingOptionId: "high",
+          },
+          labels: {},
+          pendingPermissions: [],
+          ...overrides,
+        } as unknown as Agent,
+      ],
+    ]),
+  );
 }
 
 async function renderBtwPanel() {
@@ -91,15 +176,25 @@ async function renderBtwPanel() {
   container.style.height = "640px";
   container.style.display = "flex";
   document.body.appendChild(container);
+  const queryClient = new QueryClient({
+    defaultOptions: {
+      queries: {
+        retry: false,
+        gcTime: 0,
+      },
+    },
+  });
   const root = createRoot(container);
-  mounted.push({ root, container });
+  mounted.push({ root, container, queryClient });
   const Component = agentBtwPanelRegistration.component;
   const paneValue = createBtwPaneValue();
   await act(async () => {
     root.render(
-      <PaneProvider value={paneValue}>
-        <Component />
-      </PaneProvider>,
+      <QueryClientProvider client={queryClient}>
+        <PaneProvider value={paneValue}>
+          <Component />
+        </PaneProvider>
+      </QueryClientProvider>,
     );
   });
   return container;
@@ -111,6 +206,17 @@ function setTextareaValue(input: HTMLTextAreaElement, value: string) {
   input.dispatchEvent(new InputEvent("input", { bubbles: true, data: value }));
 }
 
+function findOptionByText(label: string): HTMLElement | undefined {
+  for (const node of document.querySelectorAll(
+    '[data-testid="combobox-desktop-container"] [role="button"]',
+  )) {
+    if (node instanceof HTMLElement && node.textContent?.trim() === label) {
+      return node;
+    }
+  }
+  return undefined;
+}
+
 beforeEach(async () => {
   vi.stubGlobal("React", React);
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -119,12 +225,19 @@ beforeEach(async () => {
   __resetAgentBtwControllerForTests();
   useSessionStore.setState(useSessionStore.getInitialState(), true);
   useSessionStore.getState().initializeSession(serverId, null as unknown as DaemonClient);
+  useSessionStore.getState().updateSessionServerInfo(serverId, {
+    serverId,
+    hostname: null,
+    version: null,
+    features: { providersSnapshot: true },
+  });
   host.client = createMockBtwClient();
 });
 
 afterEach(() => {
   for (const entry of mounted.splice(0)) {
     act(() => entry.root.unmount());
+    entry.queryClient.clear();
     entry.container.remove();
   }
   __resetAgentBtwControllerForTests();
@@ -353,5 +466,307 @@ describe("AgentBtwPanel split-pane tab", () => {
       expect(container.textContent).toContain(i18n.t("agentBtw.readOnly"));
     });
     expect(container.querySelector('[data-testid="agent-btw-input"]')).toBeNull();
+  });
+
+  it("attaches right-click Ask selections as removable quote pills and submits formatted blockquotes", async () => {
+    seedActiveAgent();
+    const record: AgentBtwRecord = {
+      id: "topic-quote",
+      leafId: null,
+      question: "> Second line A\n> Second line B\n\nExplain this part",
+      answer: "It retries the request.",
+      status: "complete",
+      createdAt: 10,
+      updatedAt: 11,
+    };
+    host.client!.askAgentBtw.mockResolvedValueOnce(record);
+
+    expect(
+      dispatchAgentBtwCommand({
+        serverId,
+        agentId,
+        question: "",
+        quotedText: "First selection",
+        connected: true,
+      }),
+    ).toBe(true);
+
+    const container = await renderBtwPanel();
+
+    await vi.waitFor(() => {
+      expect(
+        container.querySelectorAll('[data-testid="agent-btw-quoted-attachment-pill"]'),
+      ).toHaveLength(1);
+    });
+    expect(host.client!.askAgentBtw).not.toHaveBeenCalled();
+
+    // Appending a second quoted selection while mounted keeps both pills.
+    await act(async () => {
+      expect(
+        dispatchAgentBtwCommand({
+          serverId,
+          agentId,
+          question: "",
+          quotedText: "Second line A\nSecond line B",
+          connected: true,
+        }),
+      ).toBe(true);
+    });
+    expect(
+      container.querySelectorAll('[data-testid="agent-btw-quoted-attachment-pill"]'),
+    ).toHaveLength(2);
+
+    // Removing the first quote pill leaves only the second quote.
+    const removeButtons = container.querySelectorAll(
+      `[aria-label="${i18n.t("composer.attachments.removeQuotedContent")}"]`,
+    );
+    expect(removeButtons).toHaveLength(2);
+    await act(async () => {
+      (removeButtons[0] as HTMLElement).click();
+    });
+    expect(
+      container.querySelectorAll('[data-testid="agent-btw-quoted-attachment-pill"]'),
+    ).toHaveLength(1);
+
+    const input = container.querySelector('[data-testid="agent-btw-input"]') as HTMLTextAreaElement;
+    await act(async () => {
+      setTextareaValue(input, "Explain this part");
+      input.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+      );
+    });
+
+    await vi.waitFor(() => {
+      expect(host.client!.askAgentBtw).toHaveBeenCalledExactlyOnceWith(
+        agentId,
+        "> Second line A\n> Second line B\n\nExplain this part",
+        undefined,
+      );
+    });
+    await vi.waitFor(() => {
+      expect(
+        container.querySelectorAll('[data-testid="agent-btw-quoted-attachment-pill"]'),
+      ).toHaveLength(0);
+    });
+  });
+
+  it("displays the main conversation model and thinking level, switches independently, and resets to follow conversation", async () => {
+    seedActiveAgent();
+    const firstRecord: AgentBtwRecord = {
+      id: "topic-1",
+      leafId: null,
+      question: "Default question",
+      answer: "Default answer",
+      status: "complete",
+      createdAt: 1,
+      updatedAt: 2,
+    };
+    const overrideRecord: AgentBtwRecord = {
+      id: "topic-2",
+      leafId: null,
+      question: "Switched question",
+      answer: "Switched answer",
+      status: "complete",
+      createdAt: 3,
+      updatedAt: 4,
+    };
+    const resetRecord: AgentBtwRecord = {
+      id: "topic-3",
+      leafId: null,
+      question: "Back to main",
+      answer: "Main answer",
+      status: "complete",
+      createdAt: 5,
+      updatedAt: 6,
+    };
+    host
+      .client!.askAgentBtw.mockResolvedValueOnce(firstRecord)
+      .mockResolvedValueOnce(overrideRecord)
+      .mockResolvedValueOnce(resetRecord);
+
+    const container = await renderBtwPanel();
+
+    // Default state mirrors the main conversation (Claude Opus 4.6 + High) without override args.
+    await vi.waitFor(() => {
+      const trigger = container.querySelector('[data-testid="combined-model-selector"]');
+      expect(trigger?.textContent).toContain("Claude Opus 4.6");
+      expect(container.querySelector('[data-testid="agent-btw-thinking-label"]')?.textContent).toBe(
+        "High",
+      );
+    });
+
+    const input = container.querySelector('[data-testid="agent-btw-input"]') as HTMLTextAreaElement;
+    await act(async () => {
+      setTextareaValue(input, "Default question");
+      input.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+      );
+    });
+    await vi.waitFor(() => {
+      expect(host.client!.askAgentBtw).toHaveBeenNthCalledWith(
+        1,
+        agentId,
+        "Default question",
+        undefined,
+      );
+    });
+
+    // Open the /btw model selector, switch model to GPT-5 Mini, and pick thinking Low.
+    const modelTrigger = container.querySelector(
+      '[data-testid="combined-model-selector"]',
+    ) as HTMLElement;
+    await act(async () => {
+      modelTrigger.click();
+    });
+    await vi.waitFor(() => {
+      expect(
+        document.querySelector('[data-testid="model-row-omp-openai/gpt-5-mini"]'),
+      ).not.toBeNull();
+    });
+    await act(async () => {
+      (
+        document.querySelector('[data-testid="model-row-omp-openai/gpt-5-mini"]') as HTMLElement
+      ).click();
+    });
+    await vi.waitFor(() => {
+      expect(modelTrigger.textContent).toContain("GPT-5 Mini");
+      expect(container.querySelector('[data-testid="agent-btw-thinking-label"]')?.textContent).toBe(
+        "Medium",
+      );
+      expect(
+        document.querySelector('[data-testid="agent-btw-follow-conversation"]'),
+      ).not.toBeNull();
+    });
+
+    // Open thinking selector inside the footer and select Low.
+    await act(async () => {
+      (document.querySelector('[data-testid="model-settings-thinking"]') as HTMLElement).click();
+    });
+    await vi.waitFor(() => {
+      expect(findOptionByText("Low")).toBeDefined();
+    });
+    await act(async () => {
+      findOptionByText("Low")?.click();
+    });
+    await vi.waitFor(() => {
+      expect(container.querySelector('[data-testid="agent-btw-thinking-label"]')?.textContent).toBe(
+        "Low",
+      );
+    });
+
+    // Start a fresh topic and verify the request carries the independent model & thinking overrides.
+    await act(async () => {
+      (container.querySelector('[data-testid="agent-btw-new"]') as HTMLElement).click();
+    });
+    await act(async () => {
+      setTextareaValue(input, "Switched question");
+      input.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+      );
+    });
+    await vi.waitFor(() => {
+      expect(host.client!.askAgentBtw).toHaveBeenNthCalledWith(
+        2,
+        agentId,
+        "Switched question",
+        undefined,
+        {
+          modelId: "openai/gpt-5-mini",
+          thinkingOptionId: "low",
+        },
+      );
+    });
+
+    // Reset back to Follow conversation model and verify overrides are omitted again.
+    if (!document.querySelector('[data-testid="agent-btw-follow-conversation"]')) {
+      await act(async () => {
+        modelTrigger.click();
+      });
+    }
+    await vi.waitFor(() => {
+      expect(
+        document.querySelector('[data-testid="agent-btw-follow-conversation"]'),
+      ).not.toBeNull();
+    });
+    await act(async () => {
+      (
+        document.querySelector('[data-testid="agent-btw-follow-conversation"]') as HTMLElement
+      ).click();
+    });
+    await vi.waitFor(() => {
+      expect(modelTrigger.textContent).toContain("Claude Opus 4.6");
+      expect(container.querySelector('[data-testid="agent-btw-thinking-label"]')?.textContent).toBe(
+        "High",
+      );
+    });
+
+    await act(async () => {
+      (container.querySelector('[data-testid="agent-btw-new"]') as HTMLElement).click();
+    });
+    await act(async () => {
+      setTextareaValue(input, "Back to main");
+      input.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+      );
+    });
+    await vi.waitFor(() => {
+      expect(host.client!.askAgentBtw).toHaveBeenNthCalledWith(
+        3,
+        agentId,
+        "Back to main",
+        undefined,
+      );
+    });
+  });
+
+  it("uses the configured Quick Ask OMP model as the default /btw model", async () => {
+    seedActiveAgent();
+    host.client!.getDaemonConfig.mockResolvedValue({
+      requestId: "cfg-quick-ask",
+      config: {
+        quickAsk: {
+          providers: [{ provider: "omp", model: "openai/gpt-5-mini" }],
+        },
+      },
+    });
+    host.client!.askAgentBtw.mockResolvedValueOnce({
+      id: "topic-cfg",
+      leafId: null,
+      question: "Configured default?",
+      answer: "Yes.",
+      status: "complete",
+      createdAt: 1,
+      updatedAt: 2,
+    });
+
+    const container = await renderBtwPanel();
+
+    await vi.waitFor(() => {
+      expect(
+        container.querySelector('[data-testid="combined-model-selector"]')?.textContent,
+      ).toContain("GPT-5 Mini");
+      expect(container.querySelector('[data-testid="agent-btw-thinking-label"]')?.textContent).toBe(
+        "Medium",
+      );
+    });
+
+    const input = container.querySelector('[data-testid="agent-btw-input"]') as HTMLTextAreaElement;
+    await act(async () => {
+      setTextareaValue(input, "Configured default?");
+      input.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+      );
+    });
+    await vi.waitFor(() => {
+      expect(host.client!.askAgentBtw).toHaveBeenCalledExactlyOnceWith(
+        agentId,
+        "Configured default?",
+        undefined,
+        {
+          modelId: "openai/gpt-5-mini",
+          thinkingOptionId: "medium",
+        },
+      );
+    });
   });
 });

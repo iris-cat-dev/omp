@@ -2118,8 +2118,23 @@ export class DaemonClient {
     return result as Extract<typeof result, { type: Action["type"] }>;
   }
 
-  async askAgentBtw(agentId: string, question: string, recordId?: string): Promise<AgentBtwRecord> {
-    return (await this.requestAgentBtw(agentId, { type: "ask", question, recordId })).record;
+  async askAgentBtw(
+    agentId: string,
+    question: string,
+    recordId?: string,
+    options?: { modelId?: string; thinkingOptionId?: string },
+  ): Promise<AgentBtwRecord> {
+    return (
+      await this.requestAgentBtw(agentId, {
+        type: "ask",
+        question,
+        recordId,
+        ...(options?.modelId !== undefined ? { modelId: options.modelId } : {}),
+        ...(options?.thinkingOptionId !== undefined
+          ? { thinkingOptionId: options.thinkingOptionId }
+          : {}),
+      })
+    ).record;
   }
 
   async cancelAgentBtw(agentId: string, recordId?: string): Promise<boolean> {

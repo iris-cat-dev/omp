@@ -1581,7 +1581,16 @@ describe("OMP CLI runtime", () => {
 
       const controls = session.btw!;
       expect(await controls.history()).toEqual([previous]);
-      const started = controls.ask("And why?", "topic");
+      await expect(
+        controls.ask("Bad model", "topic", { modelId: "missing-provider" }),
+      ).rejects.toThrow("must include a provider");
+      await expect(
+        controls.ask("Bad thinking", "topic", { thinkingOptionId: "invalid-level" }),
+      ).rejects.toThrow("Invalid OMP thinking level");
+      const started = controls.ask("And why?", "topic", {
+        modelId: "openai/gpt-5-mini",
+        thinkingOptionId: "low",
+      });
       expect(session.hasPendingBtw()).toBe(true);
       expect(() => session.beginRuntimeUnload()).toThrow("/btw is running");
       expect(await started).toEqual(running);
@@ -1612,13 +1621,22 @@ describe("OMP CLI runtime", () => {
         { type: "set_subagent_subscription", level: "events" },
         { type: "get_available_commands" },
         { type: "get_btw_history" },
-        { type: "btw", question: "And why?", recordId: "topic" },
+        {
+          type: "btw",
+          question: "And why?",
+          recordId: "topic",
+          provider: "openai",
+          modelId: "gpt-5-mini",
+          thinkingLevel: "low",
+        },
         { type: "btw_cancel", recordId: "topic" },
       ]);
       const oldHistory = expect(controls.history()).rejects.toThrow("session changed");
       const release = session.beginRuntimeUnload();
       expect(session.btw).toBeUndefined();
-      await expect(controls.ask("Cannot start while unloading")).rejects.toThrow("changing lifecycle");
+      await expect(controls.ask("Cannot start while unloading")).rejects.toThrow(
+        "changing lifecycle",
+      );
       release();
       await oldHistory;
     } finally {
@@ -1681,21 +1699,29 @@ describe("OMP CLI runtime", () => {
     try {
       expect(runtimeSession.btw).toBeUndefined();
       expect(session.btw).toBeUndefined();
-      expect(await session.listCommands()).not.toContainEqual(expect.objectContaining({ name: "btw" }));
+      expect(await session.listCommands()).not.toContainEqual(
+        expect.objectContaining({ name: "btw" }),
+      );
       await session.tryHandleOutOfBand("/btw")!.run({ emit });
       expect(events).toEqual([]);
       await session.tryHandleOutOfBand(" /BTW ask something ")!.run({ emit });
-      await session.tryHandleOutOfBand([
-        { type: "image", data: "aGVsbG8=", mimeType: "image/png" },
-        { type: "text", text: "/btw attached" },
-      ])!.run({ emit });
+      await session
+        .tryHandleOutOfBand([
+          { type: "image", data: "aGVsbG8=", mimeType: "image/png" },
+          { type: "text", text: "/btw attached" },
+        ])!
+        .run({ emit });
       expect(events).toEqual([
         {
           type: "btw",
           provider: "omp",
           event: { type: "notice", message: "/btw is unavailable in this OMP session" },
         },
-        { type: "btw", provider: "omp", event: { type: "notice", message: "/btw only accepts text" } },
+        {
+          type: "btw",
+          provider: "omp",
+          event: { type: "notice", message: "/btw only accepts text" },
+        },
       ]);
       await expect(session.startTurn("/btw anywhere")).rejects.toThrow("side question");
       await expect(

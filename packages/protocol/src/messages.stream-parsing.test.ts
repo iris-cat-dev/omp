@@ -35,7 +35,13 @@ describe("shared messages stream parsing", () => {
       type: "agent_btw_request",
       agentId: "agent-a",
       requestId: "ask",
-      action: { type: "ask", question: "How?", recordId: "topic" },
+      action: {
+        type: "ask",
+        question: "How?",
+        recordId: "topic",
+        modelId: "openai/gpt-5-mini",
+        thinkingOptionId: "low",
+      },
     };
     expect(SessionInboundMessageSchema.parse(request)).toEqual(request);
     for (const message of [
