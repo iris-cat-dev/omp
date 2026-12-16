@@ -153,16 +153,17 @@ punctuation. To select the released runtime explicitly, run
 `npx mini-electron --update-runtime 0.1.46` from the repository root, then restart
 the development app or rebuild the desktop package.
 
-For reproducible Windows x64 builds, select published
-[runtime `0.1.50`](https://github.com/iris-cat-dev/mini-electron/releases/tag/v0.1.50),
-which carries all required capability markers, or use a newer qualified/local
-distribution. An existing installation can select the immutable release with:
+For reproducible Windows x64 builds, select
+[runtime `0.1.51`](https://github.com/iris-cat-dev/mini-electron/releases/tag/v0.1.51)
+or a newer qualified/local distribution. This version carries the required
+capability markers and fixes the crash after confirming **Save Image As…**.
+An existing installation can select the immutable release with:
 
 ```bash
-npx mini-electron --update-runtime 0.1.50
+npx mini-electron --update-runtime 0.1.51
 ```
 
-For fresh reproducible installs, set `MINI_ELECTRON_RUNTIME_VERSION=0.1.50`.
+For fresh reproducible installs, set `MINI_ELECTRON_RUNTIME_VERSION=0.1.51`.
 Runtime `0.1.41` includes the native Windows HTTPS/WSS trust repair but lacks
 `compositorDiagnostics`. Updating only the npm installer or rebuilding the
 frontend cannot qualify that runtime. The macOS runtime channel is independent.
