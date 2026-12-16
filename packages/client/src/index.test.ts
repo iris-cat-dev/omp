@@ -1651,3 +1651,107 @@ test("agent observer disposal cancels the initial live flush", async () => {
     vi.restoreAllMocks();
   }
 });
+
+test("teams namespace watches, controls, reads activity, and subscribes to team changes", async () => {
+  const leadId = "11111111-1111-4111-8111-111111111111";
+  const workerId = "22222222-2222-4222-8222-222222222222";
+  const { client, ws } = await connectClient({ ompTeamTaskAssignments: true });
+
+  const changed: Array<{ leadId: string; revision: number }> = [];
+  const off = client.teams.subscribe((event) => {
+    changed.push(event);
+  });
+
+  const watchPromise = client.teams.watch(leadId);
+  const watchReq = parseSentSessionMessage(ws.sent.at(-1)) as {
+    type: string;
+    requestId: string;
+    input: Record<string, unknown>;
+  };
+  expect(watchReq.type).toBe("agent.team.request");
+  expect(watchReq.input).toEqual({ op: "watch", leadId, includeAssignments: true });
+
+  const teamView = {
+    leadId,
+    revision: 3,
+    setup: {
+      workers: [{ id: workerId, name: "Worker 1", modelId: null }],
+      maxParallel: 3,
+      modelRouting: "manual" as const,
+    },
+    cycle: null,
+    availableCycles: [],
+  };
+  ws.message(
+    sessionMessage({
+      type: "agent.team.response",
+      payload: {
+        requestId: watchReq.requestId,
+        result: { kind: "team", team: teamView },
+        error: null,
+      },
+    }),
+  );
+  await expect(watchPromise).resolves.toEqual(teamView);
+
+  ws.message(
+    sessionMessage({
+      type: "agent.team.changed",
+      payload: { leadId, revision: 4 },
+    }),
+  );
+  expect(changed).toEqual([{ leadId, revision: 4 }]);
+
+  const sendPromise = client.teams.sendMessage(leadId, {
+    to: "lead",
+    text: "Prioritize tests",
+    urgent: true,
+  });
+  const sendReq = parseSentSessionMessage(ws.sent.at(-1)) as {
+    type: string;
+    requestId: string;
+    input: Record<string, unknown>;
+  };
+  expect(sendReq.input).toEqual({
+    op: "sendMessage",
+    leadId,
+    to: "lead",
+    text: "Prioritize tests",
+    urgent: true,
+  });
+  ws.message(
+    sessionMessage({
+      type: "agent.team.response",
+      payload: {
+        requestId: sendReq.requestId,
+        result: {
+          kind: "activity",
+          activity: {
+            cycle: 1,
+            messages: [
+              {
+                seq: 1,
+                senderId: "user",
+                to: "lead",
+                recipients: [leadId],
+                text: "Prioritize tests",
+                urgent: true,
+              },
+            ],
+            notes: [],
+            nextCursor: 1,
+            hasMore: false,
+          },
+        },
+        error: null,
+      },
+    }),
+  );
+  await expect(sendPromise).resolves.toMatchObject({
+    cycle: 1,
+    messages: [{ text: "Prioritize tests", urgent: true }],
+  });
+
+  off();
+  await client.close();
+});
