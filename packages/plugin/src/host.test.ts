@@ -3,7 +3,7 @@ import { z } from "zod";
 import { defineAttachmentSource, defineRpc } from "./index.js";
 import { createElement, memo } from "react";
 import { callPluginRpc, searchPluginAttachments } from "./host.js";
-import type { OmpApi, OmpAgent } from "@omp-desktop/client";
+import type { OmpApi, OmpAgent, OmpTeamWatch } from "@omp-desktop/client";
 import { createActivationScope } from "./activation.js";
 import { createPluginOmpApi } from "./omp-api.js";
 import type { PluginInstallation } from "./runtime-contracts.js";
@@ -110,15 +110,23 @@ describe("plugin attachment sources", () => {
 
 describe("controlled agent observer cleanup", () => {
   const installation: PluginInstallation = {
-    id: "observer", packageId: "observer", owner: "daemon", version: "1.0.0", generation: 1,
-    enabled: true, declaredCapabilities: ["agents.events"], grantedCapabilities: ["agents.events"],
+    id: "observer",
+    packageId: "observer",
+    owner: "daemon",
+    version: "1.0.0",
+    generation: 1,
+    enabled: true,
+    declaredCapabilities: ["agents.events"],
+    grantedCapabilities: ["agents.events"],
   };
 
   it("releases a subscription acquired after activation was revoked", async () => {
     const scope = createActivationScope(1);
     const unsubscribe = vi.fn();
     let complete!: (value: { unsubscribe: () => void }) => void;
-    const pending = new Promise<{ unsubscribe: () => void }>(resolve => { complete = resolve; });
+    const pending = new Promise<{ unsubscribe: () => void }>((resolve) => {
+      complete = resolve;
+    });
     const api = { agents: { ref: () => ({ observe: () => pending }) } } as unknown as OmpApi;
     const controlled = createPluginOmpApi(api, installation, scope, { mode: "active" });
     const observation = controlled.agents.ref({} as OmpAgent).observe(() => {});
@@ -131,7 +139,9 @@ describe("controlled agent observer cleanup", () => {
   it("keeps only an owned release callable after abort", async () => {
     const scope = createActivationScope(1);
     const unsubscribe = vi.fn();
-    const api = { agents: { ref: () => ({ observe: async () => ({ unsubscribe, snapshot: {} }) }) } } as unknown as OmpApi;
+    const api = {
+      agents: { ref: () => ({ observe: async () => ({ unsubscribe, snapshot: {} }) }) },
+    } as unknown as OmpApi;
     const controlled = createPluginOmpApi(api, installation, scope, { mode: "active" });
     const observation = await controlled.agents.ref({} as OmpAgent).observe(() => {});
     await scope.dispose();
@@ -144,30 +154,57 @@ describe("controlled agent observer cleanup", () => {
 it("does not expose agent configuration to an event-only plugin", () => {
   const scope = createActivationScope(1);
   const installation: PluginInstallation = {
-    id: "observer", packageId: "observer", owner: "daemon", version: "1.0.0", generation: 1,
-    enabled: true, declaredCapabilities: ["agents.events"], grantedCapabilities: ["agents.events"],
+    id: "observer",
+    packageId: "observer",
+    owner: "daemon",
+    version: "1.0.0",
+    generation: 1,
+    enabled: true,
+    declaredCapabilities: ["agents.events"],
+    grantedCapabilities: ["agents.events"],
   };
-  const api = { agents: { ref: () => ({ configuration: () => { throw new Error("Agent configuration was exposed"); } }) } } as unknown as OmpApi;
+  const api = {
+    agents: {
+      ref: () => ({
+        configuration: () => {
+          throw new Error("Agent configuration was exposed");
+        },
+      }),
+    },
+  } as unknown as OmpApi;
   const controlled = createPluginOmpApi(api, installation, scope, { mode: "active" });
-  expect(() => controlled.agents.ref({} as OmpAgent).configuration()).toThrow("Plugin capability is not granted: agents.configuration");
+  expect(() => controlled.agents.ref({} as OmpAgent).configuration()).toThrow(
+    "Plugin capability is not granted: agents.configuration",
+  );
 });
 
 it("requires declared and granted image generation access, including for legacy plugins", async () => {
   const scope = createActivationScope(1);
   const installation: PluginInstallation = {
-    id: "canvas", packageId: "canvas", owner: "desktop", version: "1.0.0", generation: 1,
-    enabled: true, declaredCapabilities: ["agents.events"], grantedCapabilities: ["agents.events"],
+    id: "canvas",
+    packageId: "canvas",
+    owner: "desktop",
+    version: "1.0.0",
+    generation: 1,
+    enabled: true,
+    declaredCapabilities: ["agents.events"],
+    grantedCapabilities: ["agents.events"],
   };
   const generate = vi.fn<OmpApi["images"]["generate"]>().mockResolvedValue({
-    data: "aGVsbG8=", mimeType: "image/webp",
+    data: "aGVsbG8=",
+    mimeType: "image/webp",
   });
   const api = { images: { generate } } as unknown as OmpApi;
   const input = { prompt: "Draw an island", images: [] };
   const eventOnly = createPluginOmpApi(api, installation, scope, { mode: "active", legacy: true });
-  expect(() => eventOnly.images.generate(input)).toThrow("Plugin capability is not granted: images.generate");
+  expect(() => eventOnly.images.generate(input)).toThrow(
+    "Plugin capability is not granted: images.generate",
+  );
   const declared = { ...installation, declaredCapabilities: ["agents.events", "images.generate"] };
   const notGranted = createPluginOmpApi(api, declared, scope, { mode: "active" });
-  expect(() => notGranted.images.generate(input)).toThrow("Plugin capability is not granted: images.generate");
+  expect(() => notGranted.images.generate(input)).toThrow(
+    "Plugin capability is not granted: images.generate",
+  );
   const approved = { ...declared, grantedCapabilities: declared.declaredCapabilities };
   const manage = createPluginOmpApi(api, approved, scope, { mode: "manage" });
   expect(() => manage.images.generate(input)).toThrow("unavailable in management mode");
@@ -176,7 +213,8 @@ it("requires declared and granted image generation access, including for legacy 
   const active = createPluginOmpApi(api, approved, scope, { mode: "active" });
   const caller = new AbortController();
   await expect(active.images.generate(input, { signal: caller.signal })).resolves.toEqual({
-    data: "aGVsbG8=", mimeType: "image/webp",
+    data: "aGVsbG8=",
+    mimeType: "image/webp",
   });
   const signal = generate.mock.calls[0]?.[1]?.signal;
   expect(signal?.aborted).toBe(false);
@@ -190,8 +228,14 @@ it.each([false, true])(
   async (legacy) => {
     const scope = createActivationScope(1);
     const installation: PluginInstallation = {
-      id: "canvas", packageId: "canvas", owner: "desktop", version: "1.0.0", generation: 1,
-      enabled: true, declaredCapabilities: ["workspace.files"], grantedCapabilities: ["workspace.files"],
+      id: "canvas",
+      packageId: "canvas",
+      owner: "desktop",
+      version: "1.0.0",
+      generation: 1,
+      enabled: true,
+      declaredCapabilities: ["workspace.files"],
+      grantedCapabilities: ["workspace.files"],
     };
     const workspaceFiles = {
       list: vi.fn().mockResolvedValue([]),
@@ -201,7 +245,11 @@ it.each([false, true])(
       write: vi.fn().mockResolvedValue({ status: "written", modifiedAt: "now", size: 2 }),
     };
     const api = { workspaceFiles } as unknown as OmpApi;
-    const target = { workspaceId: "workspace-1", scope: "project", path: "canvases/diagram.canva.json" } as const;
+    const target = {
+      workspaceId: "workspace-1",
+      scope: "project",
+      path: "canvases/diagram.canva.json",
+    } as const;
     const writes = { ...target, content: "{}" };
     function calls(files: OmpApi["workspaceFiles"]) {
       return [
@@ -214,7 +262,10 @@ it.each([false, true])(
     }
 
     for (const partial of [{ declaredCapabilities: [] }, { grantedCapabilities: [] }]) {
-      const denied = createPluginOmpApi(api, { ...installation, ...partial }, scope, { mode: "active", legacy });
+      const denied = createPluginOmpApi(api, { ...installation, ...partial }, scope, {
+        mode: "active",
+        legacy,
+      });
       for (const call of calls(denied.workspaceFiles)) {
         expect(call).toThrow("Plugin capability is not granted: workspace.files");
       }
@@ -234,14 +285,22 @@ it.each([false, true])(
 it("keeps provider model data usable by React without proxying frozen element types", async () => {
   const scope = createActivationScope(1);
   const installation: PluginInstallation = {
-    id: "models", packageId: "models", owner: "daemon", version: "1.0.0", generation: 1,
-    enabled: true, declaredCapabilities: ["agents.events"], grantedCapabilities: ["agents.events"],
+    id: "models",
+    packageId: "models",
+    owner: "daemon",
+    version: "1.0.0",
+    generation: 1,
+    enabled: true,
+    declaredCapabilities: ["agents.events"],
+    grantedCapabilities: ["agents.events"],
   };
-  const api = { providers: { listModels: async () => ({ models: [{ id: "codex-mini" }] }) } } as unknown as OmpApi;
+  const api = {
+    providers: { listModels: async () => ({ models: [{ id: "codex-mini" }] }) },
+  } as unknown as OmpApi;
   const controlled = createPluginOmpApi(api, installation, scope, { mode: "active" });
   const Label = memo(({ id }: { id: string }) => createElement("span", null, id));
   const models = await controlled.providers.listModels("codex");
-  const elements = models.models.map(model => createElement(Label, { id: model.id }));
+  const elements = models.models.map((model) => createElement(Label, { id: model.id }));
   expect(elements[0].type).toBe(Label);
   await scope.dispose();
   expect(() => controlled.providers.listModels("codex")).toThrow("generation is no longer active");
@@ -250,21 +309,143 @@ it("keeps provider model data usable by React without proxying frozen element ty
 it("limits disabled Desktop authoring to newly created workspaces and preserves capability checks", async () => {
   const scope = createActivationScope(1);
   const installation: PluginInstallation = {
-    id: "authoring", packageId: "authoring", owner: "desktop", version: "1.0.0", generation: 1,
-    enabled: false, declaredCapabilities: ["agents.events", "agents.create"], grantedCapabilities: ["agents.events", "agents.create"],
+    id: "authoring",
+    packageId: "authoring",
+    owner: "desktop",
+    version: "1.0.0",
+    generation: 1,
+    enabled: false,
+    declaredCapabilities: ["agents.events", "agents.create"],
+    grantedCapabilities: ["agents.events", "agents.create"],
   };
-  const workspace = { id: "new-workspace", agents: { create: async () => ({ id: "new-agent" }) }, archive() { throw new Error("Existing workspace mutation reached the host"); } };
-  const api = { workspaces: { create: async () => workspace, ref() { throw new Error("Existing workspace reached the host"); } }, agents: { create() { throw new Error("Unplaced agent creation reached the host"); } } } as unknown as OmpApi;
+  const workspace = {
+    id: "new-workspace",
+    agents: { create: async () => ({ id: "new-agent" }) },
+    archive() {
+      throw new Error("Existing workspace mutation reached the host");
+    },
+  };
+  const api = {
+    workspaces: {
+      create: async () => workspace,
+      ref() {
+        throw new Error("Existing workspace reached the host");
+      },
+    },
+    agents: {
+      create() {
+        throw new Error("Unplaced agent creation reached the host");
+      },
+    },
+  } as unknown as OmpApi;
   const managed = createPluginOmpApi(api, installation, scope, { mode: "manage" });
-  const created = await managed.workspaces.create({ source: { kind: "directory", path: "/tmp/authoring" } });
+  const created = await managed.workspaces.create({
+    source: { kind: "directory", path: "/tmp/authoring" },
+  });
   await created.agents.create({ config: { provider: "codex/test" } });
   expect(() => created.archive()).toThrow("Agent operations are unavailable in management mode");
-  expect(() => managed.workspaces.ref("existing")).toThrow("Agent operations are unavailable in management mode");
-  expect(() => managed.agents.create({ config: { provider: "codex/test" }, cwd: "/tmp" })).toThrow("Agent operations are unavailable in management mode");
-  const unapproved = createPluginOmpApi(api, { ...installation, grantedCapabilities: ["agents.events"] }, scope, { mode: "manage" });
-  expect(() => unapproved.workspaces.create({ source: { kind: "directory", path: "/tmp/authoring" } })).toThrow("Plugin capability is not granted: agents.create");
-  const daemon = createPluginOmpApi(api, { ...installation, owner: "daemon" }, scope, { mode: "manage" });
-  expect(() => daemon.workspaces.create({ source: { kind: "directory", path: "/tmp/authoring" } })).toThrow("Agent operations are unavailable in management mode");
+  expect(() => managed.workspaces.ref("existing")).toThrow(
+    "Agent operations are unavailable in management mode",
+  );
+  expect(() => managed.agents.create({ config: { provider: "codex/test" }, cwd: "/tmp" })).toThrow(
+    "Agent operations are unavailable in management mode",
+  );
+  const unapproved = createPluginOmpApi(
+    api,
+    { ...installation, grantedCapabilities: ["agents.events"] },
+    scope,
+    { mode: "manage" },
+  );
+  expect(() =>
+    unapproved.workspaces.create({ source: { kind: "directory", path: "/tmp/authoring" } }),
+  ).toThrow("Plugin capability is not granted: agents.create");
+  const daemon = createPluginOmpApi(api, { ...installation, owner: "daemon" }, scope, {
+    mode: "manage",
+  });
+  expect(() =>
+    daemon.workspaces.create({ source: { kind: "directory", path: "/tmp/authoring" } }),
+  ).toThrow("Agent operations are unavailable in management mode");
   await scope.dispose();
-  expect(() => created.agents.create({ config: { provider: "codex/test" } })).toThrow("Plugin generation is no longer active");
+  expect(() => created.agents.create({ config: { provider: "codex/test" } })).toThrow(
+    "Plugin generation is no longer active",
+  );
+});
+
+const teamInstallation: PluginInstallation = {
+  id: "team-observer",
+  packageId: "team-observer",
+  owner: "desktop",
+  version: "1.0.0",
+  generation: 1,
+  enabled: true,
+  declaredCapabilities: ["agents.events"],
+  grantedCapabilities: ["agents.events"],
+};
+
+it.each([false, true])(
+  "requires declared and granted team capabilities (legacy: %s)",
+  async (legacy) => {
+    const scope = createActivationScope(1);
+    const leadId = "11111111-1111-4111-8111-111111111111";
+    const api = {
+      teams: {
+        get: async () => null,
+        setNote: async () => undefined,
+      },
+    } as unknown as OmpApi;
+    const options = { mode: "active", legacy } as const;
+    const eventsOnly = createPluginOmpApi(api, teamInstallation, scope, options);
+    await expect(eventsOnly.teams.get(leadId)).resolves.toBeNull();
+    expect(() => eventsOnly.teams.setNote(leadId, { key: "k", value: "v" })).toThrow(
+      /agents.prompt/,
+    );
+
+    const promptOnly = createPluginOmpApi(
+      api,
+      {
+        ...teamInstallation,
+        declaredCapabilities: ["agents.events", "agents.prompt"],
+        grantedCapabilities: ["agents.prompt"],
+      },
+      scope,
+      options,
+    );
+    expect(() => promptOnly.teams.get(leadId)).toThrow(/agents.events/);
+    await promptOnly.teams.setNote(leadId, { key: "k", value: "v" });
+
+    const undeclared = createPluginOmpApi(
+      api,
+      { ...teamInstallation, declaredCapabilities: [] },
+      scope,
+      options,
+    );
+    expect(() => undeclared.teams.get(leadId)).toThrow(/agents.events/);
+    await scope.dispose();
+  },
+);
+
+it("releases team watches acquired before or after activation disposal", async () => {
+  const inTime = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
+  const tooLate = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
+  const { promise: pending, resolve: complete } = Promise.withResolvers<OmpTeamWatch>();
+  const api = {
+    teams: {
+      watch: vi
+        .fn<OmpApi["teams"]["watch"]>()
+        .mockResolvedValueOnce({ view: null, unsubscribe: inTime })
+        .mockReturnValueOnce(pending),
+    },
+  } as unknown as OmpApi;
+  const scope = createActivationScope(1);
+  const omp = createPluginOmpApi(api, teamInstallation, scope, { mode: "active" });
+  const lease = await omp.teams.watch("11111111-1111-4111-8111-111111111111");
+  const lateLease = omp.teams.watch("22222222-2222-4222-8222-222222222222");
+
+  await scope.dispose();
+  expect(inTime).toHaveBeenCalledTimes(1);
+  await lease.unsubscribe();
+  expect(inTime).toHaveBeenCalledTimes(1);
+  complete({ view: null, unsubscribe: tooLate });
+  await expect(lateLease).rejects.toThrow(/generation is no longer active/);
+  expect(tooLate).toHaveBeenCalledTimes(1);
 });

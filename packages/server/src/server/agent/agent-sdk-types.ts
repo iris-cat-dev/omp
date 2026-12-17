@@ -705,6 +705,8 @@ export interface AgentLaunchContext {
    * AgentSessionConfig; providers may adapt it to their native tool surface.
    */
   paseoTools?: PaseoToolCatalog;
+  /** This session's options are private and must not update the shared provider catalog. */
+  suppressProviderCatalogUpdates?: boolean;
   /** Runtime-only Team tool and role configuration from the Desktop daemon. */
   desktopTeam?: {
     available: boolean;

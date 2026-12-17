@@ -1031,6 +1031,12 @@ export class Session {
         if (isSessionRpcAllowed(this.scopes, msg.type)) this.emitForSource(msg, source);
       },
       serviceOrigin: this.serviceOrigin,
+      authorizeServiceCapability: (capability) => {
+        if (!this.servicePluginId || !this.authorizeServiceCapability) {
+          throw new Error(`Plugin capability is not granted: ${capability}`);
+        }
+        this.authorizeServiceCapability(capability);
+      },
     });
     this.agentConfigSession = new AgentConfigSession({
       host: {
@@ -2013,7 +2019,7 @@ export class Session {
   ): AgentSnapshotPayload {
     const payload = buildStoredAgentPayload(record, registeredProviderIds);
     if (record.provider === "antigravity") {
-      let features = record.features;
+      let features = payload.features;
       if (
         record.workspaceId &&
         !record.archivedAt &&
@@ -2043,7 +2049,7 @@ export class Session {
     if (record.provider !== "omp") {
       return payload;
     }
-    let features = record.features;
+    let features = payload.features;
     if (
       record.workspaceId &&
       !record.archivedAt &&

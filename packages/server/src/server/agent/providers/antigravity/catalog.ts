@@ -309,13 +309,7 @@ function buildLiveThinkingOptions(
   thinkingOption: ConfigSelect | undefined,
 ): AgentSelectOption[] | undefined {
   if (!thinkingOption) return undefined;
-  const options: AgentSelectOption[] = [];
-  for (const choice of selectFeature("thinking", thinkingOption).options) {
-    const entry: AgentSelectOption = { id: choice.id, label: choice.label };
-    if (choice.description) entry.description = choice.description;
-    if (choice.id === thinkingOption.currentValue) entry.isDefault = true;
-    options.push(entry);
-  }
+  const options = selectFeature("thinking", thinkingOption).options;
   return options.length > 0 ? options : undefined;
 }
 
@@ -334,16 +328,19 @@ function mergeCatalogModelWithPrior(input: {
   prior: AgentModelDefinition | undefined;
   isActiveModel: boolean;
   liveThinkingChoices: AgentSelectOption[] | undefined;
-  liveThinkingCurrentValue: string | undefined;
 }): AgentModelDefinition {
-  const { model, prior, isActiveModel, liveThinkingChoices, liveThinkingCurrentValue } = input;
-  const useLiveThinking = isActiveModel && Boolean(liveThinkingChoices);
-  const thinkingOptions = useLiveThinking
-    ? liveThinkingChoices
-    : (model.thinkingOptions ?? prior?.thinkingOptions);
-  const defaultThinkingOptionId = useLiveThinking
-    ? liveThinkingCurrentValue
-    : (model.defaultThinkingOptionId ?? prior?.defaultThinkingOptionId);
+  const { model, prior, isActiveModel, liveThinkingChoices } = input;
+  let thinkingOptions = model.thinkingOptions ?? prior?.thinkingOptions;
+  let defaultThinkingOptionId = model.defaultThinkingOptionId ?? prior?.defaultThinkingOptionId;
+  if (isActiveModel && liveThinkingChoices) {
+    const defaultChoice =
+      liveThinkingChoices.find(({ id }) => id === prior?.defaultThinkingOptionId) ??
+      liveThinkingChoices.find(({ id }) => id === "high") ??
+      liveThinkingChoices[0]!;
+    defaultChoice.isDefault = true;
+    defaultThinkingOptionId = defaultChoice.id;
+    thinkingOptions = liveThinkingChoices;
+  }
   const aliases = mergeAliases(
     model.aliases,
     prior ? [prior.id, ...(prior.aliases ?? [])] : undefined,
@@ -377,20 +374,23 @@ export function mergeSessionConfigOptionsIntoCatalog(
 
   const thinkingOption = configSelect(options, "thinking");
   const liveThinkingChoices = buildLiveThinkingOptions(thinkingOption);
+  const catalogDefault = existing.find((model) => model.isDefault);
   const fromSession = buildModelsFromRawRows(rawRows, {
-    defaultModelId: modelOption.currentValue,
+    defaultModelId: catalogDefault?.id,
   });
   const activeSessionModel = findMatchingModel(fromSession, modelOption.currentValue);
 
-  return fromSession.map((model) =>
+  const merged = fromSession.map((model) =>
     mergeCatalogModelWithPrior({
       model,
       prior: findMatchingModel(existing, model.id),
       isActiveModel: activeSessionModel?.id === model.id,
       liveThinkingChoices,
-      liveThinkingCurrentValue: thinkingOption?.currentValue,
     }),
   );
+  // A session can expose fewer models than `agy models`. It cannot retire the host default.
+  if (catalogDefault && !merged.some((model) => model.isDefault)) merged.push(catalogDefault);
+  return merged;
 }
 
 export interface ResolvedAcpModelSelection {

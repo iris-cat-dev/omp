@@ -376,10 +376,25 @@ export const TeamResultSchema = z.discriminatedUnion("kind", [
     })
     .strict(),
   z.object({ kind: z.literal("activity"), activity: TeamActivitySchema }).strict(),
+  z.object({ kind: z.literal("ack") }).strict(),
 ]);
 export type TeamRequest = z.output<typeof TeamRequestSchema>;
 export type TeamResult = z.output<typeof TeamResultSchema>;
 export type TeamPresetLibrary = Extract<TeamResult, { kind: "presets" }>;
+
+export const TEAM_PLUGIN_CAPABILITIES = {
+  get: "agents.events",
+  watch: "agents.events",
+  unwatch: "agents.events",
+  activity: "agents.events",
+  pause: "agents.prompt",
+  resume: "agents.prompt",
+  stop: "agents.prompt",
+  cancelWorker: "agents.prompt",
+  sendMessage: "agents.prompt",
+  setNote: "agents.prompt",
+  deleteNote: "agents.prompt",
+} as const satisfies Partial<Record<TeamRequest["op"], string>>;
 
 export const AgentTeamRequestMessageSchema = z.object({
   type: z.literal("agent.team.request"),

@@ -1,5 +1,17 @@
 const en = {
   add: "Add plugin",
+  background: {
+    title: "Background provider",
+    hint: "Choose one background for this desktop profile.",
+    theme: "Theme color (no plugin background)",
+    active: "Set as the current background",
+    inactive: "Not the current background",
+    unavailable: "The selected provider is disabled or unavailable. Using the theme color.",
+    enable: "Enable the plugin to use it as your background.",
+    missing: "No background is currently registered.",
+    select: "Use as background",
+    clear: "Restore theme color",
+  },
   managementSettings: "Plugin settings",
   host: "Host",
   thisDevice: "This device",
@@ -155,6 +167,18 @@ const en = {
 } as const;
 const zhCN = {
   add: "添加插件",
+  background: {
+    title: "背景提供者",
+    hint: "为本机当前配置档案选择一个背景。",
+    theme: "主题底色（无插件背景）",
+    active: "已设为当前背景",
+    inactive: "未设为背景提供者",
+    unavailable: "已选的背景提供者已停用或不可用，当前显示主题底色。",
+    enable: "启用插件后可设为当前背景",
+    missing: "插件当前未注册背景扩展。",
+    select: "设为当前背景",
+    clear: "恢复主题底色",
+  },
   managementSettings: "插件管理设置",
   host: "主机",
   thisDevice: "本机",

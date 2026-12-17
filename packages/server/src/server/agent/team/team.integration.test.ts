@@ -4,9 +4,11 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import {
   defaultTeamSetup,
   type TeamActivity,
+  type TeamRequest,
   type TeamSetup,
   type TeamView,
 } from "@omp-desktop/protocol/agent-team";
+import type { SessionOutboundMessage } from "../../messages.js";
 import { TeamSession } from "../../session/team/team-session.js";
 import { OMP_DESKTOP_RPC_BOOTSTRAP_PROVIDER_ID } from "../providers/omp/agent.js";
 import type { OmpModel, OmpRuntimeEvent } from "../providers/omp/rpc-types.js";
@@ -1259,6 +1261,7 @@ describe("OMP Team over the Desktop daemon", () => {
         resolveLead: async () => ({ id: leadId, archived: false, selected: true }),
         emit,
         serviceOrigin: false,
+        authorizeServiceCapability: undefined,
       });
       await legacy.handle({
         type: "agent.team.request",
@@ -2277,6 +2280,165 @@ describe("OMP Team over the Desktop daemon", () => {
       );
       expect(completed.cycle?.number).toBe(1);
     } finally {
+      await fixture.close();
+    }
+  });
+
+  test("requires separate Team service grants and acknowledges writes without disclosing Team data", async () => {
+    const fixture = await createTeamFixture(models);
+    const sessions: TeamSession[] = [];
+    try {
+      const { client, runtime, agentManager } = fixture;
+      const leadId = await fixture.createLead(manualSetup);
+      await runtime.turn(leadId);
+      const service = agentManager.getTeamService();
+      if (!service) throw new Error("Expected the daemon's Team service");
+
+      function connectService(capabilities?: readonly string[]) {
+        const source = {};
+        const changes: Extract<SessionOutboundMessage, { type: "agent.team.changed" }>[] = [];
+        const responses: Extract<SessionOutboundMessage, { type: "agent.team.response" }>[] = [];
+        const session = new TeamSession({
+          getService: () => service,
+          supportsWorkflow: () => true,
+          async resolveLead(identifier) {
+            if (identifier !== leadId) throw new Error("Team leader not found");
+            return { id: leadId, archived: false, selected: true };
+          },
+          serviceOrigin: true,
+          authorizeServiceCapability: capabilities
+            ? (capability) => {
+                if (!capabilities.includes(capability)) {
+                  throw new Error(`Plugin capability is not granted: ${capability}`);
+                }
+              }
+            : undefined,
+          emit(message, target) {
+            expect(target).toBe(source);
+            if (message.type === "agent.team.changed") changes.push(message);
+            else responses.push(message);
+          },
+        });
+        sessions.push(session);
+        return {
+          changes,
+          disconnect: () => session.disconnect(source),
+          async request(input: TeamRequest) {
+            await session.handle(
+              { type: "agent.team.request", requestId: randomUUID(), input },
+              source,
+            );
+            const response = responses.shift()?.payload;
+            if (!response) throw new Error(`Missing Team response for ${input.op}`);
+            if (response.error) throw new Error(response.error);
+            return response.result;
+          },
+        };
+      }
+
+      const unbound = connectService();
+      const reader = connectService(["agents.events"]);
+      const writer = connectService(["agents.prompt"]);
+      const fullyGranted = connectService(["agents.events", "agents.prompt"]);
+      const get = { op: "get", leadId } as const;
+      const watch = { op: "watch", leadId } as const;
+      const unwatch = { op: "unwatch", leadId } as const;
+      const activity = { op: "activity", leadId, cycle: 1 } as const;
+      const setNote = { op: "setNote", leadId, key: "format", value: "Plain text" } as const;
+      const deleteNote = { op: "deleteNote", leadId, key: setNote.key } as const;
+      const sendMessage = {
+        op: "sendMessage",
+        leadId,
+        to: "lead",
+        text: "Check formatting",
+        urgent: false,
+      } as const;
+      const pause = { op: "pause", leadId } as const;
+
+      await expect(unbound.request({ ...get, leadId: randomUUID() })).rejects.toThrow(
+        "agents.events",
+      );
+      await expect(unbound.request(setNote)).rejects.toThrow("agents.prompt");
+      for (const input of [get, watch, unwatch, activity]) {
+        await expect(writer.request(input)).rejects.toThrow("agents.events");
+      }
+      for (const input of [
+        pause,
+        { op: "resume", leadId },
+        { op: "stop", leadId },
+        { op: "cancelWorker", leadId, workerId: randomUUID() },
+        sendMessage,
+        setNote,
+        deleteNote,
+      ] satisfies TeamRequest[]) {
+        await expect(reader.request(input)).rejects.toThrow("agents.prompt");
+      }
+
+      const team = await client.requestAgentTeam(get);
+      await expect(reader.request(get)).resolves.toEqual(team);
+      await expect(reader.request(watch)).resolves.toMatchObject({
+        kind: "team",
+        team: { leadId },
+      });
+      await expect(reader.request(activity)).resolves.toMatchObject({
+        kind: "activity",
+        activity: { messages: [], notes: [] },
+      });
+
+      await expect(writer.request(setNote)).resolves.toEqual({ kind: "ack" });
+      expect(reader.changes).toContainEqual({
+        type: "agent.team.changed",
+        payload: { leadId, revision: (await getTeam(client, get)).revision },
+      });
+      expect(writer.changes).toEqual([]);
+      await expect(writer.request(sendMessage)).resolves.toEqual({ kind: "ack" });
+      await expect(reader.request(activity)).resolves.toMatchObject({
+        kind: "activity",
+        activity: {
+          messages: [{ text: sendMessage.text }],
+          notes: [{ key: setNote.key, value: setNote.value }],
+        },
+      });
+
+      await expect(reader.request(unwatch)).resolves.toEqual({ kind: "team", team: null });
+      const changesAfterUnwatch = reader.changes.length;
+      await expect(writer.request(deleteNote)).resolves.toEqual({ kind: "ack" });
+      expect(reader.changes).toHaveLength(changesAfterUnwatch);
+      await expect(reader.request(activity)).resolves.toMatchObject({
+        kind: "activity",
+        activity: { notes: [] },
+      });
+      await reader.request(watch);
+      reader.disconnect();
+      const changesAfterDisconnect = reader.changes.length;
+      await expect(writer.request(pause)).resolves.toEqual({ kind: "ack" });
+      expect(reader.changes).toHaveLength(changesAfterDisconnect);
+      expect((await getTeam(client, get)).cycle?.phase).toBe("paused");
+
+      const presets = await client.requestAgentTeam({ op: "presets" });
+      if (presets.kind !== "presets") throw new Error("Expected the Team preset library");
+      await expect(unbound.request({ op: "presets" })).resolves.toEqual(presets);
+      for (const input of [
+        {
+          op: "setup",
+          leadId,
+          setup: manualSetup,
+          expectedRevision: (await getTeam(client, get)).revision,
+        },
+        {
+          op: "savePreset",
+          name: "Host only",
+          setup: manualSetup,
+          expectedRevision: presets.revision,
+        },
+        { op: "deletePreset", id: randomUUID(), expectedRevision: presets.revision },
+      ] satisfies TeamRequest[]) {
+        await expect(fullyGranted.request(input)).rejects.toThrow(
+          "requires an interactive session",
+        );
+      }
+    } finally {
+      for (const session of sessions) session.dispose();
       await fixture.close();
     }
   });

@@ -8,7 +8,11 @@ import { useLocalDaemonServerId } from "@/hooks/use-is-local-daemon";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { setupPluginClient } from "./context";
 import { pluginClientRegistry, pluginInstanceKey, pluginExtensionKey } from "./registry";
-import { getLocalPluginControl, type LocalPluginEnvironment } from "./local-control";
+import {
+  getLocalPluginControl,
+  type LocalPluginControl,
+  type LocalPluginEnvironment,
+} from "./local-control";
 
 interface LocalPluginCatalogState {
   status: "unavailable" | "loading" | "ready" | "error";
@@ -18,7 +22,11 @@ interface LocalPluginCatalogState {
 }
 let state: LocalPluginCatalogState = { status: "unavailable", snapshot: null, error: null, environment: null };
 const listeners = new Set<() => void>();
-let reload: (() => Promise<void>) | null = null;
+type BackgroundSelection = Parameters<LocalPluginControl["selectBackground"]>[0];
+let catalogActions: {
+  reload(): Promise<void>;
+  selectBackground(input: BackgroundSelection): Promise<void>;
+} | null = null;
 function publish(next: LocalPluginCatalogState) {
   state = next;
   for (const listener of listeners) listener();
@@ -31,8 +39,13 @@ export function useLocalPluginCatalog() {
   );
 }
 export async function reloadLocalPluginCatalog() {
-  if (!reload) throw new Error("Local client plugin runtime is unavailable");
-  await reload();
+  if (!catalogActions) throw new Error("Local client plugin runtime is unavailable");
+  await catalogActions.reload();
+}
+
+export async function selectLocalPluginBackground(input: BackgroundSelection) {
+  if (!catalogActions) throw new Error("Local client plugin runtime is unavailable");
+  await catalogActions.selectBackground(input);
 }
 
 export function LocalPluginCatalogBridge() {
@@ -145,24 +158,42 @@ export function LocalPluginCatalogBridge() {
         }
       }
     }
+    function reportRefreshError(error: unknown) {
+      if (lifetime.signal.aborted) return;
+      publish({
+        ...state,
+        status: "error",
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+    function applySnapshot(snapshot: LocalPluginSnapshot) {
+      if (lifetime.signal.aborted || (state.snapshot && snapshot.revision < state.snapshot.revision)) return;
+      publish({ status: "ready", snapshot, error: null, environment: control.environment });
+      const selected = snapshot.backgroundProvider;
+      pluginClientRegistry.selectBackground(selected ? pluginExtensionKey(pluginInstanceKey("desktop", selected.installationId, "desktop"), "background", selected.extensionId) : null);
+      desired = new Map(snapshot.installations.flatMap((record) => { const candidate = describe(record); return candidate ? [[pluginInstanceKey("desktop", record.id, "desktop"), candidate] as const] : []; }));
+      for (const [key, current] of running) if (!isDesired(key, current)) void stop(key);
+      queue = queue.then(() => reconcile(snapshot)).catch(reportRefreshError);
+      return queue;
+    }
     async function refresh() {
       const sequence = ++refreshSequence;
       try {
         const snapshot = LocalPluginSnapshotSchema.parse(await control.getSnapshot());
-        if (lifetime.signal.aborted || sequence !== refreshSequence || (state.snapshot && snapshot.revision < state.snapshot.revision)) return;
-        publish({ status: "ready", snapshot, error: null, environment: control.environment });
-        const selected = snapshot.backgroundProvider;
-        pluginClientRegistry.selectBackground(selected ? pluginExtensionKey(pluginInstanceKey("desktop", selected.installationId, "desktop"), "background", selected.extensionId) : null);
-        desired = new Map(snapshot.installations.flatMap((record) => { const candidate = describe(record); return candidate ? [[pluginInstanceKey("desktop", record.id, "desktop"), candidate] as const] : []; }));
-        for (const [key, current] of running) if (!isDesired(key, current)) void stop(key);
-        const run = () => reconcile(snapshot);
-        queue = queue.then(run, run);
-        await queue;
+        if (sequence === refreshSequence) await applySnapshot(snapshot);
       } catch (error) {
-        if (!lifetime.signal.aborted) publish({ ...state, status: "error", error: error instanceof Error ? error.message : String(error) });
+        reportRefreshError(error);
       }
     }
-    reload = refresh;
+    const actions = {
+      reload: refresh,
+      async selectBackground(input: BackgroundSelection) {
+        const snapshot = LocalPluginSnapshotSchema.parse(await control.selectBackground(input));
+        // The choice is committed; unrelated client activation must not keep the controls busy.
+        void applySnapshot(snapshot);
+      },
+    };
+    catalogActions = actions;
     let off: (() => void) | undefined;
     void control.subscribe(() => { void refresh(); })
       .then((remove) => { if (lifetime.signal.aborted) remove(); else off = remove; })
@@ -171,7 +202,7 @@ export function LocalPluginCatalogBridge() {
     return () => {
       lifetime.abort();
       off?.();
-      if (reload === refresh) reload = null;
+      if (catalogActions === actions) catalogActions = null;
       for (const [key, previous] of running) {
         pluginClientRegistry.remove(key, previous.scope);
         void previous.scope.dispose().catch((error: unknown) => pluginClientRegistry.fail(key, error, previous.scope));

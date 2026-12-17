@@ -30,6 +30,7 @@ import { getDesktopHost } from "@/desktop/host";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { useDaemonPluginCatalog, reloadDaemonPluginCatalog } from "@/plugins/catalog";
 import { useLocalPluginCatalog, reloadLocalPluginCatalog } from "@/plugins/local-runtime";
+import { BackgroundProviderCard } from "./background-provider-card";
 import { usePluginClientSnapshot, usePluginContributions } from "@/plugins/hooks";
 import { pluginInstanceKey } from "@/plugins/registry";
 import { approvePluginClientTrust, revokePluginClientTrust } from "@/plugins/client-trust";
@@ -187,6 +188,7 @@ function ManagedPluginSettings({
   const matches = pages.filter(({ instance }) => instance.installation.id === plugin.entry.id);
   return (
     <View style={{ gap: 16 }}>
+      {plugin.kind === "local" ? <BackgroundProviderCard entry={plugin.entry} /> : null}
       <PluginSettingsActions
         hostId={plugin.hostId}
         owner={plugin.entry.owner}

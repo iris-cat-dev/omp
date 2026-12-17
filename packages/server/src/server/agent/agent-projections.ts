@@ -273,6 +273,7 @@ export function buildStoredAgentPayload(
     capabilities: record.capabilities ?? defaultCapabilities,
     currentModeId: record.lastModeId ?? null,
     availableModes: record.availableModes ?? [],
+    features: normalizeFeatures(record.features),
     pendingPermissions: [],
     persistence,
     title: record.title ?? null,

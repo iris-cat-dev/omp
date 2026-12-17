@@ -201,14 +201,12 @@ export class AntigravityAgentClient implements AgentClient {
   }
 
   #syncCatalogFromSessionOptions(options: readonly SessionConfigOption[]): void {
-    const merged = mergeSessionConfigOptionsIntoCatalog(this.#cachedModels ?? [], options);
-    if (merged.length === 0) return;
-    const changed = !equal(this.#cachedModels, merged);
+    // Only `agy models` can seed the host default. ACP describes a single session.
+    if (!this.#cachedModels) return;
+    const merged = mergeSessionConfigOptionsIntoCatalog(this.#cachedModels, options);
+    if (equal(this.#cachedModels, merged)) return;
     this.#cachedModels = merged;
-    this.#cachedAtMs = Date.now();
-    if (changed) {
-      this.#notifyCatalogUpdated(merged);
-    }
+    this.#notifyCatalogUpdated(merged);
   }
 
   async setDefaultProxyPolicy(policy: ProxyPolicy): Promise<void> {
@@ -333,7 +331,9 @@ export class AntigravityAgentClient implements AgentClient {
       false,
       launchContext?.desktopTeam,
       () => this.#sessions.delete(session),
-      (options) => this.#syncCatalogFromSessionOptions(options),
+      launchContext?.suppressProviderCatalogUpdates
+        ? undefined
+        : (options) => this.#syncCatalogFromSessionOptions(options),
     );
     this.#sessions.add(session);
     try {
@@ -362,7 +362,9 @@ export class AntigravityAgentClient implements AgentClient {
       options?.purpose === "history",
       launchContext?.desktopTeam,
       () => this.#sessions.delete(session),
-      (sessionOptions) => this.#syncCatalogFromSessionOptions(sessionOptions),
+      options?.purpose === "history" || launchContext?.suppressProviderCatalogUpdates
+        ? undefined
+        : (sessionOptions) => this.#syncCatalogFromSessionOptions(sessionOptions),
     );
     this.#sessions.add(session);
     try {
@@ -384,6 +386,8 @@ class AntigravitySession implements AgentSession {
   readonly #config: AgentSessionConfig;
   readonly #historyOnly: boolean;
   readonly #desktopTeam: AgentLaunchContext["desktopTeam"];
+  #requestedModel: string | undefined;
+  #requestedThinking: string | undefined;
   #modeId: typeof ANTIGRAVITY_DEFAULT_MODE | typeof ANTIGRAVITY_AUTO_APPROVAL_MODE;
   #workflowMode: "standard" | "team";
   #teamMcpBridge: AntigravityTeamMcpBridge | undefined;
@@ -418,6 +422,11 @@ class AntigravitySession implements AgentSession {
       );
     }
     this.#config = config;
+    const model = config.model ?? config.featureValues?.model;
+    const thinking = config.thinkingOptionId ?? config.featureValues?.thinking;
+    this.#requestedModel = typeof model === "string" ? model.trim() || undefined : undefined;
+    this.#requestedThinking =
+      typeof thinking === "string" ? thinking.trim() || undefined : undefined;
     this.#id = id;
     this.#historyOnly = historyOnly;
     this.#desktopTeam = desktopTeam;
@@ -506,6 +515,7 @@ class AntigravitySession implements AgentSession {
       signal: this.#lifetime.signal,
     });
     try {
+      const previousRuntime = this.#runtimeInfo();
       const caps = process.initialization.agentCapabilities;
       this.capabilities.supportsSessionPersistence =
         caps?.loadSession === true || caps?.sessionCapabilities?.resume != null;
@@ -532,15 +542,10 @@ class AntigravitySession implements AgentSession {
         }
       }
       earlyUpdates.length = 0;
-      if (!existingId) {
-        await this.#applyInitialOptions(process);
+      if (!this.#historyOnly) {
+        await this.#applyRequestedOptions(process);
       }
-      this.#notifyObservedOptions();
-      if (
-        this.#workflowMode === "standard" &&
-        !this.#isTeamReviewerWorker &&
-        isAgyConversationId(this.#id)
-      ) {
+      if (!this.#isTeamReviewerWorker && isAgyConversationId(this.#id)) {
         const subagents = (this.#subagents ??= new AntigravitySubagents(
           join(homedir(), ".gemini", "antigravity-cli", "brain"),
           this.#id,
@@ -559,6 +564,7 @@ class AntigravitySession implements AgentSession {
         }
       }
       this.#process = process;
+      this.#publishOptions(previousRuntime);
       return process;
     } catch (error) {
       await process.close();
@@ -566,26 +572,11 @@ class AntigravitySession implements AgentSession {
     }
   }
 
-  #notifyObservedOptions(): void {
-    if (hasSelectableConfigOptions(this.#options)) {
-      this.onOptionsObserved?.(this.#options);
-    }
-  }
-
-  async #applyInitialOptions(process: AcpProcess): Promise<void> {
-    const rawModel = this.#config.model ?? this.#config.featureValues?.model;
-    const rawThinking = this.#config.thinkingOptionId ?? this.#config.featureValues?.thinking;
-    const requestedModel =
-      typeof rawModel === "string" && rawModel.trim().length > 0 ? rawModel.trim() : undefined;
-    const explicitThinking =
-      typeof rawThinking === "string" && rawThinking.trim().length > 0
-        ? rawThinking.trim()
-        : undefined;
-
-    const modelOutcome = requestedModel
-      ? await this.#applyInitialModel(process, requestedModel, explicitThinking)
+  async #applyRequestedOptions(process: AcpProcess): Promise<void> {
+    const modelOutcome = this.#requestedModel
+      ? await this.#applyInitialModel(process, this.#requestedModel, this.#requestedThinking)
       : { fellBack: false, inferredThinking: undefined };
-    const targetThinking = explicitThinking ?? modelOutcome.inferredThinking;
+    const targetThinking = this.#requestedThinking ?? modelOutcome.inferredThinking;
     if (targetThinking && !modelOutcome.fellBack) {
       await this.#applyInitialThinking(process, targetThinking);
     }
@@ -1190,10 +1181,17 @@ class AntigravitySession implements AgentSession {
   }
 
   #replaceOptions(options: SessionConfigOption[]): void {
-    const before = this.#runtimeInfo();
+    // Opening a process can report CLI defaults before the configured choices are restored.
+    const before = this.#opening ? undefined : this.#runtimeInfo();
     this.#options = options;
+    if (before) this.#publishOptions(before);
+  }
+
+  #publishOptions(before: AgentRuntimeInfo): void {
     const after = this.#runtimeInfo();
-    this.#notifyObservedOptions();
+    if (this.onOptionsObserved && hasSelectableConfigOptions(this.#options)) {
+      this.onOptionsObserved(this.#options);
+    }
     if (after.model !== before.model)
       this.#emit({ type: "model_changed", provider: PROVIDER, runtimeInfo: after });
     if (after.thinkingOptionId !== before.thinkingOptionId)
@@ -1332,10 +1330,12 @@ class AntigravitySession implements AgentSession {
         await this.#setOption(process, "thinking", resolvedThinking);
       }
     }
+    this.#requestedModel = value.trim();
   }
 
   async setThinkingOption(value: string | null): Promise<void> {
     if (value === null) {
+      this.#requestedThinking = undefined;
       return;
     }
     if (typeof value !== "string" || value.trim().length === 0) {
@@ -1354,6 +1354,7 @@ class AntigravitySession implements AgentSession {
         throw new Error("This Antigravity thinking option is no longer available.");
       }
       await this.#setOption(process, "thinking", resolved);
+      this.#requestedThinking = value.trim();
       return;
     }
     const modelOption = configSelect(this.#options, "model");
@@ -1362,10 +1363,12 @@ class AntigravitySession implements AgentSession {
       const variant = resolveAcpModelVariantForThinking(modelOption, currentModel, value);
       if (variant) {
         await this.#setOption(process, "model", variant);
+        this.#requestedThinking = value.trim();
         return;
       }
       const parsedCurrent = parseEffortSuffix(currentModel);
       if (parsedCurrent && parsedCurrent.effort === value.trim().toLowerCase()) {
+        this.#requestedThinking = value.trim();
         return;
       }
     }
