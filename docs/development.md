@@ -366,7 +366,7 @@ safe unload. Busy/shared resources and background dependencies reject release.
 Non-OMP sessions keep their provider-specific loading path. Automatic credential
 lookup skips retry delays when there is no multi-account automatic selection.
 
-Enhanced workflows synchronize the interface language immediately before sending
+OMP conversations synchronize the interface language immediately before sending
 a message, not when the composer mounts. Opening cold history therefore stays
 read-only; explicitly changing the workflow still synchronizes the language
 immediately.
@@ -395,7 +395,14 @@ managers and deterministic verification; zero disables retirement.
 
 Cold OMP snapshots retain saved workflow features and approval-mode options.
 The composer reads active-directory entries or retained agent details, so
-retirement does not reset controls or skip enhanced-workflow language sync.
+retirement does not reset controls or skip workflow language sync.
+
+Standard is the default OMP workflow. Desktop relies on the SDK's retry policy
+(`retry.enabled` defaults to `true`, `retry.maxRetries` to `10`) rather than
+replaying a failed prompt. Transport retries can recover before the SDK emits
+`auto_retry_start`. Once a session retry starts, keep the turn active across
+non-terminal `agent_end` events. A terminal failure must not start another retry
+loop in Desktop.
 
 Build a development SDK/server or a release SDK/unpacked application:
 

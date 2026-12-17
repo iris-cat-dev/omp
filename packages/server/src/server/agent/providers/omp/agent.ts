@@ -142,6 +142,7 @@ import {
 import {
   createOmpWorkflowFeature,
   isOmpWorkflowSelection,
+  migrateStoredOmpWorkflowValues,
   normalizeOmpWorkflowSelection,
   OMP_CONTINUATION_BY_LOCALE,
   OMP_WORKFLOW_FEATURE_ID,
@@ -1554,6 +1555,9 @@ function buildResumeConfig(
     modeId,
     config: {
       ...overrideConfig,
+      featureValues: overrideConfig.featureValues
+        ? migrateStoredOmpWorkflowValues(overrideConfig.featureValues)
+        : undefined,
       provider,
       cwd,
       sandbox,
@@ -3388,7 +3392,7 @@ export class OmpAgentSession implements AgentSession {
   ): Promise<string | null> {
     let text = promptText;
     const workflowMode = this.workflowModePending;
-    if (workflowMode === "standard" || workflowMode === "enhanced") {
+    if (workflowMode === "standard") {
       await this.runGoalControl(() => this.disableActiveWorkflowMode(signal));
       if (signal.aborted) return null;
       this.workflowModePending = null;
@@ -5082,11 +5086,7 @@ export class OmpAgentSession implements AgentSession {
     );
     this.activeWorkflowMode = mode;
     if (this.isDesktopTeamSession()) return;
-    const nextSelection =
-      mode ??
-      (previousSelection === "enhanced" || previousSelection === "chat"
-        ? previousSelection
-        : "standard");
+    const nextSelection = mode ?? (previousSelection === "chat" ? "chat" : "standard");
     if (feature?.type === "select") {
       feature.value = nextSelection;
     }
@@ -5879,7 +5879,7 @@ export class OmpAgentSession implements AgentSession {
         this.streamedClaudeCompletionMessage = null;
         const selectedWorkflowMode = normalizeOmpWorkflowSelection(this.features[0]?.value);
         if (
-          (selectedWorkflowMode === "standard" || selectedWorkflowMode === "enhanced") &&
+          selectedWorkflowMode === "standard" &&
           !this.isDesktopTeamSession() &&
           !this.activeInterrupt &&
           terminalAssistant?.stopReason === "length" &&
@@ -6838,9 +6838,8 @@ export class OmpAgentClient implements AgentClient {
   ): AgentLaunchContext["desktopTeam"] {
     if (history) return team;
     const worker = team?.worker !== undefined;
-    const selection = normalizeOmpWorkflowSelection(
-      config.featureValues?.[OMP_WORKFLOW_FEATURE_ID],
-    );
+    const workflow = config.featureValues?.[OMP_WORKFLOW_FEATURE_ID];
+    const selection = workflow === undefined ? "standard" : parseOmpWorkflowSelection(workflow);
     const supported =
       this.capabilities.supportsDesktopTeamWorkflow === true &&
       team?.available === true &&

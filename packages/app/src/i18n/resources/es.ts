@@ -318,12 +318,11 @@ export const es: TranslationResources = {
         ...teamWorkflowStrings.es.workflow,
         title: "Flujo de trabajo",
         standard: "Estándar",
-        standardDescription: "Ejecuta tareas directamente con el flujo de trabajo predeterminado.",
+        standardDescription:
+          "Ejecuta las tareas directamente. Si una solicitud al modelo falla por un error temporal, se reintenta automáticamente en el mismo turno.",
+        defaultDescription: "Ejecuta tareas directamente con el flujo de trabajo predeterminado.",
         chat: "Chat",
         chatDescription: "Chatea y lee archivos sin editar código ni ejecutar comandos.",
-        enhanced: "Mejorado",
-        enhancedDescription:
-          "Reintenta las solicitudes al modelo que fallan temporalmente en el turno actual.",
         plan: "Plan",
         planDescription: "Planifica la tarea antes de realizar cambios.",
         goal: "Objetivo",

@@ -1420,20 +1420,20 @@ describe("OMP agent client and session", () => {
     await expect(omp.currentMode()).resolves.toBe("ask");
   });
 
-  test("starts enhanced workflow without sending a native workflow command", async () => {
+  test("rejects unknown workflows before starting or changing a session", async () => {
     const omp = new OmpHarness();
-    await omp.start({
-      modeId: "ask",
-      featureValues: { workflow_mode: "enhanced" },
-    });
+    await expect(omp.start({ featureValues: { workflow_mode: "unknown" } })).rejects.toThrow(
+      "Invalid OMP workflow",
+    );
+    expect(omp.launchCount()).toBe(0);
 
-    await omp.runPrompt("implement the change", "done");
-
-    expect(omp.recordedPrompts().map((prompt) => prompt.message)).toEqual(["implement the change"]);
-    expect(omp.features()).toEqual([
-      expect.objectContaining({ id: "workflow_mode", value: "enhanced" }),
-    ]);
-    expect(omp.runtime().followUpRequests).toEqual([]);
+    await omp.start({ featureValues: { workflow_mode: "chat" } });
+    await expect(omp.setFeature("workflow_mode", "unknown")).rejects.toThrow(
+      "Invalid OMP workflow",
+    );
+    expect(omp.features()).toContainEqual(
+      expect.objectContaining({ id: "workflow_mode", value: "chat" }),
+    );
   });
 
   test("restricts active tools to read/glob/grep in chat workflow and restores them on exit", async () => {
@@ -2006,20 +2006,21 @@ describe("OMP agent client and session", () => {
     ]);
   });
 
-  test("keeps enhanced selected when leaving plan workflow", async () => {
-    const omp = new OmpHarness();
-    await omp.start({ featureValues: { workflow_mode: "plan" } });
-    await omp.runPrompt("draft a plan", "ready");
-
-    await omp.setFeature("workflow_mode", "enhanced");
+  test("resumes a saved switch out of Plan in Standard mode", async () => {
+    const omp = new OmpHarness({ initialPlanState: { enabled: true } });
+    await omp.resume(
+      {
+        user: { id: "user-plan-history", text: "draft a plan" },
+        assistant: { id: "assistant-plan-history", text: "ready" },
+      },
+      { featureValues: { workflow_mode: "enhanced", omp_workflow_resume_from: "plan" } },
+    );
     await omp.runPrompt("implement it", "done");
 
-    expect(omp.recordedPrompts().map((prompt) => prompt.message)).toEqual([
-      "draft a plan",
-      "implement it",
-    ]);
+    expect(omp.runtime().planState.enabled).toBe(false);
+    expect(omp.recordedPrompts().map((prompt) => prompt.message)).toEqual(["implement it"]);
     expect(omp.features()).toEqual([
-      expect.objectContaining({ id: "workflow_mode", value: "enhanced" }),
+      expect.objectContaining({ id: "workflow_mode", value: "standard" }),
     ]);
   });
 
@@ -2067,11 +2068,9 @@ describe("OMP agent client and session", () => {
     });
   });
 
-  test("automatically continues length-limited responses in enhanced workflow", async () => {
+  test("automatically continues length-limited responses by default", async () => {
     const omp = new OmpHarness();
-    await omp.start({
-      featureValues: { workflow_mode: "enhanced", workflow_locale: "zh-CN" },
-    });
+    await omp.start({ featureValues: { workflow_locale: "zh-CN" } });
 
     const { completedBeforeContinuation, result } = await omp.runPromptAfterLengthContinuations(
       "finish the task",
@@ -2106,9 +2105,9 @@ describe("OMP agent client and session", () => {
     ["pt-BR", "Continue"],
     ["ru", "Продолжай"],
     ["zh-CN", "继续"],
-  ] as const)("uses the selected %s locale for enhanced continuation", async (locale, expected) => {
+  ] as const)("uses the selected %s locale for length continuation", async (locale, expected) => {
     const omp = new OmpHarness();
-    await omp.start({ featureValues: { workflow_mode: "enhanced" } });
+    await omp.start();
     await omp.setFeature("workflow_locale", locale);
 
     await omp.runPromptAfterLengthContinuations("finish the task", ["partial"], "done");
@@ -2164,10 +2163,10 @@ describe("OMP agent client and session", () => {
       }
     });
 
-    async function startEnhancedTurn(): Promise<OmpHarness> {
+    async function startDefaultTurn(): Promise<OmpHarness> {
       const omp = new OmpHarness();
       sessions.add(omp);
-      await omp.start({ featureValues: { workflow_mode: "enhanced", workflow_locale: "zh-CN" } });
+      await omp.start();
       await omp.requireStartTurn("finish the task");
       omp.runtime().beginTurn();
       omp.runtime().acceptPrompt("finish the task", "user-1");
@@ -2194,7 +2193,7 @@ describe("OMP agent client and session", () => {
     }
 
     test("keeps the turn active during native retry and completes without adding a user message", async () => {
-      const omp = await startEnhancedTurn();
+      const omp = await startDefaultTurn();
       const runtime = omp.runtime();
       startNativeRetry(omp);
       await waitForImmediate();
@@ -2222,7 +2221,7 @@ describe("OMP agent client and session", () => {
     });
 
     test("reports a native retry budget exhaustion exactly once without starting another request", async () => {
-      const omp = await startEnhancedTurn();
+      const omp = await startDefaultTurn();
       const runtime = omp.runtime();
       startNativeRetry(omp);
       runtime.emit({
@@ -2252,7 +2251,7 @@ describe("OMP agent client and session", () => {
     ] as const)(
       "settles superseded native retry cards before the final answer on %s",
       async (_outcome, success, status, completedTurns, failedTurns) => {
-        const omp = await startEnhancedTurn();
+        const omp = await startDefaultTurn();
         const runtime = omp.runtime();
         runtime.emit({
           type: "tool_execution_start",
@@ -2326,7 +2325,7 @@ describe("OMP agent client and session", () => {
     );
 
     test("settles an unobserved native retry end and allows attempt counts in a later independent sequence", async () => {
-      const omp = await startEnhancedTurn();
+      const omp = await startDefaultTurn();
       const runtime = omp.runtime();
       startNativeRetry(omp);
       runtime.emit({ type: "auto_retry_end", attempt: 2, success: true });
@@ -2387,7 +2386,7 @@ describe("OMP agent client and session", () => {
     ] as const)(
       "settles a terminal %s and accepts the next prompt",
       async (_label, diagnostics) => {
-        const omp = await startEnhancedTurn();
+        const omp = await startDefaultTurn();
         const runtime = omp.runtime();
         runtime.finishTurnWithEmptyAgentEnd({
           role: "assistant",
@@ -2412,7 +2411,7 @@ describe("OMP agent client and session", () => {
     );
 
     test("stops native retry without restarting the canceled turn", async () => {
-      const omp = await startEnhancedTurn();
+      const omp = await startDefaultTurn();
       const runtime = omp.runtime();
       startNativeRetry(omp);
       runtime.onAbort = () => {
@@ -3589,7 +3588,7 @@ describe("OMP agent client and session", () => {
       async (timing) => {
         const omp = new OmpHarness();
         try {
-          await omp.start({ featureValues: { workflow_mode: "enhanced" } });
+          await omp.start();
           const runtime = omp.runtime();
           runtime.promptAck = { requestId: "model-prompt" };
           runtime.holdNextPrompt();
@@ -3726,7 +3725,7 @@ describe("OMP agent client and session", () => {
     ]);
   });
 
-  test.each(["standard", "enhanced", "plan", "goal"])(
+  test.each(["standard", "plan", "goal"])(
     "native extension status remains a command rather than a %s workflow prompt",
     async (workflow) => {
       const omp = new OmpHarness();
@@ -4201,7 +4200,6 @@ describe("OMP agent client and session", () => {
           options: [
             { id: "standard", label: "Standard" },
             { id: "chat", label: "Chat" },
-            { id: "enhanced", label: "Enhanced" },
             { id: "plan", label: "Plan" },
             { id: "goal", label: "Goal" },
             ...(teamAvailable ? [{ id: "team", label: "Team" }] : []),

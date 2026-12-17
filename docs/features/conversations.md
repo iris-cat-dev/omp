@@ -94,15 +94,17 @@ Desktop instructs OMP to write tool-call intent labels, including the live worki
 
 ## Workflow and approval modes
 
-**Standard**, **Chat**, **Enhanced**, **Plan**, **Goal**, and **Team** have localized hover descriptions. **Chat** (`对话` in Chinese) restricts active OMP tools to read-only file inspection (`read`, `glob`, `grep`), suppresses plugin prompt injections, and restores the full toolset when switching back to another workflow. **Enhanced** uses the same Sparkles icon in the workflow menu and current-mode control, whether in the toolbar or compact settings sheet.
+**Standard** is the default OMP workflow. Conversations and drafts saved with the former **Enhanced** workflow open in **Standard**. Switching workflows does not change tool approvals.
+
+**Standard**, **Chat**, **Plan**, **Goal**, and **Team** have localized hover descriptions. **Chat** (`对话` in Chinese) restricts active OMP tools to read-only file inspection (`read`, `glob`, `grep`), suppresses plugin prompt injections, and restores the full toolset when switching back to another workflow.
 
 In iPad browsers, switching workflows leaves the keyboard closed when you aren't typing. When you tap the message field, the composer stays above the docked keyboard.
 
-Standard and Enhanced use OMP's native retry policy for temporary model-request failures. Retry status appears in the current turn, and no new user message is sent. If OMP cannot recover or reaches its retry limit, the turn ends with an error. **Stop** cancels retries in progress.
+OMP automatically retries transient model-request failures by default, including connection drops, timeouts (408), temporary rate limits (429), and server errors (5xx), when it is safe to repeat the request. Recovery stays in the current turn without resending your message. **Stop** cancels a pending retry.
 
-When native retries need multiple attempts, an unsuccessful attempt stops showing as running as soon as the next attempt starts. Recovered retry records do not remain active until the final answer.
+The SDK handles backoff and respects configured retry limits. When it reports a retry, the current turn shows its progress. Each attempt stops showing as running when the next one starts or recovery finishes. If recovery is unsafe, the retry limit is reached, or the request needs a correction (such as invalid input), the turn ends with an error.
 
-Both modes still continue responses that hit the model's output-length limit so the model can finish the existing answer.
+If a response reaches the model's output-length limit, **Standard** automatically asks the model to continue the answer.
 
 Plan cards use accent colors for section headings and numbered steps. Inline code, such as file paths and identifiers, uses a tinted monospace style. Fenced blocks use the configured syntax theme when their language is supported.
 

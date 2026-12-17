@@ -27,7 +27,7 @@ import {
   retainDraftTeamValues,
   retainDraftWorkflowValues,
   resolveFeatureValues,
-  withoutTeamWorkflowOption,
+  resolveWorkflowFeatures,
   WORKFLOW_MODE_FEATURE_ID,
 } from "./feature-preferences";
 import type { SupportedLocale } from "@/i18n/locales";
@@ -247,14 +247,18 @@ export function useDraftAgentFeatures(input: {
       const catalog = catalogFeatures?.filter(
         (feature) => feature.id === FAST_MODE_FEATURE_ID || feature.id === WORKFLOW_MODE_FEATURE_ID,
       );
-      const features = mergeDraftFeatures(base, catalog && withoutTeamWorkflowOption(catalog));
-      return features && !hostCanTeam ? withoutTeamWorkflowOption(features) : features;
+      return resolveWorkflowFeatures(
+        mergeDraftFeatures(base, catalog),
+        normalizedProvider,
+        hostCanTeam && base?.some(hasTeamWorkflowOption),
+      );
     }
-    if (mergedResponse !== undefined) {
-      return hostCanTeam ? mergedResponse : withoutTeamWorkflowOption(mergedResponse);
-    }
-    return catalogFeatures ? withoutTeamWorkflowOption(catalogFeatures) : undefined;
-  }, [baseResponse, catalogFeatures, hostCanTeam, isOmp, mergedResponse]);
+    return resolveWorkflowFeatures(
+      mergedResponse ?? catalogFeatures,
+      normalizedProvider,
+      hostCanTeam && mergedResponse !== undefined,
+    );
+  }, [baseResponse, catalogFeatures, hostCanTeam, isOmp, mergedResponse, normalizedProvider]);
   const availableFeatures = useMemo(() => availableFeaturesRaw ?? [], [availableFeaturesRaw]);
   const supportsTeam = availableFeatures.some(hasTeamWorkflowOption);
   const teamMetadataConfirmed = baseResponse !== undefined || modelResponse !== undefined;
@@ -274,6 +278,9 @@ export function useDraftAgentFeatures(input: {
             persistedFeatureValues,
             localFeatureValues,
           });
+    if (isOmp && resolved[WORKFLOW_MODE_FEATURE_ID] === "enhanced") {
+      return { ...resolved, [WORKFLOW_MODE_FEATURE_ID]: "standard" };
+    }
     // Changing models can briefly switch the metadata query. Never send a draft
     // explicitly configured as Team as Standard merely because that lookup is pending.
     if (teamMetadataPending && localFeatureValues[WORKFLOW_MODE_FEATURE_ID] === "team") {
@@ -289,6 +296,7 @@ export function useDraftAgentFeatures(input: {
   }, [
     availableFeatures,
     availableFeaturesRaw,
+    isOmp,
     localFeatureValues,
     persistedFeatureValues,
     teamMetadataPending,

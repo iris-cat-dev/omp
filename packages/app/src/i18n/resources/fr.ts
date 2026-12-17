@@ -319,13 +319,12 @@ export const fr: TranslationResources = {
         ...teamWorkflowStrings.fr.workflow,
         title: "Flux de travail",
         standard: "Standard",
-        standardDescription: "Exécutez les tâches directement avec le flux de travail par défaut.",
+        standardDescription:
+          "Exécutez les tâches directement. En cas d’erreur temporaire, la requête au modèle est relancée automatiquement pendant le même tour.",
+        defaultDescription: "Exécutez les tâches directement avec le flux de travail par défaut.",
         chat: "Discussion",
         chatDescription:
           "Discutez et lisez des fichiers sans modifier le code ni exécuter de commandes.",
-        enhanced: "Amélioré",
-        enhancedDescription:
-          "Relancez les requêtes qui échouent temporairement pendant le tour en cours.",
         plan: "Plan",
         planDescription: "Planifiez la tâche avant d’apporter des modifications.",
         goal: "Objectif",
