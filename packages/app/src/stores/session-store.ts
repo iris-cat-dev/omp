@@ -556,6 +556,7 @@ interface SessionStoreActions {
     clientGeneration?: number,
   ) => void;
   restoreSessionReplica: (serverId: string, replica: SessionReplica) => void;
+  removeSessionAgents: (serverId: string, agentIds: ReadonlySet<string>) => void;
   clearSession: (serverId: string) => void;
   getSession: (serverId: string) => SessionState | undefined;
   updateSessionClient: (serverId: string, client: DaemonClient, clientGeneration?: number) => void;
@@ -844,6 +845,63 @@ function isSessionServerInfoUnchanged(input: {
     areWindowsPtyOptionsEqual(currentServerInfo?.windowsPty, nextWindowsPty) &&
     areServerInfoFeaturesEqual(currentServerInfo?.features, nextFeatures)
   );
+}
+
+// Delete responses and directory removals can arrive in either order. Drop whole
+// streams by key, without publishing a half-removed timeline to subscribers.
+function withoutSessionAgents(session: SessionState, ids: ReadonlySet<string>): SessionState {
+  let changed = false;
+  function withoutAgents<T>(map: Map<string, T>): Map<string, T> {
+    if (!map.size) return map;
+    let next = map;
+    for (const id of ids) {
+      if (!map.has(id)) continue;
+      if (next === map) next = new Map(map);
+      next.delete(id);
+      changed = true;
+    }
+    return next;
+  }
+
+  let pendingPermissions = session.pendingPermissions;
+  for (const [key, permission] of session.pendingPermissions) {
+    if (!ids.has(permission.agentId)) continue;
+    if (pendingPermissions === session.pendingPermissions) {
+      pendingPermissions = new Map(pendingPermissions);
+    }
+    pendingPermissions.delete(key);
+    changed = true;
+  }
+
+  const agents = withoutAgents(session.agents);
+  const next = {
+    ...session,
+    agents,
+    workspaceAgentActivity:
+      agents === session.agents
+        ? session.workspaceAgentActivity
+        : buildWorkspaceAgentActivityIndex(agents, session.workspaceAgentActivity),
+    agentDetails: withoutAgents(session.agentDetails),
+    agentStreamTail: withoutAgents(session.agentStreamTail),
+    agentStreamHead: withoutAgents(session.agentStreamHead),
+    agentTasks: withoutAgents(session.agentTasks),
+    agentTurnLiveness: withoutAgents(session.agentTurnLiveness),
+    agentTurnUsage: withoutAgents(session.agentTurnUsage),
+    messageSubmissions: withoutAgents(session.messageSubmissions),
+    agentTimelineCursor: withoutAgents(session.agentTimelineCursor),
+    agentTimelineHasOlder: withoutAgents(session.agentTimelineHasOlder),
+    agentTimelineHasNewer: withoutAgents(session.agentTimelineHasNewer),
+    agentTimelineOlderFetchInFlight: withoutAgents(session.agentTimelineOlderFetchInFlight),
+    agentHistorySyncGeneration: withoutAgents(session.agentHistorySyncGeneration),
+    agentAuthoritativeHistoryApplied: withoutAgents(session.agentAuthoritativeHistoryApplied),
+    agentHistoryUnavailable: withoutAgents(session.agentHistoryUnavailable),
+    initializingAgents: withoutAgents(session.initializingAgents),
+    agentInitializationProgress: withoutAgents(session.agentInitializationProgress),
+    agentInitializationProgressScopes: withoutAgents(session.agentInitializationProgressScopes),
+    queuedMessages: withoutAgents(session.queuedMessages),
+    pendingPermissions,
+  };
+  return changed ? next : session;
 }
 
 export const useSessionStore = create<SessionStore>()(
@@ -1841,6 +1899,17 @@ export const useSessionStore = create<SessionStore>()(
       },
 
       // Agents
+      removeSessionAgents: (serverId, agentIds) => {
+        if (!agentIds.size) return;
+        set((prev) => {
+          const session = prev.sessions[serverId];
+          if (!session) return prev;
+          const next = withoutSessionAgents(session, agentIds);
+          if (next === session) return prev;
+          return { sessions: { ...prev.sessions, [serverId]: next } };
+        });
+      },
+
       setAgents: (serverId, agents) => {
         set((prev) => {
           const session = prev.sessions[serverId];
@@ -2603,7 +2672,12 @@ async function persistResidentTimelineItemImages(
   item: StreamItem,
 ): Promise<void> {
   try {
-    const next = await persistTimelineImageAssets(item);
+    const next = await persistTimelineImageAssets(
+      item,
+      () =>
+        imageAssetRetentions.has(item) &&
+        useSessionStore.getState().sessions[serverId]?.[key].has(agentId) === true,
+    );
     if (next !== item) replacePersistedTimelineItem(serverId, agentId, key, item, next);
   } catch (error) {
     pendingImageAssets.delete(item);
@@ -2633,6 +2707,7 @@ function releaseUnloadedTimelineImageAssets(liveItems: Set<StreamItem>): void {
     if (!liveItems.has(item)) {
       release();
       imageAssetRetentions.delete(item);
+      pendingImageAssets.delete(item);
     }
   }
 }

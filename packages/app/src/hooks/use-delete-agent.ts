@@ -36,8 +36,11 @@ export async function deleteAgentOrWorkspace(
           layoutStore.closeTab(workspaceKey, tab.tabId);
         }
       }
-      layoutStore.unpinAgent(workspaceKey, input.agentId);
+      if (layoutStore.pinnedAgentIdsByWorkspace[workspaceKey]?.has(input.agentId)) {
+        layoutStore.unpinAgent(workspaceKey, input.agentId);
+      }
     }
+    useSessionStore.getState().removeSessionAgents(input.serverId, new Set([input.agentId]));
     return;
   }
   await deleteWorkspaceWithCleanup(client, {
@@ -83,17 +86,6 @@ function removeAgentFromHistoryCaches(queryClient: QueryClient, input: DeleteAge
   );
 }
 
-function removeAgentFromStore(input: DeleteAgentInput): void {
-  useSessionStore.getState().setAgents(input.serverId, (current) => {
-    if (!current.has(input.agentId)) {
-      return current;
-    }
-    const next = new Map(current);
-    next.delete(input.agentId);
-    return next;
-  });
-}
-
 export function useDeleteAgent() {
   const queryClient = useQueryClient();
   const mutation = useMutation({
@@ -106,7 +98,6 @@ export function useDeleteAgent() {
       return input;
     },
     onSuccess: (input) => {
-      removeAgentFromStore(input);
       removeAgentFromCachedLists(queryClient, input);
       removeAgentFromHistoryCaches(queryClient, input);
       void queryClient.invalidateQueries({

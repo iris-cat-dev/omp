@@ -325,6 +325,8 @@ Use `delete_agent({ agentId, confirm: true })` only after explicit user authoriz
 
 Connected clients refresh directories and history/search caches after deletion. Project files, deliverables, workspaces, Git worktrees/branches, and provider-owned session files are not deleted: this removes Desktop history, not providers' independent logs.
 
+After a successful deletion, the app drops the conversation's in-memory timeline without waiting for a directory refresh. Queued image previews for that timeline are skipped, and images referenced by other conversations remain protected from garbage collection. Closing the conversation only updates affected tabs and pins.
+
 ## Independent agents
 
 Agent-scoped `create_agent` creates a child in the caller's workspace by default. Each workspace can have only one unarchived independent root conversation. For another independent conversation, call `create_workspace`, then `create_agent` with `detached: true` and its returned `workspaceId`. Assigning a child to another worktree keeps its parent relationship and execution workspace; it does not make it an independent conversation.

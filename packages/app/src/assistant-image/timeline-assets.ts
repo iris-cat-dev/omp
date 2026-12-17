@@ -26,35 +26,52 @@ export function parseTimelineImageAsset(source: string): AttachmentMetadata | nu
 }
 
 /** Persist once at the store boundary, not in each thumbnail/markdown consumer. */
-export function persistTimelineImageAssets(item: StreamItem): Promise<StreamItem> {
+export function persistTimelineImageAssets(
+  item: StreamItem,
+  isResident: () => boolean = () => true,
+): Promise<StreamItem> {
   const run = async (): Promise<StreamItem> => {
+    // The serial queue can outlive a deleted conversation by thousands of rows.
+    if (!isResident()) return item;
     const replacements = new Map<string, string>();
-    const persistSource = async (source: string): Promise<AttachmentMetadata> => {
+    const persistSource = async (source: string): Promise<AttachmentMetadata | null> => {
+      if (!isResident()) return null;
       const parsed = parseImageDataUrl(source);
-      if (!parsed) throw new Error("Invalid canonical image data URL");
+      if (!parsed) return null;
+      const hash = await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, source);
+      if (!isResident()) return null;
       return await persistAttachmentFromDataUrl({
-        id: `preview_sha256_${await Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, source)}`,
+        id: `preview_sha256_${hash}`,
         mimeType: parsed.mimeType,
         dataUrl: source,
       });
     };
+    const persistText = async (text: string): Promise<string> => {
+      for (const [source] of text.matchAll(dataImages)) {
+        if (replacements.has(source)) continue;
+        const attachment = await persistSource(source);
+        if (!isResident()) return text;
+        if (!attachment) continue;
+        const encoded = encodeURIComponent(JSON.stringify(attachment)).replace(
+          /[!'()*]/g,
+          (character) => `%${character.charCodeAt(0).toString(16).toUpperCase()}`,
+        );
+        replacements.set(source, `${TIMELINE_IMAGE_ASSET_PREFIX}${encoded}`);
+      }
+      return text.replace(dataImages, (source) => replacements.get(source) ?? source);
+    };
     const visit = async (value: unknown): Promise<unknown> => {
       if (typeof value === "string") {
-        if (!value.includes("data:image/")) return value;
-        for (const match of value.matchAll(dataImages)) {
-          if (replacements.has(match[0]) || !parseImageDataUrl(match[0])) continue;
-          const attachment = await persistSource(match[0]);
-          const encoded = encodeURIComponent(JSON.stringify(attachment)).replace(/[!'()*]/g, (character) => `%${character.charCodeAt(0).toString(16).toUpperCase()}`);
-          replacements.set(match[0], `${TIMELINE_IMAGE_ASSET_PREFIX}${encoded}`);
-        }
-        return value.replace(dataImages, (source) => replacements.get(source) ?? source);
+        return value.includes("data:image/") ? persistText(value) : value;
       }
       if (!value || typeof value !== "object" || value instanceof Date) return value;
       if ("storageType" in value && value.storageType === "inline-data" && "storageKey" in value && typeof value.storageKey === "string" && "mimeType" in value) {
         const attachment = value as AttachmentMetadata;
         const source = `data:${attachment.mimeType};base64,${attachment.storageKey}`;
-        if (!parseImageDataUrl(source)) return value;
-        return { ...await persistSource(source), createdAt: attachment.createdAt, fileName: attachment.fileName };
+        const saved = await persistSource(source);
+        return saved
+          ? { ...saved, createdAt: attachment.createdAt, fileName: attachment.fileName }
+          : value;
       }
       if (Array.isArray(value)) {
         const next = [];
@@ -75,7 +92,8 @@ export function persistTimelineImageAssets(item: StreamItem): Promise<StreamItem
       }
       return changed ? next : value;
     };
-    return await visit(item) as StreamItem;
+    const result = await visit(item);
+    return isResident() ? (result as StreamItem) : item;
   };
   const pending = persistenceTail.then(run);
   persistenceTail = pending.then(() => undefined, () => undefined);

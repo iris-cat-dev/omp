@@ -100,31 +100,8 @@ export function replaceAgentPendingPermissions(serverId: string, agent: Agent): 
 }
 
 export function removeAgentDirectoryReplica(serverId: string, agentId: string): void {
-  const store = useSessionStore.getState();
   clearArchiveAgentPending({ queryClient, serverId, agentId });
-  store.resetAgentInitializationProgress(serverId, agentId);
-  const removeKey = <T>(current: Map<string, T>): Map<string, T> => {
-    if (!current.has(agentId)) return current;
-    const next = new Map(current);
-    next.delete(agentId);
-    return next;
-  };
-  store.setAgents(serverId, removeKey);
-  store.setAgentDetails(serverId, removeKey);
-  store.setQueuedMessages(serverId, removeKey);
-  store.setAgentTimelineCursor(serverId, removeKey);
-  store.setInitializingAgents(serverId, removeKey);
-  store.setPendingPermissions(serverId, (current) => {
-    const next = new Map(current);
-    for (const [key, pending] of next) {
-      if (pending.agentId === agentId) next.delete(key);
-    }
-    return next.size === current.size ? current : next;
-  });
-  store.setAgentAuthoritativeHistoryApplied(serverId, agentId, false);
-  store.setAgentStreamTail(serverId, removeKey);
-  store.clearAgentStreamHead(serverId, agentId);
-  store.applyAgentTurnLiveness(serverId, agentId, { type: "destructive_close" });
+  useSessionStore.getState().removeSessionAgents(serverId, new Set([agentId]));
   useSessionStore.setState((state) => {
     if (!state.agentLastActivity.has(agentId)) return state;
     const agentLastActivity = new Map(state.agentLastActivity);
