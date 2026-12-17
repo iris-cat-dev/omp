@@ -35,6 +35,7 @@ const mutedIconProps = (theme: Theme) => ({ color: theme.colors.foregroundMuted 
 
 function resolveTeamStatus(input: {
   awaitingUser: number;
+  awaitingReply: boolean;
   failed: boolean;
   gateBlocked: boolean;
   connection: TeamConnection;
@@ -44,7 +45,7 @@ function resolveTeamStatus(input: {
   completed: number;
   total: number;
 }): SidebarStateBucket | null {
-  if (input.awaitingUser > 0) return "needs_input";
+  if (input.awaitingUser > 0 || input.awaitingReply) return "needs_input";
   if (input.failed || input.gateBlocked || input.connection === "error") return "failed";
   if (
     input.connection === "ready" &&
@@ -95,6 +96,7 @@ function resolveTrackLabels(input: {
   failed: boolean;
   gate: NonNullable<TeamView["cycle"]>["reviewGate"];
   awaitingUser: number;
+  awaitingReply: boolean;
   awaitingLead: number;
 }) {
   const {
@@ -108,6 +110,7 @@ function resolveTrackLabels(input: {
     failed,
     gate,
     awaitingUser,
+    awaitingReply,
     awaitingLead,
   } = input;
   const connectionLabel = resolveConnectionLabel(connection, t);
@@ -129,6 +132,7 @@ function resolveTrackLabels(input: {
     gate
       ? `${t("teamTrack.gate.title")}: ${t(`teamTrack.gate.state.${gate.state}`)} · ${t("teamTrack.gate.progress", gate)}`
       : null,
+    awaitingReply ? t("teamTrack.state.awaiting_user") : null,
     awaitingUser > 0 ? approvalLabel : null,
     awaitingLead > 0 ? t("teamTrack.approval.lead") : null,
     total > 0 ? connectionLabel : null,
@@ -160,8 +164,10 @@ export function TeamTrack({
   );
   const failed = phases.has("failed") || phases.has("blocked") || Boolean(view?.cycle?.error);
   const gate = view?.cycle?.reviewGate;
+  const awaitingReply = view?.cycle?.phase === "awaiting_user";
   const status = resolveTeamStatus({
     awaitingUser,
+    awaitingReply,
     failed,
     gateBlocked: gate?.state === "blocked",
     connection,
@@ -183,6 +189,7 @@ export function TeamTrack({
     failed,
     gate,
     awaitingUser,
+    awaitingReply,
     awaitingLead,
   });
   const EndIcon = overview ? ThemedChevronDown : ThemedPanelRight;

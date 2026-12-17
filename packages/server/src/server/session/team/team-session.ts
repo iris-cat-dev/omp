@@ -37,12 +37,23 @@ export class TeamSession {
 
   constructor(private readonly options: TeamSessionOptions) {}
 
-  async handle({ requestId, input }: Request, source?: object): Promise<void> {
+  async handle(
+    { requestId, input, supportsAwaitingUser }: Request,
+    source?: object,
+  ): Promise<void> {
     if (!this.isAttached(source)) return;
     let result: TeamResult | null = null;
     let error: string | null = null;
     try {
       result = await this.request(input, source);
+      if (
+        !supportsAwaitingUser &&
+        result.kind === "team" &&
+        result.team?.cycle?.phase === "awaiting_user"
+      ) {
+        // Legacy clients only know "running", which still lets the user reply.
+        result.team.cycle.phase = "running";
+      }
     } catch (cause) {
       error = cause instanceof Error ? cause.message : String(cause);
     }

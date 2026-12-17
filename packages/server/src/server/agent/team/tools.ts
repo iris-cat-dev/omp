@@ -180,8 +180,17 @@ export function createTeamToolCatalog(
   }
   if (isLead) {
     define(
+      "team_wait_for_user",
+      "Call with {} when all Workers have settled and you need the user's confirmation or a decision before continuing. Ask the question in your final reply; the next user message resumes this cycle. This is not completion and does not require independent reviews.",
+      z.object({}).strict(),
+      async (_input, signal) => {
+        await service.waitForUser(leadId, signal);
+        return { pending: true };
+      },
+    );
+    define(
       "team_finish",
-      "After verifying the Worker's results, finish the Team cycle. Completion is committed only when your current turn ends successfully.",
+      "Finish the final Team delivery after verifying results and satisfying the review gate, if enabled. Completion is committed only when your current turn ends successfully. Use team_wait_for_user instead for an intermediate decision.",
       z
         .object({
           summary: boundedText(4096),

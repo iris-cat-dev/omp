@@ -1207,6 +1207,85 @@ describe("OMP Team over the Desktop daemon", () => {
     }
   });
 
+  test("Continue restores the paused review and lets the user answer in the same cycle", async () => {
+    const fixture = await createTeamFixture(models);
+    const { client, runtime } = fixture;
+    try {
+      const leadId = await fixture.createLead({ ...manualSetup, reviewGate: true });
+      const lead = await runtime.turn(leadId);
+      const [draft] = await dispatch(lead, assignment("draft"));
+      const summary = "Prepared the draft and saved reference material outside the checkout.";
+      await (await runtime.turn(draft!.workerId)).finish(summary);
+      await lead.finish("The draft is ready to review.");
+
+      const review = await runtime.turn(leadId, 2);
+      expect(review.prompt).toContain(summary);
+      await review.finish("The draft is ready."); // No finish, new work, or explicit confirmation request.
+      const paused = await waitForTeam(client, leadId, ({ cycle }) => cycle?.phase === "paused");
+      expect(paused.cycle?.error).toBeTruthy();
+
+      await getTeam(client, { op: "resume", leadId });
+      const replay = await runtime.turn(leadId, 3);
+      const context = JSON.parse(
+        /^<desktop-team-context>(.+)<\/desktop-team-context>/.exec(replay.prompt)![1]!,
+      );
+      expect(context).toContain(paused.cycle!.error!);
+      expect(context).toContain(summary);
+      expect(context).toContain('"reviewGate":{"required":2,"passed":0,"state":"waiting"}');
+
+      await hostResult(replay, "team_wait_for_user");
+      await hostReject(
+        replay,
+        "team_dispatch",
+        { assignments: [assignment("implementation")] },
+        /waiting for user input/i,
+      );
+      await hostReject(
+        replay,
+        "team_followup",
+        { workerId: draft!.workerId, key: "implement", assignment: "Implement the draft." },
+        /waiting for user input/i,
+      );
+      await replay.finish("Here is the draft. May I proceed?");
+      const waiting = await waitForTeam(
+        client,
+        leadId,
+        ({ cycle }) => cycle?.phase === "awaiting_user",
+      );
+      expect(waiting.cycle).toMatchObject({ number: 1, error: null });
+
+      const emit = vi.fn();
+      const legacy = new TeamSession({
+        getService: () => fixture.agentManager.getTeamService(),
+        supportsWorkflow: () => true,
+        resolveLead: async () => ({ id: leadId, archived: false, selected: true }),
+        emit,
+        serviceOrigin: false,
+        authorizeServiceCapability: undefined,
+      });
+      await legacy.handle({
+        type: "agent.team.request",
+        requestId: "legacy",
+        input: { op: "get", leadId },
+      });
+      expect(emit.mock.calls[0]?.[0]).toMatchObject({
+        type: "agent.team.response",
+        payload: { result: { team: { cycle: { number: 1, phase: "running", error: null } } } },
+      });
+
+      const response = "Revise the draft before proceeding.";
+      await client.sendMessage(leadId, response);
+      const collaboration = await runtime.turn(leadId, 4);
+      expect(collaboration.prompt).toContain(response);
+      expect(await getTeam(client, { op: "get", leadId })).toMatchObject({
+        cycle: { number: 1, phase: "running", workers: [{ id: draft!.workerId }] },
+      });
+      await collaboration.finish("I will revise it first.");
+    } finally {
+      await fixture.close();
+    }
+  });
+
   test("only members can read their own mail; native prompts belong to the user and exact Worker", async () => {
     const fixture = await createTeamFixture(models);
     const { client, runtime } = fixture;
@@ -1692,6 +1771,9 @@ describe("OMP Team over the Desktop daemon", () => {
         ]);
         await retry.finish("Resumed the unfinished sample.");
         const review = await runtime.turn(leadId);
+        expect(review.prompt).toContain(
+          explicitPause ? "The Team cycle was paused." : "The Team cycle was interrupted.",
+        );
         await hostResult(review, "team_finish", { summary: "Samples verified after restart." });
         await review.finish("Samples verified after restart.");
         const finished = await waitForTeam(

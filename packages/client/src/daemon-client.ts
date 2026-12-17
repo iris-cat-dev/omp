@@ -4369,6 +4369,7 @@ export class DaemonClient {
     const message = SessionInboundMessageSchema.parse({
       type: "agent.team.request",
       requestId,
+      supportsAwaitingUser: true,
       input,
     });
     const { result, error } = await this.sendRequest({
