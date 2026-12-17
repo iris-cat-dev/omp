@@ -62,8 +62,11 @@ async function closeAgentAndFlush() {
   await agentStorage.flush();
 }
 
-function openAntigravityDaemon() {
+function openAntigravityDaemon({ preserveState = false } = {}) {
   return createDaemonTestContext({
+    ...(preserveState
+      ? { paseoHomeRoot: join(root, "daemon"), staticDir: join(root, "static"), cleanup: false }
+      : {}),
     agentClients: { antigravity: new AntigravityAgentClient() },
     mcpEnabled: false,
     // These providers are not exercised and do not need a built OMP SDK.
@@ -266,7 +269,14 @@ test("opening a cold Antigravity timeline restores and shows the original conver
   }
 });
 
-test("observes parallel Antigravity children after the foreground turn and reopens their history", async () => {
+const subagentWorkflows = [
+  { name: "Standard", initial: "standard" },
+  { name: "Team Lead", initial: "team" },
+  { name: "Standard → Team", initial: "standard", switchTo: "team" },
+  { name: "Team → Standard", initial: "team", switchTo: "standard" },
+] as const;
+
+test.each(subagentWorkflows)("$name: live and restored native subagents", async (workflow) => {
   const parentId = "b110db5e-9547-4054-9fbb-349825808717";
   const firstId = "0069a472-200f-4c14-aba7-3f3812db2350";
   const secondId = "33255b37-cf83-46dc-aad1-74c2347e94b0";
@@ -359,11 +369,29 @@ test("observes parallel Antigravity children after the foreground turn and reope
 
   vi.stubEnv(process.platform === "win32" ? "USERPROFILE" : "HOME", root);
   try {
-    const ctx = await openAntigravityDaemon();
-    let saved;
+    const ctx = await openAntigravityDaemon({ preserveState: true });
     try {
       const manager = ctx.daemon.daemon.agentManager;
-      await manager.createAgent({ provider: "antigravity", cwd: root }, AGENT_ID, WORKSPACE);
+      const { workspace, error } = await ctx.client.createWorkspace({
+        source: { kind: "directory", path: root },
+      });
+      if (!workspace) throw new Error(error ?? "Expected an Antigravity workspace");
+      await manager.createAgent(
+        {
+          provider: "antigravity",
+          cwd: root,
+          featureValues: { workflow_mode: workflow.initial },
+        },
+        AGENT_ID,
+        { workspaceId: workspace.id, sourceKind: "user", persistSession: true },
+      );
+      const mode = "switchTo" in workflow ? workflow.switchTo : workflow.initial;
+      if (mode !== workflow.initial) {
+        await manager.trySetOmpWorkflow(AGENT_ID, { workflow_mode: mode }, { allowTeam: true });
+      }
+      expect(manager.getAgent(AGENT_ID)?.features).toContainEqual(
+        expect.objectContaining({ id: "workflow_mode", value: mode }),
+      );
       expect(await ctx.client.runAgent(AGENT_ID, "Delegate two tasks")).toMatchObject({
         status: "idle",
       });
@@ -429,15 +457,11 @@ test("observes parallel Antigravity children after the foreground turn and reope
           [secondId]: "failed",
         });
       }, 6_000);
-      await manager.flush();
-      saved = await ctx.daemon.daemon.agentStorage.get(AGENT_ID);
     } finally {
       await ctx.cleanup();
     }
-    if (!saved) throw new Error("Expected a saved conversation");
-    const cold = await openAntigravityDaemon();
+    const cold = await openAntigravityDaemon({ preserveState: true });
     try {
-      await cold.daemon.daemon.agentStorage.upsert(saved);
       const { subagents } = await cold.client.listProviderSubagents(AGENT_ID);
       expect(subagents.map(({ id, status }) => ({ id, status }))).toEqual([
         { id: firstId, status: "completed" },
