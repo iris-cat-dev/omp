@@ -1031,6 +1031,12 @@ export class Session {
         if (isSessionRpcAllowed(this.scopes, msg.type)) this.emitForSource(msg, source);
       },
       serviceOrigin: this.serviceOrigin,
+      authorizeServiceCapability: (capability) => {
+        if (!this.servicePluginId || !this.authorizeServiceCapability) {
+          throw new Error(`Plugin capability is not granted: ${capability}`);
+        }
+        this.authorizeServiceCapability(capability);
+      },
     });
     this.agentConfigSession = new AgentConfigSession({
       host: {

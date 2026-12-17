@@ -1,4 +1,8 @@
-import type { TeamRequest, TeamResult } from "@omp-desktop/protocol/agent-team";
+import {
+  TEAM_PLUGIN_CAPABILITIES,
+  type TeamRequest,
+  type TeamResult,
+} from "@omp-desktop/protocol/agent-team";
 import {
   deleteUserTeamNote,
   getTeamActivity,
@@ -16,13 +20,14 @@ type Response = Extract<
 type Leader = { id: string; archived: boolean; selected: boolean };
 type Watch = { leadId?: string };
 
-type TeamSessionOptions = {
+interface TeamSessionOptions {
   getService: () => TeamService | undefined;
   supportsWorkflow: () => boolean;
   resolveLead: (identifier: string) => Promise<Leader>;
   emit: (message: Response, source?: object) => void;
   serviceOrigin: boolean;
-};
+  authorizeServiceCapability: ((capability: string) => void) | undefined;
+}
 
 export class TeamSession {
   private readonly watches = new Map<object | undefined, Map<string, Watch>>();
@@ -71,17 +76,22 @@ export class TeamSession {
     this.unsubscribe = undefined;
   }
 
-  private async request(input: TeamRequest, source: object | undefined): Promise<TeamResult> {
-    const { op } = input;
-    if (
-      this.options.serviceOrigin &&
-      op !== "get" &&
-      op !== "watch" &&
-      op !== "unwatch" &&
-      op !== "presets"
-    ) {
+  private authorizeRequest(op: TeamRequest["op"]): void {
+    const { serviceOrigin, authorizeServiceCapability } = this.options;
+    if (!serviceOrigin || op === "presets") return;
+    if (op === "setup" || op === "savePreset" || op === "deletePreset") {
       throw new Error("This Team operation requires an interactive session");
     }
+    const capability = TEAM_PLUGIN_CAPABILITIES[op];
+    if (!authorizeServiceCapability) {
+      throw new Error(`Plugin capability is not granted: ${capability}`);
+    }
+    authorizeServiceCapability(capability);
+  }
+
+  private async request(input: TeamRequest, source: object | undefined): Promise<TeamResult> {
+    const { op } = input;
+    this.authorizeRequest(op);
     if (op === "unwatch") {
       const watches = this.watches.get(source);
       if (watches) {
@@ -122,11 +132,24 @@ export class TeamSession {
           activity: await getTeamActivity(service, lead.id, input.cycle, input),
         };
     }
+    return this.mutate(service, lead, input);
+  }
+
+  private async mutate(
+    service: TeamService,
+    lead: Leader,
+    input: Exclude<
+      TeamRequest,
+      { op: "get" | "watch" | "unwatch" | "activity" | "presets" | "savePreset" | "deletePreset" }
+    >,
+  ): Promise<TeamResult> {
+    const { op } = input;
     if (lead.archived) throw new Error("An archived Team leader cannot be changed");
     if (!lead.selected) throw new Error("This session is not using the Team workflow");
     if ((op === "setup" || op === "resume") && !this.options.supportsWorkflow()) {
       throw new Error(TEAM_SDK_REQUIRED);
     }
+    let cycle: number | undefined;
     switch (op) {
       case "setup":
         return {
@@ -139,20 +162,14 @@ export class TeamSession {
           ),
         };
       case "sendMessage":
-        return {
-          kind: "activity",
-          activity: await sendUserTeamMessage(service, lead.id, input),
-        };
+        cycle = await sendUserTeamMessage(service, lead.id, input);
+        break;
       case "setNote":
-        return {
-          kind: "activity",
-          activity: await setUserTeamNote(service, lead.id, input),
-        };
+        cycle = await setUserTeamNote(service, lead.id, input);
+        break;
       case "deleteNote":
-        return {
-          kind: "activity",
-          activity: await deleteUserTeamNote(service, lead.id, input.key),
-        };
+        cycle = await deleteUserTeamNote(service, lead.id, input.key);
+        break;
       case "cancelWorker":
         await service.cancelWorker(lead.id, input.workerId);
         break;
@@ -162,7 +179,12 @@ export class TeamSession {
         await service.control(lead.id, op);
         break;
     }
-    return { kind: "team", team: await service.get(lead.id, undefined, input.includeAssignments) };
+    if (this.options.serviceOrigin) return { kind: "ack" };
+    if (cycle !== undefined) {
+      return { kind: "activity", activity: await getTeamActivity(service, lead.id, cycle, {}) };
+    }
+    const includeAssignments = "includeAssignments" in input ? input.includeAssignments : undefined;
+    return { kind: "team", team: await service.get(lead.id, undefined, includeAssignments) };
   }
 
   private async watch(
