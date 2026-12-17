@@ -1387,6 +1387,7 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
       (teamPhase !== undefined &&
         teamPhase !== "ready" &&
         teamPhase !== "running" &&
+        teamPhase !== "awaiting_user" &&
         teamPhase !== "completed" &&
         teamPhase !== "stopped"));
   const showTeamTrack =

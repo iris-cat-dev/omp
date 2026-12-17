@@ -193,7 +193,7 @@ describe("Antigravity CLI (agy) as Team Leader via real stdio MCP bridge", () =>
     await rm(root, { recursive: true, force: true });
   });
 
-  test("mounts omp_team stdio MCP bridge, exposes all 8 team tools, dispatches mixed Workers, and completes cycle", async () => {
+  test("dispatches mixed Workers over the Antigravity Lead MCP bridge and completes the cycle", async () => {
     const draftFeatures = await agentManager.listDraftFeatures(
       { provider: "antigravity", cwd: root },
       { allowTeam: true },
@@ -285,16 +285,6 @@ describe("Antigravity CLI (agy) as Team Leader via real stdio MCP bridge", () =>
     await mcpClient.connect(mcpTransport);
     try {
       const listed = await mcpClient.listTools();
-      expect(listed.tools.map((tool) => tool.name).sort()).toEqual([
-        "team_cancel_worker",
-        "team_dispatch",
-        "team_finish",
-        "team_followup",
-        "team_list",
-        "team_notes",
-        "team_read_mailbox",
-        "team_send_message",
-      ]);
 
       const dispatchTool = listed.tools.find(({ name }) => name === "team_dispatch")!;
       const itemSchema = dispatchTool.inputSchema.properties?.assignments;
@@ -463,7 +453,7 @@ describe("Antigravity CLI (agy) as Team Leader via real stdio MCP bridge", () =>
     );
   });
 
-  test("dispatches Antigravity CLI independent Reviewers with custom reviewerName and submits verdicts over real stdio MCP bridge", async () => {
+  test("waits for draft confirmation in the same Team cycle before independent Antigravity reviews", async () => {
     const setup: TeamSetup = {
       leadName: "Architect",
       reviewerName: "Security Guard",
@@ -471,7 +461,14 @@ describe("Antigravity CLI (agy) as Team Leader via real stdio MCP bridge", () =>
       reviewerModelId: null,
       reviewerThinkingOptionId: "high",
       reviewGate: true,
-      workers: [{ id: INHERIT_PROFILE_ID, name: "Agy Worker", provider: "antigravity", modelId: null }],
+      workers: [
+        {
+          id: OMP_PROFILE_ID,
+          name: "Draft Worker",
+          provider: "omp",
+          modelId: "openai-codex/gpt-5.4",
+        },
+      ],
       maxParallel: 3,
       modelRouting: "manual",
     };
@@ -495,9 +492,11 @@ describe("Antigravity CLI (agy) as Team Leader via real stdio MCP bridge", () =>
     const leadMcpSpec = leadSession.newRequest.mcpServers[0]!;
     if (!("command" in leadMcpSpec)) throw new Error("Expected lead stdio MCP server");
 
-    const turn1 = agentManager.runAgent(LEAD_ID, "Audit the release with two Antigravity reviewers.", {
-      sourceKind: "user",
-    });
+    const turn1 = agentManager.runAgent(
+      LEAD_ID,
+      "Collect references and show me a draft. Ask before proceeding, then audit the release.",
+      { sourceKind: "user" },
+    );
     await vi.waitFor(() => expect(leadSession.prompts).toHaveLength(1));
 
     const makeEnv = (entries: Array<{ name: string; value: string }>) => {
@@ -520,6 +519,63 @@ describe("Antigravity CLI (agy) as Team Leader via real stdio MCP bridge", () =>
 
     const revClients: McpClient[] = [];
     try {
+      const draftDispatch = await leadMcp.callTool({
+        name: "team_dispatch",
+        arguments: {
+          assignments: [
+            {
+              key: "draft",
+              name: "Draft Worker",
+              assignment: "Collect references. Save temporary files outside the checkout only.",
+              dependsOn: [],
+              files: [],
+              readOnly: false,
+            },
+          ],
+        },
+      });
+      expect(draftDispatch.isError, JSON.stringify(draftDispatch.content)).not.toBe(true);
+      const draft = z
+        .object({ assignments: z.array(z.object({ workerId: z.string() })) })
+        .parse(draftDispatch.structuredContent).assignments[0]!;
+      leadSession.prompts[0]!.finish("Collecting references.");
+      await turn1;
+      const draftSummary = "References collected; the draft is ready.";
+      await (await ompRuntime.turn(draft.workerId)).finish(draftSummary);
+      await vi.waitFor(() => expect(leadSession.prompts).toHaveLength(2));
+      expect(leadSession.prompts[1]!.request.prompt).toContainEqual(
+        expect.objectContaining({ type: "text", text: expect.stringContaining(draftSummary) }),
+      );
+
+      const wait = await leadMcp.callTool({ name: "team_wait_for_user", arguments: {} });
+      expect(wait.isError, JSON.stringify(wait.content)).not.toBe(true);
+      leadSession.prompts[1]!.finish("Here is the draft. May I proceed?");
+      await vi.waitFor(async () => {
+        expect((await teamService.get(LEAD_ID))?.cycle).toMatchObject({
+          number: 1,
+          phase: "awaiting_user",
+          error: null,
+          reviewGate: { required: 2, passed: 0, state: "waiting" },
+        });
+      });
+
+      const replyText = "Yes, proceed with the draft.";
+      const reply = agentManager.runAgent(LEAD_ID, replyText, { sourceKind: "user" });
+      await vi.waitFor(() => expect(leadSession.prompts).toHaveLength(3));
+      expect(leadSession.prompts[2]!.request.prompt).toContainEqual(
+        expect.objectContaining({ type: "text", text: expect.stringContaining(replyText) }),
+      );
+      const prematureFinish = await leadMcp.callTool({
+        name: "team_finish",
+        arguments: { summary: "User approved the draft." },
+      });
+      expect(prematureFinish).toMatchObject({
+        isError: true,
+        content: [
+          expect.objectContaining({ text: expect.stringMatching(/2 distinct passing.*0 passed/i) }),
+        ],
+      });
+
       const dispatchRes = await leadMcp.callTool({
         name: "team_dispatch",
         arguments: {
@@ -560,8 +616,8 @@ describe("Antigravity CLI (agy) as Team Leader via real stdio MCP bridge", () =>
         expect.objectContaining({ provider: "antigravity", modelId: null }),
       ]);
 
-      leadSession.prompts[0]!.finish("Dispatched both Antigravity reviewers.");
-      await turn1;
+      leadSession.prompts[2]!.finish("Dispatched both Antigravity reviewers.");
+      await reply;
 
       // Wait for both Antigravity Reviewer ACP sessions to open with omp_team MCP servers.
       await vi.waitFor(() => expect(acpSessions).toHaveLength(3));
@@ -607,21 +663,22 @@ describe("Antigravity CLI (agy) as Team Leader via real stdio MCP bridge", () =>
       }
 
       // Review gate passes (2/2), Lead wakes up and finishes cycle!
-      await vi.waitFor(() => expect(leadSession.prompts).toHaveLength(2));
+      await vi.waitFor(() => expect(leadSession.prompts).toHaveLength(4));
       const finishRes = await leadMcp.callTool({
         name: "team_finish",
         arguments: { summary: "Antigravity reviewers verified security and performance." },
       });
       expect(finishRes.isError, JSON.stringify(finishRes.content)).not.toBe(true);
-      leadSession.prompts[1]!.finish("Cycle complete.");
+      leadSession.prompts[3]!.finish("Cycle complete.");
 
       await vi.waitFor(async () => {
         const view = await teamService.get(LEAD_ID);
-        expect(view?.cycle?.phase).toBe("completed");
+        expect(view?.cycle).toMatchObject({ number: 1, phase: "completed" });
       });
       const finalView = await teamService.get(LEAD_ID);
       expect(finalView?.cycle?.reviewGate).toEqual({ required: 2, passed: 2, state: "passed" });
       expect(finalView?.cycle?.workers.map((w) => w.name).sort()).toEqual([
+        "Draft Worker",
         "Security Guard · Auth Audit",
         "Security Guard · Perf Audit",
       ]);

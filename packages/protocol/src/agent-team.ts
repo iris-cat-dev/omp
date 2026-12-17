@@ -113,6 +113,7 @@ export const TeamPresetSchema = z
 export const TeamPhaseSchema = z.enum([
   "ready",
   "running",
+  "awaiting_user",
   "pausing",
   "paused",
   "interrupted",
@@ -383,6 +384,8 @@ export type TeamPresetLibrary = Extract<TeamResult, { kind: "presets" }>;
 export const AgentTeamRequestMessageSchema = z.object({
   type: z.literal("agent.team.request"),
   requestId: z.string(),
+  // Legacy daemons ignore unknown envelope fields; older clients omit this one.
+  supportsAwaitingUser: z.literal(true).optional(),
   input: TeamRequestSchema,
 });
 export const AgentTeamResponseMessageSchema = z.object({

@@ -123,6 +123,7 @@ function resolveLeadStatusLabel(input: {
   cyclePhase: TeamPhase;
   t: (key: string) => string;
 }): string {
+  if (input.cyclePhase === "awaiting_user") return input.t("teamTrack.state.awaiting_user");
   if (input.leadWaiting) return input.t("teamTrack.leadWaiting");
   if (input.liveLeadActive) return input.t("teamTrack.state.running");
   return input.t(`teamTrack.state.${input.cyclePhase}`);
@@ -222,6 +223,7 @@ function TeamTasksOverview({
 }) {
   const { t } = useTranslation();
   const leadStatusText = resolveLeadStatusLabel({ leadWaiting, liveLeadActive, cyclePhase, t });
+  const waitingForReply = !isHistorical && cyclePhase === "awaiting_user";
 
   return (
     <ScrollView
@@ -282,7 +284,11 @@ function TeamTasksOverview({
           )}
           {liveLead?.workingIntent ? ` · ${liveLead.workingIntent}` : ""}
         </Text>
-        {canCollaborate ? <Text style={styles.leadHint}>{t("teamTrack.leadHint")}</Text> : null}
+        {waitingForReply || canCollaborate ? (
+          <Text style={styles.leadHint}>
+            {t(waitingForReply ? "teamTrack.awaitingReplyHint" : "teamTrack.leadHint")}
+          </Text>
+        ) : null}
       </View>
 
       {isHistorical && cycle?.objective ? (
@@ -841,6 +847,7 @@ function TeamWorkbenchContent(
   const canStop =
     canControl &&
     (cyclePhase === "running" ||
+      cyclePhase === "awaiting_user" ||
       cyclePhase === "pausing" ||
       cyclePhase === "paused" ||
       cyclePhase === "interrupted");
