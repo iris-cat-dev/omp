@@ -64,6 +64,7 @@ export function ComposerAcceptanceFixture({
   const shift = useSharedValue(0);
   const bottomInset = useSharedValue(0);
   const keyboardShift = useMemo(() => ({ shift, bottomInset }), [shift, bottomInset]);
+  const attachmentScopeKeys = useMemo(() => [draftKey], [draftKey]);
   return (
     <KeyboardShiftContext.Provider value={keyboardShift}>
       <Composer
@@ -74,6 +75,7 @@ export function ComposerAcceptanceFixture({
         onChangeText={draft.editText}
         textReplacementKey={draft.textReplacementKey}
         attachments={draft.attachments}
+        attachmentScopeKeys={attachmentScopeKeys}
         onChangeAttachments={draft.setAttachments}
         clearDraft={draft.clear}
         cwd={cwd}

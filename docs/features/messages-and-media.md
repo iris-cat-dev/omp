@@ -15,7 +15,7 @@ Read assistant output, inspect/save images, open workspace links safely, and con
 
 ## Sending messages
 
-Sending immediately clears the composer and adds one message to the conversation, before workspace validation, workflow-language synchronization, attachment encoding, or host acceptance completes. Sending/loading indicators remain active until submission finishes. The host's canonical message reconciles with the local row by client message ID rather than creating a duplicate.
+Sending immediately clears the composer and adds one message to the conversation, before workspace validation, workflow-language synchronization, attachment encoding, or host acceptance completes. **Previous conversation** cards move with the message just like images and files. Referencing the same conversation again while waiting adds it to the next draft. Sending/loading indicators remain active until submission finishes. The host's canonical message reconciles with the local row by client message ID rather than creating a duplicate.
 
 If validation or sending fails, the unacknowledged local row is removed and the error is shown. The submitted text and attachments return to an empty composer without overwriting newer input or another conversation's draft. A message already acknowledged by the host remains in the conversation.
 

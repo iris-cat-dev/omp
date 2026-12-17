@@ -12,6 +12,10 @@ import { browserAfterPaintScheduler } from "./after-paint-publication";
 import type { AgentInputDraft } from "./draft/input-draft";
 import type { ComposerSendStatus, MessagePayload } from "./types";
 import type { UserComposerAttachment } from "@/attachments/types";
+import {
+  resetWorkspaceAttachmentsStore,
+  useWorkspaceAttachmentsStore,
+} from "@/attachments/workspace-attachments-store";
 import { MessageSendStatusDivider } from "@/components/message-divider";
 import { __setAttachmentStoreForTests } from "@/attachments/store";
 import { useDraftStore } from "@/stores/draft-store";
@@ -281,6 +285,7 @@ beforeEach(async () => {
 afterEach(() => {
   vi.useRealTimers();
   act(() => root.unmount());
+  resetWorkspaceAttachmentsStore();
   container.remove();
   __setAttachmentStoreForTests(null);
   vi.restoreAllMocks();
@@ -518,6 +523,59 @@ it("prepares an unloaded conversation only when edited and shows restoration whi
 });
 
 describe("Composer parent acceptance and deferred draft publication", () => {
+  it.each(["accepted", "rejected", "rejected after a new reference"] as const)(
+    "clears previous conversations immediately and reconciles the draft when %s",
+    async (outcome) => {
+      const scopeKey = draftKey("agent-a");
+      const history = ["Design", "Pose", "Lighting"].map((title) => ({
+        kind: "chat_history" as const,
+        id: `chat_history:${title}`,
+        attachment: {
+          type: "text" as const,
+          mimeType: "text/plain" as const,
+          contextKind: "chat_history" as const,
+          title,
+          text: `Notes on ${title}`,
+        },
+        source: { serverId, agentId: title },
+      }));
+      const store = useWorkspaceAttachmentsStore.getState();
+      store.setWorkspaceAttachments({ scopeKey, attachments: history });
+      seed("agent-a", initialAttachments);
+      await show();
+      const pills = () =>
+        container.querySelectorAll('[data-testid="composer-chat-history-attachment-pill"]');
+      expect(pills()).toHaveLength(3);
+      act(() => enter());
+      expect(submissions[0]?.payload.attachments).toEqual([...initialAttachments, ...history]);
+      expect(container.querySelector('[data-testid="composer-attachment-tray"]')).toBeNull();
+
+      if (outcome !== "rejected") {
+        // A fresh reference to the same conversation belongs to the next message.
+        act(() => store.addWorkspaceAttachment({ scopeKey, attachment: { ...history[0]! } }));
+        expect(pills()).toHaveLength(1);
+        if (outcome === "accepted") {
+          await accept();
+        } else {
+          vi.spyOn(console, "error").mockImplementation(() => {});
+          await act(async () => submissions[0]!.reject(new Error("Send failed")));
+          expect(textarea().value).toBe("");
+          expect(draft.attachments).toEqual([]);
+        }
+        expect(pills()).toHaveLength(1);
+        expect(pills()[0]?.textContent).toContain("Design");
+      } else {
+        vi.spyOn(console, "error").mockImplementation(() => {});
+        await act(async () => submissions[0]!.reject(new Error("Send failed")));
+        expect(textarea().value).toBe("Earlier edit");
+        expect(pills()).toHaveLength(3);
+        act(() => enter());
+        expect(submissions[1]?.payload.attachments).toEqual([...initialAttachments, ...history]);
+        await act(async () => submissions[1]!.accept());
+      }
+    },
+  );
+
   it.each<{ name: string; attachments: UserComposerAttachment[] }>([
     { name: "images and uploaded files", attachments: initialAttachments },
     { name: "an empty attachment array", attachments: [] },
