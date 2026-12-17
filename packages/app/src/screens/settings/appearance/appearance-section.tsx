@@ -244,7 +244,7 @@ function ThemeRow({
 
 function BackgroundProviderRow() {
   const { t } = useTranslation();
-  const { current, active, providers, select, saving, error } = useBackgroundSelection();
+  const { current, active, providers, clear, saving, error } = useBackgroundSelection();
   if (!current && !providers.length) return null;
   const theme = t("plugins.background.theme");
   const label =
@@ -262,7 +262,7 @@ function BackgroundProviderRow() {
           </Text>
         ) : null}
       </View>
-      <View style={{ maxWidth: "55%" }}>
+      <View style={styles.backgroundMenu}>
         <DropdownMenu>
           <DropdownMenuTrigger
             testID="appearance-background-trigger"
@@ -276,20 +276,11 @@ function BackgroundProviderRow() {
             <ThemedChevronDown size={ICON_SIZE.sm} uniProps={mutedColorMapping} />
           </DropdownMenuTrigger>
           <DropdownMenuContent side="bottom" align="end" width={320}>
-            <DropdownMenuItem
-              selected={!current}
-              disabled={saving}
-              onSelect={() => void select(null)}
-            >
+            <DropdownMenuItem selected={!current} disabled={saving} onSelect={clear}>
               {theme}
             </DropdownMenuItem>
-            {providers.map(({ key, name, selected, installationId, extensionId }) => (
-              <DropdownMenuItem
-                key={key}
-                selected={selected}
-                disabled={saving}
-                onSelect={() => void select({ installationId, extensionId })}
-              >
+            {providers.map(({ key, name, selected, select }) => (
+              <DropdownMenuItem key={key} selected={selected} disabled={saving} onSelect={select}>
                 {name}
               </DropdownMenuItem>
             ))}
@@ -749,6 +740,7 @@ const styles = StyleSheet.create((theme) => ({
   triggerPressed: {
     opacity: 0.85,
   },
+  backgroundMenu: { maxWidth: "55%" },
   triggerText: {
     color: theme.colors.foreground,
     fontSize: theme.fontSize.base,

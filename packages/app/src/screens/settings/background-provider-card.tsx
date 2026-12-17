@@ -9,7 +9,7 @@ type LocalEntry = LocalPluginSnapshot["installations"][number];
 
 export function BackgroundProviderCard({ entry }: { entry: LocalEntry }) {
   const { t } = useTranslation();
-  const { providers, current, active, saving, select, error } = useBackgroundSelection();
+  const { providers, current, active, saving, clear, error } = useBackgroundSelection();
   const options = providers.filter((provider) => provider.installationId === entry.id);
   const selected = current?.installationId === entry.id;
   if (!selected && !options.length && !entry.declaredCapabilities.includes("ui.background"))
@@ -44,12 +44,12 @@ export function BackgroundProviderCard({ entry }: { entry: LocalEntry }) {
             size="sm"
             variant="outline"
             disabled={saving}
-            onPress={() => void select(null)}
+            onPress={clear}
           >
             {t("plugins.background.clear")}
           </Button>
         ) : null}
-        {options.map(({ key, extensionId, title, selected: isCurrent }) =>
+        {options.map(({ key, extensionId, title, selected: isCurrent, select }) =>
           isCurrent ? null : (
             <Button
               key={key}
@@ -60,7 +60,7 @@ export function BackgroundProviderCard({ entry }: { entry: LocalEntry }) {
                   ? "plugin-background-select"
                   : `plugin-background-select-${extensionId}`
               }
-              onPress={() => void select({ installationId: entry.id, extensionId })}
+              onPress={select}
             >
               {options.length > 1 || selected
                 ? `${t("plugins.background.select")} · ${title}`

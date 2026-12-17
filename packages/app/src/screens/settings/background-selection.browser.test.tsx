@@ -101,15 +101,17 @@ beforeEach(() => {
     installations: [installation("sky")],
     backgroundProvider: null,
   };
-  host.selectBackground.mockReset().mockImplementation(async ({ provider, expectedRevision }) => {
-    if (expectedRevision !== host.snapshot!.revision) throw Error("stale profile");
-    host.snapshot = {
-      ...host.snapshot!,
-      revision: expectedRevision + 1,
-      backgroundProvider: provider,
-    };
-    return host.snapshot;
-  });
+  host.selectBackground
+    .mockReset()
+    .mockImplementation(async ({ provider: choice, expectedRevision }) => {
+      if (expectedRevision !== host.snapshot!.revision) throw Error("stale profile");
+      host.snapshot = {
+        ...host.snapshot!,
+        revision: expectedRevision + 1,
+        backgroundProvider: choice,
+      };
+      return host.snapshot;
+    });
 });
 afterEach(async () => {
   cleanup();
