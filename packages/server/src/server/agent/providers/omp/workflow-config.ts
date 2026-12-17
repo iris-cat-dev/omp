@@ -7,7 +7,7 @@ export const OMP_WORKFLOW_LOCALE_FEATURE_ID = "workflow_locale";
 export const OMP_WORKFLOW_RESUME_FROM = "omp_workflow_resume_from";
 
 export type OmpWorkflowMode = "plan" | "goal";
-export type OmpWorkflowSelection = "standard" | "chat" | "enhanced" | "team" | OmpWorkflowMode;
+export type OmpWorkflowSelection = "standard" | "chat" | "team" | OmpWorkflowMode;
 
 export const OMP_CONTINUATION_BY_LOCALE = {
   ar: "تابع",
@@ -30,7 +30,6 @@ export function isOmpWorkflowSelection(value: unknown): value is OmpWorkflowSele
   return (
     value === "standard" ||
     value === "chat" ||
-    value === "enhanced" ||
     value === "plan" ||
     value === "goal" ||
     value === "team"
@@ -44,6 +43,19 @@ export function normalizeOmpWorkflowSelection(value: unknown): OmpWorkflowSelect
 export function parseOmpWorkflowSelection(value: unknown): OmpWorkflowSelection {
   if (!isOmpWorkflowSelection(value)) throw new Error(`Invalid OMP workflow '${String(value)}'`);
   return value;
+}
+
+/** A cold change stores both the requested workflow and the one to restore first. */
+export function migrateStoredOmpWorkflowValues(
+  values: Record<string, unknown>,
+): Record<string, unknown> {
+  const selected = values[OMP_WORKFLOW_FEATURE_ID] === "enhanced";
+  const resuming = values[OMP_WORKFLOW_RESUME_FROM] === "enhanced";
+  if (!selected && !resuming) return values;
+  const next = { ...values };
+  if (selected) next[OMP_WORKFLOW_FEATURE_ID] = "standard";
+  if (resuming) next[OMP_WORKFLOW_RESUME_FROM] = "standard";
+  return next;
 }
 
 /** Native imports and forks don't inherit a Desktop Team or its cold transition. */
@@ -84,7 +96,6 @@ export function createOmpWorkflowFeature(
     options: [
       { id: "standard", label: "Standard" },
       { id: "chat", label: "Chat" },
-      { id: "enhanced", label: "Enhanced" },
       ...(nativePlanAvailable ? [{ id: "plan", label: "Plan" }] : []),
       { id: "goal", label: "Goal" },
       ...(teamAvailable ? [{ id: "team", label: "Team" }] : []),

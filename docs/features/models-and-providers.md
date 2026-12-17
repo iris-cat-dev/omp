@@ -101,7 +101,7 @@ When a conversation cannot authenticate, Desktop shows a connection notice with 
 
 Older missing-key messages may have hidden a refresh failure, so Desktop does not guess their cause or claim that the account is signed out. Their original text remains in **Technical details**, including any obsolete database-creation hint. Resolve these errors through connection settings, not by creating or deleting a credentials database.
 
-For a Codex `model_not_found` error that explicitly says the selected model is unsupported by the ChatGPT account, OMP first tries eligible alternate accounts and any configured model fallback. If neither is available, it retries the request up to twice, subject to the normal retry settings. Enhanced workflow is not required. If the error persists, select a model your account supports or switch to an account with access.
+For a Codex `model_not_found` error that explicitly says the selected model is unsupported by the ChatGPT account, OMP first tries eligible alternate accounts and any configured model fallback. If neither is available, it retries the request up to twice, subject to the normal retry settings. If the error persists, select a model your account supports or switch to an account with access.
 
 ## Frequently used model combinations
 

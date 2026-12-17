@@ -139,8 +139,6 @@ export function formatAgentFeatureOptionLabel(
       return translate("agentControls.features.workflow.standard");
     case "chat":
       return translate("agentControls.features.workflow.chat");
-    case "enhanced":
-      return translate("agentControls.features.workflow.enhanced");
     case "plan":
       return translate("agentControls.features.workflow.plan");
     case "goal":

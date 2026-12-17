@@ -317,12 +317,11 @@ export const ptBR: TranslationResources = {
         ...teamWorkflowStrings["pt-BR"].workflow,
         title: "Fluxo de trabalho",
         standard: "Padrão",
-        standardDescription: "Execute tarefas diretamente com o fluxo de trabalho padrão.",
+        standardDescription:
+          "Execute as tarefas diretamente. Se uma solicitação ao modelo falhar por um erro temporário, ela será repetida automaticamente no mesmo turno.",
+        defaultDescription: "Execute tarefas diretamente com o fluxo de trabalho padrão.",
         chat: "Chat",
         chatDescription: "Converse e leia arquivos sem editar código ou executar comandos.",
-        enhanced: "Aprimorado",
-        enhancedDescription:
-          "Repita as solicitações ao modelo que falharem temporariamente no turno atual.",
         plan: "Plano",
         planDescription: "Planeje a tarefa antes de fazer alterações.",
         goal: "Objetivo",

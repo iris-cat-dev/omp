@@ -6,6 +6,7 @@ import {
   applyFeatureValues,
   pruneFeatureValues,
   resolveFeatureValues,
+  resolveWorkflowFeatures,
   retainDraftWorkflowValues,
 } from "./feature-preferences";
 
@@ -228,6 +229,27 @@ describe("feature-preferences", () => {
       goal_objective: "Ship the goal bar",
       workflow_locale: "zh-CN",
     });
+  });
+
+  it("normalizes stale OMP session selections without changing another provider's workflow", () => {
+    const workflow: AgentFeature = {
+      type: "select",
+      id: "workflow_mode",
+      label: "Workflow",
+      value: "enhanced",
+      effectiveValue: "enhanced",
+      options: ["standard", "enhanced", "team"].map((id) => ({ id, label: id })),
+    };
+    const workflowFeatures = [workflow];
+    expect(resolveWorkflowFeatures(workflowFeatures, "omp", true)).toEqual([
+      {
+        ...workflow,
+        value: "standard",
+        effectiveValue: "standard",
+        options: [workflow.options[0], workflow.options[2]],
+      },
+    ]);
+    expect(resolveWorkflowFeatures(workflowFeatures, "custom", true)).toBe(workflowFeatures);
   });
 
   it("keeps a Team setup only for an explicitly selected and advertised Team workflow", () => {

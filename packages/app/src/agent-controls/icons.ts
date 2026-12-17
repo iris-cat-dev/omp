@@ -14,7 +14,6 @@ import {
   ShieldPlus,
   ShieldQuestionMark,
   SlidersHorizontal,
-  Sparkles,
   Zap,
   Target,
   Users,
@@ -100,8 +99,6 @@ export function getAgentFeatureOptionIcon(
   switch (optionId) {
     case "chat":
       return MessageSquare;
-    case "enhanced":
-      return Sparkles;
     case "plan":
       return ListTodo;
     case "goal":

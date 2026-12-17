@@ -62,12 +62,6 @@ describe("localized agent control labels", () => {
           label: "Chat",
         }),
       ).toBe("对话");
-      expect(
-        formatAgentFeatureOptionLabel("workflow_mode", {
-          id: "enhanced",
-          label: "Enhanced",
-        }),
-      ).toBe("增强");
     } finally {
       await i18n.changeLanguage("en");
     }

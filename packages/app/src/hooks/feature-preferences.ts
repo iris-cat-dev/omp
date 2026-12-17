@@ -26,13 +26,30 @@ export function hasSelectedTeamWorkflowOption(feature: AgentFeature): boolean {
   return feature.type === "select" && feature.value === "team" && hasTeamWorkflowOption(feature);
 }
 
-export function withoutTeamWorkflowOption(features: AgentFeature[]): AgentFeature[] {
-  if (!features.some(hasTeamWorkflowOption)) return features;
-  return features.map((feature) =>
-    feature.id === WORKFLOW_MODE_FEATURE_ID && feature.type === "select"
-      ? { ...feature, options: feature.options.filter(({ id }) => id !== "team") }
-      : feature,
-  );
+export function resolveWorkflowFeatures(
+  features: AgentFeature[] | undefined,
+  provider: string | null | undefined,
+  allowTeam = false,
+): AgentFeature[] | undefined {
+  const workflow = features?.find((feature) => feature.id === WORKFLOW_MODE_FEATURE_ID);
+  if (!features || workflow?.type !== "select") return features;
+
+  // Session snapshots and cached model catalogs can predate the OMP workflow merge.
+  const isOmp = provider === "omp";
+  const hidden = ({ id }: { id: string }) =>
+    (!allowTeam && id === "team") || (isOmp && id === "enhanced");
+  const value = isOmp && workflow.value === "enhanced" ? "standard" : workflow.value;
+  const resetEffective = isOmp && workflow.effectiveValue === "enhanced";
+  if (value === workflow.value && !resetEffective && !workflow.options.some(hidden)) {
+    return features;
+  }
+  const next = {
+    ...workflow,
+    value,
+    ...(resetEffective ? { effectiveValue: "standard" } : {}),
+    options: workflow.options.filter((option) => !hidden(option)),
+  };
+  return features.map((feature) => (feature === workflow ? next : feature));
 }
 
 export function retainDraftTeamValues(

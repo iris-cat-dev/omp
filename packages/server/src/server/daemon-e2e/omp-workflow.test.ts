@@ -92,9 +92,12 @@ test.each(cases)(
       });
       await expect(
         client.applyAgentConfig(id, {
-          featureValues: { workflow_mode: "enhanced", workflow_locale: "invalid" },
+          featureValues: { workflow_mode: "standard", workflow_locale: "invalid" },
         }),
       ).rejects.toThrow("Invalid OMP workflow locale");
+      await expect(
+        client.applyAgentConfig(id, { featureValues: { workflow_mode: "enhanced" } }),
+      ).rejects.toThrow("Invalid OMP workflow");
       expect(
         (await client.fetchAgent(id))?.agent.features?.find(
           (feature) => feature.id === "workflow_mode",

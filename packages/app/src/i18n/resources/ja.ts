@@ -318,12 +318,12 @@ export const ja: TranslationResources = {
         ...teamWorkflowStrings.ja.workflow,
         title: "ワークフロー",
         standard: "標準",
-        standardDescription: "デフォルトのワークフローでタスクを直接実行します。",
+        standardDescription:
+          "タスクを直接実行します。モデルへのリクエストで一時的なエラーが発生した場合は、同じターン内で自動的に再試行します。",
+        defaultDescription: "デフォルトのワークフローでタスクを直接実行します。",
         chat: "チャット",
         chatDescription:
           "コードを編集したりコマンドを実行したりせず、対話とファイル読み取りのみ行います。",
-        enhanced: "強化",
-        enhancedDescription: "一時的に失敗したモデルリクエストを現在のターン内で再試行します。",
         plan: "計画",
         planDescription: "変更を加える前にタスクの計画を立てます。",
         goal: "目標",
