@@ -2036,7 +2036,9 @@ export class AgentManager {
     ) {
       throw new Error(TEAM_WORKER_MANAGED);
     }
-    const storedConfig = await this.normalizeConfig(stripInternalPaseoMcpServer(mergedConfig));
+    const storedConfig = await this.normalizeConfig(stripInternalPaseoMcpServer(mergedConfig), {
+      resolveDefaultModel: handle.provider !== "antigravity",
+    });
 
     const client = this.requireClient(handle.provider);
     const available = await client.isAvailable();
@@ -3011,6 +3013,16 @@ export class AgentManager {
     await this.drainSessionEvents(agentId);
 
     agent.config.thinkingOptionId = normalizedThinkingOptionId ?? undefined;
+    if (
+      agent.provider === "antigravity" &&
+      normalizedThinkingOptionId === null &&
+      agent.config.featureValues &&
+      Object.hasOwn(agent.config.featureValues, "thinking")
+    ) {
+      const featureValues = { ...agent.config.featureValues };
+      delete featureValues.thinking;
+      agent.config.featureValues = featureValues;
+    }
     if (agent.runtimeInfo) {
       agent.runtimeInfo = {
         ...agent.runtimeInfo,
@@ -3041,7 +3053,17 @@ export class AgentManager {
 
     await agent.session.setFeature(featureId, value);
     await this.drainSessionEvents(agentId);
-    agent.config.featureValues = { ...agent.config.featureValues, [featureId]: value };
+    if (agent.provider === "antigravity" && typeof value === "string" && featureId === "model") {
+      agent.config.model = value.trim();
+    } else if (
+      agent.provider === "antigravity" &&
+      typeof value === "string" &&
+      featureId === "thinking"
+    ) {
+      agent.config.thinkingOptionId = value.trim();
+    } else {
+      agent.config.featureValues = { ...agent.config.featureValues, [featureId]: value };
+    }
     this.touchUpdatedAt(agent);
     this.emitState(agent);
   }
@@ -6569,7 +6591,10 @@ export class AgentManager {
         agent.currentModeId = event.runtimeInfo.modeId ?? agent.currentModeId;
         break;
       case "thinking_option_changed":
-        agent.config.thinkingOptionId = event.thinkingOptionId ?? undefined;
+        // Antigravity reports the effective CLI choice, not the user's saved override.
+        if (agent.provider !== "antigravity") {
+          agent.config.thinkingOptionId = event.thinkingOptionId ?? undefined;
+        }
         if (agent.runtimeInfo) {
           agent.runtimeInfo = {
             ...agent.runtimeInfo,
@@ -7714,6 +7739,7 @@ export class AgentManager {
         ) {
           throw new Error(TEAM_WORKER_MANAGED);
         }
+        context.suppressProviderCatalogUpdates = true;
         if (worker.role === "reviewer") {
           context.desktopTeam = {
             available: true,

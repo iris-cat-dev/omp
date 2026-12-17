@@ -226,6 +226,7 @@ describe("ACP model and thinking resolution", () => {
         currentValue: "xhigh",
         options: [
           { value: "medium", name: "Medium" },
+          { value: "high", name: "High" },
           { value: "xhigh", name: "XHigh" },
         ],
       },
@@ -236,10 +237,11 @@ describe("ACP model and thinking resolution", () => {
     expect(merged[0]).toMatchObject({
       id: "gemini-4-neon",
       isDefault: true,
-      defaultThinkingOptionId: "xhigh",
+      defaultThinkingOptionId: "high",
       thinkingOptions: [
         { id: "medium", label: "Medium" },
-        { id: "xhigh", label: "XHigh", isDefault: true },
+        { id: "high", label: "High", isDefault: true },
+        { id: "xhigh", label: "XHigh" },
       ],
       aliases: expect.arrayContaining(["gemini-4-neon-high", "gemini-4-neon-xhigh"]),
     });
@@ -248,5 +250,20 @@ describe("ACP model and thinking resolution", () => {
       aliases: ["claude-sonnet-5-5-high"],
       defaultThinkingOptionId: "high",
     });
+  });
+
+  test("keeps the host default when a session only offers a subset of the catalog", () => {
+    const existing = parseAgyModelsOutput(SAMPLE_AGY_MODELS_STDOUT);
+    const merged = mergeSessionConfigOptionsIntoCatalog(existing, [
+      {
+        id: "model",
+        category: "model",
+        name: "Model",
+        type: "select",
+        currentValue: "gemini-4-carbon",
+        options: [{ value: "gemini-4-carbon", name: "Gemini 4 Carbon" }],
+      },
+    ]);
+    expect(merged.filter(({ isDefault }) => isDefault)).toMatchObject([{ id: "gemini-4-neon" }]);
   });
 });

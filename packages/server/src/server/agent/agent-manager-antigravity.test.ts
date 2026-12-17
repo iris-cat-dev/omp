@@ -15,6 +15,7 @@ import { createDaemonTestContext } from "../test-utils/daemon-test-context.js";
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import { ensureAgentLoaded } from "./agent-loading.js";
 import { AgentManager } from "./agent-manager.js";
+import { buildStoredAgentPayload } from "./agent-projections.js";
 import { AgentStorage } from "./agent-storage.js";
 import {
   listAgyModels,
@@ -662,6 +663,129 @@ test.each([true, false])(
   },
 );
 
+test("retains model controls while unloaded and restores the saved selection on load and reconnect", async () => {
+  const carbon = "gemini-4-carbon";
+  const neon = "gemini-4-neon";
+  const configOptions = (model: string, thinking: string): SessionConfigOption[] => [
+    {
+      id: "model",
+      category: "model",
+      name: "Model",
+      type: "select",
+      currentValue: model,
+      options: [
+        { value: neon, name: "Gemini 4 Neon" },
+        { value: carbon, name: "Gemini 4 Carbon" },
+      ],
+    },
+    {
+      id: "thought_level",
+      category: "thought_level",
+      name: "Thinking",
+      type: "select",
+      currentValue: thinking,
+      options: [
+        { value: "high", name: "High" },
+        { value: "low", name: "Low" },
+        { value: "medium", name: "Medium" },
+      ],
+    },
+  ];
+  const loader = vi.fn();
+  const promptSelection = vi.fn();
+  vi.mocked(openAcpProcess).mockImplementation(async ({ app }) => {
+    let model = neon;
+    let thinking = "high";
+    const peer = agent()
+      .onRequest("initialize", () => ({
+        protocolVersion: PROTOCOL_VERSION,
+        agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {} } },
+      }))
+      .onRequest("session/new", () => ({
+        sessionId: NATIVE_SESSION_ID,
+        configOptions: configOptions(model, thinking),
+      }))
+      .onRequest("session/load", () => {
+        loader("load");
+        return { configOptions: configOptions(model, thinking) };
+      })
+      .onRequest("session/resume", async ({ params, client }) => {
+        loader("resume");
+        await client.notify("session/update", {
+          sessionId: params.sessionId,
+          update: {
+            sessionUpdate: "config_option_update",
+            configOptions: configOptions(model, thinking),
+          },
+        });
+        return {};
+      })
+      .onRequest("session/set_config_option", ({ params }) => {
+        if (params.configId === "model") model = String(params.value);
+        if (params.configId === "thought_level") thinking = String(params.value);
+        return { configOptions: configOptions(model, thinking) };
+      })
+      .onRequest("session/prompt", () => {
+        promptSelection({ model, thinking });
+        return { stopReason: "end_turn" };
+      });
+    const connection = app.connect(peer);
+    const initialization = await connection.agent.request("initialize", {
+      protocolVersion: PROTOCOL_VERSION,
+    });
+    return { connection, initialization, close: async () => connection.close() };
+  });
+
+  const ctx = await openAntigravityDaemon();
+  try {
+    await ctx.daemon.daemon.agentManager.createAgent(
+      { provider: "antigravity", cwd: root, model: neon, thinkingOptionId: "high" },
+      AGENT_ID,
+      {},
+    );
+    await ctx.client.setAgentFeature(AGENT_ID, "model", carbon);
+    await ctx.client.setAgentFeature(AGENT_ID, "thinking", "low");
+    await ctx.client.unloadAgentRuntime(AGENT_ID);
+    const stored = await ctx.daemon.daemon.agentStorage.get(AGENT_ID);
+    if (!stored) throw new Error("Expected a saved conversation after unload");
+    const coldControls = {
+      model: carbon,
+      effectiveThinkingOptionId: "low",
+      runtimeRetention: { state: "unloaded" },
+      features: expect.arrayContaining([
+        expect.objectContaining({
+          id: "model",
+          value: carbon,
+          options: expect.arrayContaining([
+            expect.objectContaining({ id: carbon, label: "Gemini 4 Carbon" }),
+          ]),
+        }),
+        expect.objectContaining({ id: "thinking", value: "low" }),
+      ]),
+    };
+    expect.soft(buildStoredAgentPayload(stored, ["antigravity"])).toMatchObject(coldControls);
+    const cold = await ctx.client.fetchAgent(AGENT_ID);
+    expect(cold?.agent).toMatchObject(coldControls);
+
+    await ctx.client.runAgent(AGENT_ID, "Restore the unloaded conversation");
+    const loaded = await ctx.client.fetchAgent(AGENT_ID);
+    expect(loaded?.agent.runtimeInfo).toMatchObject({ model: carbon, thinkingOptionId: "low" });
+
+    // Exercise a live selection newer than the config used to open this session.
+    await ctx.client.setAgentModel(AGENT_ID, neon);
+    await ctx.client.setAgentThinkingOption(AGENT_ID, "medium");
+    await ctx.client.setAgentMode(AGENT_ID, "auto-approval");
+    await ctx.client.runAgent(AGENT_ID, "Continue");
+    expect(loader.mock.calls).toEqual([["load"], ["resume"]]);
+    expect(promptSelection.mock.calls).toEqual([
+      [{ model: carbon, thinking: "low" }],
+      [{ model: neon, thinking: "medium" }],
+    ]);
+  } finally {
+    await ctx.cleanup();
+  }
+});
+
 test.each([
   { name: "external", url: "https://external.example/mcp" },
   { name: "paseo", url: "http://external.example/mcp/agents" },
@@ -1285,6 +1409,7 @@ test("applies draft model and thinking on session/new, syncs authoritative confi
     extraClients: { antigravity: agyClient },
   });
   try {
+    await snapshotManager.getProvider({ provider: "antigravity", wait: true });
     // Selected draft model and thinking level are applied immediately on session/new.
     const session = await agyClient.createSession({
       provider: "antigravity",
@@ -1308,6 +1433,11 @@ test("applies draft model and thinking on session/new, syncs authoritative confi
         "gemini-4-neon",
         "claude-sonnet-5-5",
       ]);
+      expect(entry.models?.find((model) => model.isDefault)?.id).toBe("gemini-4-neon");
+      expect(entry.models?.find((model) => model.id === "claude-sonnet-5-5")).toMatchObject({
+        defaultThinkingOptionId: "high",
+        thinkingOptions: expect.arrayContaining([expect.objectContaining({ id: "xhigh" })]),
+      });
     } finally {
       await session.close();
     }
