@@ -52,18 +52,18 @@ import type {
   WorkspaceDescriptorPayload,
   WorkspaceCreateRequest,
 } from "@omp-desktop/protocol/messages";
-import { DaemonClient } from "./daemon-client.js";
+import { DaemonClient, type TeamWatchLease as OmpTeamWatch } from "./daemon-client.js";
 import { createDesktopPluginActions, type DesktopPluginActions } from "./desktop-plugins.js";
 import type { AgentPermissionResponse } from "@omp-desktop/protocol/agent-types";
 import type {
   TeamActivity,
   TeamMessage,
   TeamRequest,
-  TeamResult,
   TeamView,
 } from "@omp-desktop/protocol/agent-team";
 import type { GeneratedImage, ImageGenerationInput } from "@omp-desktop/protocol/image-generation";
 export type { GeneratedImage, ImageGenerationInput } from "@omp-desktop/protocol/image-generation";
+export type { OmpTeamWatch };
 export type {
   TeamActivity,
   TeamMessage,
@@ -651,20 +651,16 @@ export interface OmpTeamChangedEvent {
 
 export interface OmpTeamActions {
   get(leadId: string, options?: OmpTeamGetOptions): Promise<TeamView | null>;
-  watch(leadId: string, options?: OmpTeamViewOptions): Promise<TeamView | null>;
-  unwatch(leadId: string): Promise<void>;
+  /** Acquire an independent watch on the current connection. Release it with unsubscribe(). */
+  watch(leadId: string, options?: OmpTeamViewOptions): Promise<OmpTeamWatch>;
   activity(leadId: string, cycle: number, options?: OmpTeamActivityOptions): Promise<TeamActivity>;
-  pause(leadId: string, options?: OmpTeamViewOptions): Promise<TeamView | null>;
-  resume(leadId: string, options?: OmpTeamViewOptions): Promise<TeamView | null>;
-  stop(leadId: string, options?: OmpTeamViewOptions): Promise<TeamView | null>;
-  cancelWorker(
-    leadId: string,
-    workerId: string,
-    options?: OmpTeamViewOptions,
-  ): Promise<TeamView | null>;
-  sendMessage(leadId: string, input: OmpTeamSendMessageInput): Promise<TeamActivity>;
-  setNote(leadId: string, input: { key: string; value: string }): Promise<TeamActivity>;
-  deleteNote(leadId: string, key: string): Promise<TeamActivity>;
+  pause(leadId: string): Promise<void>;
+  resume(leadId: string): Promise<void>;
+  stop(leadId: string): Promise<void>;
+  cancelWorker(leadId: string, workerId: string): Promise<void>;
+  sendMessage(leadId: string, input: OmpTeamSendMessageInput): Promise<void>;
+  setNote(leadId: string, input: { key: string; value: string }): Promise<void>;
+  deleteNote(leadId: string, key: string): Promise<void>;
   subscribe(handler: (event: OmpTeamChangedEvent) => void): () => void;
 }
 
@@ -1244,54 +1240,41 @@ function waitForProvidersReady(
 }
 
 function createTeamActions(daemonClient: DaemonClient): OmpTeamActions {
-  const withAssignments = (options?: OmpTeamViewOptions): { includeAssignments?: true } =>
-    options?.includeAssignments !== false &&
-    daemonClient.getLastServerInfoMessage()?.features?.ompTeamTaskAssignments === true
-      ? { includeAssignments: true }
-      : {};
-
-  const expectTeamView = (result: TeamResult, leadId: string): TeamView | null => {
-    if (result.kind !== "team" || (result.team && result.team.leadId !== leadId)) {
-      throw new Error("Team data is unavailable");
-    }
-    return result.team;
-  };
-
-  const expectTeamActivity = (result: TeamResult): TeamActivity => {
-    if (result.kind !== "activity") {
-      throw new Error("Team activity data is unavailable");
-    }
-    return result.activity;
-  };
-
-  const requestTeamView = async (
+  const mutate = async (
     input: Extract<
       TeamRequest,
-      { op: "get" | "watch" | "pause" | "resume" | "stop" | "cancelWorker" }
+      {
+        op: "pause" | "resume" | "stop" | "cancelWorker" | "sendMessage" | "setNote" | "deleteNote";
+      }
     >,
-    options?: OmpTeamViewOptions,
-  ): Promise<TeamView | null> => {
-    const result = await daemonClient.requestAgentTeam({
-      ...input,
-      ...withAssignments(options),
-    });
-    return expectTeamView(result, input.leadId);
+  ): Promise<void> => {
+    const result = await daemonClient.requestAgentTeam(input);
+    if (result.kind === "ack") return;
+    // Interactive and older daemons return read data with writes; never expose it here.
+    const expectsActivity =
+      input.op === "sendMessage" || input.op === "setNote" || input.op === "deleteNote";
+    if (result.kind !== (expectsActivity ? "activity" : "team")) {
+      throw new Error("The daemon did not confirm the Team change");
+    }
   };
 
   return {
-    get: (leadId, options) =>
-      requestTeamView(
-        {
-          op: "get",
-          leadId,
-          ...(options?.cycle !== undefined ? { cycle: options.cycle } : {}),
-        },
-        options,
-      ),
-    watch: (leadId, options) => requestTeamView({ op: "watch", leadId }, options),
-    unwatch: async (leadId) => {
-      await daemonClient.requestAgentTeam({ op: "unwatch", leadId });
+    get: async (leadId, options) => {
+      const includeAssignments =
+        options?.includeAssignments !== false &&
+        daemonClient.getLastServerInfoMessage()?.features?.ompTeamTaskAssignments === true;
+      const result = await daemonClient.requestAgentTeam({
+        op: "get",
+        leadId,
+        ...(options?.cycle !== undefined ? { cycle: options.cycle } : {}),
+        ...(includeAssignments ? { includeAssignments: true } : {}),
+      });
+      if (result.kind !== "team" || (result.team && result.team.leadId !== leadId)) {
+        throw new Error("Team data is unavailable");
+      }
+      return result.team;
     },
+    watch: (leadId, options) => daemonClient.watchAgentTeam(leadId, options),
     activity: async (leadId, cycle, options) => {
       const result = await daemonClient.requestAgentTeam({
         op: "activity",
@@ -1300,40 +1283,25 @@ function createTeamActions(daemonClient: DaemonClient): OmpTeamActions {
         ...(options?.after !== undefined ? { after: options.after } : {}),
         ...(options?.limit !== undefined ? { limit: options.limit } : {}),
       });
-      return expectTeamActivity(result);
+      if (result.kind !== "activity") {
+        throw new Error("Team activity data is unavailable");
+      }
+      return result.activity;
     },
-    pause: (leadId, options) => requestTeamView({ op: "pause", leadId }, options),
-    resume: (leadId, options) => requestTeamView({ op: "resume", leadId }, options),
-    stop: (leadId, options) => requestTeamView({ op: "stop", leadId }, options),
-    cancelWorker: (leadId, workerId, options) =>
-      requestTeamView({ op: "cancelWorker", leadId, workerId }, options),
-    sendMessage: async (leadId, input) => {
-      const result = await daemonClient.requestAgentTeam({
+    pause: (leadId) => mutate({ op: "pause", leadId }),
+    resume: (leadId) => mutate({ op: "resume", leadId }),
+    stop: (leadId) => mutate({ op: "stop", leadId }),
+    cancelWorker: (leadId, workerId) => mutate({ op: "cancelWorker", leadId, workerId }),
+    sendMessage: (leadId, input) =>
+      mutate({
         op: "sendMessage",
         leadId,
         to: input.to,
         text: input.text,
         ...(input.urgent !== undefined ? { urgent: input.urgent } : {}),
-      });
-      return expectTeamActivity(result);
-    },
-    setNote: async (leadId, input) => {
-      const result = await daemonClient.requestAgentTeam({
-        op: "setNote",
-        leadId,
-        key: input.key,
-        value: input.value,
-      });
-      return expectTeamActivity(result);
-    },
-    deleteNote: async (leadId, key) => {
-      const result = await daemonClient.requestAgentTeam({
-        op: "deleteNote",
-        leadId,
-        key,
-      });
-      return expectTeamActivity(result);
-    },
+      }),
+    setNote: (leadId, { key, value }) => mutate({ op: "setNote", leadId, key, value }),
+    deleteNote: (leadId, key) => mutate({ op: "deleteNote", leadId, key }),
     subscribe: (handler) =>
       daemonClient.on("agent.team.changed", (message) => {
         handler(message.payload);

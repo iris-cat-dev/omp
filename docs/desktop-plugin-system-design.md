@@ -238,6 +238,7 @@ capabilities 描述并授权宿主受控接口，不构成可执行 Node 插件�
 - `agents.configuration` 独立授权 `agent.configuration()` 的完整 agent-owned 创建配置；冷读不恢复运行时，不返回 launch env 或全局模型凭据。只有 `agents.events` 的插件不能读取该配置。
 - `agents.events` 下的 `agents.watch()` 持有独立生命周期订阅及释放句柄，不替换普通 directory 订阅。仍存在但没有 project 的 Agent 发 `upsert`、`project:null`；实际删除才发 `remove`，归档保留 Agent 快照。
 - `agents.prompt` 下的 `agent.run()` 提交真实 provider turn 并观察完成／失败；`send()` 保留宿主 out-of-band 命令语义。foreground 创建带 prompt 时等待真实回合，取消调用方等待不取消底层 Agent。
+- `omp.teams` 仅在 active 模式可用，包括旧格式插件在内都必须显式声明并获批：`agents.events` 授权 `get`、`watch`、`activity` 和 `subscribe`；`agents.prompt` 授权暂停、恢复、停止、取消 Worker、发消息和修改便笺，写操作不返回 Team 快照或活动数据。后台插件会话由 daemon 按安装实例再次校验能力，不得更改 Team 配置或预设。`watch()` 返回独立释放句柄；同一连接上的其他插件或面板不受单个句柄释放影响，最后一个句柄释放后才取消服务端监视。停用插件时释放其监视和事件监听。
 - `images.generate` 必须显式声明并批准，且只允许在 active 模式调用。`omp.images.generate({ prompt, images }, { signal })` 在所选主机启用并配置生图后直接生成或编辑图片，不创建 Agent。参考图合计最多 8 MiB，单图及结果最多 4 MiB，仅接受 PNG、JPEG、WebP。主机保管供应商凭据；中止调用、停用插件或断开连接均取消主机请求。
 - `agents.tools` 授权安装实例绑定的 Agent 工具注册；`files.scoped` 授权 `files.data-directory` 与 `files.resolve-path` 原生操作，返回所属安装目录及主机解析后的路径。
 - `workspace.files` 必须显式声明并批准，仅在 active 模式可用。`omp.workspaceFiles` 以已登记的工作区 ID 定位当前 checkout（`workspace`）或项目根目录（`project`），读取、列出、创建或按文件版本写入相对路径；不允许越出所选目录。原生 `files.scoped` 仍只用于插件私有目录。工作区插件面板可声明 `fileSuffix`，由文件标签在对应工作区内匹配，并将相对路径作为 `filePath` 传入；没有匹配的启用插件时沿用普通文件预览。

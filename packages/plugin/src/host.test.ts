@@ -3,7 +3,7 @@ import { z } from "zod";
 import { defineAttachmentSource, defineRpc } from "./index.js";
 import { createElement, memo } from "react";
 import { callPluginRpc, searchPluginAttachments } from "./host.js";
-import type { OmpApi, OmpAgent } from "@omp-desktop/client";
+import type { OmpApi, OmpAgent, OmpTeamWatch } from "@omp-desktop/client";
 import { createActivationScope } from "./activation.js";
 import { createPluginOmpApi } from "./omp-api.js";
 import type { PluginInstallation } from "./runtime-contracts.js";
@@ -371,74 +371,81 @@ it("limits disabled Desktop authoring to newly created workspaces and preserves 
   );
 });
 
-it("enforces agents.events for team reads and agents.prompt for team controls", async () => {
-  const scope = createActivationScope(1);
-  const leadId = "11111111-1111-4111-8111-111111111111";
-  const workerId = "22222222-2222-4222-8222-222222222222";
-  const unsubscribe = vi.fn();
-  const teams = {
-    get: vi.fn().mockResolvedValue(null),
-    watch: vi.fn().mockResolvedValue(null),
-    unwatch: vi.fn().mockResolvedValue(undefined),
-    activity: vi
-      .fn()
-      .mockResolvedValue({ cycle: 1, messages: [], notes: [], nextCursor: null, hasMore: false }),
-    pause: vi.fn().mockResolvedValue(null),
-    resume: vi.fn().mockResolvedValue(null),
-    stop: vi.fn().mockResolvedValue(null),
-    cancelWorker: vi.fn().mockResolvedValue(null),
-    sendMessage: vi
-      .fn()
-      .mockResolvedValue({ cycle: 1, messages: [], notes: [], nextCursor: null, hasMore: false }),
-    setNote: vi
-      .fn()
-      .mockResolvedValue({ cycle: 1, messages: [], notes: [], nextCursor: null, hasMore: false }),
-    deleteNote: vi
-      .fn()
-      .mockResolvedValue({ cycle: 1, messages: [], notes: [], nextCursor: null, hasMore: false }),
-    subscribe: vi.fn().mockReturnValue(unsubscribe),
-  };
-  const api = { teams } as unknown as OmpApi;
-  const readOnlyInstallation: PluginInstallation = {
-    id: "desktop-pet",
-    packageId: "desktop-pet",
-    owner: "desktop",
-    version: "0.7.10",
-    generation: 1,
-    enabled: true,
-    declaredCapabilities: ["agents.events"],
-    grantedCapabilities: ["agents.events"],
-  };
-  const readOnly = createPluginOmpApi(api, readOnlyInstallation, scope, { mode: "active" });
-  await readOnly.teams.watch(leadId);
-  await readOnly.teams.activity(leadId, 1);
-  const release = readOnly.teams.subscribe(() => {});
-  expect(() => readOnly.teams.pause(leadId)).toThrow(
-    "Plugin capability is not granted: agents.prompt",
-  );
-  expect(() => readOnly.teams.sendMessage(leadId, { to: "lead", text: "hi" })).toThrow(
-    "Plugin capability is not granted: agents.prompt",
-  );
-  expect(() => readOnly.teams.cancelWorker(leadId, workerId)).toThrow(
-    "Plugin capability is not granted: agents.prompt",
-  );
+const teamInstallation: PluginInstallation = {
+  id: "team-observer",
+  packageId: "team-observer",
+  owner: "desktop",
+  version: "1.0.0",
+  generation: 1,
+  enabled: true,
+  declaredCapabilities: ["agents.events"],
+  grantedCapabilities: ["agents.events"],
+};
 
-  const fullInstallation: PluginInstallation = {
-    ...readOnlyInstallation,
-    declaredCapabilities: ["agents.events", "agents.prompt"],
-    grantedCapabilities: ["agents.events", "agents.prompt"],
-  };
-  const full = createPluginOmpApi(api, fullInstallation, scope, { mode: "active" });
-  await full.teams.pause(leadId);
-  await full.teams.resume(leadId);
-  await full.teams.stop(leadId);
-  await full.teams.cancelWorker(leadId, workerId);
-  await full.teams.sendMessage(leadId, { to: "lead", text: "go" });
-  await full.teams.setNote(leadId, { key: "k", value: "v" });
-  await full.teams.deleteNote(leadId, "k");
-  expect(teams.pause).toHaveBeenCalledWith(leadId);
-  expect(teams.sendMessage).toHaveBeenCalledWith(leadId, { to: "lead", text: "go" });
-  release();
-  expect(unsubscribe).toHaveBeenCalledTimes(1);
+it.each([false, true])(
+  "requires declared and granted team capabilities (legacy: %s)",
+  async (legacy) => {
+    const scope = createActivationScope(1);
+    const leadId = "11111111-1111-4111-8111-111111111111";
+    const api = {
+      teams: {
+        get: async () => null,
+        setNote: async () => undefined,
+      },
+    } as unknown as OmpApi;
+    const options = { mode: "active", legacy } as const;
+    const eventsOnly = createPluginOmpApi(api, teamInstallation, scope, options);
+    await expect(eventsOnly.teams.get(leadId)).resolves.toBeNull();
+    expect(() => eventsOnly.teams.setNote(leadId, { key: "k", value: "v" })).toThrow(
+      /agents.prompt/,
+    );
+
+    const promptOnly = createPluginOmpApi(
+      api,
+      {
+        ...teamInstallation,
+        declaredCapabilities: ["agents.events", "agents.prompt"],
+        grantedCapabilities: ["agents.prompt"],
+      },
+      scope,
+      options,
+    );
+    expect(() => promptOnly.teams.get(leadId)).toThrow(/agents.events/);
+    await promptOnly.teams.setNote(leadId, { key: "k", value: "v" });
+
+    const undeclared = createPluginOmpApi(
+      api,
+      { ...teamInstallation, declaredCapabilities: [] },
+      scope,
+      options,
+    );
+    expect(() => undeclared.teams.get(leadId)).toThrow(/agents.events/);
+    await scope.dispose();
+  },
+);
+
+it("releases team watches acquired before or after activation disposal", async () => {
+  const inTime = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
+  const tooLate = vi.fn<() => Promise<void>>().mockResolvedValue(undefined);
+  const { promise: pending, resolve: complete } = Promise.withResolvers<OmpTeamWatch>();
+  const api = {
+    teams: {
+      watch: vi
+        .fn<OmpApi["teams"]["watch"]>()
+        .mockResolvedValueOnce({ view: null, unsubscribe: inTime })
+        .mockReturnValueOnce(pending),
+    },
+  } as unknown as OmpApi;
+  const scope = createActivationScope(1);
+  const omp = createPluginOmpApi(api, teamInstallation, scope, { mode: "active" });
+  const lease = await omp.teams.watch("11111111-1111-4111-8111-111111111111");
+  const lateLease = omp.teams.watch("22222222-2222-4222-8222-222222222222");
+
   await scope.dispose();
+  expect(inTime).toHaveBeenCalledTimes(1);
+  await lease.unsubscribe();
+  expect(inTime).toHaveBeenCalledTimes(1);
+  complete({ view: null, unsubscribe: tooLate });
+  await expect(lateLease).rejects.toThrow(/generation is no longer active/);
+  expect(tooLate).toHaveBeenCalledTimes(1);
 });

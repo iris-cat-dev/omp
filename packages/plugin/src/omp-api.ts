@@ -1,22 +1,13 @@
 import type { OmpApi } from "@omp-desktop/client";
+import { TEAM_PLUGIN_CAPABILITIES } from "@omp-desktop/protocol/agent-team";
 import { IMAGE_GENERATION_CAPABILITY } from "@omp-desktop/protocol/image-generation";
 import { WORKSPACE_FILES_CAPABILITY } from "@omp-desktop/protocol/messages";
 import type { PluginInstallation } from "./runtime-contracts.js";
 import type { PluginActivationScope } from "./activation.js";
 
 const teamCapabilities: Record<keyof OmpApi["teams"], "agents.events" | "agents.prompt"> = {
-  get: "agents.events",
-  watch: "agents.events",
-  unwatch: "agents.events",
-  activity: "agents.events",
+  ...TEAM_PLUGIN_CAPABILITIES,
   subscribe: "agents.events",
-  pause: "agents.prompt",
-  resume: "agents.prompt",
-  stop: "agents.prompt",
-  cancelWorker: "agents.prompt",
-  sendMessage: "agents.prompt",
-  setNote: "agents.prompt",
-  deleteNote: "agents.prompt",
 };
 
 function isManagementAuthoring(path: readonly string[]): boolean {
@@ -85,7 +76,11 @@ export function createPluginOmpApi(
             ? wrap(member, next)
             : member;
         const returnsOwnedObject =
-          key === "ref" || key === "create" || key === "open" || key === "observe";
+          key === "ref" ||
+          key === "create" ||
+          key === "open" ||
+          key === "observe" ||
+          (next[0] === "teams" && key === "watch");
         return (...args: unknown[]) => {
           scope.assertCurrent(installation.generation);
           const managementAuthoring =
@@ -99,6 +94,7 @@ export function createPluginOmpApi(
           const required = capability(next);
           if (
             (!options.legacy ||
+              next[0] === "teams" ||
               required === IMAGE_GENERATION_CAPABILITY ||
               required === WORKSPACE_FILES_CAPABILITY) &&
             (!installation.declaredCapabilities.includes(required) ||
