@@ -536,11 +536,7 @@ class AntigravitySession implements AgentSession {
         await this.#applyInitialOptions(process);
       }
       this.#notifyObservedOptions();
-      if (
-        this.#workflowMode === "standard" &&
-        !this.#isTeamReviewerWorker &&
-        isAgyConversationId(this.#id)
-      ) {
+      if (!this.#isTeamReviewerWorker && isAgyConversationId(this.#id)) {
         const subagents = (this.#subagents ??= new AntigravitySubagents(
           join(homedir(), ".gemini", "antigravity-cli", "brain"),
           this.#id,
