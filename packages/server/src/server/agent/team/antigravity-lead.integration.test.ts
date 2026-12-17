@@ -4,6 +4,7 @@ import {
   type LoadSessionRequest,
   type NewSessionRequest,
   type PromptRequest,
+  type SessionConfigOption,
 } from "@agentclientprotocol/sdk";
 import { Client as McpClient } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
@@ -16,7 +17,11 @@ import type { TeamSetup } from "@omp-desktop/protocol/agent-team";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import { AgentManager } from "../agent-manager.js";
 import { AgentStorage } from "../agent-storage.js";
-import { openAcpProcess, resolveAgyExecutable } from "../providers/antigravity/acp-process.js";
+import {
+  listAgyModels,
+  openAcpProcess,
+  resolveAgyExecutable,
+} from "../providers/antigravity/acp-process.js";
 import { AntigravityAgentClient } from "../providers/antigravity/agent.js";
 import { createTeamToolCatalog } from "./tools.js";
 import { TeamService } from "./service.js";
@@ -64,6 +69,7 @@ describe("Antigravity CLI (agy) as Team Leader via real stdio MCP bridge", () =>
   let agentManager: AgentManager;
   let teamService: TeamService;
   let ompRuntime: ScriptedOmp;
+  let agyClient: AntigravityAgentClient;
   let acpSessions: RecordedAcpSession[];
   let sessionSeq = 0;
 
@@ -73,8 +79,45 @@ describe("Antigravity CLI (agy) as Team Leader via real stdio MCP bridge", () =>
     sessionSeq = 0;
     root = await mkdtemp(join(tmpdir(), "agy-team-lead-"));
     vi.mocked(resolveAgyExecutable).mockResolvedValue(join(root, "fake-agy"));
+    vi.mocked(listAgyModels).mockResolvedValue({
+      stdout:
+        "gemini-4-carbon-high\tGemini 4 Carbon (High)\ngemini-4-neon-high\tGemini 4 Neon (High)",
+      stderr: "",
+      exitCode: 0,
+    });
 
     vi.mocked(openAcpProcess).mockImplementation(async ({ app }) => {
+      let model = "gemini-4-neon";
+      let thinking = "medium";
+      let memberSession = false;
+      function configOptions(): SessionConfigOption[] {
+        return [
+          {
+            id: "model",
+            category: "model",
+            name: "Model",
+            type: "select",
+            currentValue: model,
+            options: [
+              { value: "gemini-4-neon", name: "Gemini 4 Neon" },
+              { value: "gemini-4-carbon", name: "Gemini 4 Carbon" },
+              ...(memberSession ? [{ value: "member-only", name: "Member-only model" }] : []),
+            ],
+          },
+          {
+            id: "thought_level",
+            category: "thought_level",
+            name: "Thinking",
+            type: "select",
+            currentValue: thinking,
+            options: [
+              { value: "low", name: "Low" },
+              { value: "medium", name: "Medium" },
+              { value: "high", name: "High" },
+            ],
+          },
+        ];
+      }
       const peer = createAcpPeer()
         .onRequest("initialize", () => ({
           protocolVersion: PROTOCOL_VERSION,
@@ -85,41 +128,15 @@ describe("Antigravity CLI (agy) as Team Leader via real stdio MCP bridge", () =>
         }))
         .onRequest("session/new", ({ params }) => {
           const sessionId = `agy-session-${++sessionSeq}`;
+          memberSession = sessionSeq > 1;
           acpSessions.push({ sessionId, newRequest: params, prompts: [] });
-          return {
-            sessionId,
-            configOptions: [
-              {
-                id: "thought_level",
-                category: "thought_level" as const,
-                name: "Thinking",
-                type: "select" as const,
-                currentValue: "medium",
-                options: [
-                  { value: "low", name: "Low" },
-                  { value: "medium", name: "Medium" },
-                  { value: "high", name: "High" },
-                ],
-              },
-            ],
-          };
+          return { sessionId, configOptions: configOptions() };
         })
-        .onRequest("session/set_config_option", ({ params }) => ({
-          configOptions: [
-            {
-              id: "thought_level",
-              category: "thought_level" as const,
-              name: "Thinking",
-              type: "select" as const,
-              currentValue: String(params.value),
-              options: [
-                { value: "low", name: "Low" },
-                { value: "medium", name: "Medium" },
-                { value: "high", name: "High" },
-              ],
-            },
-          ],
-        }))
+        .onRequest("session/set_config_option", ({ params }) => {
+          if (params.configId === "model") model = String(params.value);
+          if (params.configId === "thought_level") thinking = String(params.value);
+          return { configOptions: configOptions() };
+        })
         .onRequest("session/load", ({ params }: { params: LoadSessionRequest }) => ({
           sessionId: params.sessionId,
         }))
@@ -162,7 +179,7 @@ describe("Antigravity CLI (agy) as Team Leader via real stdio MCP bridge", () =>
       },
       oauthAccounts: [],
     });
-    const agyClient = new AntigravityAgentClient();
+    agyClient = new AntigravityAgentClient();
 
     const teamStore = new TeamStore(join(root, "teams"), logger);
     teamService = new TeamService(
@@ -239,6 +256,7 @@ describe("Antigravity CLI (agy) as Team Leader via real stdio MCP bridge", () =>
       expect.objectContaining({ id: "workflow_mode", value: "team" }),
     );
     expect((await agentStorage.get(LEAD_ID))?.title).toBe("Architect");
+    const leadCatalog = await agyClient.fetchCatalog();
 
     // Verify ACP session/new received our real stdio MCP bridge AND systemPrompt.append.
     expect(acpSessions).toHaveLength(1);
@@ -395,7 +413,7 @@ describe("Antigravity CLI (agy) as Team Leader via real stdio MCP bridge", () =>
         })
         .parse(dispatchRes.structuredContent).assignments;
       expect(dispatched).toEqual([
-        expect.objectContaining({ provider: "antigravity", modelId: null }),
+        expect.objectContaining({ provider: "antigravity", modelId: "gemini-4-carbon" }),
         expect.objectContaining({ provider: "omp", modelId: "openai-codex/gpt-5.4" }),
       ]);
 
@@ -440,6 +458,7 @@ describe("Antigravity CLI (agy) as Team Leader via real stdio MCP bridge", () =>
       expect(finalView?.cycle?.summary).toBe(
         "Both Agy and GPT workers succeeded under Antigravity Lead.",
       );
+      expect(await agyClient.fetchCatalog()).toEqual(leadCatalog);
     } finally {
       await mcpClient.close();
     }
@@ -458,7 +477,7 @@ describe("Antigravity CLI (agy) as Team Leader via real stdio MCP bridge", () =>
       leadName: "Architect",
       reviewerName: "Security Guard",
       reviewerProvider: "antigravity",
-      reviewerModelId: null,
+      reviewerModelId: "gemini-4-neon",
       reviewerThinkingOptionId: "high",
       reviewGate: true,
       workers: [
@@ -487,6 +506,7 @@ describe("Antigravity CLI (agy) as Team Leader via real stdio MCP bridge", () =>
         sourceKind: "user",
       },
     );
+    const leadCatalog = await agyClient.fetchCatalog();
 
     const leadSession = acpSessions[0]!;
     const leadMcpSpec = leadSession.newRequest.mcpServers[0]!;
@@ -612,8 +632,8 @@ describe("Antigravity CLI (agy) as Team Leader via real stdio MCP bridge", () =>
         })
         .parse(dispatchRes.structuredContent).assignments;
       expect(dispatched).toEqual([
-        expect.objectContaining({ provider: "antigravity", modelId: null }),
-        expect.objectContaining({ provider: "antigravity", modelId: null }),
+        expect.objectContaining({ provider: "antigravity", modelId: "gemini-4-neon" }),
+        expect.objectContaining({ provider: "antigravity", modelId: "gemini-4-neon" }),
       ]);
 
       leadSession.prompts[2]!.finish("Dispatched both Antigravity reviewers.");
@@ -682,6 +702,13 @@ describe("Antigravity CLI (agy) as Team Leader via real stdio MCP bridge", () =>
         "Security Guard · Auth Audit",
         "Security Guard · Perf Audit",
       ]);
+      expect.soft(await agyClient.fetchCatalog()).toEqual(leadCatalog);
+      const fresh = await agentManager.createAgent(
+        { provider: "antigravity", cwd: root, model: "default" },
+        undefined,
+        {},
+      );
+      expect(fresh.runtimeInfo?.model).toBe("gemini-4-carbon");
     } finally {
       for (const client of revClients) await client.close();
       await leadMcp.close();

@@ -2022,7 +2022,7 @@ export class Session {
   ): AgentSnapshotPayload {
     const payload = buildStoredAgentPayload(record, registeredProviderIds);
     if (record.provider === "antigravity") {
-      let features = record.features;
+      let features = payload.features;
       if (
         record.workspaceId &&
         !record.archivedAt &&
@@ -2052,7 +2052,7 @@ export class Session {
     if (record.provider !== "omp") {
       return payload;
     }
-    let features = record.features;
+    let features = payload.features;
     if (
       record.workspaceId &&
       !record.archivedAt &&
