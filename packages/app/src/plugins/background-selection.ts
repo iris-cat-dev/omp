@@ -1,8 +1,7 @@
 import { useCallback, useMemo, useRef, useState } from "react";
 import type { LocalPluginSnapshot } from "@omp-desktop/protocol/desktop-local-plugins";
 import { usePluginContributions } from "./hooks";
-import { getLocalPluginControl } from "./local-control";
-import { reloadLocalPluginCatalog, useLocalPluginCatalog } from "./local-runtime";
+import { selectLocalPluginBackground, useLocalPluginCatalog } from "./local-runtime";
 
 type Provider = LocalPluginSnapshot["backgroundProvider"];
 
@@ -23,11 +22,10 @@ export function useBackgroundSelection() {
       setSaving(true);
       setError(null);
       try {
-        await getLocalPluginControl().selectBackground({
+        await selectLocalPluginBackground({
           provider,
           expectedRevision: snapshot.revision,
         });
-        await reloadLocalPluginCatalog();
       } catch (cause) {
         setError(cause instanceof Error ? cause.message : String(cause));
       } finally {

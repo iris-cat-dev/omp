@@ -24,6 +24,7 @@ vi.mock("react-native-reanimated", async (importOriginal) => {
 const host = vi.hoisted(() => ({
   snapshot: null as LocalPluginSnapshot | null,
   selectBackground: vi.fn<DesktopPluginsBridge["selectBackground"]>(),
+  openClientScope: vi.fn<DesktopPluginsBridge["openClientScope"]>(),
 }));
 vi.mock("@/desktop/host", async (importOriginal) => ({
   ...(await importOriginal<object>()),
@@ -32,7 +33,7 @@ vi.mock("@/desktop/host", async (importOriginal) => ({
     plugins: {
       getSnapshot: async () => host.snapshot,
       selectBackground: host.selectBackground,
-      openClientScope: async () => undefined,
+      openClientScope: host.openClientScope,
       releaseClientScope: async () => undefined,
     },
   }),
@@ -101,6 +102,7 @@ beforeEach(() => {
     installations: [installation("sky")],
     backgroundProvider: null,
   };
+  host.openClientScope.mockReset().mockResolvedValue(undefined);
   host.selectBackground
     .mockReset()
     .mockImplementation(async ({ provider: choice, expectedRevision }) => {
@@ -149,6 +151,35 @@ it("selects only on explicit detail actions, keeps a disabled choice and clears 
     expectedRevision: revision + 2,
   });
   expect(pluginClientRegistry.getSnapshot().backgroundSelection).toBeNull();
+});
+
+it("can restore the theme after saving while an unrelated plugin is still activating", async () => {
+  const started = Promise.withResolvers<void>();
+  const activation = Promise.withResolvers<void>();
+  host.snapshot!.installations.push(installation("other"));
+  host.openClientScope.mockImplementation(async ({ installationId }) => {
+    if (installationId !== "other") return;
+    started.resolve();
+    await activation.promise;
+  });
+  try {
+    render(
+      <>
+        <LocalPluginCatalogBridge />
+        <Detail />
+      </>,
+    );
+    const night = await screen.findByTestId("plugin-background-select-night");
+    await started.promise;
+    await userEvent.click(night);
+    const clear = await screen.findByTestId("plugin-background-clear");
+    await waitFor(() => expect(clear.getAttribute("aria-disabled")).not.toBe("true"));
+    await userEvent.click(clear);
+    await screen.findByText("plugins.background.inactive");
+    expect(host.snapshot!.backgroundProvider).toBeNull();
+  } finally {
+    activation.resolve();
+  }
 });
 
 it("blocks duplicate writes while pending and displays rejected native changes without selecting a fallback", async () => {
