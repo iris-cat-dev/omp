@@ -3,7 +3,7 @@ import type { AgentBtwEvent } from "@omp-desktop/protocol/agent-btw";
 import { readOmpBtwCommand } from "./providers/omp/commands.js";
 import { randomUUID } from "node:crypto";
 import equal from "fast-deep-equal";
-import { ListCommandsResponseSchema, type AgentGoalSnapshot } from "@omp-desktop/protocol/messages";
+import { ListCommandsResponseSchema } from "@omp-desktop/protocol/messages";
 import {
   isChoicePermissionRequest,
   type AgentAttentionNotificationData,
@@ -115,6 +115,7 @@ import { inspectOmpSessionHistoryAvailability } from "./providers/omp/session-de
 import {
   createOmpWorkflowFeature,
   isOmpWorkflowSelection,
+  migrateOmpWorkflowValues,
   normalizeOmpWorkflowSelection,
   OMP_WORKFLOW_FEATURE_ID,
   OMP_WORKFLOW_LOCALE_FEATURE_ID,
@@ -2005,6 +2006,14 @@ export class AgentManager {
       sandbox: metadata.sandbox ?? overrides?.sandbox,
       provider: handle.provider,
     } as AgentSessionConfig;
+    if (
+      handle.provider === "omp" &&
+      mergedConfig.thinkingOptionId === "persistent" &&
+      mergedConfig.model !== metadata.model &&
+      !Object.hasOwn(overrides ?? {}, "thinkingOptionId")
+    ) {
+      mergedConfig.thinkingOptionId = undefined;
+    }
     const saved = await this.registry?.get(resolvedAgentId);
     const isSavedResume =
       saved?.persistence?.sessionId === handle.sessionId && saved.provider === handle.provider;
@@ -2222,6 +2231,14 @@ export class AgentManager {
       sandbox: existing.config.sandbox ?? overrides?.sandbox,
       provider,
     } as AgentSessionConfig;
+    if (
+      provider === "omp" &&
+      refreshConfig.thinkingOptionId === "persistent" &&
+      refreshConfig.model !== existing.config.model &&
+      !Object.hasOwn(overrides ?? {}, "thinkingOptionId")
+    ) {
+      refreshConfig.thinkingOptionId = undefined;
+    }
     const storedConfig = await this.normalizeConfig(refreshConfig);
     const launchContext = await this.buildLaunchContext(
       agentId,
@@ -3034,6 +3051,9 @@ export class AgentManager {
       throw new Error("Use the Desktop Workflow menu to change the Team workflow");
     }
     const agent = this.requireAgent(agentId);
+    if (agent.provider === "omp" && featureId === OMP_WORKFLOW_FEATURE_ID) {
+      value = parseOmpWorkflowSelection(value);
+    }
 
     if (!agent.session.setFeature) {
       throw new Error("Agent session does not support setting features");
@@ -3187,7 +3207,11 @@ export class AgentManager {
           if (locale !== undefined)
             await session.setFeature(OMP_WORKFLOW_LOCALE_FEATURE_ID, locale);
           await this.drainSessionEvents(agentId);
-          agent.config.featureValues = { ...agent.config.featureValues, ...values };
+          agent.config.featureValues = {
+            ...agent.config.featureValues,
+            ...(mode !== undefined ? { [OMP_WORKFLOW_FEATURE_ID]: mode } : {}),
+            ...(locale !== undefined ? { [OMP_WORKFLOW_LOCALE_FEATURE_ID]: locale } : {}),
+          };
           this.touchUpdatedAt(agent);
           this.syncFeaturesFromSession(agent);
           await this.persistSnapshot(agent);
@@ -3239,43 +3263,6 @@ export class AgentManager {
       },
       true,
     );
-  }
-
-  async setAgentGoalObjective(agentId: string, objective: string): Promise<void> {
-    const agent = this.requireAgent(agentId);
-    if (!agent.session.setGoalObjective) {
-      throw new Error("Agent session does not support editing goals");
-    }
-    await agent.session.setGoalObjective(objective);
-    await this.drainSessionEvents(agentId);
-    agent.config.featureValues = {
-      ...agent.config.featureValues,
-      goal_objective: objective.trim(),
-    };
-    this.touchUpdatedAt(agent);
-    this.emitState(agent);
-  }
-
-  async controlAgentGoal(
-    agentId: string,
-    action: "start" | "pause" | "delete",
-  ): Promise<AgentGoalSnapshot | null> {
-    const agent = this.requireAgent(agentId);
-    if (!agent.session.controlGoal) {
-      throw new Error("Agent session does not support controlling goals");
-    }
-    const goal = await agent.session.controlGoal(action);
-    await this.drainSessionEvents(agentId);
-    if (action === "delete") {
-      agent.config.featureValues = {
-        ...agent.config.featureValues,
-        workflow_mode: "standard",
-        goal_objective: undefined,
-      };
-    }
-    this.touchUpdatedAt(agent);
-    this.emitState(agent);
-    return goal;
   }
 
   async setTitle(agentId: string, title: string): Promise<void> {
@@ -3690,7 +3677,7 @@ export class AgentManager {
   /**
    * Try to run a prompt out-of-band — i.e. without allocating a foreground turn
    * and without canceling any active turn. Returns true when the session
-   * accepted the prompt as a side-effect command (e.g. /goal pause). Events
+   * accepted the prompt as a side-effect command (e.g. /compact). Events
    * emitted by the handler flow through dispatchStream so they persist and
    * broadcast like normal timeline events.
    */
@@ -7558,6 +7545,9 @@ export class AgentManager {
     if (config.sandbox && config.provider !== "omp")
       throw new Error("Mandatory sandbox requires the OMP provider");
     const normalized: AgentSessionConfig = { ...config };
+    if (normalized.provider === "omp" && normalized.featureValues) {
+      normalized.featureValues = migrateOmpWorkflowValues(normalized.featureValues);
+    }
     if (normalized.sandbox) normalized.cwd = normalized.sandbox.root;
 
     // Always resolve cwd to absolute path for consistent history file lookup

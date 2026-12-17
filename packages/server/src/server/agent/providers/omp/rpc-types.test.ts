@@ -1,6 +1,25 @@
 import { describe, expect, test } from "vitest";
-import { OmpRuntimeEventSchema, OmpSubagentProgressPayloadSchema } from "./rpc-types.js";
+import {
+  OmpRpcCommandSchema,
+  OmpRuntimeEventSchema,
+  OmpSessionStateSchema,
+  OmpSubagentProgressPayloadSchema,
+} from "./rpc-types.js";
 import { OmpSubagentIndex } from "./subagent-index.js";
+
+test("accepts Persistent in native thinking updates and state readback", () => {
+  const command = { type: "set_thinking_level", level: "persistent" };
+  expect(OmpRpcCommandSchema.parse(command)).toEqual(command);
+  const state = {
+    thinkingLevel: "persistent",
+    sessionId: "session",
+    isStreaming: false,
+    isCompacting: false,
+    messageCount: 0,
+    queuedMessageCount: 0,
+  };
+  expect(OmpSessionStateSchema.parse(state)).toEqual(state);
+});
 
 describe("OMP native child event schemas", () => {
   test.each([
@@ -29,6 +48,7 @@ describe("OMP native child event schemas", () => {
     { type: "cache_warming_end" },
     { type: "model_changed" },
     { type: "thinking_level_changed", thinkingLevel: "high" },
+    { type: "goal_updated", goal: { id: "old-goal", createdAt: 1720000000000, status: "paused" } },
     { type: "notice", level: "warning", message: "child notice" },
     { type: "queue_update", steering: [], followUp: [], liveSteered: 0 },
     { type: "irc_message", message: { role: "custom", customType: "irc", content: "hello" } },

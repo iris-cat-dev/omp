@@ -32,7 +32,6 @@ import { QuotedSelectionContextMenu } from "@/components/quoted-selection-contex
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { Composer } from "@/composer";
 import type { ComposerSendStatus } from "@/composer/types";
-import { GoalBar, findLatestGoalSnapshot } from "@/composer/goal-bar";
 import { useWorkspaceHasBranch } from "@/composer/workspace-branch";
 import { useWorkspaceHasDiffStat } from "@/composer/workspace-diff-stat";
 import {
@@ -1779,50 +1778,6 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
     },
     [canSplitTeamWorker, handleOpenTeamWorker, paneWorkspaceId, serverId, tabId, workspaceId],
   );
-  const goalModeEnabled =
-    agentState.features?.some(
-      (feature) =>
-        feature.type === "select" && feature.id === "workflow_mode" && feature.value === "goal",
-    ) === true;
-  const goal = useStoreWithEqualityFn(
-    useSessionStore,
-    (state) => {
-      const session = state.sessions[serverId];
-      return findLatestGoalSnapshot(
-        session?.agentStreamTail.get(agentId) ?? EMPTY_STREAM_ITEMS,
-        session?.agentStreamHead.get(agentId) ?? EMPTY_STREAM_ITEMS,
-      );
-    },
-    shallow,
-  );
-  const saveGoalObjective = useCallback(
-    async (objective: string) => {
-      if (!client) {
-        throw new Error(t("common.errors.daemonClientUnavailable"));
-      }
-      try {
-        await client.setAgentGoalObjective(agentId, objective);
-      } catch (error) {
-        toastApi.error(error instanceof Error ? error.message : t("common.errors.unableToSave"));
-        throw error;
-      }
-    },
-    [agentId, client, t, toastApi],
-  );
-  const controlGoal = useCallback(
-    async (action: "start" | "pause" | "delete") => {
-      if (!client) {
-        throw new Error(t("common.errors.daemonClientUnavailable"));
-      }
-      try {
-        await client.controlAgentGoal(agentId, action);
-      } catch (error) {
-        toastApi.error(error instanceof Error ? error.message : t("common.errors.unableToSave"));
-        throw error;
-      }
-    },
-    [agentId, client, t, toastApi],
-  );
   const subagentRows = useSubagentsForParent({
     serverId,
     parentAgentId: agentId,
@@ -2085,14 +2040,6 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
 
           <View style={styles.composerRail}>
             <View style={styles.composerStack}>
-              {goalModeEnabled && !historyUnavailable && !isTeamWorker ? (
-                <GoalBar
-                  goal={goal}
-                  disabled={!client}
-                  onSave={saveGoalObjective}
-                  onAction={controlGoal}
-                />
-              ) : null}
               {isTeamWorker && approvalStage ? (
                 <View
                   style={styles.historyUnavailableContainer}

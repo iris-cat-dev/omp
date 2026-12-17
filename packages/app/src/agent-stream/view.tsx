@@ -79,7 +79,11 @@ import {
   projectAgentActivity,
   type AgentActivityGroup,
 } from "./activity-grouping";
-import { type AgentStreamRenderModel, buildAgentStreamRenderModel } from "./model";
+import {
+  type AgentStreamRenderModel,
+  buildAgentStreamRenderModel,
+  hideRetiredGoalUpdates,
+} from "./model";
 import { resolveStreamRenderStrategy } from "./strategy-resolver";
 import { type StreamSegmentRenderers, type StreamViewportHandle } from "./strategy";
 import { ChatOutlineRail } from "@/agent-stream/chat-outline/rail";
@@ -626,8 +630,13 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     // Inactive panels retain only lightweight UI state, never a frozen copy of
     // the previous transcript or its derived markdown/tool/image trees.
     const isActive = useRetainedPanelActive();
-    const effectiveStreamItems = isActive ? streamItems : EMPTY_STREAM_HEAD;
-    const effectiveStreamHead = isActive ? streamHead : EMPTY_STREAM_HEAD;
+    const historyInput = isActive ? streamItems : EMPTY_STREAM_HEAD;
+    const headInput = isActive ? streamHead : EMPTY_STREAM_HEAD;
+    const effectiveStreamItems = useMemo(() => hideRetiredGoalUpdates(historyInput), [historyInput]);
+    const effectiveStreamHead = useMemo(
+      () => (headInput ? hideRetiredGoalUpdates(headInput) : undefined),
+      [headInput],
+    );
     const effectiveTurnPresentation = useRetainedValue(turnPresentation, isActive);
     const isTurnActive = effectiveTurnPresentation.isActive;
     // Keep retained history outside the 48ms live-head flush path.

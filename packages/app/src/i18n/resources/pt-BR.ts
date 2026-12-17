@@ -287,6 +287,8 @@ export const ptBR: TranslationResources = {
         medium: "Médio",
         high: "Alto",
         max: "Máximo",
+        persistent: "Persistente",
+        persistentDescription: "Continua trabalhando em várias etapas sem esperar outra solicitação.",
       },
       select: "Selecionar opção de raciocínio",
       selectWithValue: "Selecionar opção de raciocínio ({{value}})",
@@ -324,9 +326,6 @@ export const ptBR: TranslationResources = {
         chatDescription: "Converse e leia arquivos sem editar código ou executar comandos.",
         plan: "Plano",
         planDescription: "Planeje a tarefa antes de fazer alterações.",
-        goal: "Objetivo",
-        goalDescription: "Continue trabalhando em direção a um objetivo definido.",
-        goalPlaceholder: "Digite um objetivo",
       },
       oauthAccount: {
         title: "Conta OAuth",

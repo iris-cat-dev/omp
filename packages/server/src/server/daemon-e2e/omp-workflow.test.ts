@@ -149,7 +149,18 @@ test.each(cases)(
       await vi.waitFor(() =>
         expect(harness.daemon.agentManager.getAgent(id)?.lifecycle).toBe("idle"),
       );
-      await client.applyAgentConfig(id, { featureValues: { workflow_mode: "standard" } });
+      await client.applyAgentConfig(id, {
+        featureValues: {
+          workflow_mode: "goal",
+          goal_objective: "Retired Desktop goal",
+          goal_status: "active",
+        },
+      });
+      expect(await client.getAgentConfiguration(id)).toMatchObject({
+        featureValues: { workflow_mode: "standard", workflow_locale: "zh-CN" },
+      });
+      expect(native.state.goal).toBeUndefined();
+      expect(native.setThinkingLevelRequests).toEqual([]);
       if (mode === "plan") expect(native.planState.enabled).toBe(false);
       else expect(native.activeToolSetRequests).toEqual([["read", "glob", "grep"], null]);
       expect(

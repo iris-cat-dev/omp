@@ -42,7 +42,7 @@ After a daemon restart, opening a saved Antigravity conversation loads its histo
 
 Opening an archived Antigravity conversation starts `agy acp` only if its history needs to be loaded. Desktop closes that process after reading the history and uses the cached transcript for subsequent pages. Sending a message after reopening the conversation starts an interactive session with the same native conversation ID.
 
-Antigravity runs its own tools and context. OMP account selection, Goal workflow, model fallback, and OMP rewind do not apply. Leave `daemon.mcp.injectIntoAgents` enabled for OMP's desktop tools and Team; Desktop skips its general internal MCP server for ordinary Antigravity sessions, and attaches only the local `omp_team` stdio MCP bridge when an Antigravity conversation is running as a **Team** leader. To add external MCP servers or manage fine-grained permission rules, configure `agy` on the conversation host. Antigravity rejects user-supplied MCP servers passed through Desktop session settings.
+Antigravity runs its own tools and context. OMP account selection, Persistent thinking, model fallback, and OMP rewind do not apply. Leave `daemon.mcp.injectIntoAgents` enabled for OMP's desktop tools and Team; Desktop skips its general internal MCP server for ordinary Antigravity sessions, and attaches only the local `omp_team` stdio MCP bridge when an Antigravity conversation is running as a **Team** leader. To add external MCP servers or manage fine-grained permission rules, configure `agy` on the conversation host. Antigravity rejects user-supplied MCP servers passed through Desktop session settings.
 
 ## Completion and failures
 
@@ -94,9 +94,11 @@ Desktop instructs OMP to write tool-call intent labels, including the live worki
 
 ## Workflow and approval modes
 
-**Standard** is the default OMP workflow. Conversations and drafts saved with the former **Enhanced** workflow open in **Standard**. Switching workflows does not change tool approvals.
+**Standard** is the default OMP workflow. Conversations and drafts saved with the former **Enhanced** or **Goal** workflow open in **Standard**, with their conversation history intact. Switching workflows does not change tool approvals.
 
-**Standard**, **Chat**, **Plan**, **Goal**, and **Team** have localized hover descriptions. **Chat** (`对话` in Chinese) restricts active OMP tools to read-only file inspection (`read`, `glob`, `grep`), suppresses plugin prompt injections, and restores the full toolset when switching back to another workflow.
+**Standard**, **Chat**, **Plan**, and **Team** have localized hover descriptions. **Chat** (`对话` in Chinese) restricts active OMP tools to read-only file inspection (`read`, `glob`, `grep`), suppresses plugin prompt injections, and restores the full toolset when switching back to another workflow.
+
+For long-running work, choose **Thinking → Persistent** (`持续` in Chinese) in the model controls. It appears only when the selected OMP model reports support, such as Codex GPT‑6.3 Astra. Persistent uses a renewable deadline within the current task; it does not submit another prompt or change tool approval. It is never selected automatically for an old Goal conversation or after switching to a different model.
 
 In iPad browsers, switching workflows leaves the keyboard closed when you aren't typing. When you tap the message field, the composer stays above the docked keyboard.
 
@@ -341,23 +343,7 @@ In the workspace tab bar, **+ → Agent** (Windows/Linux: **Ctrl+Shift+A**; macO
 
 To use a specific model for one new child, look up the model with `list_models` and pass `provider: "omp/<model-id>"` to `create_agent`, for example `omp/cursor/gemini-4-hydrogen`. This leaves the [configured built-in worker models](models-and-providers.md#subagent-model-overrides) unchanged. Native `task` uses those settings for ordinary workers; its `model` argument is reserved for `seance` history consults.
 
-To give a new OMP conversation a Goal, pass `settings.features` to `create_agent` with `workflow_mode: "goal"` and a non-empty `goal_objective`. `initialPrompt` is still required: it opens the first turn, while the objective tells Goal mode what to keep working toward.
-
-For an existing conversation, use `update_agent` with its `agentId`:
-
-```json
-{
-  "agentId": "<agent-id>",
-  "settings": {
-    "features": {
-      "workflow_mode": "goal",
-      "goal_objective": "Finish the migration and verify that old records still load."
-    }
-  }
-}
-```
-
-If Goal is already selected, omit `workflow_mode`. This saves a draft without starting a new turn or replacing a running goal. In a conversation without a running goal, the next prompt that starts a new turn uses the saved objective.
+For a new or existing OMP conversation with a model that supports Persistent, pass `settings.thinkingOptionId: "persistent"` to `create_agent` or `update_agent`. `create_agent` still needs an `initialPrompt`; `update_agent` changes the thinking selection without starting a turn.
 
 A new workspace starts without a conversation. `create_workspace` registers a persistent sidebar workspace and instructs the caller to use `create_agent` with that ID so work appears as the workspace's own conversation; it is not intended for disposable Git operations (`git worktree add` in `bash`). Built-in task subagents retain the caller's workspace: editing another worktree changes its files, but does not relocate the conversation.
 

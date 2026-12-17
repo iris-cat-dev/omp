@@ -909,8 +909,8 @@ class OmpCliRuntimeSession implements OmpRuntimeSession {
     };
   }
 
-  async controlGoal(op: "get" | "create" | "resume" | "pause" | "drop", objective?: string) {
-    return OmpGoalResultSchema.parse(await this.request({ type: "goal", op, objective }));
+  async pauseGoal() {
+    return OmpGoalResultSchema.parse(await this.request({ type: "goal", op: "pause" }));
   }
 
   async getState(): Promise<OmpSessionState> {

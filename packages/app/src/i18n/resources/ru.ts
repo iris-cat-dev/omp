@@ -287,6 +287,8 @@ export const ru: TranslationResources = {
         medium: "Средний",
         high: "Высокий",
         max: "Максимальный",
+        persistent: "Непрерывный",
+        persistentDescription: "Продолжает работу в несколько этапов, не дожидаясь нового запроса.",
       },
       select: "Выбрать уровень рассуждений",
       selectWithValue: "Выбрать уровень рассуждений ({{value}})",
@@ -324,9 +326,6 @@ export const ru: TranslationResources = {
         chatDescription: "Общайтесь и читайте файлы без редактирования кода и запуска команд.",
         plan: "План",
         planDescription: "Планируйте задачу перед внесением изменений.",
-        goal: "Цель",
-        goalDescription: "Продолжайте работать над достижением заданной цели.",
-        goalPlaceholder: "Введите цель",
       },
       oauthAccount: {
         title: "OAuth-аккаунт",

@@ -288,6 +288,8 @@ export const es: TranslationResources = {
         medium: "Medio",
         high: "Alto",
         max: "Máximo",
+        persistent: "Persistente",
+        persistentDescription: "Sigue trabajando en varios pasos sin esperar otra indicación.",
       },
       select: "Seleccione la opción de pensamiento",
       selectWithValue: "Seleccione la opción de pensamiento ({{value}})",
@@ -325,9 +327,6 @@ export const es: TranslationResources = {
         chatDescription: "Chatea y lee archivos sin editar código ni ejecutar comandos.",
         plan: "Plan",
         planDescription: "Planifica la tarea antes de realizar cambios.",
-        goal: "Objetivo",
-        goalDescription: "Sigue trabajando hacia un objetivo definido.",
-        goalPlaceholder: "Introduce un objetivo",
       },
       oauthAccount: {
         title: "Cuenta OAuth",

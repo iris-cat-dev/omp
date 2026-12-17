@@ -1393,10 +1393,6 @@ const WORKFLOW_OPTION_TRANSLATIONS = {
     label: "agentControls.features.workflow.plan",
     description: "agentControls.features.workflow.planDescription",
   },
-  goal: {
-    label: "agentControls.features.workflow.goal",
-    description: "agentControls.features.workflow.goalDescription",
-  },
   team: {
     label: "agentControls.features.workflow.team",
     description: "agentControls.features.workflow.teamDescription",
@@ -2041,7 +2037,12 @@ export const AgentControls = memo(function AgentControls({
       if (!client || !agentProvider) {
         return;
       }
-      if (featureId === WORKFLOW_MODE_FEATURE_ID && value === "team" && !canUseTeam) return;
+      if (
+        featureId === WORKFLOW_MODE_FEATURE_ID &&
+        (value === "goal" || (value === "team" && !canUseTeam))
+      ) {
+        return;
+      }
       if (featureId === OMP_OAUTH_ACCOUNT_FEATURE_ID && agent?.status === "running") {
         toast.error(t("agentControls.quota.switchAfterTurn"));
         return;

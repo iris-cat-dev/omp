@@ -397,6 +397,8 @@ export const en = {
         medium: "Medium",
         high: "High",
         max: "Maximum",
+        persistent: "Persistent",
+        persistentDescription: "Keep working across multiple steps without pausing for another prompt.",
       },
       select: "Select thinking option",
       selectWithValue: "Select thinking option ({{value}})",
@@ -434,9 +436,6 @@ export const en = {
         chatDescription: "Chat and read files without editing code or running commands.",
         plan: "Plan",
         planDescription: "Plan the task before making changes.",
-        goal: "Goal",
-        goalDescription: "Keep working toward a defined goal.",
-        goalPlaceholder: "Enter a goal",
       },
       oauthAccount: {
         title: "OAuth account",

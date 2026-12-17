@@ -137,7 +137,7 @@ export async function startAgentRun(
     },
     "agent.session.start_stream.request",
   );
-  // Out-of-band commands (e.g. /goal pause) must run WITHOUT canceling an
+  // Out-of-band commands (e.g. /compact) must run WITHOUT canceling an
   // in-flight turn — replaceAgentRun would interrupt the running turn.
   // Explicit provider-turn callers can bypass host command interception.
   if (!options?.requireIdle && options?.outOfBandCommands !== false && agentManager.tryRunOutOfBand(agentId, prompt, options?.runOptions)) {

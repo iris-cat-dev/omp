@@ -63,9 +63,12 @@ export function ModelSettingsPanel({
       thinkingOptions.map((option) => ({
         id: option.id,
         label: formatThinkingOptionLabel(option),
-        description: option.description,
+        description:
+          option.id === "persistent"
+            ? t("agentControls.thinking.options.persistentDescription")
+            : option.description,
       })),
-    [thinkingOptions],
+    [thinkingOptions, t],
   );
   const selectedThinking = useMemo(
     () =>
@@ -128,20 +131,32 @@ export function ModelSettingsPanel({
       <View style={styles.controls}>
         {hasThinking ? (
           <>
-            <AgentControlTrigger
-              ref={thinkingAnchorRef}
-              icon={ThinkingIcon}
-              surface="sheet"
-              label={t("agentControls.thinking.title")}
-              value={selectedThinking?.label ?? t("agentControls.thinking.unknown")}
-              open={thinkingOpen}
-              disabled={controlsDisabled}
-              onPress={handleThinkingPress}
-              accessibilityLabel={t("agentControls.thinking.selectWithValue", {
-                value: selectedThinking?.label ?? t("agentControls.thinking.unknown"),
-              })}
-              testID="model-settings-thinking"
-            />
+            <Tooltip
+              delayDuration={300}
+              enabledOnDesktop={selectedThinking?.id === "persistent"}
+              enabledOnMobile={false}
+            >
+              <TooltipTrigger asChild triggerRefProp="ref">
+                <AgentControlTrigger
+                  ref={thinkingAnchorRef}
+                  icon={ThinkingIcon}
+                  surface="sheet"
+                  label={t("agentControls.thinking.title")}
+                  value={selectedThinking?.label ?? t("agentControls.thinking.unknown")}
+                  open={thinkingOpen}
+                  disabled={controlsDisabled}
+                  onPress={handleThinkingPress}
+                  accessibilityLabel={t("agentControls.thinking.selectWithValue", {
+                    value: selectedThinking?.label ?? t("agentControls.thinking.unknown"),
+                  })}
+                  accessibilityHint={selectedThinking?.description}
+                  testID="model-settings-thinking"
+                />
+              </TooltipTrigger>
+              <TooltipContent side="top" align="start" offset={8} maxWidth={320}>
+                <Text style={styles.tooltipText}>{selectedThinking?.description}</Text>
+              </TooltipContent>
+            </Tooltip>
             <Combobox
               options={thinkingComboboxOptions}
               value={selectedThinking?.id ?? ""}

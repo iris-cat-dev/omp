@@ -14,7 +14,6 @@ import type {
 } from "@omp-desktop/protocol/agent-types";
 import type {
   AgentAttachment,
-  AgentGoalSnapshot,
   AgentSandbox,
   OmpCustomProviderInput,
   OmpInstallationStatus,
@@ -801,8 +800,6 @@ export interface AgentSession {
   setProxyPolicy?(policy: ProxyPolicy | undefined): Promise<void>;
   setThinkingOption?(thinkingOptionId: string | null): Promise<void | AgentProviderNotice>;
   setFeature?(featureId: string, value: unknown): Promise<void>;
-  setGoalObjective?(objective: string): Promise<void>;
-  controlGoal?(action: "start" | "pause" | "delete"): Promise<AgentGoalSnapshot | null>;
   /** Non-destructively resolve a submitted prompt's authoritative native message ID. */
   resolveUserMessageId?(input: { clientMessageId: string; text: string }): Promise<string | null>;
   revertConversation?(input: { messageId: string }): Promise<void>;
@@ -814,7 +811,7 @@ export interface AgentSession {
    * directly via the provided `emit` callback, which routes through the
    * manager's persistence + broadcast pipeline. The active foreground turn
    * (if any) is left untouched, so this is how mid-turn side-effect commands
-   * (e.g. /goal pause) reach the provider without canceling the running turn.
+   * (e.g. /compact) reach the provider without canceling the running turn.
    */
   tryHandleOutOfBand?(
     prompt: AgentPromptInput,

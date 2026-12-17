@@ -288,6 +288,8 @@ export const ja: TranslationResources = {
         medium: "中",
         high: "高",
         max: "最大",
+        persistent: "継続",
+        persistentDescription: "次の指示を待たずに複数のステップにわたって作業を続けます。",
       },
       select: "思考オプションを選択",
       selectWithValue: "思考オプションを選択（{{value}}）",
@@ -326,9 +328,6 @@ export const ja: TranslationResources = {
           "コードを編集したりコマンドを実行したりせず、対話とファイル読み取りのみ行います。",
         plan: "計画",
         planDescription: "変更を加える前にタスクの計画を立てます。",
-        goal: "目標",
-        goalDescription: "設定された目標に向けて作業を続けます。",
-        goalPlaceholder: "目標を入力",
       },
       oauthAccount: {
         title: "OAuth アカウント",

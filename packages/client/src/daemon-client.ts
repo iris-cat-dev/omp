@@ -52,7 +52,6 @@ import {
 import type {
   AgentStreamEventPayload,
   AgentSnapshotPayload,
-  AgentGoalSnapshot,
   ProjectPlacementPayload,
   AgentPermissionResolvedMessage,
   CreateAgentRequestMessage,
@@ -4293,63 +4292,6 @@ export class DaemonClient {
     if (!payload.accepted) {
       throw new Error(payload.error ?? "setAgentFeature rejected");
     }
-  }
-
-  async setAgentGoalObjective(agentId: string, objective: string): Promise<void> {
-    const requestId = this.createRequestId();
-    const message = SessionInboundMessageSchema.parse({
-      type: "set_agent_goal_objective_request",
-      agentId,
-      objective,
-      requestId,
-    });
-    const payload = await this.sendRequest({
-      requestId,
-      message,
-      options: { skipQueue: true },
-      select: (msg) => {
-        if (msg.type !== "set_agent_goal_objective_response") {
-          return null;
-        }
-        if (msg.payload.requestId !== requestId) {
-          return null;
-        }
-        return msg.payload;
-      },
-    });
-    if (!payload.accepted) {
-      throw new Error(payload.error ?? "setAgentGoalObjective rejected");
-    }
-  }
-
-  async controlAgentGoal(
-    agentId: string,
-    action: "start" | "pause" | "delete",
-  ): Promise<AgentGoalSnapshot | null> {
-    const requestId = this.createRequestId();
-    const message = SessionInboundMessageSchema.parse({
-      type: "control_agent_goal_request",
-      agentId,
-      action,
-      requestId,
-    });
-    const payload = await this.sendRequest({
-      requestId,
-      message,
-      options: { skipQueue: true },
-      select: (msg) => {
-        if (msg.type !== "control_agent_goal_response") return null;
-        if (msg.payload.requestId !== requestId) return null;
-        return msg.payload;
-      },
-    });
-    if (!payload.accepted) {
-      throw new Error(payload.error ?? "controlAgentGoal rejected");
-    }
-    if (payload.goal === undefined || (action === "start" && payload.goal === null)) {
-      throw new Error("The daemon did not confirm a native goal; update OMP Desktop");
-    }
-    return payload.goal;
   }
 
   async requestAgentTeam(input: TeamRequest): Promise<TeamResult> {

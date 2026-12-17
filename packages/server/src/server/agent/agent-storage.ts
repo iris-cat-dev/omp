@@ -16,7 +16,8 @@ import type { ManagedAgent } from "./agent-manager.js";
 import type { AgentSessionConfig } from "./agent-sdk-types.js";
 import { AgentOwnerSchema, daemonExecutionKey, type DaemonAgentOwner } from "./agent-owner.js";
 import {
-  migrateStoredOmpWorkflowValues,
+  isRetiredOmpWorkflow,
+  migrateOmpWorkflowValues,
   OMP_WORKFLOW_FEATURE_ID,
 } from "./providers/omp/workflow-config.js";
 
@@ -120,13 +121,13 @@ export function parseStoredAgentRecord(value: unknown): StoredAgentRecord {
   const record = STORED_AGENT_SCHEMA.parse(value);
   if (record.provider === "omp") {
     if (record.config?.featureValues) {
-      record.config.featureValues = migrateStoredOmpWorkflowValues(record.config.featureValues);
+      record.config.featureValues = migrateOmpWorkflowValues(record.config.featureValues);
     }
     const workflow = record.features?.find(({ id }) => id === OMP_WORKFLOW_FEATURE_ID);
     if (workflow?.type === "select") {
-      if (workflow.value === "enhanced") workflow.value = "standard";
-      if (workflow.effectiveValue === "enhanced") workflow.effectiveValue = "standard";
-      workflow.options = workflow.options.filter(({ id }) => id !== "enhanced");
+      if (isRetiredOmpWorkflow(workflow.value)) workflow.value = "standard";
+      if (isRetiredOmpWorkflow(workflow.effectiveValue)) workflow.effectiveValue = "standard";
+      workflow.options = workflow.options.filter(({ id }) => !isRetiredOmpWorkflow(id));
     }
   }
   if (record.provider === "omp" || record.persistence?.provider === "omp") {

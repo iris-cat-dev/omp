@@ -188,6 +188,10 @@ describe("AgentStorage", () => {
   test.each([
     ["enhanced", "plan", "standard", "plan"],
     ["plan", "enhanced", "plan", "standard"],
+    ["goal", "plan", "standard", "plan"],
+    ["chat", "goal", "chat", "standard"],
+    ["goal", "goal", "standard", "standard"],
+    ["standard", "standard", "standard", "standard"],
   ])(
     "restores a cold OMP workflow selection of %s from %s without advertising retired options",
     async (selected, previous, expected, baseline) => {
@@ -197,6 +201,8 @@ describe("AgentStorage", () => {
           featureValues: {
             workflow_mode: selected,
             omp_workflow_resume_from: previous,
+            goal_objective: "Preserve the original journal",
+            goal_status: "completed",
             workflow_locale: "zh-CN",
           },
         },
@@ -212,7 +218,12 @@ describe("AgentStorage", () => {
           id: "workflow_mode",
           label: "Workflow",
           value: selected,
-          options: [...options, { id: "enhanced", label: "Enhanced" }],
+          effectiveValue: selected,
+          options: [
+            ...options,
+            { id: "enhanced", label: "Enhanced" },
+            { id: "goal", label: "Goal" },
+          ],
         },
       ];
       await storage.applySnapshot(legacy);
@@ -226,7 +237,12 @@ describe("AgentStorage", () => {
         workflow_locale: "zh-CN",
       });
       expect(restored.features).toEqual([
-        expect.objectContaining({ id: "workflow_mode", value: expected, options }),
+        expect.objectContaining({
+          id: "workflow_mode",
+          value: expected,
+          effectiveValue: expected,
+          options,
+        }),
       ]);
     },
   );

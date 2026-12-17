@@ -129,10 +129,7 @@ export interface OmpRuntimeSession {
   onEvent(callback: (event: OmpRuntimeEvent) => void): () => void;
   plan?: OmpPlanControl;
   readonly btw?: OmpBtwControls;
-  controlGoal(
-    op: "get" | "create" | "resume" | "pause" | "drop",
-    objective?: string,
-  ): Promise<OmpGoalResult>;
+  pauseGoal(): Promise<OmpGoalResult>;
   prompt(
     message: string,
     images?: Array<{ type: "image"; data: string; mimeType: string }>,

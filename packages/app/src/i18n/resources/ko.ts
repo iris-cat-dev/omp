@@ -287,6 +287,8 @@ export const ko: TranslationResources = {
         medium: "중간",
         high: "높음",
         max: "최대",
+        persistent: "지속",
+        persistentDescription: "다음 요청을 기다리지 않고 여러 단계에 걸쳐 작업을 계속합니다.",
       },
       select: "사고 옵션 선택",
       selectWithValue: "사고 옵션 선택 ({{value}})",
@@ -324,9 +326,6 @@ export const ko: TranslationResources = {
         chatDescription: "코드를 수정하거나 명령을 실행하지 않고 대화하며 파일을 읽습니다.",
         plan: "계획",
         planDescription: "변경하기 전에 작업 계획을 세웁니다.",
-        goal: "목표",
-        goalDescription: "설정된 목표를 향해 계속 작업합니다.",
-        goalPlaceholder: "목표를 입력하세요",
       },
       oauthAccount: {
         title: "OAuth 계정",

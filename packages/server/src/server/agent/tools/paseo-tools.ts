@@ -25,7 +25,6 @@ import {
 import { curateAgentActivity } from "../activity-curator.js";
 import { selectItemsByProjectedLimit } from "../timeline-projection.js";
 import type { AgentStorage } from "../agent-storage.js";
-import { ensureUnarchivedAgentLoaded } from "../agent-loading.js";
 import { readPersistedAgentHistory } from "../persisted-agent-history.js";
 import { isStoredAgentProviderAvailable } from "../../persistence-hooks.js";
 import {
@@ -59,6 +58,7 @@ import { withOmpCatalogSpeed } from "../providers/omp/agent.js";
 import {
   OMP_WORKFLOW_FEATURE_ID,
   OMP_WORKFLOW_RESUME_FROM,
+  stripRetiredOmpGoalDraft,
 } from "../providers/omp/workflow-config.js";
 import {
   archiveAgentCommand,
@@ -668,13 +668,7 @@ export function createPaseoToolCatalog(options: PaseoToolHostDependencies): Pase
       workflow_mode: z
         .string()
         .optional()
-        .describe("OMP workflow selection. Use 'goal' for Goal mode."),
-      goal_objective: z
-        .string()
-        .trim()
-        .min(1)
-        .optional()
-        .describe("Objective text for OMP Goal mode."),
+        .describe("OMP workflow selection."),
     })
     .passthrough()
     .describe("Provider-specific feature values.");
@@ -1395,8 +1389,7 @@ export function createPaseoToolCatalog(options: PaseoToolHostDependencies): Pase
       title: "Create agent",
       description:
         'Create an OMP agent. To assign a specific model to a new subagent, call list_models and pass the exact ID as provider: "omp/<model-id>" here. The native task tool uses the configured worker model; task.model is reserved for seance history consults. ' +
-        "Agent-scoped creation defaults to a caller-owned subagent in the caller's workspace; pass a workspaceId from create_workspace to run it in that workspace as its conversation. Independent roots require a workspace with no unarchived root; call create_workspace first for another conversation. Top-level creation without workspaceId creates a new local workspace. An initial prompt is required. " +
-        "To start in Goal mode, set settings.features.workflow_mode to 'goal' and settings.features.goal_objective to the objective. Use update_agent to save a Goal objective on an existing conversation.",
+        "Agent-scoped creation defaults to a caller-owned subagent in the caller's workspace; pass a workspaceId from create_workspace to run it in that workspace as its conversation. Independent roots require a workspace with no unarchived root; call create_workspace first for another conversation. Top-level creation without workspaceId creates a new local workspace. An initial prompt is required.",
       inputSchema: createAgentInputSchema,
       // Publish the canonical contract to OMP. An open catchall is interpreted
       // by the SDK as owning the harness's `i` field, so it would forward it.
@@ -2200,8 +2193,7 @@ export function createPaseoToolCatalog(options: PaseoToolHostDependencies): Pase
     "update_agent",
     {
       title: "Update agent",
-      description:
-        "Update an agent name, labels, and/or runtime settings. For an OMP Goal draft, set settings.features.goal_objective. Include workflow_mode: 'goal' in the same features object if Goal is not selected. Saving a draft does not start a turn.",
+      description: "Update an agent name, labels, and/or runtime settings.",
       inputSchema: {
         agentId: z.string(),
         name: z.string().optional(),
@@ -2215,7 +2207,7 @@ export function createPaseoToolCatalog(options: PaseoToolHostDependencies): Pase
       },
     },
     async ({ agentId, name, labels, settings }) => {
-      const { goal_objective: goalObjective, ...features } = settings?.features ?? {};
+      const features = stripRetiredOmpGoalDraft(settings?.features ?? {});
       if (
         features[OMP_WORKFLOW_FEATURE_ID] === "team" ||
         Object.hasOwn(features, TEAM_SETUP_FEATURE_ID) ||
@@ -2223,13 +2215,6 @@ export function createPaseoToolCatalog(options: PaseoToolHostDependencies): Pase
         Object.hasOwn(labels ?? {}, TEAM_WORKER_LABEL)
       ) {
         throw new Error("update_agent cannot change Team workflow or membership");
-      }
-      if (goalObjective !== undefined) {
-        await ensureUnarchivedAgentLoaded(agentId, {
-          agentManager,
-          agentStorage,
-          logger: childLogger,
-        });
       }
       if (settings?.modeId !== undefined) {
         await agentManager.setAgentMode(agentId, settings.modeId);
@@ -2242,9 +2227,6 @@ export function createPaseoToolCatalog(options: PaseoToolHostDependencies): Pase
       }
       for (const [featureId, value] of Object.entries(features)) {
         await agentManager.setAgentFeature(agentId, featureId, value);
-      }
-      if (goalObjective !== undefined) {
-        await agentManager.setAgentGoalObjective(agentId, goalObjective);
       }
 
       await updateAgentCommand({ agentManager }, { agentId, name, labels });

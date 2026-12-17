@@ -2,6 +2,13 @@
 
 本文件按时间倒序记录从 [`can1357/oh-my-pi`](https://github.com/can1357/oh-my-pi) 选择性合入到 `iris-cat-dev/omp-sdk` 与 `omp-desktop` 的变更。迁移前须遵守 [必须保留的 fork 合同](README.md#必须保留的-fork-合同)。
 
+## 2026-12-17 — Codex 持续思考档位
+
+- **上游提交**：[`b4245732f1`](https://github.com/can1357/oh-my-pi/commit/b4245732f107cfab124e540ab7d5ec4a6a426988)；选择性吸收 [`a777637d16`](https://github.com/can1357/oh-my-pi/commit/a777637d16)、[`9f9e9ab1d5`](https://github.com/can1357/oh-my-pi/commit/9f9e9ab1d5) 和 [`e171794bbe`](https://github.com/can1357/oh-my-pi/commit/e171794bbefafb11fc0fcdf2babd866959fadf1d) 的副请求前缀与分支修复。
+- **SDK 提交**：`a8f1cc5855`。
+- **SDK 与 Desktop 范围**：Codex Astra 系列的显式 `persistent` 档位、`disabled` 传输映射、可续期的任务截止时间和 RPC 模型能力查询。Desktop 按模型能力显示「持续」，移除 Goal 面板与工作流；旧会话按 Standard 打开，不自动启用持续思考。
+- **保留边界**：保留原生 Goal 日志与独立 CLI 的 Goal 能力，保留 Node SDK 传输和已有的 Codex V2 回放；不把 Persistent 作为自动档位，不整包覆盖上游。
+
 ## 2026-12-15 — Google AI Ultra 订阅登录、Interactions 传输与搜索/图片预算
 
 - **上游提交**：

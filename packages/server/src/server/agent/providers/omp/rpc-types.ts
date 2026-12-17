@@ -14,6 +14,7 @@ export const OmpThinkingLevelSchema = z.enum([
   "high",
   "xhigh",
   "max",
+  "persistent",
 ]);
 
 export const OmpApprovalModeSchema = z.enum(["always-ask", "always-ask-cached", "write", "yolo"]);
@@ -176,28 +177,15 @@ export const OmpActiveCredentialSchema = z.object({
   credentialId: z.number().int().positive(),
 });
 
-const OmpGoalTimestampSchema = z.union([
-  z.string(),
-  z
-    .number()
-    .min(-8.64e15)
-    .max(8.64e15)
-    .transform((value) => new Date(value).toISOString()),
-]);
-
-export const OmpGoalSchema = z
+// Native goal state is only read to pause a restored goal safely.
+const OmpGoalSchema = z
   .object({
     id: z.string().optional(),
     objective: z.string().optional(),
     status: z.string().optional(),
-    tokenBudget: z.number().optional(),
-    tokensUsed: z.number().optional(),
-    timeUsedSeconds: z.number().optional(),
-    createdAt: OmpGoalTimestampSchema.optional(),
-    updatedAt: OmpGoalTimestampSchema.optional(),
   })
   .passthrough();
-export const OmpGoalModeStateSchema = z
+const OmpGoalModeStateSchema = z
   .object({
     enabled: z.boolean().optional(),
     mode: z.string().optional(),
@@ -474,13 +462,6 @@ export const OmpNoticeEventSchema = z
     source: z.string().optional(),
   })
   .passthrough();
-export const OmpGoalUpdatedEventSchema = z
-  .object({
-    type: z.literal("goal_updated"),
-    goal: OmpGoalSchema.nullable().optional(),
-    state: OmpGoalModeStateSchema.optional(),
-  })
-  .passthrough();
 export const OmpAutoRetryStartEventSchema = z
   .object({
     type: z.literal("auto_retry_start"),
@@ -660,7 +641,7 @@ export const OmpAgentSessionEventSchema = z.discriminatedUnion("type", [
       resolved: z.string().optional(),
     })
     .passthrough(),
-  OmpGoalUpdatedEventSchema,
+  z.object({ type: z.literal("goal_updated") }).passthrough(),
   z
     .object({
       type: z.literal("queue_update"),
@@ -823,8 +804,7 @@ export const OmpRpcCommandSchema = z.discriminatedUnion("type", [
   z.object({
     ...OmpCommandBase,
     type: z.literal("goal"),
-    op: z.enum(["get", "create", "resume", "pause", "drop"]),
-    objective: z.string().optional(),
+    op: z.literal("pause"),
   }),
   z.object({
     ...OmpCommandBase,
@@ -1030,9 +1010,7 @@ export type OmpTodoItem = z.infer<typeof OmpTodoItemSchema>;
 export type OmpTodoPhase = z.infer<typeof OmpTodoPhaseSchema>;
 export type OmpTodoReminderEvent = z.infer<typeof OmpTodoReminderEventSchema>;
 export type OmpNoticeEvent = z.infer<typeof OmpNoticeEventSchema>;
-export type OmpGoal = z.infer<typeof OmpGoalSchema>;
 export type OmpGoalResult = z.infer<typeof OmpGoalResultSchema>;
-export type OmpGoalUpdatedEvent = z.infer<typeof OmpGoalUpdatedEventSchema>;
 export type OmpAutoRetryStartEvent = z.infer<typeof OmpAutoRetryStartEventSchema>;
 export type OmpAutoRetryEndEvent = z.infer<typeof OmpAutoRetryEndEventSchema>;
 export type OmpRetryFallbackAppliedEvent = z.infer<typeof OmpRetryFallbackAppliedEventSchema>;

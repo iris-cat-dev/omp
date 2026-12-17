@@ -201,6 +201,12 @@ async function ensureAgentLoadedInternal(
         {
           ...buildConfigOverrides(record),
           ...(deps.modelId !== undefined ? { model: deps.modelId ?? undefined } : {}),
+          ...(handle.provider === "omp" &&
+          deps.modelId !== undefined &&
+          deps.modelId !== (record.config?.model ?? record.runtimeInfo?.model) &&
+          (record.config?.thinkingOptionId ?? handle.metadata?.thinkingOptionId) === "persistent"
+            ? { thinkingOptionId: undefined }
+            : {}),
         },
         agentId,
         extractTimestamps(record),

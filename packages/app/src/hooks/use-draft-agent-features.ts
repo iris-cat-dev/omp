@@ -74,9 +74,10 @@ export function useDraftAgentFeatures(input: {
     input;
   const [localFeatureValues, setLocalFeatureValues] = useState<Record<string, unknown>>(() => {
     const inherited = sanitizePersistentAgentFeatureValues(initialFeatureValues ?? {});
-    return input.initialWorkflowMode
-      ? { ...inherited, [WORKFLOW_MODE_FEATURE_ID]: input.initialWorkflowMode }
-      : inherited;
+    const workflowMode =
+      input.initialWorkflowMode ??
+      (initialFeatureValues?.[WORKFLOW_MODE_FEATURE_ID] === "goal" ? "standard" : undefined);
+    return workflowMode ? { ...inherited, [WORKFLOW_MODE_FEATURE_ID]: workflowMode } : inherited;
   });
   const client = useHostRuntimeClient(serverId ?? "");
   const isConnected = useHostRuntimeIsConnected(serverId ?? "");
@@ -387,6 +388,7 @@ export function useDraftAgentFeatures(input: {
   );
   const setFeatureValue = useCallback(
     (featureId: string, value: unknown) => {
+      if (featureId === WORKFLOW_MODE_FEATURE_ID && value === "goal") return;
       if (
         ((featureId === WORKFLOW_MODE_FEATURE_ID && value === "team") ||
           featureId === TEAM_SETUP_FEATURE_ID) &&

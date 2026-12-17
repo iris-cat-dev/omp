@@ -76,6 +76,8 @@ export class FakeOmp implements OmpRuntime {
   private initialSessionTitle: Pick<OmpSessionState, "sessionName" | "titleSource"> = {};
   private initialSessionFile: string | undefined;
   initialPlanState: OmpPlanState = { enabled: false };
+  initialGoal: OmpSessionState["goal"];
+  initialThinkingLevel: OmpThinkingLevel = "medium";
   private readonly queuedStartErrors: Error[] = [];
 
   constructor(command: [string, ...string[]] = ["omp"]) {
@@ -96,6 +98,8 @@ export class FakeOmp implements OmpRuntime {
     session.state = {
       ...session.state,
       model: this.initialModel ?? getRequestedModel(input),
+      goal: this.initialGoal,
+      thinkingLevel: this.initialThinkingLevel,
       ...(input.desktopTeamWorker &&
       this.supportsDesktopTeamWorkflow &&
       this.desktopTeamWorkerAvailable
@@ -186,26 +190,11 @@ export class FakeOmp implements OmpRuntime {
 }
 
 export class FakeOmpSession implements OmpRuntimeSession {
-  private goalSequence = 0;
-
-  async controlGoal(
-    op: "get" | "create" | "resume" | "pause" | "drop",
-    objective?: string,
-  ): Promise<OmpGoalResult> {
+  async pauseGoal(): Promise<OmpGoalResult> {
     const previous = this.state.goal?.goal;
-    if (op === "get") return { goal: previous ?? null, state: this.state.goal ?? null };
-    if (op === "drop") {
-      this.state.goal = null;
-      if (previous) this.emit({ type: "goal_updated", goal: { ...previous, status: "dropped" } });
-      return { goal: null, state: null };
-    }
-    if (op === "create" && previous) throw new Error("A goal already exists");
-    const goal =
-      op === "create"
-        ? { id: `native-goal-${++this.goalSequence}`, objective, status: "active" }
-        : previous && { ...previous, status: op === "pause" ? "paused" : "active" };
-    if (!goal) return { goal: null, state: null };
-    const state = { enabled: goal.status === "active", mode: "active", goal };
+    if (!previous) return { goal: null, state: null };
+    const goal = { ...previous, status: "paused" };
+    const state = { enabled: false, mode: "active", goal };
     this.state.goal = state;
     this.emit({ type: "goal_updated", goal, state });
     return { goal, state };
@@ -613,6 +602,7 @@ export class FakeOmpSession implements OmpRuntimeSession {
 
   async setThinkingLevel(level: OmpThinkingLevel): Promise<void> {
     this.setThinkingLevelRequests.push(level);
+    this.state = { ...this.state, thinkingLevel: level };
   }
 
   async getSessionStats(): Promise<OmpSessionStats> {

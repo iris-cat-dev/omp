@@ -35,53 +35,13 @@ describe("OMP runtime event mapper", () => {
     });
   });
 
-  test("maps goal_updated events to provider notices and timeline status lines", () => {
+  test("consumes native goal events without creating Desktop status lines", () => {
     expect(
       mapOmpRuntimeEventToTimelineItem({
         type: "goal_updated",
-        goal: {
-          id: "goal-1",
-          objective: "Ship Phase 5",
-          status: "active",
-          tokenBudget: 2000,
-          tokensUsed: 345,
-          timeUsedSeconds: 12,
-          createdAt: Date.parse("2026-08-26T10:00:00.000Z"),
-          updatedAt: Date.parse("2026-08-26T10:00:12.000Z"),
-        },
-        state: {
-          enabled: true,
-          mode: "active",
-        },
+        goal: { id: "goal-1", objective: "Ship the release", status: "active" },
       }),
-    ).toMatchObject({
-      handled: true,
-      item: {
-        type: "tool_call",
-        callId: "omp-goal:goal-1",
-        name: "omp_goal_updated",
-        status: "completed",
-        error: null,
-        detail: {
-          type: "plain_text",
-          label: "OMP goal active",
-          text: "Ship Phase 5\nStatus: active\nTokens used: 345\nToken budget: 2000\nTime used: 12s\nMode: active",
-          icon: "brain",
-        },
-        metadata: {
-          synthetic: true,
-          source: "omp_goal_updated",
-          goalId: "goal-1",
-          goalStatus: "active",
-          goalObjective: "Ship Phase 5",
-          goalTokenBudget: 2000,
-          goalTokensUsed: 345,
-          goalTimeUsedSeconds: 12,
-          goalCreatedAt: "2026-08-26T10:00:00.000Z",
-          goalUpdatedAt: "2026-08-26T10:00:12.000Z",
-        },
-      },
-    });
+    ).toEqual({ handled: true, item: null });
   });
 
   test("maps retry telemetry to status-line timeline items", () => {

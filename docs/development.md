@@ -202,15 +202,17 @@ OMP Plan uses the session's read-only SDK workflow. The agent writes `local://<s
 
 When an unresolved choice would change scope, compatibility, permissions, or acceptance, Plan asks through the normal question card and waits for an answer without a timeout. The answer is recorded in the Markdown before review. A question and a proposal sent in the same tool batch cannot open a review.
 
-In an OMP conversation, **Save goal** stores the objective draft. **Start goal** uses the
-SDK's native `goal` RPC and returns the confirmed goal ID, objective, and status. Starting
-a goal during a turn leaves that turn running; an idle Desktop SDK conversation starts
-its own goal turn. Pausing and resuming keep the same goal ID. If the runtime rejects the
-request, the Desktop client receives the reason. A repeated start for the same draft in
-the loaded session reuses the confirmed result; if neither a reply nor native state can
-confirm the first attempt, Desktop reports it as unconfirmed instead of sending another
-create. The external CLI backend requires native `goal` RPC support; automatic continuation
-there follows the CLI's `goal.continuationModes` setting.
+Persistent thinking uses `set_thinking_level` only on model rows that report
+`persistent` in their supported efforts. Desktop confirms the effective level in
+`get_state` rather than treating the RPC acknowledgement as confirmation. Codex
+serializes Persistent as `disabled`, distinct from thinking off (`none`), and sends
+a renewable task deadline as a developer message. Side requests do not inherit
+that deadline.
+
+Desktop no longer offers Goal as a workflow. Old selections and drafts open as
+Standard without changing the thinking selection. Desktop disables native Goal
+instructions and tools for its sessions; the journal and ordinary history remain
+available, and the standalone OMP CLI still has its native Goal mode.
 
 `debug` is enabled in Node RPC hosts, including Desktop and SDK-backed remote sessions, subject to the normal `debug.enabled` setting, tool allowlists, and explicit denials. DAP adapter launch and `runInTerminal` use the shared cross-runtime process manager; stdio, TCP, and platform-specific socket transports no longer require Bun. Install/configure the target language's debugger adapter separately. Rebuild the SDK and recreate existing session hosts to load the repaired transport and tool registry; already-running hosts retain their loaded code.
 

@@ -6,14 +6,11 @@ import {
   OmpAutoCompactionStartEventSchema,
   OmpAutoRetryEndEventSchema,
   OmpAutoRetryStartEventSchema,
-  OmpGoalUpdatedEventSchema,
   OmpManualCompactionEndEventSchema,
   OmpManualCompactionStartEventSchema,
   OmpNoticeEventSchema,
   OmpRetryFallbackAppliedEventSchema,
   OmpRetryFallbackSucceededEventSchema,
-  type OmpGoal,
-  type OmpGoalUpdatedEvent,
 } from "./rpc-types.js";
 
 type OmpTelemetryToolCallItem = Extract<AgentTimelineItem, { type: "tool_call" }>;
@@ -29,7 +26,7 @@ export type OmpRuntimeEventMapping =
   | {
       handled: true;
       item: null;
-      logReason: string;
+      logReason?: string;
     };
 
 interface StatusLineNoticeInput {
@@ -49,7 +46,8 @@ export function mapOmpRuntimeEventToTimelineItem(event: unknown): OmpRuntimeEven
     case "notice":
       return mapNoticeEvent(event);
     case "goal_updated":
-      return mapGoalUpdatedEvent(event);
+      // Native frames (including those sent by older workers) are not Desktop timeline items.
+      return { handled: true, item: null };
     case "auto_retry_start":
       return mapAutoRetryStartEvent(event);
     case "auto_retry_end":
@@ -94,40 +92,6 @@ function mapNoticeEvent(event: unknown): OmpRuntimeEventMapping {
         source: "omp_notice",
         level: parsed.data.level,
         ...(parsed.data.source ? { eventSource: parsed.data.source } : {}),
-      },
-    }),
-  };
-}
-
-function mapGoalUpdatedEvent(event: unknown): OmpRuntimeEventMapping {
-  const parsed = OmpGoalUpdatedEventSchema.safeParse(event);
-  if (!parsed.success) {
-    return { handled: true, item: null, logReason: "malformed_omp_goal_updated" };
-  }
-  const goal = resolveGoal(parsed.data);
-  const label = goal?.status ? `OMP goal ${goal.status}` : "OMP goal updated";
-  const text = formatGoalText(parsed.data, goal);
-  return {
-    handled: true,
-    item: buildStatusLineNotice({
-      callId: `omp-goal:${goal?.id ?? hashParts(text)}`,
-      name: "omp_goal_updated",
-      label,
-      text,
-      icon: "brain",
-      metadata: {
-        synthetic: true,
-        source: "omp_goal_updated",
-        ...(goal?.id ? { goalId: goal.id } : {}),
-        ...(goal?.status ? { goalStatus: goal.status } : {}),
-        ...(goal?.objective ? { goalObjective: goal.objective } : {}),
-        ...(goal?.tokenBudget !== undefined ? { goalTokenBudget: goal.tokenBudget } : {}),
-        ...(goal?.tokensUsed !== undefined ? { goalTokensUsed: goal.tokensUsed } : {}),
-        ...(goal?.timeUsedSeconds !== undefined
-          ? { goalTimeUsedSeconds: goal.timeUsedSeconds }
-          : {}),
-        ...(goal?.createdAt ? { goalCreatedAt: goal.createdAt } : {}),
-        ...(goal?.updatedAt ? { goalUpdatedAt: goal.updatedAt } : {}),
       },
     }),
   };
@@ -319,25 +283,6 @@ function buildStatusLineNotice(input: StatusLineNoticeInput): OmpTelemetryToolCa
     return { ...base, status: "failed", error: input.error ?? input.text ?? input.label };
   }
   return { ...base, status: "completed", error: null };
-}
-
-function resolveGoal(event: OmpGoalUpdatedEvent): OmpGoal | null {
-  return event.goal ?? event.state?.goal ?? null;
-}
-
-function formatGoalText(event: OmpGoalUpdatedEvent, goal: OmpGoal | null): string {
-  if (!goal) {
-    return "OMP goal cleared.";
-  }
-  const parts = [
-    goal.objective?.trim() || "OMP goal updated.",
-    goal.status ? `Status: ${goal.status}` : null,
-    goal.tokensUsed !== undefined ? `Tokens used: ${goal.tokensUsed}` : null,
-    goal.tokenBudget !== undefined ? `Token budget: ${goal.tokenBudget}` : null,
-    goal.timeUsedSeconds !== undefined ? `Time used: ${goal.timeUsedSeconds}s` : null,
-    event.state?.mode ? `Mode: ${event.state.mode}` : null,
-  ].filter((part): part is string => part !== null);
-  return parts.join("\n");
 }
 
 function readEventType(value: unknown): string | null {

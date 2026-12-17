@@ -228,6 +228,37 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+it("offers Persistent only when the selected model advertises it and never selects it automatically", async () => {
+  const ordinaryOptions = [
+    { id: "medium", label: "Medium" },
+    { id: "high", label: "High" },
+  ];
+  const onSelect = vi.fn();
+  const renderSettings = (options: AgentModelDefinition["thinkingOptions"]) => (
+    <I18nextProvider i18n={i18n}>
+      <ModelSettingsPanel
+        thinkingOptions={options ?? []}
+        selectedThinkingOptionId="high"
+        onSelectThinkingOption={onSelect}
+        fastMode={null}
+      />
+    </I18nextProvider>
+  );
+  const view = render(renderSettings(ordinaryOptions));
+  fireEvent.click(screen.getByTestId("model-settings-thinking"));
+  await screen.findByText("Medium");
+  expect(screen.queryByText("Persistent")).toBeNull();
+
+  view.rerender(renderSettings([...ordinaryOptions, { id: "persistent", label: "persistent" }]));
+  expect(screen.getByTestId("model-settings-thinking").textContent).toContain("High");
+  const persistent = await screen.findByRole("button", { name: "Persistent" });
+  expect(screen.getByText(en.agentControls.thinking.options.persistentDescription)).toBeTruthy();
+  expect(onSelect).not.toHaveBeenCalled();
+
+  fireEvent.click(persistent);
+  expect(onSelect).toHaveBeenCalledExactlyOnceWith("persistent");
+});
+
 describe("production draft Speed readiness", () => {
   it("keeps catalog Speed interactive while scoped metadata is pending or fails", async () => {
     catalog([{ ...catalogModel(), aliases: ["sol"] }]);
@@ -393,6 +424,12 @@ describe("production draft Speed readiness", () => {
         }),
       ),
     );
+    const workflow = draft.features.find((feature) => feature.id === "workflow_mode");
+    expect(workflow?.type === "select" && workflow.options.map(({ id }) => id)).toEqual([
+      "standard",
+      "chat",
+      "team",
+    ]);
     act(() => draft.setFeatureValue("workflow_mode", "team"));
     expect(draft.featureValues?.workflow_mode).toBe("team");
     act(() => {

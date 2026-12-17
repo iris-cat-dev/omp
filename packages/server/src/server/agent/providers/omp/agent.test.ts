@@ -12,7 +12,6 @@ import { OmpHarness } from "./test-utils/omp-harness.js";
 import type { OmpAgentMessage, OmpRpcSlashCommand, OmpSessionState } from "./rpc-types.js";
 import { OmpRuntimeEventSchema } from "./rpc-types.js";
 import { OmpReadyTimeoutError } from "./cli-runtime.js";
-import { JsonlRpcRequestRejectedError } from "../jsonl-rpc-process.js";
 import { getOmpWorkflowDisplayText } from "./workflow-prompt.js";
 
 const GROUPED_ASK_QUESTIONS = [
@@ -941,6 +940,60 @@ describe("OMP agent client and session", () => {
     expect(await omp.runtimeInfo()).toMatchObject({ thinkingOptionId: "high" });
   });
 
+  const persistentModel = {
+    provider: "openai-codex",
+    id: "codex",
+    reasoning: true,
+    thinking: { efforts: ["high", "persistent"], defaultLevel: "high" },
+  };
+
+  test("explicit Persistent wins over a runtime default of High at launch", async () => {
+    const omp = new OmpHarness({ initialModel: persistentModel, initialThinkingLevel: "high" });
+    await omp.start({ model: "openai-codex/codex", thinkingOptionId: "persistent" });
+
+    expect(omp.runtime().setThinkingLevelRequests).toEqual(["persistent"]);
+    expect(omp.launchConfiguration().argv).not.toContain("persistent");
+    expect(await omp.runtimeInfo()).toMatchObject({ thinkingOptionId: "persistent" });
+  });
+
+  test("does not keep an implicit Persistent default or carry Persistent across a model change", async () => {
+    const omp = new OmpHarness({
+      initialModel: persistentModel,
+      initialThinkingLevel: "persistent",
+    });
+    await omp.start();
+
+    expect(omp.runtime().setThinkingLevelRequests).toEqual(["high"]);
+    await omp.setThinkingOption("persistent");
+    await omp.setModel("openai-codex", "different-codex", persistentModel);
+    expect(await omp.runtimeInfo()).toMatchObject({
+      model: "openai-codex/different-codex",
+      thinkingOptionId: "high",
+    });
+    expect(omp.runtime().setThinkingLevelRequests).toEqual(["high", "persistent", "high"]);
+
+    await omp.setThinkingOption("persistent");
+    expect(await omp.runtimeInfo()).toMatchObject({ thinkingOptionId: "persistent" });
+  });
+
+  test("rejects Persistent without live model evidence or when the runtime clamps it", async () => {
+    const unsupported = new OmpHarness();
+    await expect(unsupported.start({ thinkingOptionId: "persistent" })).rejects.toThrow(
+      "Persistent thinking is unavailable for the current model",
+    );
+    expect(unsupported.runtime().setThinkingLevelRequests).toEqual([]);
+
+    const omp = new OmpHarness({ initialModel: persistentModel, initialThinkingLevel: "high" });
+    await omp.start();
+    const setter = vi.spyOn(omp.runtime(), "setThinkingLevel").mockResolvedValueOnce(undefined);
+    await expect(omp.setThinkingOption("persistent")).rejects.toThrow(
+      "OMP did not confirm Persistent thinking",
+    );
+    expect(setter).toHaveBeenCalledWith("persistent");
+    expect(await omp.runtimeInfo()).toMatchObject({ thinkingOptionId: "high" });
+    expect(omp.timeline()).toEqual([]);
+  });
+
   const fastModels = [
     { provider: "openai-codex", id: "gpt-5.6", api: "openai-codex-responses" },
     { provider: "anthropic", id: "claude-opus-5-5", api: "anthropic-messages" },
@@ -1466,38 +1519,25 @@ describe("OMP agent client and session", () => {
     expect(omp.recordedPrompts()[1]?.message).toContain("now apply the edit");
   });
 
-  test("drops goal mode when switching to chat and restores tools when switching from chat to plan", async () => {
+  test("normalizes a legacy Goal draft to Standard and can still switch from Chat to Plan", async () => {
     const omp = new OmpHarness();
     await omp.start({
       modeId: "ask",
-      featureValues: { workflow_mode: "goal" },
+      featureValues: { workflow_mode: "goal", goal_objective: "Old objective" },
     });
+    expect(omp.features()).toContainEqual(
+      expect.objectContaining({
+        id: "workflow_mode",
+        value: "standard",
+        options: expect.not.arrayContaining([expect.objectContaining({ id: "goal" })]),
+      }),
+    );
     await omp.runPrompt("finish feature", "working");
-    await vi.waitFor(async () => {
-      expect((await omp.runtime().controlGoal("get")).goal).toMatchObject({
-        objective: "finish feature",
-        status: "active",
-      });
-    });
+    expect(omp.runtime().state.goal).toBeUndefined();
+    expect(omp.runtime().setThinkingLevelRequests).toEqual([]);
 
     await omp.setFeature("workflow_mode", "chat");
-    expect((await omp.runtime().controlGoal("get")).goal).toBeNull();
-    expect(omp.runtime().activeToolSetRequests).toEqual([["read", "glob", "grep"]]);
-
-    const runtime = omp.runtime();
-    const start = omp.requireStartTurn("just answer a question");
-    await start;
-    runtime.beginTurn();
-    runtime.acceptPrompt("just answer a question", "user-2");
-    runtime.finishTurn({
-      role: "assistant",
-      content: [{ type: "text", text: "answer" }],
-      responseId: "omp-assistant-2",
-    });
-    await vi.waitFor(() => {
-      expect(omp.completedTurnCount()).toBe(2);
-    });
-
+    await omp.runPrompt("just answer a question", "answer");
     expect(omp.recordedPrompts().map((prompt) => prompt.message)).toEqual([
       "finish feature",
       expect.stringContaining("Chat mode active for this turn."),
@@ -2547,87 +2587,37 @@ describe("OMP agent client and session", () => {
     ]);
   });
 
-  test.each([false, true])("confirms the native goal with a busy session = %s", async (busy) => {
-    const omp = new OmpHarness();
-    await omp.start();
-    if (busy) {
-      await omp.requireStartTurn("existing work");
-      omp.runtime().beginTurn();
-    }
-    await omp.setFeature("workflow_mode", "goal");
-    const objective = "完成 A\n再处理 B";
-    await omp.updateGoalObjective(objective);
-    expect((await omp.runtime().controlGoal("get")).goal).toBeNull();
-
-    const active = await omp.controlGoal("start");
-    expect(active).toEqual({ id: expect.any(String), objective, status: "active" });
-    expect((await omp.runtime().controlGoal("get")).goal).toEqual(active);
-    expect(omp.recordedPrompts().map((prompt) => prompt.message)).toEqual(
-      busy ? ["existing work"] : [],
+  test("pauses a restored active native goal without losing its journal or rearming it on a prompt", async () => {
+    const goal = { id: "old-goal", objective: "完成迁移", status: "active" };
+    const omp = new OmpHarness({ initialGoal: { enabled: true, goal } });
+    await omp.resume(
+      {
+        user: { id: "old-user", text: "Original request" },
+        assistant: { id: "old-assistant", text: "Original response" },
+      },
+      {
+        featureValues: {
+          workflow_mode: "goal",
+          omp_workflow_resume_from: "goal",
+          goal_objective: goal.objective,
+          goal_status: "active",
+        },
+      },
     );
-    expect(omp.runtime().followUpRequests).toEqual([]);
-    expect(omp.runtime().abortRequested).toBe(false);
-    expect(await omp.controlGoal("pause")).toEqual({ ...active, status: "paused" });
-    expect(await omp.controlGoal("start")).toEqual(active);
-    await omp.controlGoal("delete");
-    expect((await omp.runtime().controlGoal("get")).goal).toBeNull();
-  });
 
-  test("reports native rejection and allows another attempt after the rejection is resolved", async () => {
-    const omp = new OmpHarness();
-    await omp.start({ featureValues: { workflow_mode: "goal" } });
-    await omp.updateGoalObjective("Ship the goal bar");
-    const runtime = omp.runtime();
-    const control = runtime.controlGoal.bind(runtime);
-    const operation = vi.spyOn(runtime, "controlGoal").mockImplementation(async (op, objective) => {
-      if (op === "create")
-        throw new JsonlRpcRequestRejectedError("Goal mode is disabled (goal.enabled).");
-      return await control(op, objective);
-    });
+    expect(omp.features()).toContainEqual(
+      expect.objectContaining({ id: "workflow_mode", value: "standard" }),
+    );
+    const paused = { enabled: false, goal: { ...goal, status: "paused" } };
+    expect(omp.runtime().state.goal).toMatchObject(paused);
+    await expect(omp.history()).resolves.toEqual([
+      expect.objectContaining({ type: "user_message", text: "Original request" }),
+      expect.objectContaining({ type: "assistant_message", text: "Original response" }),
+    ]);
 
-    await expect(omp.controlGoal("start")).rejects.toThrow("Goal mode is disabled (goal.enabled).");
-    expect((await control("get")).goal).toBeNull();
-    expect(omp.recordedPrompts()).toEqual([]);
-    operation.mockRestore();
-    expect(await omp.controlGoal("start")).toMatchObject({ status: "active" });
-  });
-
-  test("reuses a journaled start after the reply is lost and the goal has already completed", async () => {
-    const omp = new OmpHarness();
-    await omp.start({ featureValues: { workflow_mode: "goal" } });
-    await omp.updateGoalObjective("Ship the goal bar");
-    const runtime = omp.runtime();
-    const control = runtime.controlGoal.bind(runtime);
-    vi.spyOn(runtime, "controlGoal").mockImplementation(async (op, objective) => {
-      const result = await control(op, objective);
-      if (op !== "create" || !result.goal) return result;
-      runtime.state.goal = null;
-      runtime.emit({ type: "goal_updated", goal: { ...result.goal, status: "complete" } });
-      throw new Error("Lost create reply");
-    });
-
-    const first = await omp.controlGoal("start");
-    expect(first).toMatchObject({ id: "native-goal-1", status: "active" });
-    expect((await control("get")).goal).toBeNull();
-    expect(await omp.controlGoal("start")).toEqual(first);
-    expect(omp.features()[0]?.value).toBe("standard");
-  });
-
-  test("does not issue a second create when a lost response has no native evidence", async () => {
-    const omp = new OmpHarness();
-    await omp.start({ featureValues: { workflow_mode: "goal" } });
-    await omp.updateGoalObjective("Ship the goal bar");
-    const runtime = omp.runtime();
-    const control = runtime.controlGoal.bind(runtime);
-    const operation = vi.spyOn(runtime, "controlGoal").mockImplementation(async (op, objective) => {
-      if (op === "create") throw new Error("Lost create reply");
-      return await control(op, objective);
-    });
-
-    await expect(omp.controlGoal("start")).rejects.toThrow("Lost create reply");
-    await expect(omp.controlGoal("start")).rejects.toThrow("will not be submitted again");
-    expect(operation.mock.calls.filter(([op]) => op === "create")).toHaveLength(1);
-    expect(omp.recordedPrompts()).toEqual([]);
+    await omp.runPrompt("An ordinary Desktop prompt", "An ordinary reply");
+    expect(omp.runtime().state.goal).toMatchObject(paused);
+    expect(omp.runtime().setThinkingLevelRequests).toEqual([]);
   });
 
   test("streams a prompt through completion", async () => {
@@ -3725,7 +3715,7 @@ describe("OMP agent client and session", () => {
     ]);
   });
 
-  test.each(["standard", "plan", "goal"])(
+  test.each(["standard", "plan"])(
     "native extension status remains a command rather than a %s workflow prompt",
     async (workflow) => {
       const omp = new OmpHarness();
@@ -4201,7 +4191,6 @@ describe("OMP agent client and session", () => {
             { id: "standard", label: "Standard" },
             { id: "chat", label: "Chat" },
             { id: "plan", label: "Plan" },
-            { id: "goal", label: "Goal" },
             ...(teamAvailable ? [{ id: "team", label: "Team" }] : []),
           ],
           value: "standard",

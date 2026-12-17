@@ -181,7 +181,7 @@ describe("feature-preferences", () => {
     ).toEqual([accountFeature]);
   });
 
-  it("keeps transient goal draft values alongside the workflow feature", () => {
+  it("migrates legacy draft Goal to Standard and strips retired settings", () => {
     const values = {
       workflow_mode: "goal",
       goal_objective: "Ship the goal bar",
@@ -198,25 +198,17 @@ describe("feature-preferences", () => {
       },
     ];
 
-    expect(pruneFeatureValues(values, workflowFeatures)).toEqual({
-      workflow_mode: "goal",
-      goal_objective: "Ship the goal bar",
-      goal_status: "active",
-    });
+    expect(pruneFeatureValues(values, workflowFeatures)).toEqual({ workflow_mode: "standard" });
     expect(
       resolveFeatureValues({
         features: workflowFeatures,
         persistedFeatureValues: {},
         localFeatureValues: values,
       }),
-    ).toEqual({
-      workflow_mode: "goal",
-      goal_objective: "Ship the goal bar",
-      goal_status: "active",
-    });
+    ).toEqual({ workflow_mode: "standard" });
   });
 
-  it("retains an in-progress goal while the selected provider settles", () => {
+  it("migrates legacy Goal while the selected provider settles", () => {
     expect(
       retainDraftWorkflowValues({
         workflow_mode: "goal",
@@ -225,8 +217,7 @@ describe("feature-preferences", () => {
         fast_mode: true,
       }),
     ).toEqual({
-      workflow_mode: "goal",
-      goal_objective: "Ship the goal bar",
+      workflow_mode: "standard",
       workflow_locale: "zh-CN",
     });
   });
@@ -250,6 +241,31 @@ describe("feature-preferences", () => {
       },
     ]);
     expect(resolveWorkflowFeatures(workflowFeatures, "custom", true)).toBe(workflowFeatures);
+  });
+
+  it("hides legacy Goal controls from cached features without inventing thinking options", () => {
+    const workflow: AgentFeature = {
+      type: "select",
+      id: "workflow_mode",
+      label: "Workflow",
+      value: "goal",
+      effectiveValue: "goal",
+      options: ["standard", "chat", "plan", "goal", "team"].map((id) => ({ id, label: id })),
+    };
+    expect(
+      resolveWorkflowFeatures(
+        [workflow, { type: "toggle", id: "goal_status", label: "Goal status", value: true }],
+        "omp",
+        true,
+      ),
+    ).toEqual([
+      {
+        ...workflow,
+        value: "standard",
+        effectiveValue: "standard",
+        options: workflow.options.filter(({ id }) => id !== "goal"),
+      },
+    ]);
   });
 
   it("keeps a Team setup only for an explicitly selected and advertised Team workflow", () => {

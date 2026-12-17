@@ -289,6 +289,8 @@ export const fr: TranslationResources = {
         medium: "Moyen",
         high: "Élevé",
         max: "Maximum",
+        persistent: "Persistant",
+        persistentDescription: "Poursuit le travail sur plusieurs étapes sans attendre une nouvelle demande.",
       },
       select: "Sélectionnez l'option de réflexion",
       selectWithValue: "Sélectionnez l'option de réflexion ({{value}})",
@@ -327,9 +329,6 @@ export const fr: TranslationResources = {
           "Discutez et lisez des fichiers sans modifier le code ni exécuter de commandes.",
         plan: "Plan",
         planDescription: "Planifiez la tâche avant d’apporter des modifications.",
-        goal: "Objectif",
-        goalDescription: "Continuez à travailler vers un objectif défini.",
-        goalPlaceholder: "Saisissez un objectif",
       },
       oauthAccount: {
         title: "Compte OAuth",

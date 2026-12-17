@@ -101,8 +101,6 @@ export function getAgentFeatureOptionIcon(
       return MessageSquare;
     case "plan":
       return ListTodo;
-    case "goal":
-      return Target;
     case "team":
       return Users;
     default:

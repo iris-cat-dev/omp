@@ -390,6 +390,8 @@ export const zhCN: TranslationResources = {
         medium: "中",
         high: "高",
         max: "最高",
+        persistent: "持续",
+        persistentDescription: "跨多个步骤持续工作，无需等待下一条指令。",
       },
       select: "选择思考等级",
       selectWithValue: "选择思考等级（{{value}}）",
@@ -426,9 +428,6 @@ export const zhCN: TranslationResources = {
         chatDescription: "仅对话和读取文件，不修改代码或执行命令。",
         plan: "计划",
         planDescription: "在进行更改前先规划任务。",
-        goal: "目标",
-        goalDescription: "持续朝设定的目标推进。",
-        goalPlaceholder: "请输入目标",
       },
       oauthAccount: {
         title: "账号",

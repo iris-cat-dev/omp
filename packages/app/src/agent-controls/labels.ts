@@ -91,6 +91,8 @@ export function formatThinkingOptionLabel(option: ControlLabelInput): string {
       return i18n.t("agentControls.thinking.extraHigh");
     case "max":
       return i18n.t("agentControls.thinking.options.max");
+    case "persistent":
+      return i18n.t("agentControls.thinking.options.persistent");
   }
   if (compactLabel === "xhigh") {
     return i18n.t("agentControls.thinking.extraHigh");
@@ -141,8 +143,6 @@ export function formatAgentFeatureOptionLabel(
       return translate("agentControls.features.workflow.chat");
     case "plan":
       return translate("agentControls.features.workflow.plan");
-    case "goal":
-      return translate("agentControls.features.workflow.goal");
     case "team":
       return translate("agentControls.features.workflow.team");
     default:

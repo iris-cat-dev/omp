@@ -284,6 +284,8 @@ export const ar: TranslationResources = {
         medium: "متوسط",
         high: "مرتفع",
         max: "أقصى",
+        persistent: "مستمر",
+        persistentDescription: "يواصل العمل عبر عدة خطوات دون انتظار طلب آخر.",
       },
       select: "حدد خيار التفكير",
       selectWithValue: "حدد خيار التفكير ({{value}})",
@@ -321,9 +323,6 @@ export const ar: TranslationResources = {
         chatDescription: "تحدث واقرأ الملفات دون تعديل الشيفرة أو تنفيذ الأوامر.",
         plan: "تخطيط",
         planDescription: "خطّط للمهمة قبل إجراء التغييرات.",
-        goal: "هدف",
-        goalDescription: "واصل العمل نحو هدف محدد.",
-        goalPlaceholder: "أدخل هدفًا",
       },
       oauthAccount: {
         title: "حساب OAuth",

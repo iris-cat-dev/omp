@@ -244,6 +244,38 @@ describe("resolveThinkingOptionId", () => {
     ).toBe("xhigh");
   });
 
+  it("retains an explicit Persistent preference only when the model advertises it", () => {
+    const supported: AgentModelDefinition = {
+      ...CODEX_MODELS[0]!,
+      thinkingOptions: [
+        ...CODEX_MODELS[0]!.thinkingOptions!,
+        { id: "persistent", label: "Persistent" },
+      ],
+    };
+    const modelId = supported.id;
+    expect(
+      resolveThinkingOptionId({
+        availableModels: [supported],
+        modelId,
+        requestedThinkingOptionId: "persistent",
+      }),
+    ).toBe("persistent");
+    expect(
+      resolveThinkingOptionId({
+        availableModels: [supported],
+        modelId,
+        requestedThinkingOptionId: "",
+      }),
+    ).toBe("xhigh");
+    expect(
+      resolveThinkingOptionId({
+        availableModels: CODEX_MODELS,
+        modelId,
+        requestedThinkingOptionId: "persistent",
+      }),
+    ).toBe("xhigh");
+  });
+
   it("falls back to first option when no default and requested is invalid", () => {
     const modelsNoDefault: AgentModelDefinition[] = [
       {

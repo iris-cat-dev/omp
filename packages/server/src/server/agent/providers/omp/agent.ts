@@ -19,7 +19,6 @@ import stripAnsi from "strip-ansi";
 import { z } from "zod";
 import type { AgentBtwEvent } from "@omp-desktop/protocol/agent-btw";
 import type {
-  AgentGoalSnapshot,
   OmpCustomProviderInput,
   OmpInstallationStatus,
   OmpProviderAccountQuota,
@@ -93,7 +92,6 @@ import {
 import { ProxyPolicySchema, type ProxyPolicy } from "@omp-desktop/protocol/provider-config";
 import {
   AgentFeatureSchema,
-  AgentGoalSnapshotSchema,
   AgentSandboxSchema,
 } from "@omp-desktop/protocol/messages";
 import { renderPromptAttachmentAsText } from "../../prompt-attachments.js";
@@ -142,7 +140,7 @@ import {
 import {
   createOmpWorkflowFeature,
   isOmpWorkflowSelection,
-  migrateStoredOmpWorkflowValues,
+  migrateOmpWorkflowValues,
   normalizeOmpWorkflowSelection,
   OMP_CONTINUATION_BY_LOCALE,
   OMP_WORKFLOW_FEATURE_ID,
@@ -152,7 +150,6 @@ import {
   parseOmpWorkflowSelection,
   stripOmpDesktopTeamFeatureValues,
   type OmpWorkflowLocale,
-  type OmpWorkflowMode,
   type OmpWorkflowSelection,
 } from "./workflow-config.js";
 import { mapOmpIrcMessageToToolCall, mapOmpSystemNoticeToToolCall } from "./system-notice.js";
@@ -179,7 +176,6 @@ import {
   installOmp,
 } from "./installer.js";
 import { OmpCliRuntime, OmpReadyTimeoutError } from "./cli-runtime.js";
-import { JsonlRpcRequestRejectedError } from "../jsonl-rpc-process.js";
 import { OmpSdkRuntime } from "./sdk-runtime.js";
 import { resolveOmpBackend, resolveOmpSdkInstallation } from "./sdk-installation.js";
 import {
@@ -202,7 +198,6 @@ import type {
   OmpAgentSessionEvent,
   OmpAgentMessage,
   OmpFastModeSelection,
-  OmpGoal,
   OmpImageContent,
   OmpModel,
   OmpPlanReview,
@@ -267,7 +262,11 @@ import {
   buildOmpRpcUiPermissionResponse,
   mapOmpRpcUiPermissionRequest,
 } from "./rpc-ui-permission-mapper.js";
-import { DEFAULT_OMP_THINKING_LEVEL, mapOmpModel } from "./map-omp-model.js";
+import {
+  DEFAULT_OMP_THINKING_LEVEL,
+  mapOmpModel,
+  supportsOmpPersistentThinking,
+} from "./map-omp-model.js";
 import {
   fetchCodexAccountQuota,
   type CodexAccountQuotaCredential,
@@ -928,17 +927,6 @@ interface OmpAgentSessionOptions {
   deferredWorkflow?: OmpWorkflowSelection;
 }
 
-function readGoalSnapshot(goal: OmpGoal | null | undefined): AgentGoalSnapshot | null {
-  const parsed = AgentGoalSnapshotSchema.safeParse(goal);
-  return parsed.success ? parsed.data : null;
-}
-
-interface OmpGoalStart {
-  objective: string;
-  expectedId: string | null;
-  confirmed?: AgentGoalSnapshot;
-}
-
 function createOmpProviderIdleScheduler(): OmpProviderIdleScheduler {
   return {
     waitForRetry: async () => {
@@ -1008,10 +996,6 @@ function isOmpTeamToolPresentation(
   presentation: OmpToolPresentation | null,
 ): presentation is OmpTeamToolPresentation {
   return presentation === "team-lead" || presentation === "team-worker";
-}
-
-function isOmpNativeWorkflowMode(value: OmpWorkflowSelection): value is OmpWorkflowMode {
-  return value === "plan" || value === "goal";
 }
 
 function formatStoredOmpOAuthAccountLabel(account: StoredOmpOAuthAccount): string {
@@ -1185,7 +1169,8 @@ function isOmpThinkingLevel(value: string | null | undefined): value is OmpThink
     value === "medium" ||
     value === "high" ||
     value === "xhigh" ||
-    value === "max"
+    value === "max" ||
+    value === "persistent"
   );
 }
 
@@ -1194,6 +1179,20 @@ function normalizeOmpThinkingOption(value: string | null | undefined): OmpThinki
     return null;
   }
   return isOmpThinkingLevel(value) ? value : null;
+}
+
+function resolveLaunchThinkingOption(
+  value: string | null | undefined,
+): OmpThinkingLevel | undefined {
+  const normalized = normalizeOmpThinkingOption(value);
+  // Persistent is applied after launch when the live model can be checked.
+  return normalized === "persistent" ? undefined : (normalized ?? undefined);
+}
+
+function assertOmpPersistentThinkingSupported(model: OmpModel | null | undefined): void {
+  if (!supportsOmpPersistentThinking(model)) {
+    throw new Error("OMP Persistent thinking is unavailable for the current model");
+  }
 }
 
 function parseAutoCompactMode(value: string | undefined): AutoCompactMode {
@@ -1546,7 +1545,11 @@ function buildResumeConfig(
   assertOmpResumeSandboxCompatibility(metadata.sandbox, overrideConfig.sandbox);
   const cwd = sandbox?.root ?? overrideConfig.cwd ?? metadata.cwd ?? process.cwd();
   const model = overrideConfig.model ?? metadata.model;
-  const thinkingOptionId = overrideConfig.thinkingOptionId ?? metadata.thinkingOptionId;
+  const thinkingOptionId = Object.hasOwn(overrideConfig, "thinkingOptionId")
+    ? overrideConfig.thinkingOptionId
+    : metadata.thinkingOptionId === "persistent" && model !== metadata.model
+      ? undefined
+      : metadata.thinkingOptionId;
   const modeId = overrideConfig.modeId ?? metadata.modeId;
   return {
     cwd,
@@ -1556,7 +1559,7 @@ function buildResumeConfig(
     config: {
       ...overrideConfig,
       featureValues: overrideConfig.featureValues
-        ? migrateStoredOmpWorkflowValues(overrideConfig.featureValues)
+        ? migrateOmpWorkflowValues(overrideConfig.featureValues)
         : undefined,
       provider,
       cwd,
@@ -1587,7 +1590,7 @@ function buildResumeStartInput(input: {
     session: input.sessionFile,
     autoTitle: input.resumeConfig.config.internal !== true && input.purpose !== "history",
     model: input.resumeConfig.model,
-    thinkingOptionId: normalizeOmpThinkingOption(input.resumeConfig.thinkingOptionId) ?? undefined,
+    thinkingOptionId: resolveLaunchThinkingOption(input.resumeConfig.thinkingOptionId),
     ...(input.launchMode.modeId ? { modeId: input.launchMode.modeId } : {}),
     ...(input.launchMode.extraArgs ? { extraArgs: input.launchMode.extraArgs } : {}),
     systemPrompt: input.resumeConfig.config.sandbox
@@ -1628,10 +1631,16 @@ function isOmpRequestAbortError(error: unknown): boolean {
 
 function resolveThinkingOptionId(
   cachedThinkingOptionId: string | null,
-  sessionThinkingLevel: OmpThinkingLevel | undefined,
+  state: OmpSessionState,
 ): OmpThinkingLevel | null {
-  const currentThinking = cachedThinkingOptionId ?? sessionThinkingLevel;
-  return normalizeOmpThinkingOption(currentThinking);
+  if (state.thinkingLevel === "persistent") {
+    return supportsOmpPersistentThinking(state.model) ? "persistent" : null;
+  }
+  return normalizeOmpThinkingOption(
+    cachedThinkingOptionId === "persistent"
+      ? state.thinkingLevel
+      : (cachedThinkingOptionId ?? state.thinkingLevel),
+  );
 }
 
 function modelToId(model: OmpModel | null | undefined): string | null {
@@ -2230,10 +2239,9 @@ export class OmpAgentSession implements AgentSession {
   private sessionTitle: Extract<AgentStreamEvent, { type: "session_title_changed" }> | null = null;
   private titleRevision = 0;
   private currentModeId: string | null;
-  private activeWorkflowMode: OmpWorkflowMode | null;
-  private workflowModePending: OmpWorkflowSelection | null;
-  private goalControls = Promise.resolve();
-  private goalStart: OmpGoalStart | null = null;
+  private activeWorkflowMode: "plan" | null = null;
+  private restoredGoalNeedsCheck = false;
+  private workflowControls = Promise.resolve();
   private readonly providerIdleScheduler: OmpProviderIdleScheduler;
   private readonly noTurnScheduler: OmpNoTurnScheduler;
   private readonly usagePoller: OmpUsagePoller;
@@ -2290,6 +2298,16 @@ export class OmpAgentSession implements AgentSession {
       const nativeOptions = resolveOmpBtwAskOptions(options);
       this.pendingBtwAsks++;
       try {
+        if (nativeOptions?.thinkingLevel === "persistent") {
+          const model = nativeOptions.modelId
+            ? (await this.runtimeSession.getAvailableModels()).find(
+                (candidate) =>
+                  candidate.provider === nativeOptions.provider &&
+                  candidate.id === nativeOptions.modelId,
+              )
+            : (await this.runtimeSession.getState()).model;
+          assertOmpPersistentThinkingSupported(model);
+        }
         return await this.runBtwRequest(() => native.ask(question, recordId, nativeOptions));
       } finally {
         this.pendingBtwAsks--;
@@ -2358,16 +2376,11 @@ export class OmpAgentSession implements AgentSession {
       !!options.runtimeSession.plan && !options.config.sandbox,
       this.teamAvailableForLead,
     );
-    this.activeWorkflowMode = readGoalSnapshot(options.initialState.goal?.goal) ? "goal" : null;
-    this.workflowModePending =
-      (this.live && configuredWorkflowMode !== "standard") ||
-      (!this.live && (this.activeWorkflowMode === "goal") !== (configuredWorkflowMode === "goal"))
-        ? configuredWorkflowMode
-        : null;
     this.chatTurnActive = options.live === false && configuredWorkflowMode === "chat";
     this.logger = options.logger;
     this.paseoTools = options.paseoTools;
     this.resumedSession = options.live === false;
+    this.restoredGoalNeedsCheck = this.resumedSession;
     this.providerIdleScheduler = options.providerIdleScheduler ?? createOmpProviderIdleScheduler();
     this.noTurnScheduler = options.noTurnScheduler ?? createOmpNoTurnScheduler();
     this.usagePoller = new OmpUsagePoller({
@@ -2675,6 +2688,10 @@ export class OmpAgentSession implements AgentSession {
   ): Promise<StartTurnResult> {
     this.suppressAutonomousEventsAfterInterrupt = false;
     this.activeInterrupt = null;
+    if (this.restoredGoalNeedsCheck) {
+      await this.pauseRestoredNativeGoal(await this.runtimeSession.getState());
+      if (signal.aborted) return { turnId };
+    }
     if (this.isDesktopTeamSession() && !this.desktopTeam?.worker && options?.desktopTeamBrief) {
       await this.runModelControl(async () => {
         if (signal.aborted) return;
@@ -2729,13 +2746,6 @@ export class OmpAgentSession implements AgentSession {
       options?.desktopTeamBrief,
     );
     if (preparedText === null) return { turnId };
-    const goalObjective =
-      nativeCommand === undefined &&
-      this.workflowModePending === "goal" &&
-      this.activeWorkflowMode !== "goal"
-        ? optionalString(this.config.featureValues?.goal_objective)?.trim() ||
-          displayPromptText.trim()
-        : null;
     payload.text = preparedText;
     this.live = true;
     this.activeTurnId = turnId;
@@ -2773,32 +2783,6 @@ export class OmpAgentSession implements AgentSession {
         const correlatedResult = ack.requestId
           ? this.pendingPromptResults.get(ack.requestId)
           : undefined;
-        if (
-          goalObjective &&
-          (correlatedResult?.agentInvoked ?? ack.agentInvoked) !== false &&
-          !signal.aborted
-        ) {
-          void this.runGoalControl(async () => {
-            const currentDraft =
-              optionalString(this.config.featureValues?.goal_objective)?.trim() ||
-              displayPromptText.trim();
-            if (
-              !signal.aborted &&
-              this.workflowModePending === "goal" &&
-              this.activeWorkflowMode !== "goal" &&
-              currentDraft === goalObjective
-            ) {
-              await this.startNativeGoal(goalObjective);
-            }
-          }).catch((error: unknown) => {
-            this.emit({
-              type: "timeline",
-              provider: this.provider,
-              turnId,
-              item: { type: "error", message: toDiagnosticErrorMessage(error) },
-            });
-          });
-        }
         if (this.activeTurnId !== turnId) return;
         this.activePromptAwaitingAck = false;
         this.activePromptRequestId = ack.requestId ?? null;
@@ -3055,7 +3039,7 @@ export class OmpAgentSession implements AgentSession {
       model: modelToId(this.state.model),
       thinkingOptionId: resolveThinkingOptionId(
         this.lastKnownThinkingOptionId,
-        this.state.thinkingLevel,
+        this.state,
       ),
       modeId: this.currentModeId,
     };
@@ -3227,7 +3211,7 @@ export class OmpAgentSession implements AgentSession {
     if (featureId !== OMP_WORKFLOW_FEATURE_ID) {
       throw new Error(`Unsupported OMP feature '${featureId}'`);
     }
-    await this.runGoalControl(() => this.setWorkflowSelection(parseOmpWorkflowSelection(value)));
+    await this.runWorkflowControl(() => this.setWorkflowSelection(parseOmpWorkflowSelection(value)));
   }
 
   private async setWorkflowSelection(selection: OmpWorkflowSelection): Promise<void> {
@@ -3273,32 +3257,25 @@ export class OmpAgentSession implements AgentSession {
           throw new Error("Wait for the current turn or review decision before changing Plan mode");
         if (selection === "plan") {
           await this.syncToolPresentation("default");
-          if (this.activeWorkflowMode === "goal") await this.disableActiveWorkflowMode();
           await plan.setMode(true);
           this.activeWorkflowMode = "plan";
         } else {
           await this.disableActiveWorkflowMode();
         }
       }
-    } else if (this.activeWorkflowMode === "goal" && selection !== "goal") {
-      await this.disableActiveWorkflowMode();
     }
     if (!this.activeTurnId && !this.pendingTurnAdmission) {
       await this.syncToolPresentation(
         selection === "team" ? "team-lead" : selection === "chat" ? "chat" : "default",
       );
     }
-    if (selection === "goal" && this.features[0]?.value !== "goal" && this.goalStart?.confirmed)
-      this.goalStart = null;
     this.config.featureValues = {
       ...this.config.featureValues,
       [OMP_WORKFLOW_FEATURE_ID]: selection,
     };
     // A native state refresh can replace the feature objects while tools switch.
     this.refreshFeatures();
-    this.workflowModePending =
-      selection === this.activeWorkflowMode || selection === "team" ? null : selection;
-    if (selection !== "chat" && this.chatTurnActive && !isOmpNativeWorkflowMode(selection)) {
+    if (selection !== "chat" && selection !== "plan" && this.chatTurnActive) {
       this.chatTurnActive = false;
       this.chatContextResetPending = true;
     }
@@ -3331,17 +3308,15 @@ export class OmpAgentSession implements AgentSession {
     }
     if (this.chatTurnActive) {
       this.chatTurnActive = false;
-      if (!isOmpNativeWorkflowMode(selectedWorkflowMode)) {
+      if (selectedWorkflowMode !== "plan") {
         this.chatContextResetPending = true;
       }
     }
-    const nextText = await this.prepareNonChatWorkflowTurnPrompt(
-      promptText,
-      selectedWorkflowMode,
-      signal,
-    );
-    if (nextText === null) return null;
-    return this.withToolIntentLocale(nextText);
+    if (selectedWorkflowMode !== "plan" && this.chatContextResetPending) {
+      promptText = buildOmpChatExitTurnPrompt(promptText);
+      this.chatContextResetPending = false;
+    }
+    return this.withToolIntentLocale(promptText);
   }
 
   private async prepareDesktopTeamTurnPrompt(
@@ -3374,41 +3349,14 @@ export class OmpAgentSession implements AgentSession {
     signal: AbortSignal,
   ): Promise<string | null> {
     if (this.activeWorkflowMode) {
-      await this.runGoalControl(() => this.disableActiveWorkflowMode(signal));
+      await this.runWorkflowControl(() => this.disableActiveWorkflowMode(signal));
       if (signal.aborted) return null;
     }
     await this.syncToolPresentation("chat");
     if (signal.aborted) return null;
-    this.workflowModePending = null;
     this.chatContextResetPending = false;
     this.chatTurnActive = true;
     return this.withToolIntentLocale(buildOmpChatTurnPrompt(promptText));
-  }
-
-  private async prepareNonChatWorkflowTurnPrompt(
-    promptText: string,
-    selectedWorkflowMode: Exclude<OmpWorkflowSelection, "chat">,
-    signal: AbortSignal,
-  ): Promise<string | null> {
-    let text = promptText;
-    const workflowMode = this.workflowModePending;
-    if (workflowMode === "standard") {
-      await this.runGoalControl(() => this.disableActiveWorkflowMode(signal));
-      if (signal.aborted) return null;
-      this.workflowModePending = null;
-    } else if (workflowMode && workflowMode !== "chat") {
-      if (this.activeWorkflowMode && this.activeWorkflowMode !== workflowMode) {
-        await this.runGoalControl(() => this.disableActiveWorkflowMode(signal));
-        if (signal.aborted) return null;
-      }
-      // Goal is entered separately from chat admission; keep the selection pending until confirmed.
-      if (workflowMode !== "goal") this.workflowModePending = null;
-    }
-    if (!isOmpNativeWorkflowMode(selectedWorkflowMode) && this.chatContextResetPending) {
-      text = buildOmpChatExitTurnPrompt(text);
-      this.chatContextResetPending = false;
-    }
-    return text;
   }
 
   private invalidateToolPresentation(): void {
@@ -3486,8 +3434,7 @@ export class OmpAgentSession implements AgentSession {
     ) {
       throw new Error(OMP_TEAM_BACKEND_REQUIRED);
     }
-    const goal = readGoalSnapshot(state.goal?.goal);
-    if (this.activeWorkflowMode || goal?.status === "active") {
+    if (this.activeWorkflowMode || state.goal?.enabled || state.goal?.goal?.status === "active") {
       throw new Error("Exit native OMP Plan and Goal modes before using Team");
     }
     return [...team.tools.tools.keys()];
@@ -3718,15 +3665,20 @@ export class OmpAgentSession implements AgentSession {
       await this.setTitle(explicitTitle);
     await this.pinInitialOAuthAccount();
     if (this.purpose !== "history") {
+      if (this.config.thinkingOptionId === "persistent") {
+        await this.setThinkingSelection("persistent", false);
+      } else {
+        await this.resetUnexpectedPersistentThinking();
+      }
       await this.applyConfiguredFastMode();
       const plan = this.runtimeSession.plan;
       if (this.resumedSession) {
+        await this.pauseRestoredNativeGoal(this.state);
         await this.restoreNativePlan(false);
       } else if (this.config.featureValues?.[OMP_WORKFLOW_FEATURE_ID] === "plan") {
         if (!plan) throw new Error("OMP Plan requires an updated Desktop SDK backend");
         await plan.setMode(true);
         this.setActiveWorkflowMode("plan");
-        this.workflowModePending = null;
       }
     }
     if (deferredWorkflow !== undefined) {
@@ -3735,7 +3687,6 @@ export class OmpAgentSession implements AgentSession {
       if (this.isDesktopTeamSession()) {
         await this.disableActiveWorkflowMode();
         await this.syncToolPresentation(this.desktopTeam?.worker ? "team-worker" : "team-lead");
-        this.workflowModePending = null;
       } else if (normalizeOmpWorkflowSelection(this.features[0]?.value) === "chat") {
         await this.syncToolPresentation("chat");
       }
@@ -3767,139 +3718,33 @@ export class OmpAgentSession implements AgentSession {
     }
   }
 
-  async setGoalObjective(objective: string): Promise<void> {
-    await this.runGoalControl(async () => {
-      const normalizedObjective = objective.trim();
-      if (!normalizedObjective) throw new Error("OMP goal objective is required");
-      const workflowFeature = this.features[0];
-      if (workflowFeature?.type !== "select" || workflowFeature.value !== "goal") {
-        throw new Error("OMP goal mode is not active");
-      }
-      if (this.goalStart?.objective !== normalizedObjective) this.goalStart = null;
-      this.config.featureValues = {
-        ...this.config.featureValues,
-        goal_objective: normalizedObjective,
-      };
-    });
-  }
-
-  controlGoal(action: "start" | "pause" | "delete"): Promise<AgentGoalSnapshot | null> {
-    return this.runGoalControl(async () => {
-      if (this.isDesktopTeamSession())
-        throw new Error("Native Goal is unavailable in OMP Team mode");
-      this.assertToolPresentationReady();
-      if (action === "start") {
-        const objective =
-          optionalString(this.config.featureValues?.goal_objective)?.trim() ||
-          this.goalStart?.objective;
-        if (
-          this.features[0]?.value !== "goal" &&
-          (!objective || this.goalStart?.objective !== objective)
-        ) {
-          throw new Error("OMP goal mode is not selected");
-        }
-        await this.syncToolPresentation("default");
-        return await this.startNativeGoal(objective);
-      }
-      if (action === "pause") {
-        const result = await this.runtimeSession.controlGoal("pause");
-        if (result.goal === null) return null;
-        const goal = readGoalSnapshot(result.goal);
-        if (!goal || goal.status !== "paused") throw new Error("OMP did not confirm a paused goal");
-        return goal;
-      }
-      if (this.activeWorkflowMode === "goal" || this.goalStart) await this.dropNativeGoal();
-      this.clearGoalConfiguration();
-      return null;
-    });
-  }
-
-  private runGoalControl<T>(run: () => Promise<T>): Promise<T> {
-    const action = this.goalControls.then(() => {
+  private runWorkflowControl<T>(run: () => Promise<T>): Promise<T> {
+    const action = this.workflowControls.then(() => {
       this.assertRuntimeWorkAllowed();
       return run();
     });
-    this.goalControls = action.then(
+    this.workflowControls = action.then(
       () => undefined,
       () => undefined,
     );
     return action;
   }
 
-  private async startNativeGoal(draft: string | undefined): Promise<AgentGoalSnapshot> {
-    const current = readGoalSnapshot((await this.runtimeSession.controlGoal("get")).goal);
-    const objective = draft || current?.objective;
-    if (!objective) throw new Error("OMP goal objective is required before starting");
-    const previous = this.goalStart?.objective === objective ? this.goalStart : null;
-    const previousId = previous?.confirmed?.id ?? previous?.expectedId;
-    const resume =
-      current?.objective === objective &&
-      current.status === "paused" &&
-      (!previousId || current.id === previousId);
-    if (previous && !resume) {
-      if (previous.confirmed) return previous.confirmed;
+  private async pauseRestoredNativeGoal(state: OmpSessionState): Promise<void> {
+    const goal = state.goal;
+    if (goal?.enabled || goal?.goal?.status === "active") {
+      // An ordinary prompt can re-arm continuation for an active native goal. Pause it
+      // without dropping the objective or rewriting historical messages.
+      const paused = await this.runtimeSession.pauseGoal();
       if (
-        current?.objective === objective &&
-        current.status === "active" &&
-        (!previous.expectedId || current.id === previous.expectedId)
+        paused.state?.enabled !== false ||
+        paused.goal?.status !== "paused" ||
+        (goal.goal?.id !== undefined && paused.goal.id !== goal.goal.id)
       ) {
-        return (previous.confirmed = current);
+        throw new Error("OMP did not confirm that the restored goal was paused");
       }
-      throw new Error(
-        "OMP could not confirm the previous goal start; it will not be submitted again",
-      );
     }
-    if (current?.objective === objective && current.status === "active") {
-      this.goalStart = { objective, expectedId: current.id, confirmed: current };
-      return current;
-    }
-    // Retain this draft's attempt until a definite rejection, a new draft, or an explicit drop.
-    const attempt: OmpGoalStart = { objective, expectedId: resume ? current.id : null };
-    this.goalStart = attempt;
-    try {
-      const result = resume
-        ? await this.runtimeSession.controlGoal("resume")
-        : await this.runtimeSession.controlGoal("create", objective);
-      const goal = readGoalSnapshot(result.goal);
-      if (
-        goal?.status === "active" &&
-        result.state?.enabled === true &&
-        goal.objective === objective &&
-        (!attempt.expectedId || goal.id === attempt.expectedId)
-      ) {
-        return (attempt.confirmed = goal);
-      }
-      if (attempt.confirmed) return attempt.confirmed;
-      throw new Error("OMP did not confirm that the requested goal is active");
-    } catch (error) {
-      if (error instanceof JsonlRpcRequestRejectedError) {
-        if (!attempt.confirmed) this.goalStart = null;
-        throw error;
-      }
-      // The event is emitted after the goal is journaled, before the command responds.
-      // Retain it if the reply was lost, even when the goal has already completed.
-      if (attempt.confirmed) return attempt.confirmed;
-      throw new Error(`OMP could not confirm goal start: ${toDiagnosticErrorMessage(error)}`, {
-        cause: error,
-      });
-    }
-  }
-
-  private async dropNativeGoal(): Promise<void> {
-    const result = await this.runtimeSession.controlGoal("drop");
-    if (result.goal !== null || result.state !== null)
-      throw new Error("OMP did not confirm that the goal was deleted");
-    this.goalStart = null;
-  }
-
-  private clearGoalConfiguration(): void {
-    this.goalStart = null;
-    this.workflowModePending = null;
-    this.config.featureValues = {
-      ...this.config.featureValues,
-      goal_objective: undefined,
-    };
-    this.setActiveWorkflowMode(null);
+    this.restoredGoalNeedsCheck = false;
   }
 
   getPendingPermissions(): AgentPermissionRequest[] {
@@ -4231,10 +4076,12 @@ export class OmpAgentSession implements AgentSession {
     }
     this.backgroundOwnershipTransition = true;
     this.btwRevision++;
+    this.restoredGoalNeedsCheck = true;
     try {
       // The supervisor owner and its broker subscription never change. Only the
       // native transcript association moves, while retirement stays fenced.
       await this.runtimeSession.branch(target);
+      await this.pauseRestoredNativeGoal(await this.runtimeSession.getState());
       await this.restoreNativePlan(true);
       await this.refreshState();
       const currentTodo = mapOmpTodoState(this.state)[0];
@@ -4531,6 +4378,18 @@ export class OmpAgentSession implements AgentSession {
     }
     // OMP keeps independent fast-mode state per model family.
     await this.refreshState();
+    if (previousModelId !== selectedModelId) {
+      await this.resetUnexpectedPersistentThinking();
+      if (this.config.thinkingOptionId === "persistent") {
+        this.config.thinkingOptionId = undefined;
+        this.lastKnownThinkingOptionId = this.state.thinkingLevel ?? null;
+        this.emit({
+          type: "thinking_option_changed",
+          provider: this.provider,
+          thinkingOptionId: null,
+        });
+      }
+    }
     await this.pinInitialOAuthAccount();
     await this.applyConfiguredFastMode();
     if (this.hasConversationUserMessage && previousModelId !== selectedModelId) {
@@ -4552,18 +4411,52 @@ export class OmpAgentSession implements AgentSession {
     await this.runModelControl(() => this.setThinkingSelection(thinkingOptionId));
   }
 
-  private async setThinkingSelection(thinkingOptionId: string | null): Promise<void> {
+  private async resetUnexpectedPersistentThinking(): Promise<void> {
+    if (this.state.thinkingLevel !== "persistent") return;
+    const configured = resolveLaunchThinkingOption(this.config.thinkingOptionId);
+    const reportedDefault = resolveLaunchThinkingOption(this.state.model?.thinking?.defaultLevel);
+    await this.runtimeSession.setThinkingLevel(
+      configured ?? reportedDefault ?? DEFAULT_OMP_THINKING_LEVEL,
+    );
+    await this.refreshState();
+    if (this.state.thinkingLevel === "persistent") {
+      throw new Error("OMP did not clear Persistent thinking");
+    }
+    this.lastKnownThinkingOptionId = this.state.thinkingLevel ?? null;
+  }
+
+  private async setThinkingSelection(
+    thinkingOptionId: string | null,
+    publish = true,
+  ): Promise<void> {
     const thinkingLevel =
       normalizeOmpThinkingOption(thinkingOptionId) ?? DEFAULT_OMP_THINKING_LEVEL;
-    await this.runtimeSession.setThinkingLevel(thinkingLevel);
+    if (thinkingLevel === "persistent") {
+      if (!(await this.refreshState())) throw new Error("Cannot confirm the current OMP model");
+      assertOmpPersistentThinkingSupported(this.state.model);
+    }
+    const wasPersistent = this.state.thinkingLevel === "persistent";
     const changed = this.state.thinkingLevel !== thinkingLevel;
+    await this.runtimeSession.setThinkingLevel(thinkingLevel);
+    if (thinkingLevel === "persistent") {
+      const refreshed = await this.refreshState();
+      if (
+        !refreshed ||
+        this.state.thinkingLevel !== "persistent" ||
+        !supportsOmpPersistentThinking(this.state.model)
+      ) {
+        throw new Error("OMP did not confirm Persistent thinking for the current model");
+      }
+    } else if (wasPersistent) {
+      if (!(await this.refreshState()) || this.state.thinkingLevel === "persistent") {
+        throw new Error("OMP did not clear Persistent thinking");
+      }
+    } else {
+      this.state = { ...this.state, thinkingLevel };
+    }
     this.lastKnownThinkingOptionId = thinkingLevel;
     this.config.thinkingOptionId = thinkingLevel;
-    this.state = {
-      ...this.state,
-      thinkingLevel,
-    };
-    if (changed) {
+    if (publish && changed) {
       this.emit({
         type: "timeline",
         provider: this.provider,
@@ -5058,26 +4951,7 @@ export class OmpAgentSession implements AgentSession {
       item: { type: "assistant_message", text },
     });
   }
-  private updateWorkflowModeFromRuntimeEvent(event: OmpRuntimeEvent): void {
-    if (event.type !== "goal_updated") return;
-    const goal = readGoalSnapshot(event.state?.goal ?? event.goal);
-    const attempt = this.goalStart;
-    if (goal?.status === "active" && event.state?.enabled === true) {
-      if (
-        attempt &&
-        !attempt.confirmed &&
-        attempt.objective === goal.objective &&
-        (!attempt.expectedId || attempt.expectedId === goal.id)
-      )
-        attempt.confirmed = goal;
-      if (this.workflowModePending === "goal") this.workflowModePending = null;
-    }
-    const hasGoal = goal !== null && goal.status !== "complete" && goal.status !== "dropped";
-    if (hasGoal || this.activeWorkflowMode === "goal")
-      this.setActiveWorkflowMode(hasGoal ? "goal" : null, true);
-  }
-
-  private setActiveWorkflowMode(mode: OmpWorkflowMode | null, publishFeatureChange = false): void {
+  private setActiveWorkflowMode(mode: "plan" | null, publishFeatureChange = false): void {
     const feature = this.features[0];
     const previousSelection = normalizeOmpWorkflowSelection(
       feature?.type === "select"
@@ -5101,18 +4975,14 @@ export class OmpAgentSession implements AgentSession {
 
   private async disableActiveWorkflowMode(signal?: AbortSignal): Promise<void> {
     if (signal?.aborted || !this.activeWorkflowMode) return;
-    if (this.activeWorkflowMode === "goal") {
-      await this.dropNativeGoal();
-    } else {
-      await this.runtimeSession.plan!.setMode(false);
-      const pending = this.pendingPlanApproval();
-      if (pending) {
-        this.pendingExtensionUiRequests.delete(pending.id);
-        this.emitPermissionResolution(pending.id, {
-          behavior: "deny",
-          message: "Plan mode exited",
-        });
-      }
+    await this.runtimeSession.plan!.setMode(false);
+    const pending = this.pendingPlanApproval();
+    if (pending) {
+      this.pendingExtensionUiRequests.delete(pending.id);
+      this.emitPermissionResolution(pending.id, {
+        behavior: "deny",
+        message: "Plan mode exited",
+      });
     }
     if (signal?.aborted) return;
     this.setActiveWorkflowMode(null);
@@ -5179,7 +5049,6 @@ export class OmpAgentSession implements AgentSession {
       return true;
     }
     if (this.queueDeferredSubagentRuntimeEvent(event)) return true;
-    this.updateWorkflowModeFromRuntimeEvent(event);
     if (
       handleOmpHostToolRuntimeEvent(event, {
         runtimeSession: this.runtimeSession,
@@ -6210,7 +6079,7 @@ export class OmpAgentSession implements AgentSession {
         provider: this.provider,
         item: mappedEvent.item,
       });
-    } else {
+    } else if (mappedEvent.logReason) {
       this.logger.debug(
         { event, reason: mappedEvent.logReason },
         "Dropped unsupported OMP runtime event",
@@ -7136,6 +7005,9 @@ export class OmpAgentClient implements AgentClient {
         cwd: config.sandbox.root,
         sandbox: AgentSandboxSchema.parse(config.sandbox),
       };
+    if (config.featureValues) {
+      config = { ...config, featureValues: migrateOmpWorkflowValues(config.featureValues) };
+    }
     const launchMode = this.resolveLaunchMode(config.modeId);
     const desktopTeam = this.resolveDesktopTeamContext(config, launchContext?.desktopTeam);
     const isTeam =
@@ -7159,7 +7031,7 @@ export class OmpAgentClient implements AgentClient {
       protocolMode: "rpc-ui",
       enableBtw: config.internal !== true,
       model: config.model,
-      thinkingOptionId: normalizeOmpThinkingOption(config.thinkingOptionId) ?? undefined,
+      thinkingOptionId: resolveLaunchThinkingOption(config.thinkingOptionId),
       noSession: config.internal === true || options?.persistSession === false,
       autoTitle: config.internal !== true && options?.persistSession !== false,
       modeId: launchMode.modeId,
@@ -7286,7 +7158,7 @@ export class OmpAgentClient implements AgentClient {
     const previousWorkflow = values?.[OMP_WORKFLOW_RESUME_FROM];
     let deferredWorkflow: OmpWorkflowSelection | undefined;
     if (options?.purpose !== "history" && values && isOmpWorkflowSelection(previousWorkflow)) {
-      deferredWorkflow = parseOmpWorkflowSelection(values[OMP_WORKFLOW_FEATURE_ID]);
+      deferredWorkflow = parseOmpWorkflowSelection(values[OMP_WORKFLOW_FEATURE_ID] ?? "standard");
       const restoredValues: Record<string, unknown> = {
         ...values,
         [OMP_WORKFLOW_FEATURE_ID]: previousWorkflow === "team" ? "standard" : previousWorkflow,
@@ -7541,7 +7413,7 @@ export class OmpAgentClient implements AgentClient {
         {
           cwd: config.cwd,
           model: config.model,
-          thinkingOptionId: normalizeOmpThinkingOption(config.thinkingOptionId) ?? undefined,
+          thinkingOptionId: resolveLaunchThinkingOption(config.thinkingOptionId),
           protocolMode: "rpc",
           noSession: true,
           modeId: launchMode.modeId,

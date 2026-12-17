@@ -1,7 +1,7 @@
 import type pino from "pino";
 import { v4 as uuidv4 } from "uuid";
 import { getErrorMessage, getErrorMessageOr } from "@omp-desktop/protocol/error-utils";
-import type { AgentConfigApply, AgentGoalSnapshot } from "@omp-desktop/protocol/messages";
+import type { AgentConfigApply } from "@omp-desktop/protocol/messages";
 import { TEAM_SETUP_FEATURE_ID } from "@omp-desktop/protocol/agent-team";
 import type { ProxyPolicy } from "@omp-desktop/protocol/provider-config";
 import type { AgentProviderNotice } from "../../agent/agent-sdk-types.js";
@@ -9,6 +9,7 @@ import {
   isOmpWorkflowFeature,
   OMP_WORKFLOW_FEATURE_ID,
   OMP_WORKFLOW_RESUME_FROM,
+  stripRetiredOmpGoalDraft,
 } from "../../agent/providers/omp/workflow-config.js";
 import type { SessionInboundMessage, SessionOutboundMessage } from "../../messages.js";
 
@@ -38,11 +39,6 @@ export interface AgentConfigOperations {
   setModel(agentId: string, modelId: string | null): Promise<void>;
   setProxyPolicy(agentId: string, policy: ProxyPolicy | null): Promise<void>;
   setFeature(agentId: string, featureId: string, value: unknown): Promise<void>;
-  setGoalObjective(agentId: string, objective: string): Promise<void>;
-  controlGoal(
-    agentId: string,
-    action: "start" | "pause" | "delete",
-  ): Promise<AgentGoalSnapshot | null>;
   setThinking(
     agentId: string,
     thinkingOptionId: string | null,
@@ -162,51 +158,6 @@ export class AgentConfigSession {
     });
   }
 
-  handleSetAgentGoalObjectiveRequest(
-    msg: Extract<SessionInboundMessage, { type: "set_agent_goal_objective_request" }>,
-  ): Promise<void> {
-    const { agentId, objective, requestId } = msg;
-    return this.applyConfigChange({
-      agentId,
-      requestId,
-      logLabel: "set_agent_goal_objective_request",
-      logFields: { agentId, objective, requestId },
-      failureText: "Failed to set agent goal objective",
-      run: async () => {
-        await this.operations.setGoalObjective(agentId, objective);
-        return undefined;
-      },
-      emitResponse: (payload) =>
-        this.host.emit({ type: "set_agent_goal_objective_response", payload }),
-    });
-  }
-
-  handleControlAgentGoalRequest(
-    msg: Extract<SessionInboundMessage, { type: "control_agent_goal_request" }>,
-  ): Promise<void> {
-    const { agentId, action, requestId } = msg;
-    let goal: AgentGoalSnapshot | null = null;
-    return this.applyConfigChange({
-      agentId,
-      requestId,
-      logLabel: "control_agent_goal_request",
-      logFields: { agentId, action, requestId },
-      failureText: "Failed to control agent goal",
-      run: async () => {
-        goal = await this.operations.controlGoal(agentId, action);
-        if (action === "start" && goal?.status !== "active") {
-          throw new Error("The runtime did not confirm an active goal");
-        }
-        return undefined;
-      },
-      emitResponse: (payload) =>
-        this.host.emit({
-          type: "control_agent_goal_response",
-          payload: payload.accepted ? { ...payload, goal } : payload,
-        }),
-    });
-  }
-
   handleSetAgentThinkingRequest(
     msg: Extract<SessionInboundMessage, { type: "set_agent_thinking_request" }>,
   ): Promise<void> {
@@ -225,8 +176,11 @@ export class AgentConfigSession {
   handleAgentConfigApplyRequest(
     msg: Extract<SessionInboundMessage, { type: "agent.config.apply.request" }>,
   ): Promise<void> {
-    const { agentId, config, requestId } = msg;
-    const { featureValues } = config;
+    const { agentId, requestId } = msg;
+    const featureValues = msg.config.featureValues
+      ? stripRetiredOmpGoalDraft(msg.config.featureValues)
+      : undefined;
+    const config = { ...msg.config, featureValues };
     const featureIds = Object.keys(featureValues ?? {});
     const onlyWorkflow =
       config.modelId === undefined &&
