@@ -33,6 +33,15 @@ vi.mock("./providers/antigravity/acp-process.js", () => ({
 
 const AGENT_ID = "00000000-0000-4000-8000-000000000311";
 const NATIVE_SESSION_ID = "antigravity-native-session";
+const DEFAULT_OPTIONS: SessionConfigOption[] = [
+  {
+    id: "model",
+    name: "Model",
+    type: "select",
+    currentValue: "gemini-4-neon",
+    options: [{ value: "gemini-4-neon", name: "Gemini 4 Neon" }],
+  },
+];
 const WORKSPACE = { workspaceId: "workspace-antigravity" };
 const MCP_REJECTION = new Error(
   "Configure MCP servers in the Antigravity CLI on this host for Antigravity sessions.",
@@ -104,7 +113,7 @@ beforeEach(async () => {
       }))
       .onRequest("session/new", ({ params }) => {
         requests.push(["session/new", params]);
-        return { sessionId: NATIVE_SESSION_ID };
+        return { sessionId: NATIVE_SESSION_ID, configOptions: DEFAULT_OPTIONS };
       })
       .onRequest("session/load", async ({ params, client }) => {
         requests.push(["session/load", params]);
@@ -115,7 +124,7 @@ beforeEach(async () => {
             content: { type: "text", text: "Saved Antigravity message" },
           },
         });
-        return {};
+        return { configOptions: DEFAULT_OPTIONS };
       })
       .onRequest("session/prompt", async ({ params, client }) => {
         await client.notify("session/update", {
@@ -315,8 +324,8 @@ test.each(subagentWorkflows)("$name: live and restored native subagents", async 
         protocolVersion: PROTOCOL_VERSION,
         agentCapabilities: { loadSession: true },
       }))
-      .onRequest("session/new", () => ({ sessionId: parentId }))
-      .onRequest("session/load", () => ({}))
+      .onRequest("session/new", () => ({ sessionId: parentId, configOptions: DEFAULT_OPTIONS }))
+      .onRequest("session/load", () => ({ configOptions: DEFAULT_OPTIONS }))
       .onRequest("session/prompt", async ({ params, client }) => {
         await append(parentId, [
           {
@@ -544,7 +553,10 @@ test.each([
           protocolVersion: PROTOCOL_VERSION,
           agentCapabilities: { loadSession: true },
         }))
-        .onRequest("session/new", () => ({ sessionId: NATIVE_SESSION_ID }))
+        .onRequest("session/new", () => ({
+          sessionId: NATIVE_SESSION_ID,
+          configOptions: DEFAULT_OPTIONS,
+        }))
         .onRequest("session/prompt", async ({ params, client }) => {
           for (const update of updates) {
             await client.notify("session/update", { sessionId: params.sessionId, update });
@@ -813,7 +825,10 @@ test.each([
   expect(openAcpProcess).not.toHaveBeenCalled();
 });
 
-test("recovers from fast agy unknown-model-key executor failure by restarting ACP and refreshing config options", async () => {
+test.each([
+  "unknown model key MODEL_PLACEHOLDER_M532: model not found",
+  "plan model not specified; you must specify a valid model",
+])("restarts ACP after a fast executor failure: %s", async (detail) => {
   const healthyOptions: SessionConfigOption[] = [
     {
       id: "model",
@@ -856,7 +871,7 @@ test("recovers from fast agy unknown-model-key executor failure by restarting AC
               sessionUpdate: "agent_message_chunk",
               content: {
                 type: "text",
-                text: "\n⚠ failed to construct executor: unknown model key MODEL_PLACEHOLDER_M532: model not found\n",
+                text: `\n⚠ failed to construct executor: ${detail}\n`,
               },
             },
           });
@@ -898,7 +913,7 @@ test("recovers from fast agy unknown-model-key executor failure by restarting AC
     expect(result.timeline).not.toContainEqual(
       expect.objectContaining({
         type: "assistant_message",
-        text: expect.stringContaining("MODEL_PLACEHOLDER_M532"),
+        text: expect.stringContaining(detail),
       }),
     );
     expect(session.features).toEqual(
@@ -911,6 +926,80 @@ test("recovers from fast agy unknown-model-key executor failure by restarting AC
     await session.close();
   }
 });
+
+test.each(["late update", "reconnect", "still missing"])(
+  "guards the first prompt when agy starts without the requested model: %s",
+  async (recovery) => {
+    const selections: string[] = [];
+    let publishOptions!: () => Promise<void>;
+    const neon = "gemini-4-neon-high";
+    const carbon = "gemini-4-carbon-high";
+    vi.mocked(openAcpProcess).mockImplementation(async ({ app }) => {
+      let model = neon;
+      const options = (): SessionConfigOption[] => [
+        {
+          type: "select",
+          id: "model",
+          name: "Model",
+          currentValue: model,
+          options: [neon, carbon, "gemini-4-carbon-low"].map((value) => ({ value, name: value })),
+        },
+      ];
+      const peer = agent()
+        .onRequest("initialize", () => ({
+          protocolVersion: PROTOCOL_VERSION,
+          agentCapabilities: { loadSession: true },
+        }))
+        .onRequest("session/new", ({ client }) => {
+          publishOptions = () =>
+            client.notify("session/update", {
+              sessionId: NATIVE_SESSION_ID,
+              update: { sessionUpdate: "config_option_update", configOptions: options() },
+            });
+          return { sessionId: NATIVE_SESSION_ID };
+        })
+        .onRequest("session/load", ({ params }) => {
+          expect(params.sessionId).toBe(NATIVE_SESSION_ID);
+          return { configOptions: recovery === "reconnect" ? options() : [] };
+        })
+        .onRequest("session/set_config_option", ({ params }) => {
+          model = String(params.value);
+          return { configOptions: options() };
+        })
+        .onRequest("session/prompt", () => {
+          selections.push(model);
+          return { stopReason: "end_turn" };
+        });
+      const connection = app.connect(peer);
+      const initialization = await connection.agent.request("initialize", {
+        protocolVersion: PROTOCOL_VERSION,
+      });
+      return { connection, initialization, close: async () => connection.close() };
+    });
+
+    const session = await new AntigravityAgentClient().createSession({
+      provider: "antigravity",
+      cwd: root,
+      model: "gemini-4-carbon",
+      thinkingOptionId: "high",
+    });
+    try {
+      if (recovery === "late update") await publishOptions();
+      if (recovery === "still missing") {
+        await expect(session.run("first")).rejects.toThrow(/network\/proxy/);
+        expect(selections).toEqual([]);
+        expect(openAcpProcess).toHaveBeenCalledTimes(2);
+        return;
+      }
+      await session.run("first");
+      await session.run("continue");
+      expect(selections).toEqual([carbon, carbon]);
+      expect(openAcpProcess).toHaveBeenCalledTimes(recovery === "late update" ? 1 : 2);
+    } finally {
+      await session.close();
+    }
+  },
+);
 
 test("fails cleanly and drops poisoned process when unknown-model-key persists across retry", async () => {
   let spawns = 0;
