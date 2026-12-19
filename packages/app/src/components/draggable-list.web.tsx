@@ -37,6 +37,42 @@ const IMMEDIATE_TOUCH_DRAG_CONSTRAINT = {
   distance: 4,
 };
 
+// dnd-kit suppresses clicks only after activation. A sideways cancellation
+// happens earlier, while the mouse is still down on a clickable row.
+class ReorderMouseSensor extends MouseSensor {
+  constructor(props: ConstructorParameters<typeof MouseSensor>[0]) {
+    super({
+      ...props,
+      onCancel() {
+        const row = props.activeNode.node.current;
+        if (row) suppressCancelledRowClick(row);
+        props.onCancel();
+      },
+    });
+  }
+}
+
+function suppressCancelledRowClick(row: HTMLElement) {
+  const doc = row.ownerDocument;
+  const controller = new AbortController();
+  const options = { capture: true, signal: controller.signal };
+  const clear = () => controller.abort();
+  row.addEventListener(
+    "click",
+    (event) => {
+      if (event.detail === 0) return; // Keyboard activation.
+      event.preventDefault();
+      event.stopPropagation();
+      clear();
+    },
+    options,
+  );
+  // The click follows mouseup in the same task, unless released outside.
+  doc.addEventListener("mouseup", () => setTimeout(clear, 0), options);
+  doc.addEventListener("mousedown", clear, options);
+  doc.defaultView?.addEventListener("blur", clear, options);
+}
+
 function areRecordsEqual(
   left: Record<string, unknown> | undefined,
   right: Record<string, unknown> | undefined,
@@ -218,7 +254,7 @@ export function DraggableList<T>({
   const activationConstraints = getDragActivationConstraints(useDragHandle, DRAG_ACTIVATION_CONFIG);
 
   const sensors = useSensors(
-    useSensor(MouseSensor, {
+    useSensor(ReorderMouseSensor, {
       activationConstraint: activationConstraints.mouse,
     }),
     useSensor(TouchSensor, {
