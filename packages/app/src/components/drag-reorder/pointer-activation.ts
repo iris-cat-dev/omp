@@ -9,7 +9,7 @@ export interface DragActivationConfig {
 }
 
 export interface DragActivationConstraints {
-  mouse: { distance: { y: number } };
+  mouse: { distance: { y: number }; tolerance: { x: number } };
   touch: PointerActivationConstraint;
 }
 
@@ -18,8 +18,11 @@ export function getDragActivationConstraints(
   config: DragActivationConfig,
 ): DragActivationConstraints {
   return {
-    // Sorting is vertical; the transform modifier only runs after activation.
-    mouse: { distance: { y: config.movementDistance } },
+    // Cancel sideways gestures before later vertical drift can start a reorder.
+    mouse: {
+      distance: { y: config.movementDistance },
+      tolerance: { x: config.movementDistance * 2 },
+    },
     touch: useDragHandle
       ? { delay: config.touchHoldDelayMs, tolerance: config.touchHoldTolerance }
       : { distance: config.movementDistance },
