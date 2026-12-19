@@ -2488,6 +2488,7 @@ describe("OMP Team over the Desktop daemon", () => {
       const dedicatedReviewer = modelId(complex);
       const leadId = await fixture2.createLead({
         reviewerModelId: dedicatedReviewer,
+        reviewerThinkingOptionId: "high",
         reviewGate: true,
         workers: [
           { id: agyProfileId, name: "Agy 1", provider: "antigravity", modelId: null },
@@ -2531,6 +2532,10 @@ describe("OMP Team over the Desktop daemon", () => {
         fixture2.runtime.turn(rev1!.workerId),
         fixture2.runtime.turn(rev2!.workerId),
       ]);
+      const reviewerLaunches = fixture2.runtime.recordedLaunches.filter(
+        (launch) => launch.model === dedicatedReviewer,
+      );
+      expect(reviewerLaunches.map((launch) => launch.thinkingOptionId)).toEqual(["high", "high"]);
       await hostResult(rev1Turn, "team_submit_review", {
         verdict: "pass",
         evidence: "Verified correctness across all branches.",

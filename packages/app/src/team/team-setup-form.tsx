@@ -1034,6 +1034,7 @@ export function TeamSetupEditor({
               allowInherit
               inheritLabel={t("teamSetup.reviewerAutoModel")}
               allowOmp
+              allowOmpThinking
               allowAntigravity={externalWorkersSupported || reviewerProvider === "antigravity"}
               antigravityAvailable={antigravityAvailable}
               agyModelOptions={agyModelOptions}

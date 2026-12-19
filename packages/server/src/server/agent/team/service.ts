@@ -661,8 +661,6 @@ export class TeamService {
         : reviewerModelId
           ? "omp"
           : null;
-    const dedicatedReviewerModelId = reviewerModelId ?? null;
-    const dedicatedReviewerThinking = reviewerThinkingOptionId ?? null;
     type ResolvedAssignment = TeamAssignment & { profileId: string };
     const assignments = requestedAssignments.map<ResolvedAssignment>((assignment) => {
       if (assignment.role === "reviewer" && dedicatedReviewerProvider) {
@@ -817,27 +815,21 @@ export class TeamService {
           TeamWorker,
           "provider" | "modelId" | "thinkingOptionId" | "accountId" | "modelSelection" | "profileId"
         >;
-        if (role === "reviewer" && dedicatedReviewerProvider === "antigravity") {
-          selection = {
-            provider: "antigravity",
-            modelId: dedicatedReviewerModelId,
-            ...(dedicatedReviewerThinking ? { thinkingOptionId: dedicatedReviewerThinking } : {}),
-            modelSelection: "explicit",
-            profileId: TEAM_REVIEWER_PROFILE_ID,
-          };
-        } else if (role === "reviewer" && dedicatedReviewerProvider === "omp" && dedicatedReviewerModelId) {
+        if (role === "reviewer" && dedicatedReviewerProvider) {
           if (
-            !dedicatedReviewerModelId.includes("/") ||
-            !models.some(
-              (model) => model.isSelectable !== false && model.id === dedicatedReviewerModelId,
-            )
+            dedicatedReviewerProvider === "omp" &&
+            (!reviewerModelId?.includes("/") ||
+              !models.some((model) => model.isSelectable !== false && model.id === reviewerModelId))
           ) {
-            throw new Error(`Reviewer model is not available: ${dedicatedReviewerModelId}`);
+            throw new Error(`Reviewer model is not available: ${reviewerModelId}`);
           }
           selection = {
-            provider: "omp",
-            modelId: dedicatedReviewerModelId,
-            ...(reviewerAccountId !== undefined ? { accountId: reviewerAccountId } : {}),
+            provider: dedicatedReviewerProvider,
+            modelId: reviewerModelId ?? null,
+            ...(reviewerThinkingOptionId ? { thinkingOptionId: reviewerThinkingOptionId } : {}),
+            ...(dedicatedReviewerProvider === "omp" && reviewerAccountId !== undefined
+              ? { accountId: reviewerAccountId }
+              : {}),
             modelSelection: "explicit",
             profileId: TEAM_REVIEWER_PROFILE_ID,
           };
