@@ -17,7 +17,6 @@ import { useContainerWidthBelow } from "@/hooks/use-container-width";
 import { useToast } from "@/contexts/toast-context";
 import invariant from "tiny-invariant";
 import { Composer } from "@/composer";
-import { GoalBar, type GoalControlAction } from "@/composer/goal-bar";
 import { ComposerImportPill } from "@/composer/draft/import-pill";
 import { COMPOSER_PILL_CLEARANCE } from "@/composer/pill-styles";
 import { AgentStreamView } from "@/agent-stream/view";
@@ -761,31 +760,6 @@ export function WorkspaceDraftAgentTab({
       teamQuotaTargets,
     ],
   );
-  let draftGoalEnabled = false;
-  let draftGoalObjective = "";
-  if (composerState.featureValues) {
-    draftGoalEnabled = composerState.featureValues.workflow_mode === "goal";
-    const objective = composerState.featureValues.goal_objective;
-    if (typeof objective === "string") draftGoalObjective = objective;
-  }
-  const saveDraftGoal = useCallback(
-    async (objective: string) => {
-      draftOnSetFeature?.("goal_objective", objective);
-    },
-    [draftOnSetFeature],
-  );
-  const controlDraftGoal = useCallback(
-    async (action: GoalControlAction) => {
-      if (action === "delete") {
-        draftOnSetFeature?.("goal_objective", "");
-        draftOnSetFeature?.("goal_status", "paused");
-        draftOnSetFeature?.("workflow_mode", "standard");
-        return;
-      }
-      draftOnSetFeature?.("goal_status", action === "start" ? "active" : "paused");
-    },
-    [draftOnSetFeature],
-  );
   return (
     <View style={styles.root} onLayout={handleDraftRootLayout}>
       <View style={styles.container}>
@@ -826,15 +800,6 @@ export function WorkspaceDraftAgentTab({
                 <ComposerImportPill onPress={importPillPress} />
               </View>
             </View>
-          ) : null}
-          {draftGoalEnabled ? (
-            <GoalBar
-              goal={null}
-              initialObjective={draftGoalObjective}
-              disabled={isSubmitting}
-              onSave={saveDraftGoal}
-              onAction={controlDraftGoal}
-            />
           ) : null}
           <Composer
             agentId={tabId}

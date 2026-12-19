@@ -127,7 +127,7 @@ interface OmpSubagentDiscoveryCatalog {
   branchChecksums: string[];
   messages: OmpAgentMessage[];
 }
-const coldHistoryProjectionKey = (provider: AgentProvider): string => `desktop-timeline-v4:${provider}`;
+const coldHistoryProjectionKey = (provider: AgentProvider): string => `desktop-timeline-v5:${provider}`;
 const subagentDiscoveryProjectionKey = "desktop-subagent-discovery-v1";
 const coldJournals = new Map<string, OmpIndexedJournal>();
 const coldJournalModules = new Map<string, Promise<{ IndexedSessionJournal: { open(file: string): Promise<OmpIndexedJournal> } }>>();
@@ -348,7 +348,7 @@ export async function readOmpHistoryPage(input: OmpHistoryPageInput): Promise<Ag
     journal.setProjection(projectionKey, catalog);
     await journal.save();
   }
-  const epoch = `${input.epoch}:${catalog.generation}:${catalog.sourceSize}`;
+  const epoch = `${input.epoch}:${projectionKey}:${catalog.generation}:${catalog.sourceSize}`;
   const direction = input.options.direction ?? "tail";
   const limit = Math.max(0, Math.floor(input.options.limit ?? 200));
   const cursor = input.options.cursor;
@@ -1196,6 +1196,7 @@ function isControlEntryType(type: string): boolean {
     type === "custom" ||
     type === "system_prompt" ||
     type === "model_change" ||
+    type === "mode_change" ||
     type === "model_usage" ||
     type === "credential_pin" ||
     type === "ttsr_injection" ||

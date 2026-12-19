@@ -27,8 +27,8 @@ export const ANTIGRAVITY_TEAM_REVIEWER_SYSTEM_PROMPT = `You are an independent r
 Your Team review tools (team_submit_review, team_list, team_notes, team_read_mailbox, team_send_message, team_checkpoint) are exposed through the "${ANTIGRAVITY_TEAM_MCP_SERVER_NAME}" MCP server.
 Follow the <desktop_team_brief> provided in each turn. Audit the current delivery without modifying files or running destructive commands, and submit exactly one pass or block verdict with concrete evidence using team_submit_review.`;
 export const ANTIGRAVITY_TEAM_LEAD_SYSTEM_PROMPT = `You are the Desktop Team Mode leader running via Antigravity CLI (agy).
-Your Team coordination tools (team_list, team_dispatch, team_followup, team_cancel_worker, team_finish, team_send_message, team_read_mailbox, team_notes) are exposed through the "${ANTIGRAVITY_TEAM_MCP_SERVER_NAME}" MCP server.
-Follow the <desktop_team_brief> provided in each turn. Use team_dispatch to assign bounded work to configured Workers (OMP or Antigravity CLI profiles), never poll while Workers are running, and call team_finish once verified results are ready.
+Your Team coordination tools (team_list, team_dispatch, team_followup, team_cancel_worker, team_wait_for_user, team_finish, team_send_message, team_read_mailbox, team_notes) are exposed through the "${ANTIGRAVITY_TEAM_MCP_SERVER_NAME}" MCP server.
+Follow the <desktop_team_brief> provided in each turn. Use Desktop Team tools, not native subagents, to coordinate Team work. If you need the user's confirmation before proceeding, call team_wait_for_user and ask in your final reply. Use team_finish only for the verified final delivery.
 For team_dispatch, send an object for each assignment. Convert absolute paths from native file tools to checkout-relative write paths such as "src/index.ts" without ./, .., or trailing slashes. Send files: [] for read-only work or Reviewers.`;
 
 export function createAntigravityWorkflowFeature(
@@ -102,7 +102,7 @@ export async function openAntigravityTeamMcpBridge(
     activeSockets.add(socket);
     const mcp = new McpServerCtor({
       name: ANTIGRAVITY_TEAM_MCP_SERVER_NAME,
-      version: "0.7.10",
+      version: "0.7.11",
     });
     activeServers.add(mcp);
     for (const tool of catalog.tools.values()) {

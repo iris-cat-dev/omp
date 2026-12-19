@@ -19,19 +19,18 @@ type TeamWatchSnapshot = {
   error: string | null;
 };
 type Listener = (snapshot: TeamWatchSnapshot) => void;
-type TeamViewRequest = Extract<TeamRequest, { op: "get" | "watch" | TeamControl | "cancelWorker" }>;
+type TeamViewRequest = Extract<TeamRequest, { op: "get" | TeamControl | "cancelWorker" }>;
 type TeamActivityRequest = Extract<
   TeamRequest,
   { op: "activity" | "sendMessage" | "setNote" | "deleteNote" }
 >;
-type WatchEpoch = {
+interface WatchEpoch {
   socket: ConnectionState;
-  registered: boolean;
-  watchRequest: Promise<TeamResult> | null;
+  release: (() => Promise<void>) | null;
   fetching: boolean;
   refresh: boolean;
   wantedRevision: number;
-};
+}
 
 const OFFLINE: TeamWatchSnapshot = { view: null, connection: "offline", error: null };
 const LOADING: TeamWatchSnapshot = { ...OFFLINE, connection: "loading" };
@@ -44,14 +43,12 @@ function teamFrom(result: TeamResult, leadId: string): TeamView | null {
   return result.team;
 }
 
-// The daemon registration is per socket and lead, not per pane. A lead and any open Worker
-// transcripts can share it; only the last pane releases it.
+// The Lead and Worker panes share one snapshot, refresh loop, and client watch lease.
 class TeamWatch {
   private readonly listeners = new Set<Listener>();
   private snapshot: TeamWatchSnapshot;
   private epoch: WatchEpoch | null = null;
   private unsubscribe: (() => void) | null = null;
-  private closing = false;
 
   constructor(
     private readonly client: DaemonClient,
@@ -67,13 +64,13 @@ class TeamWatch {
     listener(this.snapshot);
     this.start();
     return () => {
-      this.listeners.delete(listener);
+      if (!this.listeners.delete(listener)) return;
       if (this.listeners.size === 0) this.stop();
     };
   }
 
   private start(): void {
-    if (this.unsubscribe || this.closing) return;
+    if (this.unsubscribe) return;
     const offChanged = this.client.on("agent.team.changed", ({ payload }) => {
       const epoch = this.epoch;
       if (!epoch || payload.leadId !== this.leadId) return;
@@ -82,15 +79,15 @@ class TeamWatch {
     });
     const offConnection = this.client.subscribeConnectionStatus((socket) => {
       if (socket.status !== "connected") {
-        this.epoch = null;
+        this.releaseEpoch();
         this.publish({ ...this.snapshot, connection: "offline", error: null });
         return;
       }
       if (this.epoch?.socket === socket) return;
+      this.releaseEpoch();
       const epoch: WatchEpoch = {
         socket,
-        registered: false,
-        watchRequest: null,
+        release: null,
         fetching: false,
         refresh: true,
         wantedRevision: this.revision,
@@ -106,28 +103,16 @@ class TeamWatch {
   }
 
   private stop(): void {
-    if (this.closing) return;
     this.unsubscribe?.();
     this.unsubscribe = null;
+    this.releaseEpoch();
+    this.onEmpty();
+  }
+
+  private releaseEpoch(): void {
     const epoch = this.epoch;
     this.epoch = null;
-    this.closing = true;
-    this.snapshot = { ...this.snapshot, connection: "offline", error: null };
-    // Don't let a delayed unwatch remove the registration of a newly mounted pane, or send
-    // an unwatch over a replacement connection.
-    void (async () => {
-      if (epoch && (epoch.registered || epoch.watchRequest)) {
-        await epoch.watchRequest?.catch(() => undefined);
-        if (this.client.getConnectionState() === epoch.socket) {
-          await this.client
-            .requestAgentTeam({ op: "unwatch", leadId: this.leadId })
-            .catch(() => undefined);
-        }
-      }
-      this.closing = false;
-      if (this.listeners.size === 0) this.onEmpty();
-      else this.start();
-    })();
+    if (epoch?.release) void epoch.release();
   }
 
   private get revision(): number {
@@ -160,17 +145,20 @@ class TeamWatch {
       let retriedRevision: number | null = null;
       do {
         epoch.refresh = false;
-        let result: TeamResult;
-        if (epoch.registered) {
-          result = await this.requestView({ op: "get", leadId: this.leadId });
+        let view: TeamView | null;
+        if (epoch.release) {
+          const result = await this.requestView({ op: "get", leadId: this.leadId });
+          if (this.epoch !== epoch) return;
+          view = teamFrom(result, this.leadId);
         } else {
-          epoch.watchRequest = this.requestView({ op: "watch", leadId: this.leadId });
-          result = await epoch.watchRequest;
-          epoch.registered = true;
-          epoch.watchRequest = null;
+          const lease = await this.client.watchAgentTeam(this.leadId);
+          if (this.epoch !== epoch) {
+            void lease.unsubscribe();
+            return;
+          }
+          epoch.release = lease.unsubscribe;
+          view = lease.view;
         }
-        if (this.epoch !== epoch) return;
-        const view = teamFrom(result, this.leadId);
         const revision = view?.revision ?? -1;
         const wantedRevision = epoch.wantedRevision;
         if (revision >= wantedRevision) this.accept(view);

@@ -883,11 +883,20 @@ class OmpCliRuntimeSession implements OmpRuntimeSession {
       throw error;
     }
     this.btw = {
-      ask: async (question, recordId) => {
+      ask: async (question, recordId, options) => {
         this.assertModelSource();
         // A host timeout would not withdraw an ask waiting for native admission.
         const result = await this.request(
-          { type: "btw", question, recordId },
+          {
+            type: "btw",
+            question,
+            recordId,
+            ...(options?.provider !== undefined ? { provider: options.provider } : {}),
+            ...(options?.modelId !== undefined ? { modelId: options.modelId } : {}),
+            ...(options?.thinkingLevel !== undefined
+              ? { thinkingLevel: options.thinkingLevel }
+              : {}),
+          },
           JSONL_RPC_NO_TIMEOUT,
         );
         return OmpBtwResultSchema.parse(result).record;
@@ -900,8 +909,8 @@ class OmpCliRuntimeSession implements OmpRuntimeSession {
     };
   }
 
-  async controlGoal(op: "get" | "create" | "resume" | "pause" | "drop", objective?: string) {
-    return OmpGoalResultSchema.parse(await this.request({ type: "goal", op, objective }));
+  async pauseGoal() {
+    return OmpGoalResultSchema.parse(await this.request({ type: "goal", op: "pause" }));
   }
 
   async getState(): Promise<OmpSessionState> {

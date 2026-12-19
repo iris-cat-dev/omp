@@ -32,7 +32,6 @@ import { QuotedSelectionContextMenu } from "@/components/quoted-selection-contex
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { Composer } from "@/composer";
 import type { ComposerSendStatus } from "@/composer/types";
-import { GoalBar, findLatestGoalSnapshot } from "@/composer/goal-bar";
 import { useWorkspaceHasBranch } from "@/composer/workspace-branch";
 import { useWorkspaceHasDiffStat } from "@/composer/workspace-diff-stat";
 import {
@@ -56,10 +55,8 @@ import {
   supportsDesktopPaneSplits,
   useIsCompactFormFactor,
 } from "@/constants/layout";
-import { sanitizePersistentAgentFeatureValues } from "@/create-agent-preferences/preferences";
 import { isWeb } from "@/constants/platform";
 import { useAgentAttentionClear } from "@/hooks/use-agent-attention-clear";
-import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { useAgentInitialization } from "@/hooks/use-agent-initialization";
 import { useAgentInputDraft, type AgentInputDraft } from "@/composer/draft/input-draft";
 import {
@@ -104,11 +101,10 @@ import { AgentTracks, hasAgentTracks } from "@/panels/agent-tracks";
 import { useBackgroundProcesses } from "@/background-processes/query";
 import { hasVisibleBackgroundProcessState } from "@/background-processes/track";
 import { AGENT_TASK_PANEL_MIN_PANE_WIDTH, useAgentTaskPanel } from "@/panels/agent-task-panel";
-import { AgentBtwPanel, type AgentBtwPanelHandle } from "@/panels/agent-btw-panel";
+import { dispatchAgentBtwCommand, openAgentBtwSplitTab } from "@/panels/agent-btw-controller";
 import { useHostFeature } from "@/runtime/host-features";
 import { useCreateFlowStore } from "@/stores/create-flow-store";
 import { buildDraftStoreKey, generateDraftId } from "@/stores/draft-keys";
-import { useDraftStore } from "@/stores/draft-store";
 import {
   selectAgentTimelineState,
   selectAgentTurnPresentation,
@@ -1329,6 +1325,7 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
     [onTaskPaneLayout, onTeamPaneLayout],
   );
   const client = useHostRuntimeClient(serverId);
+  const isHostConnected = useHostRuntimeIsConnected(serverId);
   const [
     teamSupported,
     teamHistorySupported,
@@ -1373,8 +1370,6 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
     !isArchivingCurrentAgent &&
     // Cold snapshots written before capability negotiation do not include this flag.
     agentState.capabilities?.supportsBtw !== false;
-  const btwPanelRef = useRef<AgentBtwPanelHandle>(null);
-  const openBtw = useCallback((question?: string) => btwPanelRef.current?.open(question) ?? false, []);
   const possibleLeadId = teamHistorySupported
     ? (teamWorkerLeadId ?? (canBeTeamLead ? agentId : null))
     : null;
@@ -1391,6 +1386,7 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
       (teamPhase !== undefined &&
         teamPhase !== "ready" &&
         teamPhase !== "running" &&
+        teamPhase !== "awaiting_user" &&
         teamPhase !== "completed" &&
         teamPhase !== "stopped"));
   const showTeamTrack =
@@ -1660,6 +1656,30 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
   const approvalStage = workerApprovalStage ?? (hasNativeWorkerPermission ? "human" : null);
   const { tabId, openTab, workspaceId: paneWorkspaceId } = usePaneContext();
   const canSplitTeamWorker = supportsDesktopPaneSplits() && !compactFormFactor;
+  const openBtw = useCallback(
+    (question = "", quotedText?: string): boolean => {
+      if (
+        !openAgentBtwSplitTab({
+          serverId,
+          agentId,
+          workspaceId,
+          paneWorkspaceId,
+          sourceTabId: tabId,
+          compactFormFactor: !canSplitTeamWorker,
+        })
+      ) {
+        return false;
+      }
+      return dispatchAgentBtwCommand({
+        serverId,
+        agentId,
+        question,
+        quotedText,
+        connected: isHostConnected,
+      });
+    },
+    [agentId, canSplitTeamWorker, isHostConnected, paneWorkspaceId, serverId, tabId, workspaceId],
+  );
   const handleBackToTeamLead = useCallback(() => {
     if (!teamWorkerLeadId) return;
     navigateToAgent({
@@ -1757,52 +1777,6 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
       }
     },
     [canSplitTeamWorker, handleOpenTeamWorker, paneWorkspaceId, serverId, tabId, workspaceId],
-  );
-  const { config: daemonConfig } = useDaemonConfig(serverId);
-  const quickAskModel = daemonConfig?.quickAsk?.providers?.[0];
-  const goalModeEnabled =
-    agentState.features?.some(
-      (feature) =>
-        feature.type === "select" && feature.id === "workflow_mode" && feature.value === "goal",
-    ) === true;
-  const goal = useStoreWithEqualityFn(
-    useSessionStore,
-    (state) => {
-      const session = state.sessions[serverId];
-      return findLatestGoalSnapshot(
-        session?.agentStreamTail.get(agentId) ?? EMPTY_STREAM_ITEMS,
-        session?.agentStreamHead.get(agentId) ?? EMPTY_STREAM_ITEMS,
-      );
-    },
-    shallow,
-  );
-  const saveGoalObjective = useCallback(
-    async (objective: string) => {
-      if (!client) {
-        throw new Error(t("common.errors.daemonClientUnavailable"));
-      }
-      try {
-        await client.setAgentGoalObjective(agentId, objective);
-      } catch (error) {
-        toastApi.error(error instanceof Error ? error.message : t("common.errors.unableToSave"));
-        throw error;
-      }
-    },
-    [agentId, client, t, toastApi],
-  );
-  const controlGoal = useCallback(
-    async (action: "start" | "pause" | "delete") => {
-      if (!client) {
-        throw new Error(t("common.errors.daemonClientUnavailable"));
-      }
-      try {
-        await client.controlAgentGoal(agentId, action);
-      } catch (error) {
-        toastApi.error(error instanceof Error ? error.message : t("common.errors.unableToSave"));
-        throw error;
-      }
-    },
-    [agentId, client, t, toastApi],
   );
   const subagentRows = useSubagentsForParent({
     serverId,
@@ -1991,68 +1965,11 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
   );
   const handleAskSelection = useCallback(
     (selectedText: string) => {
-      const source = resolveChatAgentFromSession(useSessionStore.getState(), serverId, agentId);
-      const workspaceKey = resolveProjectLayoutKey({ serverId, workspaceId });
-      const layoutStore = useWorkspaceLayoutStore.getState();
-      const layout = workspaceKey ? layoutStore.layoutByWorkspace[workspaceKey] : null;
-      const pane = layout ? findPaneContainingTab(layout.root, tabId) : null;
-      if (!source || !workspaceKey || !pane) {
+      if (!openBtw("", selectedText)) {
         toastApi.error(t("quickAsk.failed"));
-        return;
       }
-
-      const initialSetup = buildDraftAgentSetup(source);
-      const sameProvider = !quickAskModel || quickAskModel.provider === initialSetup.provider;
-      const draftId = generateDraftId();
-      const draftTabId = layoutStore.openTab({
-        workspaceKey,
-        target: {
-          kind: "draft",
-          draftId,
-          workspaceId,
-          setup: {
-            ...initialSetup,
-            provider: quickAskModel?.provider ?? initialSetup.provider,
-            model: quickAskModel ? (quickAskModel.model ?? null) : initialSetup.model,
-            modeId: sameProvider ? initialSetup.modeId : null,
-            thinkingOptionId:
-              sameProvider && (!quickAskModel || quickAskModel.model === initialSetup.model)
-                ? initialSetup.thinkingOptionId
-                : null,
-            workflowMode: "chat",
-            callerAgentId: source.id,
-            featureValues: sameProvider
-              ? sanitizePersistentAgentFeatureValues(initialSetup.featureValues)
-              : {},
-          },
-        },
-        intent: "background",
-        placement: { mode: "pane", paneId: pane.id },
-      });
-      if (!draftTabId) {
-        toastApi.error(t("quickAsk.failed"));
-        return;
-      }
-      if (
-        !layoutStore.splitPane(workspaceKey, {
-          tabId: draftTabId,
-          targetPaneId: pane.id,
-          position: "right",
-        })
-      ) {
-        layoutStore.closeTab(workspaceKey, draftTabId);
-        toastApi.error(t("quickAsk.failed"));
-        return;
-      }
-      useDraftStore.getState().saveDraftInput({
-        draftKey: buildDraftStoreKey({ serverId, agentId: draftTabId, draftId }),
-        draft: {
-          text: "",
-          attachments: [{ kind: "quoted_content", id: generateAttachmentId(), text: selectedText }],
-        },
-      });
     },
-    [agentId, quickAskModel, serverId, t, tabId, toastApi, workspaceId],
+    [openBtw, t, toastApi],
   );
   const streamContainer = (
     <View
@@ -2063,7 +1980,10 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
     </View>
   );
   const contentContainer = hasActiveComposer ? (
-    <QuotedSelectionContextMenu onQuote={handleQuoteSelection} onAsk={handleAskSelection}>
+    <QuotedSelectionContextMenu
+      onQuote={handleQuoteSelection}
+      onAsk={btwSupported ? handleAskSelection : undefined}
+    >
       {streamContainer}
     </QuotedSelectionContextMenu>
   ) : (
@@ -2093,16 +2013,6 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
           <View style={styles.conversationBody}>
             {contentContainer}
             {taskPanelContent}
-            {btwSupported ? (
-              <AgentBtwPanel
-                key={`${serverId}:${agentId}`}
-                ref={btwPanelRef}
-                serverId={serverId}
-                agentId={agentId}
-                readOnly={Boolean(agentState.archivedAt)}
-                overlay={paneWidth < 800}
-              />
-            ) : null}
           </View>
 
           {showHistorySyncError ? (
@@ -2130,14 +2040,6 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
 
           <View style={styles.composerRail}>
             <View style={styles.composerStack}>
-              {goalModeEnabled && !historyUnavailable && !isTeamWorker ? (
-                <GoalBar
-                  goal={goal}
-                  disabled={!client}
-                  onSave={saveGoalObjective}
-                  onAction={controlGoal}
-                />
-              ) : null}
               {isTeamWorker && approvalStage ? (
                 <View
                   style={styles.historyUnavailableContainer}

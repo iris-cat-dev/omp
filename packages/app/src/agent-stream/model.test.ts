@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { StreamItem } from "@/types/stream";
-import { buildAgentStreamRenderModel } from "./model";
+import { buildAgentStreamRenderModel, hideRetiredGoalUpdates } from "./model";
 
 function createTimestamp(seed: number): Date {
   return new Date(`2026-01-01T00:00:${seed.toString().padStart(2, "0")}.000Z`);
@@ -23,6 +23,33 @@ function assistantMessage(id: string, seed: number): StreamItem {
     timestamp: createTimestamp(seed),
   };
 }
+
+it("hides retired synthetic Goal updates without changing stored transcript items", () => {
+  const user = userMessage("The original objective", 1);
+  const assistant = assistantMessage("An ordinary answer about goals", 3);
+  const goalUpdate: StreamItem = {
+    kind: "tool_call",
+    id: "legacy-goal-update",
+    timestamp: createTimestamp(2),
+    payload: {
+      source: "agent",
+      data: {
+        provider: "omp",
+        callId: "omp-goal:legacy-goal",
+        name: "omp_goal_updated",
+        status: "completed",
+        error: null,
+        detail: { type: "plain_text", label: "OMP goal active", text: "An old Goal status update" },
+        metadata: { synthetic: true, source: "omp_goal_updated" },
+      },
+    },
+  };
+  const stored = [user, goalUpdate, assistant];
+  const ordinary = [user, assistant];
+  expect(hideRetiredGoalUpdates(stored)).toEqual(ordinary);
+  expect(stored).toEqual([user, goalUpdate, assistant]);
+  expect(hideRetiredGoalUpdates(ordinary)).toBe(ordinary);
+});
 
 describe("buildAgentStreamRenderModel", () => {
   it("projects a bounded recent turn-aligned history window on every platform", () => {

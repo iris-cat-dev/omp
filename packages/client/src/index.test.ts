@@ -1,4 +1,5 @@
 import { afterEach, expect, test, vi } from "vitest";
+import type { TeamResult } from "@omp-desktop/protocol/agent-team";
 import { createOmpApi, createOmpClient } from "./index.js";
 import { DaemonClient } from "./daemon-client.js";
 import type { OmpAgent, OmpClient, OmpWorkspace } from "./index.js";
@@ -1650,4 +1651,108 @@ test("agent observer disposal cancels the initial live flush", async () => {
     vi.useRealTimers();
     vi.restoreAllMocks();
   }
+});
+
+const teamLeadId = "11111111-1111-4111-8111-111111111111";
+const teamView = {
+  leadId: teamLeadId,
+  revision: 3,
+  setup: {
+    workers: [{ id: "22222222-2222-4222-8222-222222222222", name: "Worker 1", modelId: null }],
+    maxParallel: 3,
+    modelRouting: "manual" as const,
+  },
+  cycle: null,
+  availableCycles: [],
+};
+
+function replyToTeamRequest(
+  ws: FakeWebSocket,
+  input: Record<string, unknown>,
+  result: TeamResult,
+): void {
+  const request = parseSentSessionMessage(ws.sent.at(-1));
+  expect(request).toMatchObject({ type: "agent.team.request" });
+  expect(request).toHaveProperty("input", input);
+  ws.message(
+    sessionMessage({
+      type: "agent.team.response",
+      payload: { requestId: request.requestId, result, error: null },
+    }),
+  );
+}
+
+test("team watch leases share registration without sharing assignment options or unwatch timing", async () => {
+  const { client, ws } = await connectClient({ ompTeamTaskAssignments: true });
+  const leadId = teamLeadId;
+  const snapshot = { kind: "team", team: teamView } as const;
+
+  const firstWatch = client.teams.watch(leadId);
+  const secondWatch = client.teams.watch(leadId, { includeAssignments: false });
+  await vi.waitFor(() => {
+    expect(parseSentSessionMessage(ws.sent.at(-1))).toHaveProperty("input.op", "watch");
+  });
+  replyToTeamRequest(ws, { op: "watch", leadId, includeAssignments: true }, snapshot);
+  const first = await firstWatch;
+  await vi.waitFor(() => {
+    expect(parseSentSessionMessage(ws.sent.at(-1))).toHaveProperty("input.op", "get");
+  });
+  replyToTeamRequest(ws, { op: "get", leadId }, snapshot);
+  const afterAcquiring = ws.sent.length;
+  await first.unsubscribe();
+  await first.unsubscribe();
+  expect(ws.sent).toHaveLength(afterAcquiring);
+
+  const second = await secondWatch;
+  const releasing = second.unsubscribe();
+  const replacement = client.teams.watch(leadId);
+  await vi.waitFor(() => {
+    expect(parseSentSessionMessage(ws.sent.at(-1))).toHaveProperty("input.op", "unwatch");
+  });
+  expect(ws.sent).toHaveLength(afterAcquiring + 1);
+  replyToTeamRequest(ws, { op: "unwatch", leadId }, { kind: "team", team: null });
+  await releasing;
+  await vi.waitFor(() => {
+    expect(parseSentSessionMessage(ws.sent.at(-1))).toHaveProperty("input.op", "watch");
+  });
+  replyToTeamRequest(ws, { op: "watch", leadId, includeAssignments: true }, snapshot);
+  await expect(replacement).resolves.toMatchObject({ view: { leadId, revision: 3 } });
+  await client.close();
+});
+
+test("team writes acknowledge success without exposing activity from interactive or service responses", async () => {
+  const { client, ws } = await connectClient({ ompTeamTaskAssignments: true });
+  const leadId = teamLeadId;
+  const activity = {
+    cycle: 1,
+    messages: [
+      {
+        seq: 1,
+        senderId: "user" as const,
+        to: "lead" as const,
+        recipients: [leadId],
+        text: "Existing message",
+      },
+    ],
+    notes: [{ key: "existing", value: "Existing note" }],
+    nextCursor: 1,
+    hasMore: false,
+  };
+
+  const sending = client.teams.sendMessage(leadId, {
+    to: "lead",
+    text: "New message",
+    urgent: true,
+  });
+  replyToTeamRequest(
+    ws,
+    { op: "sendMessage", leadId, to: "lead", text: "New message", urgent: true },
+    { kind: "activity", activity },
+  );
+  await expect(sending).resolves.toBeUndefined();
+
+  const pausing = client.teams.pause(leadId);
+  replyToTeamRequest(ws, { op: "pause", leadId }, { kind: "ack" });
+  await expect(pausing).resolves.toBeUndefined();
+  await client.close();
 });

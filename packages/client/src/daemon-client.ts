@@ -4,7 +4,7 @@ import type {
   AgentBtwRequestMessage,
   AgentBtwResponseMessage,
 } from "@omp-desktop/protocol/messages";
-import type { TeamRequest, TeamResult } from "@omp-desktop/protocol/agent-team";
+import type { TeamRequest, TeamResult, TeamView } from "@omp-desktop/protocol/agent-team";
 import {
   IMAGE_GENERATION_TIMEOUT_MS,
   type GeneratedImage,
@@ -52,7 +52,6 @@ import {
 import type {
   AgentStreamEventPayload,
   AgentSnapshotPayload,
-  AgentGoalSnapshot,
   ProjectPlacementPayload,
   AgentPermissionResolvedMessage,
   CreateAgentRequestMessage,
@@ -354,6 +353,17 @@ export type ConnectionState =
   | { status: "connected" }
   | { status: "disconnected"; reason?: string }
   | { status: "disposed" };
+
+export interface TeamWatchLease {
+  view: TeamView | null;
+  unsubscribe: () => Promise<void>;
+}
+
+interface TeamWatchRegistration {
+  owners: number;
+  opening: Promise<TeamView | null> | null;
+  closing: Promise<void> | null;
+}
 
 export type DaemonEvent =
   | { type: "visual_feedback_requests"; requests: VisualFeedbackRequest[] }
@@ -1290,6 +1300,7 @@ export class DaemonClient {
   private connectReject: ((error: Error) => void) | null = null;
   private lastErrorValue: string | null = null;
   private connectionState: ConnectionState = { status: "idle" };
+  private readonly teamWatches = new Map<string, TeamWatchRegistration>();
   private checkoutDiffSubscriptions = new Map<
     string,
     {
@@ -2118,8 +2129,23 @@ export class DaemonClient {
     return result as Extract<typeof result, { type: Action["type"] }>;
   }
 
-  async askAgentBtw(agentId: string, question: string, recordId?: string): Promise<AgentBtwRecord> {
-    return (await this.requestAgentBtw(agentId, { type: "ask", question, recordId })).record;
+  async askAgentBtw(
+    agentId: string,
+    question: string,
+    recordId?: string,
+    options?: { modelId?: string; thinkingOptionId?: string },
+  ): Promise<AgentBtwRecord> {
+    return (
+      await this.requestAgentBtw(agentId, {
+        type: "ask",
+        question,
+        recordId,
+        ...(options?.modelId !== undefined ? { modelId: options.modelId } : {}),
+        ...(options?.thinkingOptionId !== undefined
+          ? { thinkingOptionId: options.thinkingOptionId }
+          : {}),
+      })
+    ).record;
   }
 
   async cancelAgentBtw(agentId: string, recordId?: string): Promise<boolean> {
@@ -4280,68 +4306,12 @@ export class DaemonClient {
     }
   }
 
-  async setAgentGoalObjective(agentId: string, objective: string): Promise<void> {
-    const requestId = this.createRequestId();
-    const message = SessionInboundMessageSchema.parse({
-      type: "set_agent_goal_objective_request",
-      agentId,
-      objective,
-      requestId,
-    });
-    const payload = await this.sendRequest({
-      requestId,
-      message,
-      options: { skipQueue: true },
-      select: (msg) => {
-        if (msg.type !== "set_agent_goal_objective_response") {
-          return null;
-        }
-        if (msg.payload.requestId !== requestId) {
-          return null;
-        }
-        return msg.payload;
-      },
-    });
-    if (!payload.accepted) {
-      throw new Error(payload.error ?? "setAgentGoalObjective rejected");
-    }
-  }
-
-  async controlAgentGoal(
-    agentId: string,
-    action: "start" | "pause" | "delete",
-  ): Promise<AgentGoalSnapshot | null> {
-    const requestId = this.createRequestId();
-    const message = SessionInboundMessageSchema.parse({
-      type: "control_agent_goal_request",
-      agentId,
-      action,
-      requestId,
-    });
-    const payload = await this.sendRequest({
-      requestId,
-      message,
-      options: { skipQueue: true },
-      select: (msg) => {
-        if (msg.type !== "control_agent_goal_response") return null;
-        if (msg.payload.requestId !== requestId) return null;
-        return msg.payload;
-      },
-    });
-    if (!payload.accepted) {
-      throw new Error(payload.error ?? "controlAgentGoal rejected");
-    }
-    if (payload.goal === undefined || (action === "start" && payload.goal === null)) {
-      throw new Error("The daemon did not confirm a native goal; update OMP Desktop");
-    }
-    return payload.goal;
-  }
-
   async requestAgentTeam(input: TeamRequest): Promise<TeamResult> {
     const requestId = this.createRequestId();
     const message = SessionInboundMessageSchema.parse({
       type: "agent.team.request",
       requestId,
+      supportsAwaitingUser: true,
       input,
     });
     const { result, error } = await this.sendRequest({
@@ -4356,6 +4326,97 @@ export class DaemonClient {
     if (error !== null || result === null)
       throw new Error(error ?? "The daemon did not confirm the Team request");
     return result;
+  }
+
+  async watchAgentTeam(
+    leadId: string,
+    options?: { includeAssignments?: boolean },
+  ): Promise<TeamWatchLease> {
+    const connection = this.connectionState;
+    if (connection.status !== "connected") {
+      throw new Error(`Transport not connected (status: ${connection.status})`);
+    }
+
+    let watch = this.teamWatches.get(leadId);
+    while (watch?.closing) {
+      await watch.closing;
+      if (this.connectionState !== connection) throw new Error("Connection lost");
+      watch = this.teamWatches.get(leadId);
+    }
+
+    const includeAssignments =
+      options?.includeAssignments !== false &&
+      this.lastServerInfoMessage?.features?.ompTeamTaskAssignments === true;
+    const input = { leadId, ...(includeAssignments ? { includeAssignments: true as const } : {}) };
+    let initial: Promise<TeamView | null> | undefined;
+    if (!watch) {
+      // Publish the pending registration before sending so other owners can join it.
+      const registration: TeamWatchRegistration = { owners: 0, opening: null, closing: null };
+      initial = Promise.resolve().then(async () => {
+        if (this.connectionState !== connection) throw new Error("Connection lost");
+        const view = await this.requestTeamWatchView({ op: "watch", ...input });
+        registration.opening = null;
+        return view;
+      });
+      registration.opening = initial;
+      this.teamWatches.set(leadId, registration);
+      watch = registration;
+    }
+
+    const registration = watch;
+    registration.owners++;
+    let release: Promise<void> | undefined;
+    const unsubscribe = () => (release ??= this.releaseTeamWatch(connection, leadId, registration));
+    try {
+      let view: TeamView | null;
+      if (initial) {
+        view = await initial;
+      } else {
+        if (registration.opening) await registration.opening;
+        if (this.connectionState !== connection) throw new Error("Connection lost");
+        // An existing watch may have an old snapshot or a different assignment preference.
+        view = await this.requestTeamWatchView({ op: "get", ...input });
+      }
+      if (this.connectionState !== connection) throw new Error("Connection lost");
+      return { view, unsubscribe };
+    } catch (error) {
+      void unsubscribe();
+      throw error;
+    }
+  }
+
+  private async requestTeamWatchView(
+    input: Extract<TeamRequest, { op: "get" | "watch" }>,
+  ): Promise<TeamView | null> {
+    const result = await this.requestAgentTeam(input);
+    if (result.kind !== "team" || (result.team && result.team.leadId !== input.leadId)) {
+      throw new Error("Team data is unavailable");
+    }
+    return result.team;
+  }
+
+  private releaseTeamWatch(
+    connection: ConnectionState,
+    leadId: string,
+    registration: TeamWatchRegistration,
+  ): Promise<void> {
+    if (--registration.owners !== 0 || this.connectionState !== connection) {
+      return Promise.resolve();
+    }
+    // Reserve the closing registration before sending; a replacement must wait for unwatch.
+    registration.closing = (async () => {
+      await Promise.resolve();
+      try {
+        if (this.connectionState === connection) {
+          await this.requestAgentTeam({ op: "unwatch", leadId });
+        }
+      } catch {
+        // The request may already have taken effect; do not prevent later acquisition.
+      } finally {
+        if (this.connectionState === connection) this.teamWatches.delete(leadId);
+      }
+    })();
+    return registration.closing;
   }
 
   async setAgentThinkingOption(
@@ -7928,6 +7989,7 @@ export class DaemonClient {
   ): void {
     const previous = this.connectionState;
     this.connectionState = next;
+    if (previous.status === "connected" && previous !== next) this.teamWatches.clear();
     const reasonFromNext =
       next.status === "disconnected" && typeof next.reason === "string" ? next.reason : null;
     const reason = metadata?.reason ?? reasonFromNext;

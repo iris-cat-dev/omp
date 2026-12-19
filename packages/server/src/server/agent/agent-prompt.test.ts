@@ -828,7 +828,7 @@ class AdmissionAgentSession extends SlowStartAgentSession {
   readonly startEntered = Promise.withResolvers<void>();
   readonly received: AgentPromptInput[] = [];
   interruptCount = 0;
-  paused = false;
+  compacted = false;
   turnId: string | null = null;
   private turnNumber = 0;
   startFailure: Error | undefined;
@@ -863,10 +863,10 @@ class AdmissionAgentSession extends SlowStartAgentSession {
   }
 
   tryHandleOutOfBand(prompt: AgentPromptInput) {
-    if (prompt !== "/goal pause") return null;
+    if (prompt !== "/compact") return null;
     return {
       run: async () => {
-        this.paused = true;
+        this.compacted = true;
       },
     };
   }
@@ -928,12 +928,12 @@ test("explicit provider runs bypass host out-of-band commands and own a real for
   const scenario = await createAdmissionScenario();
   try {
     scenario.sessions[0]!.startGate.resolve();
-    const result = await startAgentRun(scenario.manager, scenario.first.id, "/goal pause", scenario.logger, {
+    const result = await startAgentRun(scenario.manager, scenario.first.id, "/compact", scenario.logger, {
       outOfBandCommands: false,
       requireIdle: true,
     });
     expect(result.disposition).toBe("turn_started");
-    expect(scenario.sessions[0]!.paused).toBe(false);
+    expect(scenario.sessions[0]!.compacted).toBe(false);
     expect(scenario.manager.hasInFlightRun(scenario.first.id)).toBe(true);
   } finally {
     await scenario.cleanup();
@@ -1105,10 +1105,10 @@ test("independent targets and out-of-band controls bypass a pending provider adm
     await scenario.sessions[1]!.startEntered.promise;
     scenario.sessions[1]!.startGate.resolve();
     await expect(secondStart).resolves.toEqual({ disposition: "turn_started" });
-    await expect(scenario.send(scenario.first.id, "/goal pause")).resolves.toEqual({
+    await expect(scenario.send(scenario.first.id, "/compact")).resolves.toEqual({
       disposition: "out_of_band",
     });
-    expect(scenario.sessions[0]!.paused).toBe(true);
+    expect(scenario.sessions[0]!.compacted).toBe(true);
     expect(scenario.sessions[0]!.received).toEqual([]);
     scenario.sessions[0]!.startGate.resolve();
     await firstStart;

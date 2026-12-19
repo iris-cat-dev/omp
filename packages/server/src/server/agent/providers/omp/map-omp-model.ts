@@ -22,6 +22,16 @@ export const OMP_THINKING_OPTIONS: ReadonlyArray<{
   { id: "max", label: "Max", description: "Maximum reasoning" },
 ] as const;
 
+const PERSISTENT_THINKING_OPTION: (typeof OMP_THINKING_OPTIONS)[number] = {
+  id: "persistent",
+  label: "Persistent",
+  description: "Sustained reasoning for long-running tasks",
+};
+
+export function supportsOmpPersistentThinking(model: OmpModel | null | undefined): boolean {
+  return model?.reasoning === true && model.thinking?.efforts?.includes("persistent") === true;
+}
+
 function mapThinkingOption(
   option: (typeof OMP_THINKING_OPTIONS)[number],
   isDefault?: boolean,
@@ -96,6 +106,8 @@ function resolveOmpThinkingConfig(model: OmpModel): {
   }
   const effortSet = new Set(efforts);
   const filtered = OMP_THINKING_OPTIONS.filter((option) => effortSet.has(option.id));
+  const persistent = supportsOmpPersistentThinking(model);
+  if (persistent && filtered.length === 0) filtered.push(OMP_THINKING_OPTIONS[0]!);
   if (filtered.length === 0) {
     // All reported efforts are unrecognized; fall back to the full set with the standard default.
     return {
@@ -109,9 +121,10 @@ function resolveOmpThinkingConfig(model: OmpModel): {
       ? reportedDefault
       : (filtered[0]?.id ?? DEFAULT_OMP_THINKING_LEVEL);
   return {
-    thinkingOptions: filtered.map((option) =>
-      mapThinkingOption(option, option.id === defaultThinkingOptionId),
-    ),
+    thinkingOptions: [
+      ...filtered.map((option) => mapThinkingOption(option, option.id === defaultThinkingOptionId)),
+      ...(persistent ? [mapThinkingOption(PERSISTENT_THINKING_OPTION)] : []),
+    ],
     defaultThinkingOptionId,
   };
 }

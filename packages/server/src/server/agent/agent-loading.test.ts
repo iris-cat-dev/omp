@@ -159,8 +159,6 @@ test.each([
         setMode: (id, mode) => manager.setAgentMode(id, mode),
         setThinking: (id, thinking) => manager.setAgentThinkingOption(id, thinking),
         setFeature: (id, feature, value) => manager.setAgentFeature(id, feature, value),
-        setGoalObjective: (id, objective) => manager.setAgentGoalObjective(id, objective),
-        controlGoal: (id, action) => manager.controlAgentGoal(id, action),
       },
     });
     let historyLoad: Promise<unknown> | undefined;

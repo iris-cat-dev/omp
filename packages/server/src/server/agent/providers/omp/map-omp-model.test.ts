@@ -65,6 +65,44 @@ describe("mapOmpModel thinking options", () => {
     expect(result.thinkingOptions?.find((option) => option.isDefault)?.id).toBe("xhigh");
   });
 
+  test("exposes Persistent only as an explicit effort, never a reported default", () => {
+    const result = mapOmpModel(
+      baseModel({
+        reasoning: true,
+        thinking: { efforts: ["high", "persistent"], defaultLevel: "persistent" },
+      }),
+      "omp",
+    );
+    expect(result.thinkingOptions).toEqual([
+      expect.objectContaining({ id: "high", isDefault: true }),
+      expect.objectContaining({ id: "persistent", label: "Persistent" }),
+    ]);
+    expect(result.thinkingOptions?.at(-1)?.isDefault).toBeUndefined();
+    expect(result.defaultThinkingOptionId).toBe("high");
+  });
+
+  test("keeps an off option when Persistent is the only reported effort", () => {
+    const result = mapOmpModel(
+      baseModel({ reasoning: true, thinking: { efforts: ["persistent"] } }),
+      "omp",
+    );
+    expect(result.thinkingOptions?.map(({ id }) => id)).toEqual(["off", "persistent"]);
+    expect(result.defaultThinkingOptionId).toBe("off");
+  });
+
+  test("does not infer Persistent from effort aliases or non-reasoning model metadata", () => {
+    const thinking = { efforts: ["high"], effortMap: { high: "persistent" } };
+    expect(
+      mapOmpModel(baseModel({ reasoning: true, thinking }), "omp").thinkingOptions?.map(
+        ({ id }) => id,
+      ),
+    ).toEqual(["high"]);
+    expect(
+      mapOmpModel(baseModel({ reasoning: false, thinking: { efforts: ["persistent"] } }), "omp")
+        .thinkingOptions,
+    ).toBeUndefined();
+  });
+
   test("exposes the full set when reasoning is true but no thinking config is reported", () => {
     const model = baseModel({ reasoning: true });
 

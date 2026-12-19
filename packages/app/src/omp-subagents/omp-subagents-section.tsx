@@ -42,6 +42,7 @@ const NATIVE_THINKING_OPTIONS: Record<string, true> = {
   high: true,
   xhigh: true,
   max: true,
+  persistent: true,
   auto: true,
 };
 type SubagentEntry = OmpSubagentSettings["agents"][number];
@@ -333,7 +334,11 @@ function OmpSubagentRow({
           value: option.id,
           label: formatThinkingOptionLabel(option),
         };
-        if (option.description) entry.description = option.description;
+        const description =
+          option.id === "persistent"
+            ? t("agentControls.thinking.options.persistentDescription")
+            : option.description;
+        if (description) entry.description = description;
         return entry;
       }),
     ];

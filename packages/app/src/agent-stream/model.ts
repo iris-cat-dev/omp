@@ -47,6 +47,25 @@ const EMPTY_AUXILIARY: StreamRenderAuxiliary = {
   turnFooter: null,
 };
 
+// Legacy host timelines can contain synthetic Goal status rows. Project those
+// out of the UI without changing the stored timeline or ordinary messages.
+export function hideRetiredGoalUpdates(items: StreamItem[]): StreamItem[] {
+  let visible: StreamItem[] | undefined;
+  for (let i = 0; i < items.length; i++) {
+    const item = items[i]!;
+    if (
+      item.kind === "tool_call" &&
+      item.payload.source === "agent" &&
+      item.payload.data.metadata?.source === "omp_goal_updated"
+    ) {
+      visible ??= items.slice(0, i);
+    } else {
+      visible?.push(item);
+    }
+  }
+  return visible ?? items;
+}
+
 const historyWindowCache = new WeakMap<StreamItem[], Map<string, StreamItem[]>>();
 const orderedTailCache = new WeakMap<StreamItem[], Map<string, StreamItem[]>>();
 const orderedHeadCache = new WeakMap<StreamItem[], Map<string, StreamItem[]>>();

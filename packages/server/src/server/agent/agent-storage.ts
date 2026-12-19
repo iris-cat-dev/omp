@@ -15,6 +15,11 @@ import { toStoredAgentRecord } from "./agent-projections.js";
 import type { ManagedAgent } from "./agent-manager.js";
 import type { AgentSessionConfig } from "./agent-sdk-types.js";
 import { AgentOwnerSchema, daemonExecutionKey, type DaemonAgentOwner } from "./agent-owner.js";
+import {
+  isRetiredOmpWorkflow,
+  migrateOmpWorkflowValues,
+  OMP_WORKFLOW_FEATURE_ID,
+} from "./providers/omp/workflow-config.js";
 
 const SERIALIZABLE_CONFIG_SCHEMA = z
   .object({
@@ -114,6 +119,17 @@ export interface AgentAttentionClearResult {
 }
 export function parseStoredAgentRecord(value: unknown): StoredAgentRecord {
   const record = STORED_AGENT_SCHEMA.parse(value);
+  if (record.provider === "omp") {
+    if (record.config?.featureValues) {
+      record.config.featureValues = migrateOmpWorkflowValues(record.config.featureValues);
+    }
+    const workflow = record.features?.find(({ id }) => id === OMP_WORKFLOW_FEATURE_ID);
+    if (workflow?.type === "select") {
+      if (isRetiredOmpWorkflow(workflow.value)) workflow.value = "standard";
+      if (isRetiredOmpWorkflow(workflow.effectiveValue)) workflow.effectiveValue = "standard";
+      workflow.options = workflow.options.filter(({ id }) => !isRetiredOmpWorkflow(id));
+    }
+  }
   if (record.provider === "omp" || record.persistence?.provider === "omp") {
     if (record.lastModeId === "write") record.lastModeId = "ask";
     if (record.config?.modeId === "write") record.config.modeId = "ask";

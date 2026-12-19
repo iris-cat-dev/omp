@@ -49,26 +49,27 @@ export function closeWorkspaceAgentTabs(snapshot: WorkspaceTabCleanupSnapshot): 
 
     for (const tab of collectAllTabs(layout.root)) {
       const target = tab.target;
-      const ownerAgentId =
-        target.kind === "agent" ||
-        target.kind === "background_process" ||
-        target.kind === "prompt_analysis"
-          ? target.agentId
-          : target.kind === "provider_subagent"
-            ? target.parentAgentId
-            : target.kind === "plugin" && target.context === "agent"
-              ? target.agentId
-              : null;
-      if (
-        target.workspaceId === snapshot.workspaceId ||
-        (!target.workspaceId && ownerAgentId && snapshot.agentIds.has(ownerAgentId))
-      ) {
+      let owned = target.workspaceId === snapshot.workspaceId;
+      if (!target.workspaceId) {
+        if (target.kind === "provider_subagent") {
+          owned = snapshot.agentIds.has(target.parentAgentId);
+        } else if (
+          target.kind === "agent" ||
+          target.kind === "agent_btw" ||
+          target.kind === "background_process" ||
+          target.kind === "prompt_analysis" ||
+          (target.kind === "plugin" && target.context === "agent")
+        ) {
+          owned = snapshot.agentIds.has(target.agentId);
+        }
+      }
+      if (owned) {
         layoutStore.closeTab(workspaceKey, tab.tabId);
       }
     }
 
-    for (const agentId of snapshot.agentIds) {
-      layoutStore.unpinAgent(workspaceKey, agentId);
+    for (const agentId of layoutStore.pinnedAgentIdsByWorkspace[workspaceKey] ?? []) {
+      if (snapshot.agentIds.has(agentId)) layoutStore.unpinAgent(workspaceKey, agentId);
     }
   }
 }

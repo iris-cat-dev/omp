@@ -63,9 +63,43 @@ function isSentContextAttachment(
   );
 }
 
-export function removeSentContextAttachments(attachments: readonly ComposerAttachment[]): void {
-  const sentContextKeys = attachments.filter(isSentContextAttachment).map(getAttachmentKey);
-  for (const key of sentContextKeys) {
-    removeWorkspaceAttachmentsMatching(key);
-  }
+export interface ClearedContextAttachments {
+  isUnchanged(): boolean;
+  restore(): void;
+}
+
+export function removeSentContextAttachments(
+  attachments: readonly ComposerAttachment[],
+  scopeKeys: readonly string[],
+): ClearedContextAttachments | undefined {
+  if (!attachments.some(isSentContextAttachment)) return;
+
+  // The composer submits the store's objects. A new reference to the same
+  // conversation (even with the same id) belongs to a different draft.
+  const { setWorkspaceAttachments } = useWorkspaceAttachmentsStore.getState();
+  const scopes = scopeKeys.map((key) => {
+    const scopeKey = key.trim();
+    const original = useWorkspaceAttachmentsStore.getState().attachmentsByScope[scopeKey];
+    const remaining = original?.filter(
+      (attachment) => !isSentContextAttachment(attachment) || !attachments.includes(attachment),
+    );
+    if (remaining && remaining.length !== original?.length) {
+      setWorkspaceAttachments({ scopeKey, attachments: remaining });
+    }
+    const cleared = useWorkspaceAttachmentsStore.getState().attachmentsByScope[scopeKey];
+    return { scopeKey, original, cleared };
+  });
+  return {
+    isUnchanged() {
+      const current = useWorkspaceAttachmentsStore.getState().attachmentsByScope;
+      return scopes.every(({ scopeKey, cleared }) => current[scopeKey] === cleared);
+    },
+    restore() {
+      for (const { scopeKey, original, cleared } of scopes) {
+        if (original && original !== cleared) {
+          setWorkspaceAttachments({ scopeKey, attachments: original });
+        }
+      }
+    },
+  };
 }

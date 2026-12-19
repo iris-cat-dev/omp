@@ -76,6 +76,7 @@ const trackAdditionsEn = {
   errorTitle: "Error",
   leadHint:
     "Send guidance anytime in the conversation or the Collaboration tab — the lead coordinates the team without stopping healthy workers.",
+  awaitingReplyHint: "Reply directly in the lead’s conversation to continue this Team cycle.",
   you: "You",
   stopAction: "Stop",
   loadMore: "Load more",
@@ -143,7 +144,7 @@ export const teamWorkflowStrings = {
       reviewGate: "Require independent reviews",
       reviewGateHelpLabel: "About independent reviews",
       reviewGateHelp:
-        "Two reviewers on distinct audit focuses must independently pass the current delivery before the cycle can finish.",
+        "Two reviewers on distinct audit focuses must independently pass the current delivery with no blockers before the cycle can finish. This does not gate requests for your confirmation.",
       apply: "Apply to this conversation",
       saveAs: "Save as preset",
       savePreset: "Save preset",
@@ -180,6 +181,7 @@ export const teamWorkflowStrings = {
       state: {
         ready: "Ready",
         running: "Running",
+        awaiting_user: "Waiting for your reply",
         pausing: "Pausing",
         paused: "Paused",
         interrupted: "Interrupted",
@@ -264,7 +266,8 @@ export const teamWorkflowStrings = {
       pricingHelp: "价格未知不等于免费。「省钱」策略要求至少有一个符合条件且价格已知的模型。",
       reviewGate: "要求独立审查",
       reviewGateHelpLabel: "关于独立审查",
-      reviewGateHelp: "两名审查员须分别通过不同的审查维度，且当前交付没有阻塞项，本轮才能完成。",
+      reviewGateHelp:
+        "两名审查员须分别通过不同的审查维度，且当前交付没有阻塞项，本轮才能完成。阶段性确认不受此限制。",
       apply: "应用到本会话",
       saveAs: "另存为预设",
       savePreset: "保存预设",
@@ -345,6 +348,7 @@ export const teamWorkflowStrings = {
       state: {
         ready: "就绪",
         running: "运行中",
+        awaiting_user: "等待你的回复",
         pausing: "正在暂停",
         paused: "已暂停",
         interrupted: "已中断",
@@ -422,6 +426,7 @@ export const teamWorkflowStrings = {
       errorTitle: "错误信息",
       leadHint:
         "运行中可随时在左侧对话或「协作频道」补充指令，负责人会统筹调度，不会打断正在正常工作的成员。",
+      awaitingReplyHint: "直接在负责人的对话中回复，即可继续本轮团队协作。",
       you: "你",
       feedbackToLead: "去协作频道向负责人反馈",
       stopAction: "停止",
@@ -520,6 +525,7 @@ export const teamWorkflowStrings = {
       state: {
         ready: "جاهز",
         running: "قيد التشغيل",
+        awaiting_user: "في انتظار ردّك",
         pausing: "جارٍ الإيقاف المؤقت",
         paused: "متوقف مؤقتًا",
         interrupted: "منقطع",
@@ -658,6 +664,7 @@ export const teamWorkflowStrings = {
       state: {
         ready: "Listo",
         running: "En curso",
+        awaiting_user: "Esperando tu respuesta",
         pausing: "Pausando",
         paused: "En pausa",
         interrupted: "Interrumpido",
@@ -798,6 +805,7 @@ export const teamWorkflowStrings = {
       state: {
         ready: "Prêt",
         running: "En cours",
+        awaiting_user: "En attente de votre réponse",
         pausing: "Mise en pause",
         paused: "En pause",
         interrupted: "Interrompu",
@@ -932,6 +940,7 @@ export const teamWorkflowStrings = {
       state: {
         ready: "準備完了",
         running: "実行中",
+        awaiting_user: "あなたの返信待ち",
         pausing: "一時停止中",
         paused: "一時停止済み",
         interrupted: "中断",
@@ -1065,6 +1074,7 @@ export const teamWorkflowStrings = {
       state: {
         ready: "준비됨",
         running: "실행 중",
+        awaiting_user: "응답 대기 중",
         pausing: "일시 정지 중",
         paused: "일시 정지됨",
         interrupted: "중단됨",
@@ -1199,6 +1209,7 @@ export const teamWorkflowStrings = {
       state: {
         ready: "Pronto",
         running: "Em execução",
+        awaiting_user: "Aguardando sua resposta",
         pausing: "Pausando",
         paused: "Pausado",
         interrupted: "Interrompido",
@@ -1338,6 +1349,7 @@ export const teamWorkflowStrings = {
       state: {
         ready: "Готово",
         running: "Выполняется",
+        awaiting_user: "Ожидание вашего ответа",
         pausing: "Приостановка",
         paused: "На паузе",
         interrupted: "Прервано",

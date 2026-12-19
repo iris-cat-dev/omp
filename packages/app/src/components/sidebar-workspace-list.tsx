@@ -39,6 +39,7 @@ import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import type { Theme } from "@/styles/theme";
 import type { SidebarSurfaceBackdrop } from "@/styles/surface-backdrop";
 import { getSidebarRowBackdrop } from "@/components/sidebar/sidebar-row-backdrop";
+import { SIDEBAR_ROW_DRAGGING_BASE } from "@/components/sidebar/sidebar-row-dragging";
 import {
   buttonControlHeight,
   TOUCH_LIST_ROW_ACTION_SIZE,
@@ -3347,8 +3348,8 @@ const styles = StyleSheet.create((theme) => {
       backgroundColor: theme.colors.surface2,
     },
     projectRowDragging: {
+      ...SIDEBAR_ROW_DRAGGING_BASE,
       backgroundColor: theme.colors.surface2,
-      zIndex: 3,
     },
     projectRowLeft: {
       flexDirection: "row",
@@ -3522,12 +3523,8 @@ const styles = StyleSheet.create((theme) => {
       backgroundColor: theme.colors.surface2,
     },
     workspaceRowDragging: {
+      ...SIDEBAR_ROW_DRAGGING_BASE,
       backgroundColor: theme.colors.surface2,
-      borderWidth: 1,
-      borderColor: theme.colors.border,
-      transform: [{ scale: 1.02 }],
-      zIndex: 3,
-      ...theme.shadow.md,
     },
     sidebarRowSelected: {
       backgroundColor: theme.colors.surface2,

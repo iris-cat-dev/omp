@@ -26,9 +26,11 @@ Install [Google's official Antigravity CLI](https://antigravity.google/docs/gett
 
 Open **Host Settings → Model connections → Antigravity CLI** on the conversation host. **Check again** refreshes CLI detection and runs the official `agy models` command to load the account's available models; if `agy` is installed but not signed in, the card and model picker show a clear prompt to run `agy acp --login`.
 
-In a new conversation, select **Antigravity CLI** from the sidebar provider selector or the main model picker to browse real models reported by `agy models` and choose a thinking level before sending the first message. Drafts and live Antigravity sessions share the same unified model picker and model settings panel rather than splitting model and thinking into separate toolbar buttons. Subsequent new drafts remember your last selected Antigravity model and thinking level, and gracefully fall back with a notice if a cached model is no longer available. Once the session starts, live ACP `configOptions` remain authoritative for that session and refresh the host catalog cache. Existing conversations stay on their original engine.
+In a new conversation, select **Antigravity CLI** from the sidebar provider selector or the main model picker to browse real models reported by `agy models` and choose a thinking level before sending the first message. Drafts and live Antigravity sessions share the same unified model picker and model settings panel rather than splitting model and thinking into separate toolbar buttons. Subsequent new drafts remember your last selected Antigravity model and thinking level, and gracefully fall back with a notice if a cached model is no longer available. Live ACP `configOptions` describe that conversation's choices. Foreground conversations can refresh the host catalog without changing its default model; Team Workers and Reviewers do not update the host catalog. Existing conversations stay on their original engine.
 
-When a new Antigravity session starts with an explicit model or thinking level, Desktop applies it on `session/new` and keeps the CLI-confirmed selection rather than replacing it with an earlier startup default.
+Desktop applies an explicitly chosen model and thinking level when it starts an Antigravity session, restores an unloaded conversation, or reconnects to the CLI. The model picker keeps the conversation's last known options while its runtime is unloaded.
+
+If the CLI starts without the options needed for your selection, Desktop checks again before sending and reconnects to the same conversation once if supported. If the options are still missing, Desktop stops instead of sending your message to the CLI default. Check the host's network and proxy settings, then retry. Desktop also retries a fast model catalog error once if no response or tool call has started. It never replays a turn after a tool call.
 
 Use the approval menu beside the model picker to choose **CLI permissions** or **Auto approval**. **CLI permissions** is the default for each new conversation: `agy` decides which tools prompt, and Desktop sends back the exact option you choose. **Auto approval** starts this conversation's ACP process with [`--dangerously-skip-permissions`](https://antigravity.google/docs/ide/extensions/acp/#permissions) to skip tool confirmation prompts, including Team leader MCP prompts. Use it only in a trusted, sandboxed or disposable workspace. The selection is saved with this conversation; it does not modify `agy` settings, set a default for new conversations, or change Team Workers' permissions.
 
@@ -36,13 +38,13 @@ You can switch approval modes between turns. The next message reconnects to the 
 
 When the Antigravity CLI presents a question and numbered choices as chat text, reply with your choices in the composer. If the turn ends normally without a separate tool result, Desktop marks the question card complete rather than showing a missing-result error. The question and choices stay in the conversation when you reopen it.
 
-In **Standard** workflow, native Antigravity `invoke_subagent` workers appear in the conversation's subagent list with their role, type, and status. Open a worker to see its recorded thinking, tool calls, and output as new steps arrive, even after the parent turn ends. Desktop reads the native journals on the conversation host, so recorded steps are also available when reopening the conversation if those journals are still present. This panel is read-only: it cannot send messages to or stop native workers. Desktop Team workers still appear in the Team workbench.
+In **Standard** workflow and in **Team** leader conversations, native Antigravity `invoke_subagent` workers appear under **Subagents** above the composer, with their role, type, and status. Open a worker to see its recorded thinking, tool calls, and output as new steps arrive, even after the parent turn ends. Desktop reads the native journals on the conversation host, so recorded steps are also available when reopening the conversation if those journals are still present. This panel is read-only: it cannot send messages to or stop native workers. Workers dispatched through `team_dispatch` appear separately in the Team workbench.
 
 After a daemon restart, opening a saved Antigravity conversation loads its history from the original CLI session. The first open can take longer because it starts the CLI; it does not send another message.
 
 Opening an archived Antigravity conversation starts `agy acp` only if its history needs to be loaded. Desktop closes that process after reading the history and uses the cached transcript for subsequent pages. Sending a message after reopening the conversation starts an interactive session with the same native conversation ID.
 
-Antigravity runs its own tools and context. OMP account selection, Goal workflow, model fallback, and OMP rewind do not apply. Leave `daemon.mcp.injectIntoAgents` enabled for OMP's desktop tools and Team; Desktop skips its general internal MCP server for ordinary Antigravity sessions, and attaches only the local `omp_team` stdio MCP bridge when an Antigravity conversation is running as a **Team** leader. To add external MCP servers or manage fine-grained permission rules, configure `agy` on the conversation host. Antigravity rejects user-supplied MCP servers passed through Desktop session settings.
+Antigravity runs its own tools and context. OMP account selection, Persistent thinking, model fallback, and OMP rewind do not apply. Leave `daemon.mcp.injectIntoAgents` enabled for OMP's desktop tools and Team; Desktop skips its general internal MCP server for ordinary Antigravity sessions, and attaches only the local `omp_team` stdio MCP bridge when an Antigravity conversation is running as a **Team** leader. To add external MCP servers or manage fine-grained permission rules, configure `agy` on the conversation host. Antigravity rejects user-supplied MCP servers passed through Desktop session settings.
 
 ## Completion and failures
 
@@ -94,15 +96,19 @@ Desktop instructs OMP to write tool-call intent labels, including the live worki
 
 ## Workflow and approval modes
 
-**Standard**, **Chat**, **Enhanced**, **Plan**, **Goal**, and **Team** have localized hover descriptions. **Chat** (`对话` in Chinese) restricts active OMP tools to read-only file inspection (`read`, `glob`, `grep`), suppresses plugin prompt injections, and restores the full toolset when switching back to another workflow. **Enhanced** uses the same Sparkles icon in the workflow menu and current-mode control, whether in the toolbar or compact settings sheet.
+**Standard** is the default OMP workflow. Conversations and drafts saved with the former **Enhanced** or **Goal** workflow open in **Standard**, with their conversation history intact. Switching workflows does not change tool approvals.
+
+**Standard**, **Chat**, **Plan**, and **Team** have localized hover descriptions. **Chat** (`对话` in Chinese) restricts active OMP tools to read-only file inspection (`read`, `glob`, `grep`), suppresses plugin prompt injections, and restores the full toolset when switching back to another workflow.
+
+For long-running work, choose **Thinking → Persistent** (`持续` in Chinese) in the model controls. It appears only when the selected OMP model reports support, such as Codex GPT‑6.3 Astra. Persistent uses a renewable deadline within the current task; it does not submit another prompt or change tool approval. It is never selected automatically for an old Goal conversation or after switching to a different model.
 
 In iPad browsers, switching workflows leaves the keyboard closed when you aren't typing. When you tap the message field, the composer stays above the docked keyboard.
 
-Standard and Enhanced use OMP's native retry policy for temporary model-request failures. Retry status appears in the current turn, and no new user message is sent. If OMP cannot recover or reaches its retry limit, the turn ends with an error. **Stop** cancels retries in progress.
+OMP automatically retries transient model-request failures by default, including connection drops, timeouts (408), temporary rate limits (429), and server errors (5xx), when it is safe to repeat the request. Recovery stays in the current turn without resending your message. **Stop** cancels a pending retry.
 
-When native retries need multiple attempts, an unsuccessful attempt stops showing as running as soon as the next attempt starts. Recovered retry records do not remain active until the final answer.
+The SDK handles backoff and respects configured retry limits. When it reports a retry, the current turn shows its progress. Each attempt stops showing as running when the next one starts or recovery finishes. If recovery is unsafe, the retry limit is reached, or the request needs a correction (such as invalid input), the turn ends with an error.
 
-Both modes still continue responses that hit the model's output-length limit so the model can finish the existing answer.
+If a response reaches the model's output-length limit, **Standard** automatically asks the model to continue the answer.
 
 Plan cards use accent colors for section headings and numbered steps. Inline code, such as file paths and identifiers, uses a tinted monospace style. Fenced blocks use the configured syntax theme when their language is supported.
 
@@ -110,7 +116,7 @@ Plan cards use accent colors for section headings and numbered steps. Inline cod
 
 ### Team workflow
 
-In a top-level OMP or Antigravity CLI (`agy`) Desktop conversation, choose **Workflow → Team**. The leader reads and coordinates work without editing files or running commands. When the leader runs on Antigravity CLI, Desktop exposes the Team coordination tools (`team_list`, `team_dispatch`, `team_followup`, `team_cancel_worker`, `team_finish`, `team_send_message`, `team_read_mailbox`, `team_notes`) over a private local `omp_team` stdio MCP bridge and injects Team instructions via ACP `systemPrompt.append`. The leader starts Workers only when it dispatches work. Each Worker has its own conversation and shares the workspace checkout. Declared write paths keep overlapping assignments from running together within that Team; they do not isolate the file system or other tools using the checkout.
+In a top-level OMP or Antigravity CLI (`agy`) Desktop conversation, choose **Workflow → Team**. The leader reads and coordinates work without editing files or running commands. When the leader runs on Antigravity CLI, Desktop exposes the Team coordination tools (`team_list`, `team_dispatch`, `team_followup`, `team_cancel_worker`, `team_wait_for_user`, `team_finish`, `team_send_message`, `team_read_mailbox`, `team_notes`) over a private local `omp_team` stdio MCP bridge and injects Team instructions via ACP `systemPrompt.append`. The leader starts Workers only when it dispatches work. Each Worker has its own conversation and shares the workspace checkout. Declared write paths keep overlapping assignments from running together within that Team; they do not isolate the file system or other tools using the checkout.
 
 You can also switch an existing, unarchived workspace conversation to Team. Wait for its current turn to finish or stop it, then choose **Workflow → Team** in the same conversation. Its transcript stays in place. The next message starts the team round; switching workflows alone does not start a Worker.
 
@@ -120,7 +126,7 @@ In a new draft, sending the first message creates the Team with the leader and W
 
 **Models & setup** presents a compact member list: an editable leader row (custom name + two-level model dropdown supporting OMP models or Antigravity CLI in drafts), an editable **Reviewer** row (custom name + two-level model dropdown defaulting to following team config or pinning either an OMP model or **Antigravity CLI (`agy`)**, with Antigravity Reviewers submitting verdicts via the local `omp_team` MCP bridge), editable Worker rows with two-level model dropdowns, quick `-` / `+` steppers for Worker count (1–8) and parallel concurrency (1–8), and a collapsible **Rules & presets** section for routing policies, independent review gate, and presets. Each Worker profile can inherit the leader's engine and model or explicitly pick an **OMP model** or **Antigravity CLI (`agy`)** (CLI default, thinking level, or custom model ID). Configuration edits stay locked while a cycle is active. Selecting a preset fills the form; **Apply to this conversation** commits the change (and updates the leader's title when renamed), and **Save as preset** saves a named copy without modifying teams that previously loaded it.
 
-Before a round starts, an explicitly selected OMP Worker model with thinking levels gets a **Thinking** dropdown. Choose a level reported by that model or leave it at **Default**. Applying the setup or saving a preset keeps the choice; both explicit and score-based dispatch use it when starting a new Worker. It cannot change the level of a Worker that has already started.
+Before a round starts, select an OMP model for a Worker or a dedicated Reviewer. If the model supports thinking levels, choose one from **Thinking** or leave it at **Default**. Applying the setup or saving a preset keeps the choice. Reselecting the same model preserves the level; changing models resets it to **Default**. The level applies to new Reviewer sessions and to new Workers dispatched explicitly or by score. It does not change sessions already in progress.
 
 On a compatible host, choosing a specific **Codex** model adds an **OAuth account** dropdown below the existing provider and model dropdowns for that member. **Automatic selection** is the default: Team setup does not pin an account. You can instead pin one of the host's signed-in Codex accounts for the leader, reviewer, or an individual Worker. Inherited models and non-Codex providers do not show the account dropdown. Choosing and applying a non-Codex model clears that member's pin; returning to Codex starts at Automatic selection.
 
@@ -147,6 +153,10 @@ Only the leader can dispatch an independent Reviewer, with `role: "reviewer"`, a
 A Worker keeps its final result when native retry recovery, context compaction, runtime notices, or tool completion updates arrive after its answer. Only a new, non-synthetic running tool call discards pre-tool progress; a tool-only turn without a final answer still fails.
 
 Shared notes and the team mailbox support both agent tools (`team_notes`, `team_send_message`, `team_read_mailbox`) and direct human collaboration from the workbench's **Collaboration** tab. During an active or paused cycle, you can add, edit, or delete shared notes (readable by OMP teammates and injected into newly launched Antigravity CLI Workers) and post messages to the leader, everyone, or a specific teammate, with an optional urgent wake-up when addressing the leader. While a cycle is running, you can also send follow-up instructions directly in the leader's conversation even when the leader is idle waiting for Workers—the daemon admits a mid-cycle collaboration turn on the active cycle without interrupting healthy Workers.
+
+When a draft or proposed next step needs your decision, the leader calls `team_wait_for_user` once its Workers have settled and asks in its final reply. The Team shows **Waiting for your reply** and does not start new Worker work until you reply. Reply in the leader's conversation to continue the same cycle; there is no need to click **Continue**. This checkpoint does not need independent reviews. Your confirmation does not count as a review: final `team_finish` still requires the configured review gate to pass.
+
+After **Continue**, any unfinished Workers resume first. When the leader reviews the results, it receives the pause or interruption reason, current Worker results (including ones already reviewed), and the review gate's status and progress.
 
 The empty message field uses a muted hint for what you can send. Draft text uses the normal foreground color.
 
@@ -228,11 +238,13 @@ After normal completion, the next queued message starts automatically, even if c
 
 ## Side questions (`/btw`)
 
-In an existing, non-sandbox OMP SDK conversation outside Team, type `/btw <question>` and send it. Desktop opens **Side questions** and streams the answer as Markdown. The side question can see the current turn, even while it is streaming. It does not execute tools, steer or stop the main turn, or add anything to the conversation transcript.
+In an existing, non-sandbox OMP SDK conversation outside Team, type `/btw <question>` and send it, or select transcript text and choose **Ask** from the right-click menu or selection action bar. Desktop opens **Side questions** in a right-hand split pane tab and streams the answer as Markdown. The side question sees the full main conversation context, including the active turn while it is streaming. It does not execute tools, steer or stop the main turn, or add anything to the conversation transcript.
 
-Send `/btw` without a question or click **/btw** beside the composer to open the panel without making a model request. Choose **New topic** to ask separately, or select a topic and use **Follow up** to include that topic’s previous questions and answers. **Copy answer** copies the Markdown source. Only one side question can run per conversation; **Cancel side question** stops it and keeps the partial answer. Closing the panel does not cancel it.
+Selecting transcript text and choosing **Ask** attaches the excerpt as a removable quote pill in the **Side questions** composer and focuses the input without sending a request. Send `/btw` without a question to open the **Side questions** split pane tab directly. Choose **New topic** to ask separately, or select a topic and use **Follow up** to include that topic's previous questions and answers. **Copy answer** copies the Markdown source. Only one side question can run per conversation; **Cancel side question** stops it and keeps the partial answer. Closing the tab does not cancel it.
 
-Desktop and the OMP terminal UI share the native side-question history on the host. Reopening the panel or reconnecting reloads that history, including any in-progress answer; archived conversations expose it read-only. Desktop accepts text-only side questions. Team, sandbox and Antigravity conversations do not offer the command.
+The **Side questions** composer shows the active model and thinking level for the next side question. By default it follows the main conversation's active model and thinking level so the provider can reuse the main conversation's prompt cache. You can switch the side question's model or thinking level independently per request without modifying the main conversation, configure a default side-question model in **Settings → Metadata generation → Side questions (`/btw`)**, or choose **Follow conversation model** to return to matching the main conversation.
+
+Desktop and the OMP terminal UI share the native side-question history on the host. Reopening the tab or reconnecting reloads that history, including any in-progress answer; archived conversations expose it read-only. Desktop accepts text-only side questions. Team, sandbox, and Antigravity conversations do not offer `/btw` or the **Ask** selection action.
 
 ## Questions and background processes
 
@@ -323,6 +335,8 @@ Use `delete_agent({ agentId, confirm: true })` only after explicit user authoriz
 
 Connected clients refresh directories and history/search caches after deletion. Project files, deliverables, workspaces, Git worktrees/branches, and provider-owned session files are not deleted: this removes Desktop history, not providers' independent logs.
 
+After a successful deletion, the app drops the conversation's in-memory timeline without waiting for a directory refresh. Queued image previews for that timeline are skipped, and images referenced by other conversations remain protected from garbage collection. Closing the conversation only updates affected tabs and pins.
+
 ## Independent agents
 
 Agent-scoped `create_agent` creates a child in the caller's workspace by default. Each workspace can have only one unarchived independent root conversation. For another independent conversation, call `create_workspace`, then `create_agent` with `detached: true` and its returned `workspaceId`. Assigning a child to another worktree keeps its parent relationship and execution workspace; it does not make it an independent conversation.
@@ -331,23 +345,7 @@ In the workspace tab bar, **+ → Agent** (Windows/Linux: **Ctrl+Shift+A**; macO
 
 To use a specific model for one new child, look up the model with `list_models` and pass `provider: "omp/<model-id>"` to `create_agent`, for example `omp/cursor/gemini-4-hydrogen`. This leaves the [configured built-in worker models](models-and-providers.md#subagent-model-overrides) unchanged. Native `task` uses those settings for ordinary workers; its `model` argument is reserved for `seance` history consults.
 
-To give a new OMP conversation a Goal, pass `settings.features` to `create_agent` with `workflow_mode: "goal"` and a non-empty `goal_objective`. `initialPrompt` is still required: it opens the first turn, while the objective tells Goal mode what to keep working toward.
-
-For an existing conversation, use `update_agent` with its `agentId`:
-
-```json
-{
-  "agentId": "<agent-id>",
-  "settings": {
-    "features": {
-      "workflow_mode": "goal",
-      "goal_objective": "Finish the migration and verify that old records still load."
-    }
-  }
-}
-```
-
-If Goal is already selected, omit `workflow_mode`. This saves a draft without starting a new turn or replacing a running goal. In a conversation without a running goal, the next prompt that starts a new turn uses the saved objective.
+For a new or existing OMP conversation with a model that supports Persistent, pass `settings.thinkingOptionId: "persistent"` to `create_agent` or `update_agent`. `create_agent` still needs an `initialPrompt`; `update_agent` changes the thinking selection without starting a turn.
 
 A new workspace starts without a conversation. `create_workspace` registers a persistent sidebar workspace and instructs the caller to use `create_agent` with that ID so work appears as the workspace's own conversation; it is not intended for disposable Git operations (`git worktree add` in `bash`). Built-in task subagents retain the caller's workspace: editing another worktree changes its files, but does not relocate the conversation.
 

@@ -31,6 +31,7 @@ import { AdaptiveRenameModal } from "@/components/rename-modal";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import type { Theme } from "@/styles/theme";
 import type { SidebarSurfaceBackdrop } from "@/styles/surface-backdrop";
+import { SIDEBAR_ROW_DRAGGING_BASE } from "@/components/sidebar/sidebar-row-dragging";
 import { buttonControlHeight, TOUCH_LIST_ROW_HEIGHT } from "@/components/ui/control-geometry";
 import {
   ContextMenu,
@@ -1416,12 +1417,8 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.surface2,
   },
   workspaceRowDragging: {
+    ...SIDEBAR_ROW_DRAGGING_BASE,
     backgroundColor: theme.colors.surface2,
-    borderWidth: 1,
-    borderColor: theme.colors.border,
-    transform: [{ scale: 1.02 }],
-    zIndex: 3,
-    ...theme.shadow.md,
   },
   sidebarRowSelected: {
     backgroundColor: theme.colors.surface2,

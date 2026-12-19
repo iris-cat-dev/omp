@@ -40,6 +40,21 @@ describe("persistent timeline image assets", () => {
     expect(await persistTimelineImageAssets(normalized)).toBe(normalized);
   });
 
+  it("skips queued images after deletion and lets the next conversation persist", async () => {
+    let resident = true;
+    const deleted = message();
+    const pending = persistTimelineImageAssets(deleted, () => resident);
+    resident = false;
+    persist.mockImplementation(async ({ id, mimeType }) => ({
+      id, mimeType, storageType: "web-indexeddb", storageKey: id, createdAt: 0,
+    }));
+    const survivor = message();
+    const next = persistTimelineImageAssets(survivor);
+    expect(await pending).toBe(deleted);
+    expect(await next).not.toBe(survivor);
+    expect(persist).toHaveBeenCalledTimes(1);
+  });
+
   it("keeps the original canonical bytes after storage failure and retries later", async () => {
     persist.mockRejectedValueOnce(new Error("storage unavailable"));
     const original = message();

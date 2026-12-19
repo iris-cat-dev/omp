@@ -1,6 +1,8 @@
 import type { DaemonClient } from "@omp-desktop/client/internal/daemon-client";
 import type { TFunction } from "i18next";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import AsyncStorage from "@react-native-async-storage/async-storage";
+import { collectRetainedAttachmentIds } from "@/attachments/gc-retention";
 import { useSessionStore, type Agent } from "@/stores/session-store";
 import { collectAllTabs, useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import {
@@ -111,6 +113,66 @@ describe("deleteWorkspaceWithCleanup", () => {
     expect(
       useSessionStore.getState().sessions["server-a"]?.agentDetails.has("agent-survivor"),
     ).toBe(true);
+  });
+
+  it("does not persist unrelated layouts when deleting a background conversation", async () => {
+    const store = useSessionStore.getState();
+    store.setAgents("server-a", new Map([["background", agent("background", "deleted")]]));
+    openAgent("server-a:other", "survivor");
+    useWorkspaceLayoutStore.getState().pinAgent("server-a:other", "survivor");
+    vi.mocked(AsyncStorage.setItem).mockClear();
+
+    await deleteWorkspaceWithCleanup(
+      { deleteWorkspace: async () => ({ error: null, workspaceId: "deleted", requestId: "req" }) },
+      { serverId: "server-a", workspaceId: "deleted" },
+    );
+
+    expect(AsyncStorage.setItem).not.toHaveBeenCalledWith("workspace-layout-state", expect.anything());
+    expect(useWorkspaceLayoutStore.getState().pinnedAgentIdsByWorkspace["server-a:other"]).toEqual(
+      new Set(["survivor"]),
+    );
+  });
+
+  it("releases deleted history before a directory delta without dropping a shared image", async () => {
+    const store = useSessionStore.getState();
+    store.setAgents(
+      "server-a",
+      new Map([
+        ["deleted", agent("deleted", "first")],
+        ["survivor", agent("survivor", "second")],
+      ]),
+    );
+    function message(id: string) {
+      return {
+        kind: "user_message" as const,
+        id,
+        timestamp: new Date(0),
+        text: "",
+        images: [
+          { id, storageType: "desktop-file" as const, storageKey: id, mimeType: "image/png", createdAt: 0 },
+        ],
+      };
+    }
+    const shared = message("shared-image");
+    store.setAgentStreamTail(
+      "server-a",
+      new Map([
+        ["deleted", [message("deleted-image"), shared]],
+        ["survivor", [shared]],
+      ]),
+    );
+    store.setAgentStreamHead("server-a", new Map([["deleted", [message("head-image")]]]));
+    await expect.poll(() => collectRetainedAttachmentIds().has("head-image")).toBe(true);
+    expect(collectRetainedAttachmentIds().has("deleted-image")).toBe(true);
+
+    await deleteWorkspaceWithCleanup(
+      { deleteWorkspace: async () => ({ error: null, workspaceId: "first", requestId: "req" }) },
+      { serverId: "server-a", workspaceId: "first" },
+    );
+
+    await expect.poll(() => collectRetainedAttachmentIds().has("deleted-image")).toBe(false);
+    expect(collectRetainedAttachmentIds().has("head-image")).toBe(false);
+    expect(collectRetainedAttachmentIds().has("shared-image")).toBe(true);
   });
 
   it("preserves open tabs when workspace deletion fails", async () => {

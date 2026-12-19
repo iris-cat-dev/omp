@@ -97,6 +97,8 @@ export class OmpHarness {
       usagePollScheduler?: OmpUsagePollScheduler;
       initialStats?: OmpSessionStats;
       initialPlanState?: OmpPlanState;
+      initialGoal?: OmpSessionState["goal"];
+      initialThinkingLevel?: OmpSessionState["thinkingLevel"];
       teamAvailable?: boolean;
       teamWorkerAvailable?: boolean;
     } = {},
@@ -109,6 +111,8 @@ export class OmpHarness {
     this.omp.setInitialModel(options.initialModel ?? null);
     this.omp.setInitialActiveCredential(options.initialActiveCredential);
     if (options.initialPlanState) this.omp.initialPlanState = options.initialPlanState;
+    this.omp.initialGoal = options.initialGoal;
+    this.omp.initialThinkingLevel = options.initialThinkingLevel ?? "medium";
     if (options.initialStats) {
       this.omp.setInitialStats(options.initialStats);
     }
@@ -645,14 +649,6 @@ export class OmpHarness {
 
   emitCredentialChanged(provider: string, credentialId: number): void {
     this.omp.latestSession().emit({ type: "credential_changed", provider, credentialId });
-  }
-
-  async updateGoalObjective(objective: string): Promise<void> {
-    await this.requireSession().setGoalObjective(objective);
-  }
-
-  controlGoal(action: "start" | "pause" | "delete") {
-    return this.requireSession().controlGoal(action);
   }
 
   async rewind(messageId: string, restoredPrompt: string): Promise<void> {

@@ -6,7 +6,6 @@ import {
   type AgentConfigSessionHost,
 } from "./agent-config-session.js";
 import type { AgentProviderNotice } from "../../agent/agent-sdk-types.js";
-import type { AgentGoalSnapshot } from "@omp-desktop/protocol/messages";
 import type { SessionOutboundMessage } from "../../messages.js";
 import type { ProxyPolicy } from "@omp-desktop/protocol/provider-config";
 
@@ -15,11 +14,6 @@ class FakeAgentConfigOperations implements AgentConfigOperations {
   readonly modeCalls: Array<{ agentId: string; modeId: string }> = [];
   readonly modelCalls: Array<{ agentId: string; modelId: string | null }> = [];
   readonly featureCalls: Array<{ agentId: string; featureId: string; value: unknown }> = [];
-  readonly goalCalls: Array<{ agentId: string; objective: string }> = [];
-  readonly goalControlCalls: Array<{
-    agentId: string;
-    action: "start" | "pause" | "delete";
-  }> = [];
   readonly thinkingCalls: Array<{ agentId: string; thinkingOptionId: string | null }> = [];
   /** Cross-operation ordering, which the per-operation arrays above cannot show. */
   readonly callLog: string[] = [];
@@ -58,23 +52,6 @@ class FakeAgentConfigOperations implements AgentConfigOperations {
     this.featureCalls.push({ agentId, featureId, value });
     this.callLog.push(`feature:${featureId}`);
     if (this.failWith) throw this.failWith;
-  }
-
-  async setGoalObjective(agentId: string, objective: string): Promise<void> {
-    this.goalCalls.push({ agentId, objective });
-    this.callLog.push("goal");
-    if (this.failWith) throw this.failWith;
-  }
-
-  async controlGoal(agentId: string, action: "start" | "pause" | "delete"): Promise<AgentGoalSnapshot | null> {
-    this.goalControlCalls.push({ agentId, action });
-    this.callLog.push(`goal:${action}`);
-    if (this.failWith) throw this.failWith;
-    return action === "delete" ? null : {
-      id: "native-1",
-      objective: "Ship the goal bar",
-      status: action === "start" ? "active" : "paused",
-    };
   }
 
   async setThinking(
@@ -288,49 +265,6 @@ describe("AgentConfigSession", () => {
     });
   });
 
-  test("set goal objective: forwards the objective and emits an accepted response", async () => {
-    const { subsystem, emitted, operations } = makeSubsystem();
-
-    await subsystem.handleSetAgentGoalObjectiveRequest({
-      type: "set_agent_goal_objective_request",
-      agentId: "agent-1",
-      objective: "Ship the goal bar",
-      requestId: "req-1",
-    });
-
-    expect(operations.goalCalls).toEqual([{ agentId: "agent-1", objective: "Ship the goal bar" }]);
-    expect(emitted).toEqual([
-      {
-        type: "set_agent_goal_objective_response",
-        payload: { requestId: "req-1", agentId: "agent-1", accepted: true, error: null },
-      },
-    ]);
-  });
-
-  test("returns the native identity for a confirmed goal start", async () => {
-    const { subsystem, emitted, operations } = makeSubsystem();
-
-    await subsystem.handleControlAgentGoalRequest({
-      type: "control_agent_goal_request",
-      agentId: "agent-1",
-      action: "start",
-      requestId: "req-1",
-    });
-
-    expect(emitted).toEqual([
-      {
-        type: "control_agent_goal_response",
-        payload: {
-          requestId: "req-1",
-          agentId: "agent-1",
-          accepted: true,
-          error: null,
-          goal: { id: "native-1", objective: "Ship the goal bar", status: "active" },
-        },
-      },
-    ]);
-  });
-
   test("set thinking: forwards the args and emits an accepted response carrying the notice", async () => {
     const { subsystem, emitted, operations } = makeSubsystem();
     operations.thinkingNotice = { type: "warning", message: "Thinking budget reduced" };
@@ -384,25 +318,25 @@ describe("AgentConfigSession", () => {
     });
   });
 
-  test("apply: sets model before thinking and features last, in one accepted response", async () => {
+  test("apply: selects the model before an explicit Persistent request and applies features last", async () => {
     const { subsystem, emitted, operations } = makeSubsystem();
 
     await subsystem.handleAgentConfigApplyRequest({
       type: "agent.config.apply.request",
       agentId: "agent-1",
       config: {
-        modelId: "opus-5",
+        modelId: "openai-codex/codex",
         modeId: "plan",
-        thinkingOptionId: "high",
+        thinkingOptionId: "persistent",
         featureValues: { webSearch: true },
       },
       requestId: "req-1",
     });
 
     expect(operations.callLog).toEqual(["model", "mode", "thinking", "feature:webSearch"]);
-    expect(operations.modelCalls).toEqual([{ agentId: "agent-1", modelId: "opus-5" }]);
+    expect(operations.modelCalls).toEqual([{ agentId: "agent-1", modelId: "openai-codex/codex" }]);
     expect(operations.modeCalls).toEqual([{ agentId: "agent-1", modeId: "plan" }]);
-    expect(operations.thinkingCalls).toEqual([{ agentId: "agent-1", thinkingOptionId: "high" }]);
+    expect(operations.thinkingCalls).toEqual([{ agentId: "agent-1", thinkingOptionId: "persistent" }]);
     expect(operations.featureCalls).toEqual([
       { agentId: "agent-1", featureId: "webSearch", value: true },
     ]);

@@ -149,6 +149,9 @@ function getCloseButtonTestId(tab: WorkspaceTabDescriptor): string {
   if (tab.target.kind === "agent") {
     return `workspace-agent-close-${tab.target.agentId}`;
   }
+  if (tab.target.kind === "agent_btw") {
+    return `workspace-agent-btw-close-${tab.target.agentId}`;
+  }
   if (tab.target.kind === "prompt_analysis") {
     return `workspace-prompt-analysis-close-${tab.target.agentId}`;
   }
@@ -353,7 +356,8 @@ export function buildWorkspaceTabMenuEntries(
   }
 
   if (input.pluginEntries?.length) {
-    if (entries.length && entries[entries.length - 1].kind !== "separator") entries.push({ kind: "separator", key: "plugin-actions-start" });
+    if (entries.length && entries[entries.length - 1].kind !== "separator")
+      entries.push({ kind: "separator", key: "plugin-actions-start" });
     entries.push(...input.pluginEntries, { kind: "separator", key: "plugin-actions-end" });
   }
 

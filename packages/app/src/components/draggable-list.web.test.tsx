@@ -1,11 +1,10 @@
 /**
  * @vitest-environment jsdom
  */
-import React, { memo } from "react";
-import { act } from "react";
+import React, { act, memo } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { DraggableListDragHandleProps } from "./draggable-list.types";
+import type { DraggableListDragHandleProps, DraggableListProps } from "./draggable-list.types";
 import { DraggableList, type DraggableRenderItemInfo } from "./draggable-list.web";
 
 interface Item {
@@ -97,11 +96,14 @@ function renderDragHandle({ item, isActive, dragHandleProps }: DraggableRenderIt
   );
 }
 
-it("only starts a mouse reorder once vertical movement exceeds 6 pixels", () => {
+function startMouseGesture(
+  callbacks: Pick<DraggableListProps<Item>, "onDragBegin" | "onDragEnd" | "onReorder"> = {},
+) {
   act(() => {
     root?.render(
       <DraggableList
-        data={items}
+        data={[{ id: "one" }, { id: "two" }]}
+        {...callbacks}
         keyExtractor={keyExtractor}
         renderItem={renderDragHandle}
         scrollEnabled={false}
@@ -110,7 +112,7 @@ it("only starts a mouse reorder once vertical movement exceeds 6 pixels", () => 
     );
   });
 
-  const handle = container!.querySelector("button")!;
+  const handle = container!.querySelectorAll("button")[1]!;
   function mouse(type: string, clientX: number, clientY: number) {
     act(() => {
       handle.dispatchEvent(
@@ -126,12 +128,39 @@ it("only starts a mouse reorder once vertical movement exceeds 6 pixels", () => 
   }
 
   mouse("mousedown", 20, 20);
-  mouse("mousemove", 50, 20);
-  expect(handle.textContent).toBe("one");
-  mouse("mousemove", 50, 26);
-  expect(handle.textContent).toBe("one");
-  mouse("mousemove", 50, 27);
+  return { mouse, handle };
+}
+
+it.each([0, 12])("starts only beyond 6px vertically with %ipx of horizontal drift", (dx) => {
+  const onDragBegin = vi.fn();
+  const { mouse, handle } = startMouseGesture({ onDragBegin });
+  mouse("mousemove", 20 + dx, 26);
+  expect(handle.textContent).toBe("two");
+  expect(onDragBegin).not.toHaveBeenCalled();
+  mouse("mousemove", 20 + dx, 27);
   expect(handle.textContent).toBe("Dragging");
-  mouse("mouseup", 50, 27);
-  expect(handle.textContent).toBe("one");
+  expect(onDragBegin).toHaveBeenCalledTimes(1);
+  mouse("mouseup", 20 + dx, 27);
+  expect(handle.textContent).toBe("two");
+});
+
+describe.each(["onDragEnd", "onReorder"] as const)("horizontal drag with %s", (callback) => {
+  it.each([
+    [13, 0],
+    [13, 7],
+    [-13, 7],
+  ])("cancels the entire gesture after an initial move of (%i, %i)", (dx, dy) => {
+    const onDragBegin = vi.fn();
+    const commit = vi.fn();
+    const { mouse, handle } = startMouseGesture({ onDragBegin, [callback]: commit });
+    mouse("mousemove", 20 + dx, 20 + dy);
+    expect(handle.textContent).toBe("two");
+    mouse("mousemove", 400, 27);
+    mouse("mousemove", 500, 180);
+    mouse("mousemove", 20, 180);
+    expect(handle.textContent).toBe("two");
+    mouse("mouseup", 20, 180);
+    expect(onDragBegin).not.toHaveBeenCalled();
+    expect(commit).not.toHaveBeenCalled();
+  });
 });

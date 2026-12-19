@@ -467,8 +467,8 @@ test("same-workspace subagents remain valid and an archived root can be replaced
   }
 });
 
-test.each(["at creation", "after creation", "after unload"])(
-  "a parent agent can set a Goal objective %s",
+test.each(["at creation", "after creation"])(
+  "maps a parent agent's legacy workflow settings to Standard %s",
   async (when) => {
     const workdir = mkdtempSync(join(tmpdir(), "create-agent-goal-test-"));
     const storage = new AgentStorage(join(workdir, "agents"), logger);
@@ -501,8 +501,11 @@ test.each(["at creation", "after creation", "after unload"])(
         callerAgentId: parent.id,
       });
       const firstPrompt = "Inspect the repository before implementation";
-      const objective = "完成迁移\n验证旧数据仍可读取";
-      const features = { goal_objective: ` ${objective} `, workflow_mode: "goal" };
+      const features = {
+        goal_objective: "完成迁移\n验证旧数据仍可读取",
+        goal_status: "active",
+        workflow_mode: "goal",
+      };
       const sessionFile = join(workdir, "child.jsonl");
       const header = { type: "session", id: "omp-session-1", parentId: null, cwd: workdir };
       writeFileSync(sessionFile, `${JSON.stringify(header)}\n`);
@@ -531,27 +534,15 @@ test.each(["at creation", "after creation", "after unload"])(
       childRuntime.finishTurn();
       await agentManager.waitForAgentEvent(childId);
 
-      if (when !== "at creation") {
-        if (when === "after unload") await agentManager.closeAgent(childId);
+      if (when === "after creation") {
         await tools.executeTool("update_agent", { agentId: childId, settings: { features } });
-        expect((await runtime.latestSession().controlGoal("get")).goal).toBeNull();
-        await tools.executeTool("send_agent_prompt", {
-          agentId: childId,
-          prompt: "Proceed with implementation",
-          notifyOnFinish: false,
-        });
       }
       await agentManager.flush();
-      expect((await storage.get(childId))?.config?.featureValues).toMatchObject({
-        workflow_mode: "goal",
-        goal_objective: objective,
-      });
-      await vi.waitFor(async () => {
-        expect((await runtime.latestSession().controlGoal("get")).goal).toMatchObject({
-          objective,
-          status: "active",
-        });
-      });
+      const saved = await storage.get(childId);
+      expect(saved?.config?.featureValues).toEqual({ workflow_mode: "standard" });
+      expect(saved?.config?.thinkingOptionId).toBeUndefined();
+      expect(childRuntime.state.goal).toBeUndefined();
+      expect(childRuntime.setThinkingLevelRequests).toEqual([]);
     } finally {
       await removeRealAgentManagerWorkdir({ agentManager, storage, workdir });
     }

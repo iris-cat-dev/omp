@@ -20,8 +20,7 @@ export type TurnLivenessTransition =
   | { type: "stream_close"; turnId: string | null }
   | { type: "working_intent"; turnId: string; intent: string }
   | { type: "cancellation_started"; requestId: number }
-  | { type: "cancellation_settled"; requestId: number }
-  | { type: "destructive_close" };
+  | { type: "cancellation_settled"; requestId: number };
 
 export const TURN_LIVENESS_IDLE: TurnLiveness = {
   phase: "idle",
@@ -112,8 +111,6 @@ export function reduceTurnLiveness(
   current: TurnLiveness,
   transition: TurnLivenessTransition,
 ): TurnLiveness {
-  if (transition.type === "destructive_close") return TURN_LIVENESS_IDLE;
-
   if (transition.type === "cancellation_started") {
     if (current.cancellationRequestId === transition.requestId) return current;
     return { ...current, cancellationRequestId: transition.requestId };

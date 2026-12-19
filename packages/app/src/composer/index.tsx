@@ -155,6 +155,10 @@ import { pickDirectory } from "@/desktop/pick-directory";
 import type { PickedFile } from "@/attachments/picked-file";
 import { resolveComposerAttachmentSubmitFormat } from "@/composer/attachments/submit";
 import { composerWorkspaceAttachment } from "@/composer/attachments/workspace";
+import {
+  type ClearedContextAttachments,
+  removeSentContextAttachments,
+} from "@/composer/attachments/workspace-cleanup";
 import { useWorkspaceAttachmentsForScopes } from "@/attachments/workspace-attachments-store";
 import { readDroppedFileAttachments } from "@/composer/attachments/drop";
 import { getFileTypeLabel, MAX_FILE_ATTACHMENT_SIZE_BYTES } from "@/attachments/file-types";
@@ -1140,7 +1144,7 @@ function ComposerContentImpl({
     buildOutgoingAttachments,
     removeAttachment,
     openAttachment,
-    clearSentAttachments,
+    clearSentReviews,
     completeSubmit,
     resetSuppression,
   } = composerWorkspaceAttachment.useBinding({
@@ -1699,12 +1703,14 @@ function ComposerContentImpl({
       replaceUserInput("");
       setSelectedAttachments([]);
       resetSuppression();
-      clearSentAttachments(queuedAttachments);
+      clearSentReviews(queuedAttachments);
+      removeSentContextAttachments(queuedAttachments, attachmentScopeKeys);
     },
     [
       agentId,
       agentState.provider,
-      clearSentAttachments,
+      attachmentScopeKeys,
+      clearSentReviews,
       queueWriter,
       resetSuppression,
       setSelectedAttachments,
@@ -1725,6 +1731,7 @@ function ComposerContentImpl({
         messageInputRef.current?.getInputSnapshot().text ?? draftContentRef.current.text;
       const expectedDraftText = submitBehavior === "preserve-and-lock" ? submittedDraftText : "";
       const expectedDraftAttachments = submitBehavior === "preserve-and-lock" ? attachments : [];
+      let clearedContext: ClearedContextAttachments | undefined;
       const result = await withRetainedComposerImages(outgoingAttachments, () =>
         submitAgentInput({
           message: outgoingMessage,
@@ -1735,6 +1742,7 @@ function ComposerContentImpl({
           snapshot: {
             isCurrentTarget: () => currentTargetRef.current === composerTarget,
             isInputUnchanged: () =>
+              (clearedContext?.isUnchanged() ?? true) &&
               (messageInputRef.current?.getInputSnapshot().text ?? draftContentRef.current.text) ===
                 expectedDraftText &&
               areAttachmentsEqual({
@@ -1752,9 +1760,14 @@ function ComposerContentImpl({
           },
           submitMessage: ({ message: submitText, attachments: submitAttachments }) =>
             submitMessage(submitText, submitAttachments, undefined, actionTime),
-          clearDraft,
+          clearDraft: (lifecycle) => {
+            clearDraft(lifecycle);
+            clearedContext = removeSentContextAttachments(outgoingAttachments, attachmentScopeKeys);
+          },
           setUserInput: replaceUserInput,
           setAttachments: (nextAttachments) => {
+            // Only a guarded rejection restores the submitted attachment list.
+            if (nextAttachments.length > 0) clearedContext?.restore();
             const userAttachments =
               composerWorkspaceAttachment.userAttachmentsOnly(nextAttachments);
             draftContentRef.current = { ...draftContentRef.current, attachments: userAttachments };
@@ -1779,6 +1792,7 @@ function ComposerContentImpl({
     [
       allowEmptySubmit,
       attachments,
+      attachmentScopeKeys,
       client,
       composerTarget,
       clearDraft,
@@ -2734,24 +2748,6 @@ function ComposerContentImpl({
     }),
     [addImages, handleGenericFileItems, handleWorkspaceFileDropped],
   );
-  const openBtw = useCallback(() => {
-    onBtwCommand?.("");
-  }, [onBtwCommand]);
-  const btwShortcut = useMemo(
-    () =>
-      onBtwCommand ? (
-        <Button
-          size="xs"
-          variant="ghost"
-          accessibilityLabel={t("agentBtw.open")}
-          onPress={openBtw}
-          testID="agent-btw-open"
-        >
-          /btw
-        </Button>
-      ) : undefined,
-    [onBtwCommand, openBtw, t],
-  );
 
   return (
     <>
@@ -2848,7 +2844,6 @@ function ComposerContentImpl({
                   disabled={isSubmitLoading}
                   leftContent={leftContent}
                   rightLeadingContent={rightLeadingContent}
-                  rightContent={btwShortcut}
                   activeActionContent={activeActionContent}
                   isAgentRunning={isAgentRunning}
                   defaultSendBehavior={activeSendBehavior}

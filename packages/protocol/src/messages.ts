@@ -2608,39 +2608,6 @@ export const SetAgentFeatureResponseMessageSchema = z.object({
   payload: AgentActionResponsePayloadSchema,
 });
 
-export const SetAgentGoalObjectiveRequestMessageSchema = z.object({
-  type: z.literal("set_agent_goal_objective_request"),
-  agentId: z.string(),
-  objective: z.string().trim().min(1),
-  requestId: z.string(),
-});
-
-export const SetAgentGoalObjectiveResponseMessageSchema = z.object({
-  type: z.literal("set_agent_goal_objective_response"),
-  payload: AgentActionResponsePayloadSchema,
-});
-
-export const ControlAgentGoalRequestMessageSchema = z.object({
-  type: z.literal("control_agent_goal_request"),
-  agentId: z.string(),
-  action: z.enum(["start", "pause", "delete"]),
-  requestId: z.string(),
-});
-
-export const AgentGoalSnapshotSchema = z.object({
-  id: z.string().min(1),
-  objective: z.string().min(1),
-  status: z.enum(["active", "paused", "budget-limited", "complete", "dropped"]),
-});
-export type AgentGoalSnapshot = z.infer<typeof AgentGoalSnapshotSchema>;
-
-export const ControlAgentGoalResponseMessageSchema = z.object({
-  type: z.literal("control_agent_goal_response"),
-  payload: AgentActionResponsePayloadSchema.extend({
-    goal: AgentGoalSnapshotSchema.nullable().optional(),
-  }),
-});
-
 /**
  * Every agent-config value a client can change in one shot. Each field is
  * optional and an omitted field is left alone; `null` on model and thinking
@@ -2846,6 +2813,8 @@ export const AgentBtwRequestMessageSchema = z.object({
       type: z.literal("ask"),
       question: z.string(),
       recordId: z.string().optional(),
+      modelId: z.string().optional(),
+      thinkingOptionId: z.string().optional(),
     }),
     z.object({ type: z.literal("cancel"), recordId: z.string().optional() }),
     z.object({ type: z.literal("history") }),
@@ -4152,8 +4121,6 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   SetAgentProxyPolicyRequestMessageSchema,
   SetAgentThinkingRequestMessageSchema,
   SetAgentFeatureRequestMessageSchema,
-  SetAgentGoalObjectiveRequestMessageSchema,
-  ControlAgentGoalRequestMessageSchema,
   AgentConfigApplyRequestMessageSchema,
   AgentDetachRequestMessageSchema,
   AgentRewindRequestMessageSchema,
@@ -8279,8 +8246,6 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   SetAgentProxyPolicyResponseMessageSchema,
   SetAgentThinkingResponseMessageSchema,
   SetAgentFeatureResponseMessageSchema,
-  SetAgentGoalObjectiveResponseMessageSchema,
-  ControlAgentGoalResponseMessageSchema,
   AgentConfigApplyResponseMessageSchema,
   AgentDetachResponseMessageSchema,
   AgentRewindResponseMessageSchema,
@@ -8533,10 +8498,6 @@ export type SetAgentProxyPolicyResponseMessage = z.infer<
 >;
 export type SetAgentThinkingResponseMessage = z.infer<typeof SetAgentThinkingResponseMessageSchema>;
 export type SetAgentFeatureResponseMessage = z.infer<typeof SetAgentFeatureResponseMessageSchema>;
-export type SetAgentGoalObjectiveResponseMessage = z.infer<
-  typeof SetAgentGoalObjectiveResponseMessageSchema
->;
-export type ControlAgentGoalResponseMessage = z.infer<typeof ControlAgentGoalResponseMessageSchema>;
 export type AgentConfigApplyResponseMessage = z.infer<typeof AgentConfigApplyResponseMessageSchema>;
 export type AgentDetachResponseMessage = z.infer<typeof AgentDetachResponseMessageSchema>;
 export type AgentRewindResponseMessage = z.infer<typeof AgentRewindResponseMessageSchema>;
@@ -8863,10 +8824,6 @@ export type SetAgentProxyPolicyRequestMessage = z.infer<
 >;
 export type SetAgentThinkingRequestMessage = z.infer<typeof SetAgentThinkingRequestMessageSchema>;
 export type SetAgentFeatureRequestMessage = z.infer<typeof SetAgentFeatureRequestMessageSchema>;
-export type SetAgentGoalObjectiveRequestMessage = z.infer<
-  typeof SetAgentGoalObjectiveRequestMessageSchema
->;
-export type ControlAgentGoalRequestMessage = z.infer<typeof ControlAgentGoalRequestMessageSchema>;
 export type AgentConfigApplyRequestMessage = z.infer<typeof AgentConfigApplyRequestMessageSchema>;
 export type AgentDetachRequestMessage = z.infer<typeof AgentDetachRequestMessageSchema>;
 export type AgentPermissionResponseMessage = z.infer<typeof AgentPermissionResponseMessageSchema>;

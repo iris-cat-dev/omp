@@ -16,6 +16,7 @@ interface MigrationClient {
 function referencedAgentId(tab: WorkspaceTab): string | undefined {
   const target = tab.target;
   return target.kind === "agent" ||
+    target.kind === "agent_btw" ||
     target.kind === "background_process" ||
     target.kind === "prompt_analysis" ||
     (target.kind === "plugin" && target.context === "agent")

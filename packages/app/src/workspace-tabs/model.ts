@@ -46,6 +46,7 @@ export type WorkspaceTabTarget = (
       setup?: WorkspaceDraftTabSetup;
     }
   | { kind: "agent"; agentId: string }
+  | { kind: "agent_btw"; agentId: string }
   | { kind: "prompt_analysis"; agentId: string }
   | { kind: "provider_subagent"; parentAgentId: string; subagentId: string }
   | { kind: "terminal"; terminalId: string }

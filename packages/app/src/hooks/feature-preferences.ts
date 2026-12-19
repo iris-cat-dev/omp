@@ -9,10 +9,16 @@ export const WORKFLOW_LOCALE_FEATURE_ID = "workflow_locale";
 const DRAFT_FEATURE_COMPANION_IDS: Record<string, true> = {
   [WORKFLOW_MODE_FEATURE_ID]: true,
   [WORKFLOW_LOCALE_FEATURE_ID]: true,
-  goal_objective: true,
-  goal_status: true,
   [TEAM_SETUP_FEATURE_ID]: true,
 };
+
+function isRetiredGoalFeature(id: string): boolean {
+  return id === "goal_objective" || id === "goal_status";
+}
+
+function normalizeDraftWorkflowValue(id: string, value: unknown): unknown {
+  return id === WORKFLOW_MODE_FEATURE_ID && value === "goal" ? "standard" : value;
+}
 
 export function hasTeamWorkflowOption(feature: AgentFeature): boolean {
   return (
@@ -26,13 +32,33 @@ export function hasSelectedTeamWorkflowOption(feature: AgentFeature): boolean {
   return feature.type === "select" && feature.value === "team" && hasTeamWorkflowOption(feature);
 }
 
-export function withoutTeamWorkflowOption(features: AgentFeature[]): AgentFeature[] {
-  if (!features.some(hasTeamWorkflowOption)) return features;
-  return features.map((feature) =>
-    feature.id === WORKFLOW_MODE_FEATURE_ID && feature.type === "select"
-      ? { ...feature, options: feature.options.filter(({ id }) => id !== "team") }
-      : feature,
-  );
+export function resolveWorkflowFeatures(
+  features: AgentFeature[] | undefined,
+  provider: string | null | undefined,
+  allowTeam = false,
+): AgentFeature[] | undefined {
+  if (!features) return features;
+  const workflow = features.find((feature) => feature.id === WORKFLOW_MODE_FEATURE_ID);
+  const visible = features.some(({ id }) => isRetiredGoalFeature(id))
+    ? features.filter(({ id }) => !isRetiredGoalFeature(id))
+    : features;
+  if (workflow?.type !== "select") return visible;
+
+  // Session snapshots and cached model catalogs can predate the OMP workflow cutover.
+  const isRetired = (id: unknown) => id === "goal" || (provider === "omp" && id === "enhanced");
+  const hidden = ({ id }: { id: string }) => isRetired(id) || (!allowTeam && id === "team");
+  const value = isRetired(workflow.value) ? "standard" : workflow.value;
+  const resetEffective = isRetired(workflow.effectiveValue);
+  if (value === workflow.value && !resetEffective && !workflow.options.some(hidden)) {
+    return visible;
+  }
+  const next = {
+    ...workflow,
+    value,
+    ...(resetEffective ? { effectiveValue: "standard" } : {}),
+    options: workflow.options.filter((option) => !hidden(option)),
+  };
+  return visible.map((feature) => (feature === workflow ? next : feature));
 }
 
 export function retainDraftTeamValues(
@@ -56,7 +82,7 @@ export function retainDraftWorkflowValues(
   const retained: Record<string, unknown> = {};
   for (const featureId of Object.keys(DRAFT_FEATURE_COMPANION_IDS)) {
     if (Object.prototype.hasOwnProperty.call(featureValues, featureId)) {
-      retained[featureId] = featureValues[featureId];
+      retained[featureId] = normalizeDraftWorkflowValue(featureId, featureValues[featureId]);
     }
   }
   return retainDraftTeamValues(retained, supportsTeam);
@@ -72,9 +98,10 @@ export function pruneFeatureValues(
 
   for (const [featureId, value] of Object.entries(featureValues)) {
     if (
-      !availableFeatures.has(featureId) &&
-      featureId !== FAST_MODE_FEATURE_ID &&
-      DRAFT_FEATURE_COMPANION_IDS[featureId] !== true
+      isRetiredGoalFeature(featureId) ||
+      (!availableFeatures.has(featureId) &&
+        featureId !== FAST_MODE_FEATURE_ID &&
+        DRAFT_FEATURE_COMPANION_IDS[featureId] !== true)
     ) {
       changed = true;
       continue;
@@ -83,7 +110,7 @@ export function pruneFeatureValues(
     const normalizedValue =
       featureId === FAST_MODE_FEATURE_ID && feature
         ? normalizeFastModeFeatureValue(feature, value)
-        : value;
+        : normalizeDraftWorkflowValue(featureId, value);
     // Retain an unsupported tier for when its model returns; never coerce it to Fast.
     const retainedValue = normalizedValue === undefined ? value : normalizedValue;
     if (!Object.is(retainedValue, value)) changed = true;
@@ -118,6 +145,7 @@ export function applyFeatureValues(
   }
 
   return features.flatMap<AgentFeature>((feature) => {
+    if (isRetiredGoalFeature(feature.id)) return [];
     if (!Object.prototype.hasOwnProperty.call(featureValues, feature.id)) {
       return feature;
     }
@@ -125,7 +153,7 @@ export function applyFeatureValues(
     const value =
       feature.id === FAST_MODE_FEATURE_ID
         ? normalizeFastModeFeatureValue(feature, featureValues[feature.id])
-        : featureValues[feature.id];
+        : normalizeDraftWorkflowValue(feature.id, featureValues[feature.id]);
     // A saved tier that this definition cannot represent is unavailable, not
     // the native default and never an implicit ordinary Fast selection.
     if (value === undefined) return feature.id === FAST_MODE_FEATURE_ID ? [] : [feature];
@@ -147,17 +175,22 @@ export function resolveFeatureValues(args: {
   const next: Record<string, unknown> = {};
 
   for (const feature of args.features) {
+    if (isRetiredGoalFeature(feature.id)) continue;
     if (Object.prototype.hasOwnProperty.call(args.localFeatureValues, feature.id)) {
       const value = args.localFeatureValues[feature.id];
       const normalizedValue =
-        feature.id === FAST_MODE_FEATURE_ID ? normalizeFastModeFeatureValue(feature, value) : value;
+        feature.id === FAST_MODE_FEATURE_ID
+          ? normalizeFastModeFeatureValue(feature, value)
+          : normalizeDraftWorkflowValue(feature.id, value);
       if (normalizedValue !== undefined) next[feature.id] = normalizedValue;
       continue;
     }
     if (Object.prototype.hasOwnProperty.call(args.persistedFeatureValues, feature.id)) {
       const value = args.persistedFeatureValues[feature.id];
       const normalizedValue =
-        feature.id === FAST_MODE_FEATURE_ID ? normalizeFastModeFeatureValue(feature, value) : value;
+        feature.id === FAST_MODE_FEATURE_ID
+          ? normalizeFastModeFeatureValue(feature, value)
+          : normalizeDraftWorkflowValue(feature.id, value);
       if (normalizedValue !== undefined) next[feature.id] = normalizedValue;
     }
   }
@@ -176,7 +209,7 @@ export function resolveFeatureValues(args: {
   if (supportsWorkflow) {
     for (const featureId of Object.keys(DRAFT_FEATURE_COMPANION_IDS)) {
       if (Object.prototype.hasOwnProperty.call(args.localFeatureValues, featureId)) {
-        next[featureId] = args.localFeatureValues[featureId];
+        next[featureId] = normalizeDraftWorkflowValue(featureId, args.localFeatureValues[featureId]);
       }
     }
   }

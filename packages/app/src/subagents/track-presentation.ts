@@ -65,7 +65,7 @@ function rowStatusLabel(t: TFunction, row: SubagentRow): string {
   }
 }
 
-const STRICT_OMP_EFFORTS = ["off", "minimal", "low", "medium", "high", "xhigh"];
+const STRICT_OMP_EFFORTS = ["off", "minimal", "low", "medium", "high", "xhigh", "persistent"];
 
 function compactModelLabel(t: TFunction, row: SubagentRow): string {
   const reported = row.model?.trim();

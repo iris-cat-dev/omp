@@ -49,7 +49,7 @@ import { shouldPersistAgentFeatureValue } from "@/create-agent-preferences/prefe
 import {
   hasSelectedTeamWorkflowOption,
   hasTeamWorkflowOption,
-  withoutTeamWorkflowOption,
+  resolveWorkflowFeatures,
   WORKFLOW_LOCALE_FEATURE_ID,
   WORKFLOW_MODE_FEATURE_ID,
 } from "@/hooks/feature-preferences";
@@ -974,6 +974,7 @@ function ControlledAgentControls({
         )}
         {compactWorkflow ? (
           <DesktopFeatureItem
+            provider={provider}
             feature={compactWorkflow}
             disabled={disabled}
             openSelector={openSelector}
@@ -1213,6 +1214,7 @@ function DesktopAgentControlsContent(props: DesktopAgentControlsContentProps) {
             {visibleFeatures.map((feature) => (
               <SheetFeatureItem
                 key={`feature-${feature.id}`}
+                provider={provider}
                 feature={feature}
                 oauthAccounts={workflowQuotaAccounts}
                 disabled={
@@ -1230,6 +1232,7 @@ function DesktopAgentControlsContent(props: DesktopAgentControlsContentProps) {
         visibleFeatures?.map((feature) => (
           <DesktopFeatureItem
             key={`feature-${feature.id}`}
+            provider={provider}
             feature={feature}
             oauthAccounts={workflowQuotaAccounts}
             disabled={
@@ -1341,6 +1344,7 @@ function SheetAgentControlsContent(props: SheetAgentControlsContentProps) {
       {(visibleFeatures ?? []).map((feature) => (
         <SheetFeatureItem
           key={`feature-${feature.id}`}
+          provider={provider}
           feature={feature}
           oauthAccounts={oauthAccounts}
           disabled={
@@ -1385,17 +1389,9 @@ const WORKFLOW_OPTION_TRANSLATIONS = {
     label: "agentControls.features.workflow.chat",
     description: "agentControls.features.workflow.chatDescription",
   },
-  enhanced: {
-    label: "agentControls.features.workflow.enhanced",
-    description: "agentControls.features.workflow.enhancedDescription",
-  },
   plan: {
     label: "agentControls.features.workflow.plan",
     description: "agentControls.features.workflow.planDescription",
-  },
-  goal: {
-    label: "agentControls.features.workflow.goal",
-    description: "agentControls.features.workflow.goalDescription",
   },
   team: {
     label: "agentControls.features.workflow.team",
@@ -1421,6 +1417,7 @@ function getWorkflowOptionTranslations(optionId: string) {
 }
 
 function FeatureSelectComboboxOption({
+  provider,
   option,
   selected,
   active,
@@ -1429,6 +1426,7 @@ function FeatureSelectComboboxOption({
   featureIcon,
   iconColor,
 }: {
+  provider: string;
   option: ComboboxOption;
   selected: boolean;
   active: boolean;
@@ -1479,13 +1477,18 @@ function FeatureSelectComboboxOption({
         <View collapsable={false}>{item}</View>
       </TooltipTrigger>
       <TooltipContent side="right" align="center" offset={8}>
-        <Text style={styles.tooltipText}>{t(workflowTranslations.description)}</Text>
+        <Text style={styles.tooltipText}>
+          {option.id === "standard" && provider !== "omp"
+            ? t("agentControls.features.workflow.defaultDescription")
+            : t(workflowTranslations.description)}
+        </Text>
       </TooltipContent>
     </Tooltip>
   );
 }
 
 function DesktopFeatureItem({
+  provider,
   feature,
   oauthAccounts,
   disabled,
@@ -1495,6 +1498,7 @@ function DesktopFeatureItem({
   onActionComplete,
   compactToolbar = false,
 }: {
+  provider: string;
   feature: AgentFeature;
   disabled: boolean;
   oauthAccounts?: readonly OmpWorkflowQuotaDisplayAccount[];
@@ -1549,6 +1553,7 @@ function DesktopFeatureItem({
       onPress: () => void;
     }): ReactElement => (
       <FeatureSelectComboboxOption
+        provider={provider}
         option={args.option}
         selected={args.selected}
         active={args.active}
@@ -1569,6 +1574,7 @@ function DesktopFeatureItem({
     [
       feature.icon,
       feature.id,
+      provider,
       theme.colors.accent,
       theme.colors.foreground,
       theme.colors.palette.green,
@@ -1668,6 +1674,7 @@ function DesktopFeatureItem({
 }
 
 function SheetFeatureItem({
+  provider,
   feature,
   oauthAccounts,
   disabled,
@@ -1675,6 +1682,7 @@ function SheetFeatureItem({
   handleOpenChange,
   onSetFeature,
 }: {
+  provider: string;
   feature: AgentFeature;
   disabled: boolean;
   oauthAccounts?: readonly OmpWorkflowQuotaDisplayAccount[];
@@ -1724,6 +1732,7 @@ function SheetFeatureItem({
       onPress: () => void;
     }): ReactElement => (
       <FeatureSelectComboboxOption
+        provider={provider}
         option={args.option}
         selected={args.selected}
         active={args.active}
@@ -1744,6 +1753,7 @@ function SheetFeatureItem({
     [
       feature.icon,
       feature.id,
+      provider,
       theme.colors.accent,
       theme.colors.foreground,
       theme.colors.palette.green,
@@ -1853,9 +1863,8 @@ export const AgentControls = memo(function AgentControls({
     hostSupportsTeam &&
     agent.features?.some(hasTeamWorkflowOption);
   const features = useMemo(
-    () =>
-      canUseTeam || !agent?.features ? agent?.features : withoutTeamWorkflowOption(agent.features),
-    [agent?.features, canUseTeam],
+    () => resolveWorkflowFeatures(agent?.features, agent?.provider, canUseTeam),
+    [agent?.features, agent?.provider, canUseTeam],
   );
   const supportsConfigApply = useSessionStore(
     (state) => state.sessions[serverId]?.serverInfo?.features?.agentConfigApply === true,
@@ -2028,7 +2037,12 @@ export const AgentControls = memo(function AgentControls({
       if (!client || !agentProvider) {
         return;
       }
-      if (featureId === WORKFLOW_MODE_FEATURE_ID && value === "team" && !canUseTeam) return;
+      if (
+        featureId === WORKFLOW_MODE_FEATURE_ID &&
+        (value === "goal" || (value === "team" && !canUseTeam))
+      ) {
+        return;
+      }
       if (featureId === OMP_OAUTH_ACCOUNT_FEATURE_ID && agent?.status === "running") {
         toast.error(t("agentControls.quota.switchAfterTurn"));
         return;
@@ -2286,8 +2300,8 @@ export function DraftAgentControls({
     Boolean(teamSetup) &&
     supportsTeam;
   const visibleFeatures = useMemo(
-    () => (canUseTeam || !features ? features : withoutTeamWorkflowOption(features)),
-    [canUseTeam, features],
+    () => resolveWorkflowFeatures(features, selectedProvider, canUseTeam),
+    [canUseTeam, features, selectedProvider],
   );
   const mappedThinkingOptions = useMemo<AgentControlOption[]>(
     () => toThinkingControlOptions(thinkingOptions),

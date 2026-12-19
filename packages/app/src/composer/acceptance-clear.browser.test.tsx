@@ -12,6 +12,10 @@ import { browserAfterPaintScheduler } from "./after-paint-publication";
 import type { AgentInputDraft } from "./draft/input-draft";
 import type { ComposerSendStatus, MessagePayload } from "./types";
 import type { UserComposerAttachment } from "@/attachments/types";
+import {
+  resetWorkspaceAttachmentsStore,
+  useWorkspaceAttachmentsStore,
+} from "@/attachments/workspace-attachments-store";
 import { MessageSendStatusDivider } from "@/components/message-divider";
 import { __setAttachmentStoreForTests } from "@/attachments/store";
 import { useDraftStore } from "@/stores/draft-store";
@@ -146,7 +150,11 @@ function submitMessage(payload: MessagePayload): Promise<void> {
   return promise;
 }
 
-function Harness({ agentId, directSend, onBtwCommand }: {
+function Harness({
+  agentId,
+  directSend,
+  onBtwCommand,
+}: {
   agentId: string;
   directSend?: boolean;
   onBtwCommand?: (question: string) => boolean;
@@ -277,33 +285,50 @@ beforeEach(async () => {
 afterEach(() => {
   vi.useRealTimers();
   act(() => root.unmount());
+  resetWorkspaceAttachmentsStore();
   container.remove();
   __setAttachmentStoreForTests(null);
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
-it.each([false, true])("handles /btw locally during an active turn (modified Enter: %s)", async (ctrlKey) => {
-  sendSettings.sendBehavior = "steer";
-  const agentId = "agent-a";
-  const store = useSessionStore.getState();
-  store.initializeSession(serverId, null as unknown as DaemonClient);
-  store.applyAgentTurnLiveness(serverId, agentId, {
-    type: "stream_open",
-    turn: { turnId: "main-turn", startedAt: new Date() },
-  });
-  const onBtwCommand = vi.fn(() => true);
-  await act(async () => root.render(<Harness agentId={agentId} onBtwCommand={onBtwCommand} />));
+it.each([false, true])(
+  "handles /btw locally during an active turn without rendering a /btw composer button (modified Enter: %s)",
+  async (ctrlKey) => {
+    sendSettings.sendBehavior = "steer";
+    const agentId = "agent-a";
+    const store = useSessionStore.getState();
+    store.initializeSession(serverId, null as unknown as DaemonClient);
+    store.applyAgentTurnLiveness(serverId, agentId, {
+      type: "stream_open",
+      turn: { turnId: "main-turn", startedAt: new Date() },
+    });
+    const onBtwCommand = vi.fn(() => true);
+    await act(async () => root.render(<Harness agentId={agentId} onBtwCommand={onBtwCommand} />));
 
-  act(() => {
-    edit("/btw Why?");
-    enter(ctrlKey);
-  });
-  expect(onBtwCommand).toHaveBeenCalledExactlyOnceWith("Why?");
-  expect(submissions).toEqual([]);
-  expect(useSessionStore.getState().sessions[serverId]?.queuedMessages.get(agentId) ?? []).toEqual([]);
-  expect(textarea().value).toBe("");
-});
+    expect(container.querySelector('[data-testid="agent-btw-open"]')).toBeNull();
+    expect(container.textContent).not.toContain("/btw");
+
+    act(() => {
+      edit("/btw");
+      enter(ctrlKey);
+    });
+    expect(onBtwCommand).toHaveBeenCalledExactlyOnceWith("");
+    expect(textarea().value).toBe("");
+
+    onBtwCommand.mockClear();
+    act(() => {
+      edit("/btw Why?");
+      enter(ctrlKey);
+    });
+    expect(onBtwCommand).toHaveBeenCalledExactlyOnceWith("Why?");
+    expect(submissions).toEqual([]);
+    expect(
+      useSessionStore.getState().sessions[serverId]?.queuedMessages.get(agentId) ?? [],
+    ).toEqual([]);
+    expect(textarea().value).toBe("");
+  },
+);
 
 it("does not send or clear an unsupported draft /btw invocation", async () => {
   const agentId = "agent-a";
@@ -466,8 +491,9 @@ it("prepares an unloaded conversation only when edited and shows restoration whi
   const waiting = divider.getByText(i18n.t("composer.input.waitingForMessageConfirmation"));
   await expect.element(waiting).toBeVisible();
   await act(async () => {
-    const submission = useSessionStore.getState().sessions[serverId]!.messageSubmissions
-      .get(agentId)![0]!;
+    const submission = useSessionStore
+      .getState()
+      .sessions[serverId]!.messageSubmissions.get(agentId)![0]!;
     store.setAgentStreamState(serverId, agentId, {
       acknowledgedClientMessageIds: [submission.clientMessageId],
     });
@@ -497,6 +523,59 @@ it("prepares an unloaded conversation only when edited and shows restoration whi
 });
 
 describe("Composer parent acceptance and deferred draft publication", () => {
+  it.each(["accepted", "rejected", "rejected after a new reference"] as const)(
+    "clears previous conversations immediately and reconciles the draft when %s",
+    async (outcome) => {
+      const scopeKey = draftKey("agent-a");
+      const history = ["Design", "Pose", "Lighting"].map((title) => ({
+        kind: "chat_history" as const,
+        id: `chat_history:${title}`,
+        attachment: {
+          type: "text" as const,
+          mimeType: "text/plain" as const,
+          contextKind: "chat_history" as const,
+          title,
+          text: `Notes on ${title}`,
+        },
+        source: { serverId, agentId: title },
+      }));
+      const store = useWorkspaceAttachmentsStore.getState();
+      store.setWorkspaceAttachments({ scopeKey, attachments: history });
+      seed("agent-a", initialAttachments);
+      await show();
+      const pills = () =>
+        container.querySelectorAll('[data-testid="composer-chat-history-attachment-pill"]');
+      expect(pills()).toHaveLength(3);
+      act(() => enter());
+      expect(submissions[0]?.payload.attachments).toEqual([...initialAttachments, ...history]);
+      expect(container.querySelector('[data-testid="composer-attachment-tray"]')).toBeNull();
+
+      if (outcome !== "rejected") {
+        // A fresh reference to the same conversation belongs to the next message.
+        act(() => store.addWorkspaceAttachment({ scopeKey, attachment: { ...history[0]! } }));
+        expect(pills()).toHaveLength(1);
+        if (outcome === "accepted") {
+          await accept();
+        } else {
+          vi.spyOn(console, "error").mockImplementation(() => {});
+          await act(async () => submissions[0]!.reject(new Error("Send failed")));
+          expect(textarea().value).toBe("");
+          expect(draft.attachments).toEqual([]);
+        }
+        expect(pills()).toHaveLength(1);
+        expect(pills()[0]?.textContent).toContain("Design");
+      } else {
+        vi.spyOn(console, "error").mockImplementation(() => {});
+        await act(async () => submissions[0]!.reject(new Error("Send failed")));
+        expect(textarea().value).toBe("Earlier edit");
+        expect(pills()).toHaveLength(3);
+        act(() => enter());
+        expect(submissions[1]?.payload.attachments).toEqual([...initialAttachments, ...history]);
+        await act(async () => submissions[1]!.accept());
+      }
+    },
+  );
+
   it.each<{ name: string; attachments: UserComposerAttachment[] }>([
     { name: "images and uploaded files", attachments: initialAttachments },
     { name: "an empty attachment array", attachments: [] },

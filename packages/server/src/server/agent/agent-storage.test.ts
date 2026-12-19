@@ -185,6 +185,68 @@ describe("AgentStorage", () => {
     });
   });
 
+  test.each([
+    ["enhanced", "plan", "standard", "plan"],
+    ["plan", "enhanced", "plan", "standard"],
+    ["goal", "plan", "standard", "plan"],
+    ["chat", "goal", "chat", "standard"],
+    ["goal", "goal", "standard", "standard"],
+    ["standard", "standard", "standard", "standard"],
+  ])(
+    "restores a cold OMP workflow selection of %s from %s without advertising retired options",
+    async (selected, previous, expected, baseline) => {
+      const legacy = createManagedAgent({
+        provider: "omp",
+        config: {
+          featureValues: {
+            workflow_mode: selected,
+            omp_workflow_resume_from: previous,
+            goal_objective: "Preserve the original journal",
+            goal_status: "completed",
+            workflow_locale: "zh-CN",
+          },
+        },
+      });
+      const options = [
+        { id: "standard", label: "Standard" },
+        { id: "plan", label: "Plan" },
+        { id: "team", label: "Team" },
+      ];
+      legacy.features = [
+        {
+          type: "select",
+          id: "workflow_mode",
+          label: "Workflow",
+          value: selected,
+          effectiveValue: selected,
+          options: [
+            ...options,
+            { id: "enhanced", label: "Enhanced" },
+            { id: "goal", label: "Goal" },
+          ],
+        },
+      ];
+      await storage.applySnapshot(legacy);
+      await storage.flush();
+
+      const restored = await new AgentStorage(storagePath, logger).get(legacy.id);
+      if (!restored) throw new Error("Expected persisted OMP workflow");
+      expect(buildConfigOverrides(restored).featureValues).toEqual({
+        workflow_mode: expected,
+        omp_workflow_resume_from: baseline,
+        workflow_locale: "zh-CN",
+      });
+      expect(restored.features).toEqual([
+        expect.objectContaining({
+          id: "workflow_mode",
+          value: expected,
+          effectiveValue: expected,
+          options,
+        }),
+      ]);
+    },
+  );
+
   test("restores agent prompt sources by native ID after storage and native history reload", async () => {
     const agent = createManagedAgent({ id: "receiving-agent", provider: "omp" });
     await storage.applySnapshot(agent);

@@ -202,15 +202,17 @@ OMP Plan uses the session's read-only SDK workflow. The agent writes `local://<s
 
 When an unresolved choice would change scope, compatibility, permissions, or acceptance, Plan asks through the normal question card and waits for an answer without a timeout. The answer is recorded in the Markdown before review. A question and a proposal sent in the same tool batch cannot open a review.
 
-In an OMP conversation, **Save goal** stores the objective draft. **Start goal** uses the
-SDK's native `goal` RPC and returns the confirmed goal ID, objective, and status. Starting
-a goal during a turn leaves that turn running; an idle Desktop SDK conversation starts
-its own goal turn. Pausing and resuming keep the same goal ID. If the runtime rejects the
-request, the Desktop client receives the reason. A repeated start for the same draft in
-the loaded session reuses the confirmed result; if neither a reply nor native state can
-confirm the first attempt, Desktop reports it as unconfirmed instead of sending another
-create. The external CLI backend requires native `goal` RPC support; automatic continuation
-there follows the CLI's `goal.continuationModes` setting.
+Persistent thinking uses `set_thinking_level` only on model rows that report
+`persistent` in their supported efforts. Desktop confirms the effective level in
+`get_state` rather than treating the RPC acknowledgement as confirmation. Codex
+serializes Persistent as `disabled`, distinct from thinking off (`none`), and sends
+a renewable task deadline as a developer message. Side requests do not inherit
+that deadline.
+
+Desktop no longer offers Goal as a workflow. Old selections and drafts open as
+Standard without changing the thinking selection. Desktop disables native Goal
+instructions and tools for its sessions; the journal and ordinary history remain
+available, and the standalone OMP CLI still has its native Goal mode.
 
 `debug` is enabled in Node RPC hosts, including Desktop and SDK-backed remote sessions, subject to the normal `debug.enabled` setting, tool allowlists, and explicit denials. DAP adapter launch and `runInTerminal` use the shared cross-runtime process manager; stdio, TCP, and platform-specific socket transports no longer require Bun. Install/configure the target language's debugger adapter separately. Rebuild the SDK and recreate existing session hosts to load the repaired transport and tool registry; already-running hosts retain their loaded code.
 
@@ -366,7 +368,7 @@ safe unload. Busy/shared resources and background dependencies reject release.
 Non-OMP sessions keep their provider-specific loading path. Automatic credential
 lookup skips retry delays when there is no multi-account automatic selection.
 
-Enhanced workflows synchronize the interface language immediately before sending
+OMP conversations synchronize the interface language immediately before sending
 a message, not when the composer mounts. Opening cold history therefore stays
 read-only; explicitly changing the workflow still synchronizes the language
 immediately.
@@ -395,7 +397,14 @@ managers and deterministic verification; zero disables retirement.
 
 Cold OMP snapshots retain saved workflow features and approval-mode options.
 The composer reads active-directory entries or retained agent details, so
-retirement does not reset controls or skip enhanced-workflow language sync.
+retirement does not reset controls or skip workflow language sync.
+
+Standard is the default OMP workflow. Desktop relies on the SDK's retry policy
+(`retry.enabled` defaults to `true`, `retry.maxRetries` to `10`) rather than
+replaying a failed prompt. Transport retries can recover before the SDK emits
+`auto_retry_start`. Once a session retry starts, keep the turn active across
+non-terminal `agent_end` events. A terminal failure must not start another retry
+loop in Desktop.
 
 Build a development SDK/server or a release SDK/unpacked application:
 

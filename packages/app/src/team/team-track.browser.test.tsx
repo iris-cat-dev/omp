@@ -354,6 +354,7 @@ it("toggles the parallel Team Workbench, inspects OMP and agy worker details, co
                     favoriteKey: "omp:openai-codex/gpt-5.4",
                     modelLabel: "GPT-5.4",
                     intelligenceScore: 95,
+                    thinkingOptions: [{ id: "low", label: "Low" }],
                   },
                   {
                     provider: "omp",
@@ -533,6 +534,12 @@ it("toggles the parallel Team Workbench, inspects OMP and agy worker details, co
     await page.getByRole("menuitem", { name: "OpenAI" }).click();
     await page.getByTestId("team-setup-reviewer-model").click();
     await page.getByTestId("team-model-option-openai-codex/gpt-5.4").click();
+    const reviewerThinking = page.getByTestId("team-setup-reviewer-model-thinking");
+    await expect.element(reviewerThinking).toBeVisible();
+    await reviewerThinking.click();
+    await page.getByRole("menuitem", { name: "Low" }).click();
+    await page.getByTestId("team-setup-reviewer-model").click();
+    await page.getByTestId("team-model-option-openai-codex/gpt-5.4").click();
     await page.getByTestId("team-setup-reviewer-model-account").click();
     await page.getByTestId("team-setup-reviewer-model-account-22").click();
     await expect
@@ -583,6 +590,7 @@ it("toggles the parallel Team Workbench, inspects OMP and agy worker details, co
       reviewerName: "Security Auditor",
       leadAccountId: "11",
       reviewerModelId: "openai-codex/gpt-5.4",
+      reviewerThinkingOptionId: "low",
       reviewerAccountId: "22",
       reviewGate: true,
       maxParallel: 4,
@@ -633,16 +641,20 @@ it("toggles the parallel Team Workbench, inspects OMP and agy worker details, co
       .toHaveTextContent("Automatic selection");
     await page.getByTestId("team-setup-reviewer-model-account").click();
     await page.getByTestId("team-setup-reviewer-model-account-automatic").click();
+    await reviewerThinking.click();
+    await page.getByRole("menuitem", { name: "Default" }).click();
     await expect
       .element(page.getByTestId("team-setup-reviewer-model-account"))
       .toHaveTextContent("Automatic selection");
     await page.getByTestId("team-setup-apply").click();
     expect(draftApplied).not.toHaveProperty("reviewerAccountId");
+    expect(draftApplied).not.toHaveProperty("reviewerThinkingOptionId");
     expect((draftApplied as TeamSetup | null)?.workers[0]).not.toHaveProperty("accountId");
 
     await page.getByTestId("team-setup-rules-toggle").click();
     await page.getByTestId("team-setup-presets").click();
     await page.getByText("Pinned accounts", { exact: true }).click();
+    await expect.element(reviewerThinking).toHaveTextContent("Low");
     await expect
       .element(page.getByTestId("team-setup-reviewer-model-account"))
       .toHaveTextContent("backup@example.test");
@@ -842,6 +854,79 @@ it("opens the compact overview for progress, approval, and archived worker trans
     container.remove();
     useSessionStore.getState().clearSession(SERVER_ID);
     await page.viewport(1024, 768);
+    vi.unstubAllGlobals();
+  }
+});
+
+const noop = () => undefined;
+
+function createReplyCheckpointFixture() {
+  const { view, member } = createCompactTeamFixture();
+  const waiting: TeamView = {
+    ...view,
+    cycle: {
+      ...view.cycle!,
+      phase: "awaiting_user",
+      workers: [makeWorker(1, "Draft Worker", "completed", { summary: "Draft ready." })],
+      reviewGate: { state: "waiting", required: 2, passed: 0 },
+    },
+  };
+  return { waiting, member };
+}
+
+it("shows a reply checkpoint instead of a Continue action", async () => {
+  vi.stubGlobal("React", React);
+  await i18n.changeLanguage("en");
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  const { waiting, member } = createReplyCheckpointFixture();
+  const onControl = vi.fn(async () => undefined);
+
+  try {
+    await act(async () => {
+      root.render(
+        <>
+          <TeamTrack
+            view={waiting}
+            selected
+            compact={false}
+            connection="ready"
+            lead={member}
+            workbenchOpen
+            onToggleWorkbench={noop}
+          />
+          <TeamWorkbench
+            mode="live"
+            presentation="column"
+            containerWidth={900}
+            open
+            activeTab="tasks"
+            onTabChange={noop}
+            onClose={noop}
+            providers={NO_PROVIDERS}
+            view={waiting}
+            selected
+            runtimeAvailable
+            connection="ready"
+            onControl={onControl}
+          />
+        </>,
+      );
+    });
+    await expect
+      .element(page.getByRole("button", { name: /Waiting for your reply/ }))
+      .toBeVisible();
+    await expect
+      .element(
+        page.getByText("Reply directly in the lead’s conversation to continue this Team cycle."),
+      )
+      .toBeVisible();
+    await expect.element(page.getByTestId("team-workbench-resume")).not.toBeInTheDocument();
+    await expect.element(page.getByTestId("team-workbench-stop")).toBeVisible();
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
     vi.unstubAllGlobals();
   }
 });

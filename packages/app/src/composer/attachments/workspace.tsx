@@ -13,11 +13,7 @@ import {
   userAttachmentsOnly,
   workspaceAttachmentToSubmitAttachment,
 } from "@/attachments/workspace-attachment-utils";
-import {
-  getAttachmentKey,
-  removeSentContextAttachments,
-  removeWorkspaceAttachmentsMatching,
-} from "./workspace-cleanup";
+import { getAttachmentKey, removeWorkspaceAttachmentsMatching } from "./workspace-cleanup";
 import { useClearReviewDraft } from "@/review/store";
 
 interface WorkspaceAttachmentBindingInput {
@@ -45,7 +41,7 @@ interface ComposerWorkspaceAttachmentBinding {
   buildOutgoingAttachments: (normalAttachments: UserComposerAttachment[]) => ComposerAttachment[];
   removeAttachment: (input: RemoveWorkspaceAttachmentInput) => boolean;
   openAttachment: (input: OpenWorkspaceAttachmentInput) => boolean;
-  clearSentAttachments: (attachments: readonly ComposerAttachment[]) => void;
+  clearSentReviews: (attachments: readonly ComposerAttachment[]) => void;
   completeSubmit: (input: CompleteSubmitInput) => void;
   resetSuppression: () => void;
 }
@@ -148,14 +144,13 @@ function useWorkspaceAttachmentBinding({
     setSuppressedKeys((current) => (current.includes(key) ? current : [...current, key]));
   }, []);
 
-  const clearSentAttachments = useCallback(
+  const clearSentReviews = useCallback(
     (attachments: readonly ComposerAttachment[]) => {
       for (const attachment of attachments) {
         if (attachment.kind === "review") {
           clearReviewDraft({ key: attachment.reviewDraftKey });
         }
       }
-      removeSentContextAttachments(attachments);
     },
     [clearReviewDraft],
   );
@@ -199,13 +194,13 @@ function useWorkspaceAttachmentBinding({
   const completeSubmit = useCallback(
     ({ result, outgoingAttachments }: CompleteSubmitInput) => {
       if (result === "submitted") {
-        clearSentAttachments(outgoingAttachments);
+        clearSentReviews(outgoingAttachments);
       }
       if (result === "queued" || result === "submitted" || result === "failed") {
         resetSuppression();
       }
     },
-    [clearSentAttachments, resetSuppression],
+    [clearSentReviews, resetSuppression],
   );
 
   return {
@@ -213,7 +208,7 @@ function useWorkspaceAttachmentBinding({
     buildOutgoingAttachments,
     removeAttachment,
     openAttachment,
-    clearSentAttachments,
+    clearSentReviews,
     completeSubmit,
     resetSuppression,
   };

@@ -15,13 +15,13 @@ Read assistant output, inspect/save images, open workspace links safely, and con
 
 ## Sending messages
 
-Sending immediately clears the composer and adds one message to the conversation, before workspace validation, workflow-language synchronization, attachment encoding, or host acceptance completes. Sending/loading indicators remain active until submission finishes. The host's canonical message reconciles with the local row by client message ID rather than creating a duplicate.
+Sending immediately clears the composer and adds one message to the conversation, before workspace validation, workflow-language synchronization, attachment encoding, or host acceptance completes. **Previous conversation** cards move with the message just like images and files. Referencing the same conversation again while waiting adds it to the next draft. Sending/loading indicators remain active until submission finishes. The host's canonical message reconciles with the local row by client message ID rather than creating a duplicate.
 
 If validation or sending fails, the unacknowledged local row is removed and the error is shown. The submitted text and attachments return to an empty composer without overwriting newer input or another conversation's draft. A message already acknowledged by the host remains in the conversation.
 
 Select transcript text and choose **Quote content** from its right-click menu to append a quoted-content attachment without replacing the current draft. The menu uses the text captured when it opened, so focus changes or newer transcript output do not discard the quote. Touch/compact browsers also offer **Quote** and **Ask** selection actions.
 
-Choose **Ask** to open a new **Chat** draft beside the source conversation in the same workspace. The selected text appears as a removable quote in the new composer. Type and send a question to start the secondary conversation; opening the draft sends nothing and leaves the original conversation and its draft unchanged. **Settings → Metadata generation → Quick Ask** controls the starting model. In Automatic, the draft starts with the source conversation's model.
+Choose **Ask** (available on conversations that support `/btw`) to open the **Side questions** split pane beside the source conversation. The selected text appears as a removable quote in the side-question composer. Type and send a question to ask about the excerpt with full conversation context and prompt-cache reuse; opening the pane sends nothing and leaves the original conversation and its draft unchanged. **Settings → Metadata generation → Side questions (`/btw`)** controls the default model, or leave it on Automatic to follow the current conversation's model and thinking level. See [Side questions (`/btw`)](conversations.md#side-questions-btw).
 
 Uploaded-file attachments preserve their Unicode basename in the composer, message, and agent input. Disk storage names are sanitized separately; path prefixes and control characters are not accepted as display names.
 

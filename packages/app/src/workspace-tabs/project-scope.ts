@@ -219,6 +219,7 @@ function correctKnownProjectResourceOwners(input: MigrationInput): {
       const target = tab.target;
       const agentId =
         target.kind === "agent" ||
+        target.kind === "agent_btw" ||
         target.kind === "background_process" ||
         target.kind === "prompt_analysis"
           ? target.agentId
@@ -343,6 +344,7 @@ export function migrateLegacyProjectLayouts(input: MigrationInput): {
     const isCheckoutContext = (tab: WorkspaceTab) =>
       Boolean(tab.target.workspaceId) ||
       tab.target.kind === "agent" ||
+      tab.target.kind === "agent_btw" ||
       tab.target.kind === "provider_subagent" ||
       tab.target.kind === "background_process" ||
       tab.target.kind === "prompt_analysis" ||
@@ -375,6 +377,7 @@ export function migrateLegacyProjectLayouts(input: MigrationInput): {
     const bound = normalizeWorkspaceOpaqueId(target.workspaceId);
     const agentId =
       target.kind === "agent" ||
+      target.kind === "agent_btw" ||
       target.kind === "background_process" ||
       target.kind === "prompt_analysis"
         ? target.agentId

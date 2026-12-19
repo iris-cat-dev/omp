@@ -1031,6 +1031,12 @@ export class Session {
         if (isSessionRpcAllowed(this.scopes, msg.type)) this.emitForSource(msg, source);
       },
       serviceOrigin: this.serviceOrigin,
+      authorizeServiceCapability: (capability) => {
+        if (!this.servicePluginId || !this.authorizeServiceCapability) {
+          throw new Error(`Plugin capability is not granted: ${capability}`);
+        }
+        this.authorizeServiceCapability(capability);
+      },
     });
     this.agentConfigSession = new AgentConfigSession({
       host: {
@@ -1056,9 +1062,6 @@ export class Session {
         setProxyPolicy: (agentId, policy) => agentManager.setAgentProxyPolicy(agentId, policy),
         setFeature: (agentId, featureId, value) =>
           agentManager.setAgentFeature(agentId, featureId, value),
-        setGoalObjective: (agentId, objective) =>
-          agentManager.setAgentGoalObjective(agentId, objective),
-        controlGoal: (agentId, action) => agentManager.controlAgentGoal(agentId, action),
         setThinking: (agentId, thinkingOptionId) =>
           agentManager.setAgentThinkingOption(agentId, thinkingOptionId),
       },
@@ -2016,7 +2019,7 @@ export class Session {
   ): AgentSnapshotPayload {
     const payload = buildStoredAgentPayload(record, registeredProviderIds);
     if (record.provider === "antigravity") {
-      let features = record.features;
+      let features = payload.features;
       if (
         record.workspaceId &&
         !record.archivedAt &&
@@ -2046,7 +2049,7 @@ export class Session {
     if (record.provider !== "omp") {
       return payload;
     }
-    let features = record.features;
+    let features = payload.features;
     if (
       record.workspaceId &&
       !record.archivedAt &&
@@ -2831,10 +2834,6 @@ export class Session {
         return this.agentConfigSession.handleSetAgentProxyPolicyRequest(msg);
       case "set_agent_feature_request":
         return this.agentConfigSession.handleSetAgentFeatureRequest(msg);
-      case "set_agent_goal_objective_request":
-        return this.agentConfigSession.handleSetAgentGoalObjectiveRequest(msg);
-      case "control_agent_goal_request":
-        return this.agentConfigSession.handleControlAgentGoalRequest(msg);
       case "set_agent_thinking_request":
         return this.agentConfigSession.handleSetAgentThinkingRequest(msg);
       case "agent.config.apply.request":
@@ -8638,7 +8637,19 @@ export class Session {
         const loaded = await ensureUnarchivedAgentLoaded(agentId, deps);
         const btw = loaded.session?.btw;
         if (!btw) throw new Error(unavailable);
-        return { type: "ask", record: await btw.ask(action.question, action.recordId) };
+        const options =
+          action.modelId !== undefined || action.thinkingOptionId !== undefined
+            ? {
+                ...(action.modelId !== undefined ? { modelId: action.modelId } : {}),
+                ...(action.thinkingOptionId !== undefined
+                  ? { thinkingOptionId: action.thinkingOptionId }
+                  : {}),
+              }
+            : undefined;
+        return {
+          type: "ask",
+          record: await btw.ask(action.question, action.recordId, options),
+        };
       }
       case "cancel": {
         if (record?.archivedAt) throw new Error(`Agent is archived: ${agentId}`);

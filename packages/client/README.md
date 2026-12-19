@@ -28,6 +28,23 @@ The public API is the package root. Imports under `@omp-desktop/client/internal/
 
 See the [public API definitions](./src/index.ts) for agents, workspaces, provider discovery, events, and the API reference. Runnable TypeScript patterns live in [`examples/`](./examples/README.md).
 
+## Teams
+
+Use `client.teams.get(leadId)` for a snapshot or `client.teams.activity(leadId, cycle)` for messages and shared notes. Pass the activity page's `nextCursor` as `after` to read the next page when `hasMore` is true.
+
+`watch()` acquires a lease on the current connection and returns its initial `view`. Use `teams.subscribe()` for revision notifications. Release the lease with `unsubscribe()`; the daemon watch stays active while another consumer on that connection still holds a lease. Acquire a new lease after reconnecting.
+
+```ts
+const watch = await client.teams.watch(leadId, { includeAssignments: false });
+try {
+  console.log(watch.view);
+} finally {
+  await watch.unsubscribe();
+}
+```
+
+Team controls, messages, and note writes resolve without returning a snapshot or activity. In active plugins, `agents.events` grants Team reads and watches, and `agents.prompt` grants Team writes. Both require explicit declaration and approval, including for legacy plugins. The host releases plugin watches and event listeners when the activation ends.
+
 ## Workspace files
 
 Use `client.workspaceFiles` to read or save UTF-8 text on the daemon that owns a workspace. Pass its registered `workspaceId` and a forward-slash relative `path`. `scope: "project"` starts at the project root; `scope: "workspace"` starts at the workspace checkout.

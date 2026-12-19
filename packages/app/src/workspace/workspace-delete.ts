@@ -9,7 +9,6 @@ import type { ConfirmDialogInput } from "@/utils/confirm-dialog";
 import {
   captureWorkspaceTabCleanup,
   closeWorkspaceAgentTabs,
-  type WorkspaceTabCleanupSnapshot,
 } from "@/workspace/workspace-tab-cleanup";
 
 export interface DeleteWorkspaceInput {
@@ -98,24 +97,6 @@ export function buildWorkspaceDeleteConfirmation(
 
 type DeleteWorkspaceClient = Pick<DaemonClient, "deleteWorkspace">;
 
-function removeAgentIds<T>(current: Map<string, T>, agentIds: ReadonlySet<string>): Map<string, T> {
-  let next: Map<string, T> | null = null;
-  for (const agentId of agentIds) {
-    if (!current.has(agentId)) {
-      continue;
-    }
-    next ??= new Map(current);
-    next.delete(agentId);
-  }
-  return next ?? current;
-}
-
-function removeDeletedWorkspaceAgents(snapshot: WorkspaceTabCleanupSnapshot): void {
-  const store = useSessionStore.getState();
-  store.setAgents(snapshot.serverId, (current) => removeAgentIds(current, snapshot.agentIds));
-  store.setAgentDetails(snapshot.serverId, (current) => removeAgentIds(current, snapshot.agentIds));
-}
-
 export async function deleteWorkspaceWithCleanup(
   client: DeleteWorkspaceClient,
   input: DeleteWorkspaceInput,
@@ -127,5 +108,5 @@ export async function deleteWorkspaceWithCleanup(
   }
 
   closeWorkspaceAgentTabs(tabCleanup);
-  removeDeletedWorkspaceAgents(tabCleanup);
+  useSessionStore.getState().removeSessionAgents(tabCleanup.serverId, tabCleanup.agentIds);
 }

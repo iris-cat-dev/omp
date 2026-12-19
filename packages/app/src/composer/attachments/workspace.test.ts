@@ -65,7 +65,7 @@ describe("workspace composer attachment cleanup", () => {
       attachments: [chatHistory, pullRequestContext, browserElement],
     });
 
-    removeSentContextAttachments([chatHistory, pullRequestContext, browserElement]);
+    removeSentContextAttachments([chatHistory, pullRequestContext, browserElement], [scopeKey]);
 
     expect(useWorkspaceAttachmentsStore.getState().attachmentsByScope[scopeKey]).toBeUndefined();
   });

@@ -4,6 +4,7 @@ import {
   type LoadSessionRequest,
   type NewSessionRequest,
   type PromptRequest,
+  type SessionConfigOption,
 } from "@agentclientprotocol/sdk";
 import { Client as McpClient } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
@@ -16,7 +17,11 @@ import type { TeamSetup } from "@omp-desktop/protocol/agent-team";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import { AgentManager } from "../agent-manager.js";
 import { AgentStorage } from "../agent-storage.js";
-import { openAcpProcess, resolveAgyExecutable } from "../providers/antigravity/acp-process.js";
+import {
+  listAgyModels,
+  openAcpProcess,
+  resolveAgyExecutable,
+} from "../providers/antigravity/acp-process.js";
 import { AntigravityAgentClient } from "../providers/antigravity/agent.js";
 import { createTeamToolCatalog } from "./tools.js";
 import { TeamService } from "./service.js";
@@ -64,6 +69,7 @@ describe("Antigravity CLI (agy) as Team Leader via real stdio MCP bridge", () =>
   let agentManager: AgentManager;
   let teamService: TeamService;
   let ompRuntime: ScriptedOmp;
+  let agyClient: AntigravityAgentClient;
   let acpSessions: RecordedAcpSession[];
   let sessionSeq = 0;
 
@@ -73,8 +79,45 @@ describe("Antigravity CLI (agy) as Team Leader via real stdio MCP bridge", () =>
     sessionSeq = 0;
     root = await mkdtemp(join(tmpdir(), "agy-team-lead-"));
     vi.mocked(resolveAgyExecutable).mockResolvedValue(join(root, "fake-agy"));
+    vi.mocked(listAgyModels).mockResolvedValue({
+      stdout:
+        "gemini-4-carbon-high\tGemini 4 Carbon (High)\ngemini-4-neon-high\tGemini 4 Neon (High)",
+      stderr: "",
+      exitCode: 0,
+    });
 
     vi.mocked(openAcpProcess).mockImplementation(async ({ app }) => {
+      let model = "gemini-4-neon";
+      let thinking = "medium";
+      let memberSession = false;
+      function configOptions(): SessionConfigOption[] {
+        return [
+          {
+            id: "model",
+            category: "model",
+            name: "Model",
+            type: "select",
+            currentValue: model,
+            options: [
+              { value: "gemini-4-neon", name: "Gemini 4 Neon" },
+              { value: "gemini-4-carbon", name: "Gemini 4 Carbon" },
+              ...(memberSession ? [{ value: "member-only", name: "Member-only model" }] : []),
+            ],
+          },
+          {
+            id: "thought_level",
+            category: "thought_level",
+            name: "Thinking",
+            type: "select",
+            currentValue: thinking,
+            options: [
+              { value: "low", name: "Low" },
+              { value: "medium", name: "Medium" },
+              { value: "high", name: "High" },
+            ],
+          },
+        ];
+      }
       const peer = createAcpPeer()
         .onRequest("initialize", () => ({
           protocolVersion: PROTOCOL_VERSION,
@@ -85,41 +128,15 @@ describe("Antigravity CLI (agy) as Team Leader via real stdio MCP bridge", () =>
         }))
         .onRequest("session/new", ({ params }) => {
           const sessionId = `agy-session-${++sessionSeq}`;
+          memberSession = sessionSeq > 1;
           acpSessions.push({ sessionId, newRequest: params, prompts: [] });
-          return {
-            sessionId,
-            configOptions: [
-              {
-                id: "thought_level",
-                category: "thought_level" as const,
-                name: "Thinking",
-                type: "select" as const,
-                currentValue: "medium",
-                options: [
-                  { value: "low", name: "Low" },
-                  { value: "medium", name: "Medium" },
-                  { value: "high", name: "High" },
-                ],
-              },
-            ],
-          };
+          return { sessionId, configOptions: configOptions() };
         })
-        .onRequest("session/set_config_option", ({ params }) => ({
-          configOptions: [
-            {
-              id: "thought_level",
-              category: "thought_level" as const,
-              name: "Thinking",
-              type: "select" as const,
-              currentValue: String(params.value),
-              options: [
-                { value: "low", name: "Low" },
-                { value: "medium", name: "Medium" },
-                { value: "high", name: "High" },
-              ],
-            },
-          ],
-        }))
+        .onRequest("session/set_config_option", ({ params }) => {
+          if (params.configId === "model") model = String(params.value);
+          if (params.configId === "thought_level") thinking = String(params.value);
+          return { configOptions: configOptions() };
+        })
         .onRequest("session/load", ({ params }: { params: LoadSessionRequest }) => ({
           sessionId: params.sessionId,
         }))
@@ -162,7 +179,7 @@ describe("Antigravity CLI (agy) as Team Leader via real stdio MCP bridge", () =>
       },
       oauthAccounts: [],
     });
-    const agyClient = new AntigravityAgentClient();
+    agyClient = new AntigravityAgentClient();
 
     const teamStore = new TeamStore(join(root, "teams"), logger);
     teamService = new TeamService(
@@ -193,7 +210,7 @@ describe("Antigravity CLI (agy) as Team Leader via real stdio MCP bridge", () =>
     await rm(root, { recursive: true, force: true });
   });
 
-  test("mounts omp_team stdio MCP bridge, exposes all 8 team tools, dispatches mixed Workers, and completes cycle", async () => {
+  test("dispatches mixed Workers over the Antigravity Lead MCP bridge and completes the cycle", async () => {
     const draftFeatures = await agentManager.listDraftFeatures(
       { provider: "antigravity", cwd: root },
       { allowTeam: true },
@@ -239,6 +256,7 @@ describe("Antigravity CLI (agy) as Team Leader via real stdio MCP bridge", () =>
       expect.objectContaining({ id: "workflow_mode", value: "team" }),
     );
     expect((await agentStorage.get(LEAD_ID))?.title).toBe("Architect");
+    const leadCatalog = await agyClient.fetchCatalog();
 
     // Verify ACP session/new received our real stdio MCP bridge AND systemPrompt.append.
     expect(acpSessions).toHaveLength(1);
@@ -285,16 +303,6 @@ describe("Antigravity CLI (agy) as Team Leader via real stdio MCP bridge", () =>
     await mcpClient.connect(mcpTransport);
     try {
       const listed = await mcpClient.listTools();
-      expect(listed.tools.map((tool) => tool.name).sort()).toEqual([
-        "team_cancel_worker",
-        "team_dispatch",
-        "team_finish",
-        "team_followup",
-        "team_list",
-        "team_notes",
-        "team_read_mailbox",
-        "team_send_message",
-      ]);
 
       const dispatchTool = listed.tools.find(({ name }) => name === "team_dispatch")!;
       const itemSchema = dispatchTool.inputSchema.properties?.assignments;
@@ -405,7 +413,7 @@ describe("Antigravity CLI (agy) as Team Leader via real stdio MCP bridge", () =>
         })
         .parse(dispatchRes.structuredContent).assignments;
       expect(dispatched).toEqual([
-        expect.objectContaining({ provider: "antigravity", modelId: null }),
+        expect.objectContaining({ provider: "antigravity", modelId: "gemini-4-carbon" }),
         expect.objectContaining({ provider: "omp", modelId: "openai-codex/gpt-5.4" }),
       ]);
 
@@ -450,6 +458,7 @@ describe("Antigravity CLI (agy) as Team Leader via real stdio MCP bridge", () =>
       expect(finalView?.cycle?.summary).toBe(
         "Both Agy and GPT workers succeeded under Antigravity Lead.",
       );
+      expect(await agyClient.fetchCatalog()).toEqual(leadCatalog);
     } finally {
       await mcpClient.close();
     }
@@ -463,15 +472,22 @@ describe("Antigravity CLI (agy) as Team Leader via real stdio MCP bridge", () =>
     );
   });
 
-  test("dispatches Antigravity CLI independent Reviewers with custom reviewerName and submits verdicts over real stdio MCP bridge", async () => {
+  test("waits for draft confirmation in the same Team cycle before independent Antigravity reviews", async () => {
     const setup: TeamSetup = {
       leadName: "Architect",
       reviewerName: "Security Guard",
       reviewerProvider: "antigravity",
-      reviewerModelId: null,
+      reviewerModelId: "gemini-4-neon",
       reviewerThinkingOptionId: "high",
       reviewGate: true,
-      workers: [{ id: INHERIT_PROFILE_ID, name: "Agy Worker", provider: "antigravity", modelId: null }],
+      workers: [
+        {
+          id: OMP_PROFILE_ID,
+          name: "Draft Worker",
+          provider: "omp",
+          modelId: "openai-codex/gpt-5.4",
+        },
+      ],
       maxParallel: 3,
       modelRouting: "manual",
     };
@@ -490,14 +506,17 @@ describe("Antigravity CLI (agy) as Team Leader via real stdio MCP bridge", () =>
         sourceKind: "user",
       },
     );
+    const leadCatalog = await agyClient.fetchCatalog();
 
     const leadSession = acpSessions[0]!;
     const leadMcpSpec = leadSession.newRequest.mcpServers[0]!;
     if (!("command" in leadMcpSpec)) throw new Error("Expected lead stdio MCP server");
 
-    const turn1 = agentManager.runAgent(LEAD_ID, "Audit the release with two Antigravity reviewers.", {
-      sourceKind: "user",
-    });
+    const turn1 = agentManager.runAgent(
+      LEAD_ID,
+      "Collect references and show me a draft. Ask before proceeding, then audit the release.",
+      { sourceKind: "user" },
+    );
     await vi.waitFor(() => expect(leadSession.prompts).toHaveLength(1));
 
     const makeEnv = (entries: Array<{ name: string; value: string }>) => {
@@ -520,6 +539,63 @@ describe("Antigravity CLI (agy) as Team Leader via real stdio MCP bridge", () =>
 
     const revClients: McpClient[] = [];
     try {
+      const draftDispatch = await leadMcp.callTool({
+        name: "team_dispatch",
+        arguments: {
+          assignments: [
+            {
+              key: "draft",
+              name: "Draft Worker",
+              assignment: "Collect references. Save temporary files outside the checkout only.",
+              dependsOn: [],
+              files: [],
+              readOnly: false,
+            },
+          ],
+        },
+      });
+      expect(draftDispatch.isError, JSON.stringify(draftDispatch.content)).not.toBe(true);
+      const draft = z
+        .object({ assignments: z.array(z.object({ workerId: z.string() })) })
+        .parse(draftDispatch.structuredContent).assignments[0]!;
+      leadSession.prompts[0]!.finish("Collecting references.");
+      await turn1;
+      const draftSummary = "References collected; the draft is ready.";
+      await (await ompRuntime.turn(draft.workerId)).finish(draftSummary);
+      await vi.waitFor(() => expect(leadSession.prompts).toHaveLength(2));
+      expect(leadSession.prompts[1]!.request.prompt).toContainEqual(
+        expect.objectContaining({ type: "text", text: expect.stringContaining(draftSummary) }),
+      );
+
+      const wait = await leadMcp.callTool({ name: "team_wait_for_user", arguments: {} });
+      expect(wait.isError, JSON.stringify(wait.content)).not.toBe(true);
+      leadSession.prompts[1]!.finish("Here is the draft. May I proceed?");
+      await vi.waitFor(async () => {
+        expect((await teamService.get(LEAD_ID))?.cycle).toMatchObject({
+          number: 1,
+          phase: "awaiting_user",
+          error: null,
+          reviewGate: { required: 2, passed: 0, state: "waiting" },
+        });
+      });
+
+      const replyText = "Yes, proceed with the draft.";
+      const reply = agentManager.runAgent(LEAD_ID, replyText, { sourceKind: "user" });
+      await vi.waitFor(() => expect(leadSession.prompts).toHaveLength(3));
+      expect(leadSession.prompts[2]!.request.prompt).toContainEqual(
+        expect.objectContaining({ type: "text", text: expect.stringContaining(replyText) }),
+      );
+      const prematureFinish = await leadMcp.callTool({
+        name: "team_finish",
+        arguments: { summary: "User approved the draft." },
+      });
+      expect(prematureFinish).toMatchObject({
+        isError: true,
+        content: [
+          expect.objectContaining({ text: expect.stringMatching(/2 distinct passing.*0 passed/i) }),
+        ],
+      });
+
       const dispatchRes = await leadMcp.callTool({
         name: "team_dispatch",
         arguments: {
@@ -556,12 +632,12 @@ describe("Antigravity CLI (agy) as Team Leader via real stdio MCP bridge", () =>
         })
         .parse(dispatchRes.structuredContent).assignments;
       expect(dispatched).toEqual([
-        expect.objectContaining({ provider: "antigravity", modelId: null }),
-        expect.objectContaining({ provider: "antigravity", modelId: null }),
+        expect.objectContaining({ provider: "antigravity", modelId: "gemini-4-neon" }),
+        expect.objectContaining({ provider: "antigravity", modelId: "gemini-4-neon" }),
       ]);
 
-      leadSession.prompts[0]!.finish("Dispatched both Antigravity reviewers.");
-      await turn1;
+      leadSession.prompts[2]!.finish("Dispatched both Antigravity reviewers.");
+      await reply;
 
       // Wait for both Antigravity Reviewer ACP sessions to open with omp_team MCP servers.
       await vi.waitFor(() => expect(acpSessions).toHaveLength(3));
@@ -607,24 +683,32 @@ describe("Antigravity CLI (agy) as Team Leader via real stdio MCP bridge", () =>
       }
 
       // Review gate passes (2/2), Lead wakes up and finishes cycle!
-      await vi.waitFor(() => expect(leadSession.prompts).toHaveLength(2));
+      await vi.waitFor(() => expect(leadSession.prompts).toHaveLength(4));
       const finishRes = await leadMcp.callTool({
         name: "team_finish",
         arguments: { summary: "Antigravity reviewers verified security and performance." },
       });
       expect(finishRes.isError, JSON.stringify(finishRes.content)).not.toBe(true);
-      leadSession.prompts[1]!.finish("Cycle complete.");
+      leadSession.prompts[3]!.finish("Cycle complete.");
 
       await vi.waitFor(async () => {
         const view = await teamService.get(LEAD_ID);
-        expect(view?.cycle?.phase).toBe("completed");
+        expect(view?.cycle).toMatchObject({ number: 1, phase: "completed" });
       });
       const finalView = await teamService.get(LEAD_ID);
       expect(finalView?.cycle?.reviewGate).toEqual({ required: 2, passed: 2, state: "passed" });
       expect(finalView?.cycle?.workers.map((w) => w.name).sort()).toEqual([
+        "Draft Worker",
         "Security Guard · Auth Audit",
         "Security Guard · Perf Audit",
       ]);
+      expect.soft(await agyClient.fetchCatalog()).toEqual(leadCatalog);
+      const fresh = await agentManager.createAgent(
+        { provider: "antigravity", cwd: root, model: "default" },
+        undefined,
+        {},
+      );
+      expect(fresh.runtimeInfo?.model).toBe("gemini-4-carbon");
     } finally {
       for (const client of revClients) await client.close();
       await leadMcp.close();

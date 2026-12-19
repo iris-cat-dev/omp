@@ -291,7 +291,7 @@ export async function sendUserTeamMessage(
   service: TeamService,
   leadId: string,
   input: { to: TeamMessage["to"]; text: string; urgent?: boolean },
-): Promise<TeamActivity> {
+): Promise<number> {
   const text = input.text.trim();
   if (!text) throw new Error("Team message cannot be empty");
   if (Buffer.byteLength(text) > 2048) {
@@ -322,14 +322,14 @@ export async function sendUserTeamMessage(
     return true;
   });
   if (wakeLead) service.kick(leadId);
-  return getTeamActivity(service, leadId, cycleNumber, {});
+  return cycleNumber;
 }
 
 export async function setUserTeamNote(
   service: TeamService,
   leadId: string,
   input: { key: string; value: string },
-): Promise<TeamActivity> {
+): Promise<number> {
   const key = KeySchema.parse(input.key.trim());
   const value = NoteValueSchema.parse(input.value);
   let cycleNumber = 0;
@@ -346,14 +346,14 @@ export async function setUserTeamNote(
     cycle.notes.push({ key, value });
     return true;
   });
-  return getTeamActivity(service, leadId, cycleNumber, {});
+  return cycleNumber;
 }
 
 export async function deleteUserTeamNote(
   service: TeamService,
   leadId: string,
   keyInput: string,
-): Promise<TeamActivity> {
+): Promise<number> {
   const key = KeySchema.parse(keyInput.trim());
   let cycleNumber = 0;
   await service.update(leadId, (draft) => {
@@ -364,7 +364,7 @@ export async function deleteUserTeamNote(
     cycle.notes.splice(index, 1);
     return true;
   });
-  return getTeamActivity(service, leadId, cycleNumber, {});
+  return cycleNumber;
 }
 /** Desktop activity can read all recipients, but only for its requested current or historical cycle. */
 export async function getTeamActivity(

@@ -138,6 +138,60 @@ it("starts an explicitly configured Chat draft without carrying over the source 
   expect(result.featureValues?.goal_objective).toBeUndefined();
 });
 
+it("opens an inherited Goal draft as Standard without selecting Persistent", async () => {
+  setModels([
+    catalogModel("cached", [
+      {
+        id: "workflow_mode",
+        type: "select",
+        label: "Workflow",
+        value: "goal",
+        options: ["standard", "chat", "goal"].map((id) => ({ id, label: id })),
+      },
+    ]),
+  ]);
+  await render("cached", {
+    workflow_mode: "goal",
+    goal_objective: "Old objective",
+    goal_status: "active",
+  });
+  expect(result.features.find((feature) => feature.id === "workflow_mode")?.value).toBe("standard");
+  expect(result.featureValues).toMatchObject({ workflow_mode: "standard" });
+  expect(result.featureValues).not.toHaveProperty("goal_objective");
+  expect(result.featureValues).not.toHaveProperty("goal_status");
+  expect(result.featureValues).not.toHaveProperty("thinking");
+});
+
+it("opens an inherited OMP draft on Standard when the cached workflow predates the merge", async () => {
+  const workflow: AgentFeature = {
+    id: "workflow_mode",
+    type: "select",
+    label: "Workflow",
+    value: "enhanced",
+    options: ["standard", "chat", "enhanced", "plan", "goal"].map((id) => ({ id, label: id })),
+  };
+  setModels([catalogModel("cached", [workflow])]);
+  await render("cached", { workflow_mode: "enhanced" });
+
+  expect(result.features).toEqual([
+    {
+      ...workflow,
+      value: "standard",
+      options: workflow.options.filter(({ id }) => id !== "enhanced" && id !== "goal"),
+    },
+  ]);
+  expect(result.featureValues?.workflow_mode).toBeUndefined();
+  act(() => result.setFeatureValue("workflow_mode", "plan"));
+  expect(result.featureValues?.workflow_mode).toBe("plan");
+});
+
+it("normalizes a saved legacy OMP workflow even without feature metadata", async () => {
+  state.saved = { workflow_mode: "enhanced" };
+  state.hostSupportsDraftFeatureScopes = false;
+  await render("uncached");
+  expect(result.featureValues?.workflow_mode).toBe("standard");
+});
+
 it("removes the root-only Team workflow when an open draft becomes a child", async () => {
   state.hostSupportsTeam = true;
   const workflow: AgentFeature = {
@@ -145,7 +199,7 @@ it("removes the root-only Team workflow when an open draft becomes a child", asy
     label: "Workflow",
     type: "select",
     value: "standard",
-    options: ["standard", "chat", "goal", "team"].map((id) => ({ id, label: id })),
+    options: ["standard", "chat", "team"].map((id) => ({ id, label: id })),
   };
   state.listProviderFeatures.mockResolvedValue({ features: [workflow] });
   await render("supported");
@@ -333,7 +387,7 @@ describe("decoupled draft Team workflow and model speed readiness", () => {
     label: "Workflow",
     type: "select",
     value: "standard",
-    options: ["standard", "chat", "enhanced", "plan", "goal", "team"].map((id) => ({
+    options: ["standard", "chat", "plan", "goal", "team"].map((id) => ({
       id,
       label: id,
     })),
@@ -343,7 +397,7 @@ describe("decoupled draft Team workflow and model speed readiness", () => {
     label: "Workflow",
     type: "select",
     value: "standard",
-    options: ["standard", "chat", "enhanced", "plan", "goal"].map((id) => ({ id, label: id })),
+    options: ["standard", "chat", "plan", "goal"].map((id) => ({ id, label: id })),
   };
   const agyWorkflowWithTeam: AgentFeature = {
     id: "workflow_mode",
@@ -470,10 +524,7 @@ describe("decoupled draft Team workflow and model speed readiness", () => {
 
     // A host-wide Team flag alone is not enough to enable Team for OMP.
     await renderProvider("omp", "openai-codex/gpt-6.2-sol");
-    await vi.waitFor(() =>
-      expect(workflowOptions()).toEqual(["standard", "chat", "enhanced", "plan", "goal"]),
-    );
-    expect(workflowOptions()).not.toContain("team");
+    await vi.waitFor(() => expect(workflowOptions()).toEqual(["standard", "chat", "plan"]));
     expect(result.featureValues?.workflow_mode).toBeUndefined();
     expect(result.featureValues?.[TEAM_SETUP_FEATURE_ID]).toBeUndefined();
 

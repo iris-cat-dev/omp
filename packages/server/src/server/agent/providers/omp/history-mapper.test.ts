@@ -1647,9 +1647,22 @@ describe("OMP history mapper", () => {
           serviceTier: "priority",
         },
         {
+          type: "mode_change",
+          id: "retired-goal",
+          parentId: "service-tier-control",
+          mode: "goal",
+          data: { goal: { objective: "Not a visible chat message" } },
+        },
+        {
+          type: "mode_change",
+          id: "cleared-goal",
+          parentId: "retired-goal",
+          mode: "none",
+        },
+        {
           type: "future_control",
           id: "unknown-active",
-          parentId: "service-tier-control",
+          parentId: "cleared-goal",
           secret: "must not stringify",
         },
         {

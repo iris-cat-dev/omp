@@ -35,20 +35,20 @@ class RecordingAgentUpdateClient implements AgentUpdateClient {
 }
 
 describe("applyAgentChanges", () => {
-  it("updates an agent's thinking without issuing an empty metadata update", async () => {
-    const client = new RecordingAgentUpdateClient();
+  it.each(["high", "persistent"])(
+    "updates an agent's thinking to %s without an empty metadata update",
+    async (thinkingOptionId) => {
+      const client = new RecordingAgentUpdateClient();
+      const result = await applyAgentChanges(client, "agent-1", {
+        type: "thinking",
+        thinkingOptionId,
+      });
 
-    const result = await applyAgentChanges(client, "agent-1", {
-      type: "thinking",
-      thinkingOptionId: "high",
-    });
-
-    expect(client.metadataUpdates).toEqual([]);
-    expect(client.thinkingUpdates).toEqual([{ agentId: "agent-1", thinkingOptionId: "high" }]);
-    expect(result).toEqual({
-      notice: null,
-    });
-  });
+      expect(client.metadataUpdates).toEqual([]);
+      expect(client.thinkingUpdates).toEqual([{ agentId: "agent-1", thinkingOptionId }]);
+      expect(result).toEqual({ notice: null });
+    },
+  );
 
   it("requires a daemon that advertises thinking updates", async () => {
     const client = new RecordingAgentUpdateClient(false);
