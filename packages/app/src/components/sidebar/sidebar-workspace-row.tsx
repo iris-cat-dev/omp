@@ -43,6 +43,7 @@ import {
 } from "@/components/sidebar/sidebar-workspace-row-content";
 import { useOpenKebabMenuVisibility } from "@/components/sidebar/use-open-kebab-menu-visibility";
 import { getSidebarRowBackdrop } from "@/components/sidebar/sidebar-row-backdrop";
+import { SIDEBAR_ROW_DRAGGING_BASE } from "@/components/sidebar/sidebar-row-dragging";
 import { selectWorkspaceServiceSummary } from "@/components/sidebar/workspace-meta-row";
 import { SidebarWorkspaceTrailingContent } from "@/components/sidebar/workspace-trailing";
 import { useReferenceWorkspaceContent } from "@/components/sidebar/use-reference-workspace-content";
@@ -647,12 +648,8 @@ const styles = StyleSheet.create((theme) => ({
     backgroundColor: theme.colors.surface2,
   },
   workspaceRowDragging: {
+    ...SIDEBAR_ROW_DRAGGING_BASE,
     backgroundColor: theme.colors.surface2,
-    borderWidth: 1,
-    borderColor: theme.colors.border,
-    transform: [{ scale: 1.02 }],
-    zIndex: 3,
-    ...theme.shadow.md,
   },
   sidebarRowSelected: {
     backgroundColor: theme.colors.surface2,

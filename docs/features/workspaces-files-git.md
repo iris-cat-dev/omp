@@ -19,7 +19,7 @@ Click a project in the workspace sidebar to expand or collapse its conversation 
 
 To show or hide projects, open the sidebar's **Display preferences → Project** menu. The options scroll when they don't fit in the window.
 
-In the project-grouped sidebar, drag a project header up or down with the mouse to reorder it. Moving the mouse only sideways does not start a reorder. In a long list, hold the dragged project near the top or bottom edge to scroll.
+In the project-grouped sidebar, drag a project header or a conversation row up or down with the mouse to reorder it within its list. Moving more than 12 pixels sideways before sorting starts cancels the gesture, even if you then move up or down. In a long list, hold the dragged row near the top or bottom edge to scroll.
 
 In iPad browsers, an expanded folder's header stays at the top of the project list while you scroll through its conversations. Tap the header to collapse the folder without scrolling back.
 
