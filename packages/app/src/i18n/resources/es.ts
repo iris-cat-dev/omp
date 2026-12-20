@@ -1953,41 +1953,52 @@ export const es: TranslationResources = {
       label: "Dirección del servidor de retransmisión",
       history: "Historial de direcciones Relay",
       description:
-        "Se usa al añadir hosts desde enlaces de emparejamiento. La aplicación web y el daemon deben conectarse al mismo servidor. Usa ws:// o wss://, o déjalo vacío para usar la dirección del enlace. El tráfico sigue cifrado de extremo a extremo.",
+        "Esta preferencia solo se aplica a los enlaces de emparejamiento que abres aquí. Usa la misma dirección ws:// o wss:// que el daemon, o deja el campo vacío para usar la del enlace. No modifica el daemon.",
       invalid:
         "Introduce una dirección ws:// o wss:// válida sin credenciales, consulta ni fragmento. Solo se admiten las rutas / o /ws.",
       save: "Guardar dirección",
       saving: "Guardando...",
       saved: "La configuración se guardó y se aplicará la próxima vez que añadas un host.",
       desktopDescription:
-        "La aplicación de escritorio guarda esta dirección en el config.json del daemon local, activa la retransmisión y la aplica de inmediato. Introduce una dirección ws:// o wss:// no vacía. La aplicación web debe usar el mismo servidor. El tráfico sigue cifrado de extremo a extremo.",
+        "Guarda una dirección ws:// o wss:// o elige una del historial para aplicarla al daemon local de inmediato. Esto no activa ni desactiva el relé. Para cambiar su estado, abre Emparejar dispositivo en el host. Usa la misma dirección en la aplicación web.",
       desktopSaved:
         "Guardado en el config.json del daemon local y aplicado de inmediato, sin reiniciar. Los nuevos enlaces de emparejamiento usarán esta dirección.",
       desktopUnavailable:
         "El daemon local está desconectado. No se puede guardar su configuración.",
     },
     device: {
-      loadingOffer: "Cargando oferta de maridaje...",
-      failedToLoadOffer: "No se pudo cargar la oferta de emparejamiento.",
-      relayDisabled: "El relé no está habilitado. Habilite el relé para emparejar un dispositivo.",
-      enableTitle: "¿Habilitar el relé?",
+      loadingOffer: "Cargando datos de emparejamiento...",
+      failedToLoadOffer: "No se pudieron cargar los datos de emparejamiento.",
+      relayEnabled: "Relé: activado",
+      relayDisabled: "Relé: desactivado",
       enableDescription:
-        "El relé permite conectar este dispositivo desde cualquier lugar. El tráfico de emparejamiento está cifrado de extremo a extremo.",
-      relayDocs: "Cómo funciona el relé",
-      relayDocsAccessibility: "Leer cómo funciona el relé de OMP Desktop",
-      enableRelay: "Habilitar relé",
-      enablingRelay: "Habilitando...",
-      notNow: "Ahora no",
-      directConnectionHint:
-        "Sin relé, conéctese directamente por TCP, Tailscale u otra VPN. No se crea ningún código QR.",
-      updateRequired: "Actualice el host para habilitar el relé desde OMP Desktop Desktop.",
-      unavailable: "Oferta de maridaje no disponible.",
-      hint: "Copia este enlace, abre OMP Desktop Web en otro dispositivo y elige Añadir host → Pegar enlace de emparejamiento.",
+        "Activa el relé para obtener un enlace y un código QR de emparejamiento para el acceso remoto con cifrado de extremo a extremo.",
+      enableRelay: "Activar relé",
+      disableRelay: "Desactivar relé",
+      disableTitle: "¿Desactivar el relé?",
+      disableMessage:
+        "Se cerrarán todas las sesiones por relé, incluida la tuya si lo usas. Los enlaces actuales volverán a funcionar al reactivarlo.",
+      rotate: "Restablecer vínculo",
+      rotateTitle: "¿Restablecer el emparejamiento por relé?",
+      rotateMessage:
+        "Se anularán para siempre todos los enlaces anteriores y se desconectarán los dispositivos del relé. Tendrás que emparejarlos de nuevo. Las conexiones directas no se verán afectadas.",
+      rotated:
+        "Enlaces anteriores anulados. Vuelve a emparejar cada dispositivo con el nuevo enlace o código QR.",
+      rotatedOff:
+        "Enlaces anteriores anulados. El relé sigue desactivado. Actívalo para obtener un nuevo enlace y código QR.",
+      locked:
+        "Para cambiar el estado del relé, reinicia el daemon sin --relay, --no-relay ni PASEO_RELAY_ENABLED.",
+      localOnly:
+        "No puedes restablecer el emparejamiento por relé ni a distancia. Conéctate localmente en el host o ejecuta {{command}} allí por SSH.",
+      updateRequired:
+        "Actualiza el daemon del host para usar todos los controles de emparejamiento por relé.",
+      unavailable: "Datos de emparejamiento no disponibles.",
+      hint: "Escanea el código QR o abre OMP Desktop Web en otro dispositivo y elige Añadir host → Pegar enlace de emparejamiento.",
       securityWarning:
-        "Trata este enlace de emparejamiento como una contraseña. Cualquiera que lo tenga puede acceder a este daemon.",
-      qrUnavailable: "CódigoQRno disponible.",
+        "Mantén en privado el enlace y el código QR. Cualquiera que tenga uno de ellos puede acceder a este daemon.",
+      qrUnavailable: "Código QR no disponible.",
       qrAccessibility: "Código QR de emparejamiento",
-      retry: "Rever",
+      retry: "Reintentar",
       copy: "Copiar",
       copied: "Copiado",
     },

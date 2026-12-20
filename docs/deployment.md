@@ -105,15 +105,31 @@ node packages/cli/bin/omp-desktop daemon pair --json
 
 In the Web app, open **Settings → Connections → Relay server address**. It defaults to `wss://relay.paseo.sh:443`; replace it with `wss://relay.example.com` for a self-hosted deployment. Leave the setting empty only when the browser should use the relay address advertised by each pairing link. An already connected host can generate another link from **Settings → Host → Pair device**.
 
-In Desktop, **Settings → Connections → Relay server address** reads the local daemon's configuration, regardless of the selected Host. Open the arrow beside the address to choose a previous Relay; selecting an entry saves and applies it immediately. For a new address, type it and click **Save relay address**. Successfully saved addresses are retained in the client's settings, deduplicated, and ordered by most recent use; the current daemon address is also available in the dropdown. A non-empty selection enables Relay and persists both the outbound and advertised public endpoint/TLS settings to that daemon home's `config.json` (`~/.omp-desktop/config.json` by default). The running daemon switches without restarting, and new pairing links use the selected address. Saving and history selection are unavailable while the local daemon is loading or disconnected.
+In Desktop, **Settings → Connections → Relay server address** reads the local daemon's configuration, regardless of the selected Host. Select an address from the history menu to apply it immediately, or enter a new one and click **Save relay address**. Both actions persist the outbound and advertised public endpoint/TLS settings to the daemon home's `config.json` (`~/.omp-desktop/config.json` by default) **without turning Relay on or off**. If enabled, Relay switches addresses without a restart. Successfully saved addresses are deduplicated and ordered by most recent use. Saving and history selection require a connected local daemon.
 
-The Web/mobile setting changes only that client's pairing address; it does not reconfigure the daemon. Configure the daemon on the OMP machine as shown above, or use Desktop's setting. After switching relays, pair with a newly generated offer and remove the old relay connection from that Host's settings; already saved Host connections retain their original addresses.
+On Web/mobile, the address field changes only that client's pairing address. After switching relays, pair with a new offer and remove the old relay connection from that Host's settings; saved connections retain their original addresses.
 
 Desktop may generate an offer URL using its loopback Web shell. Do not open that `127.0.0.1` URL on a phone: paste the offer into the hosted Web client's pairing dialog, or use the same `#offer=...` fragment with your hosted Web origin.
 
 **Treat pairing links like passwords: anyone holding one can access that daemon.** Legacy placeholder identities require re-pairing after upgrading.
 
 The daemon initiates the outbound connection; **do not expose port `6770` to the Internet**. Keep `PASEO_APP_BASE_URL` / `app.baseUrl` pointed at your own Web deployment so generated links open the right client.
+
+## Pause Relay or revoke pairing links
+
+Open **Settings → Host → Pair device** for the target daemon, or run these commands on the machine running it. Use `--home <path>` for a non-default daemon home.
+
+```bash
+omp-desktop daemon relay off
+omp-desktop daemon relay on
+omp-desktop daemon pair --rotate
+```
+
+Turning Relay off disconnects Relay devices, including the current client if it uses Relay. The setting persists across restarts. **This does not revoke old links:** they can work again when Relay is enabled. Launch flags `--relay` / `--no-relay` and `PASEO_RELAY_ENABLED` override the switch; remove the override and restart the daemon to change it.
+
+To revoke a leaked link, reset pairing from a direct local connection (loopback or local IPC), or run `daemon pair --rotate` on the host, including via SSH. Confirm to replace the daemon's Relay key, disconnect all Relay sessions and invalidate previous links. The host ID, SSH management profile and direct connections are unchanged. Pair trusted devices again with the new link or QR code. Resetting while Relay is off keeps it off; enable it later and run `daemon pair` to get the new link.
+
+For non-interactive use, `daemon pair --rotate --yes --json` skips confirmation. Keep its output out of logs. All three commands require a running daemon. Do not delete the key file or `server-id` to reset pairing.
 
 ## Environment overrides and reverse proxies
 

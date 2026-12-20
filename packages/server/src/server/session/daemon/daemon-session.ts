@@ -19,6 +19,9 @@ export interface DaemonRuntimeConfig {
   worktreesRoot?: string;
   appBaseUrl?: string;
   desktopManaged?: boolean;
+  relayEnabledMutable?: boolean;
+  getPairingIdentity?(): { serverId: string; daemonPublicKeyB64: string };
+  rotateRelayPairing?(): Promise<void>;
   getRelayConfig(): {
     enabled: boolean;
     endpoint: string;
@@ -29,7 +32,8 @@ export interface DaemonRuntimeConfig {
 }
 
 export interface DaemonSessionHost {
-  emit(msg: SessionOutboundMessage): void;
+  emit(msg: SessionOutboundMessage, source?: object): void;
+  rotateRelayPairing?(source: object): Promise<void>;
   emitLifecycleIntent(intent: {
     type: "restart";
     clientId: string;
@@ -55,13 +59,7 @@ export interface DaemonSessionOptions {
   reloadConfig: () => DaemonConfigReloadResult;
 }
 
-/**
- * A client's read surface for the daemon process itself: its runtime status
- * (pid-lock start time, listen address, relay config, provider availability) and
- * a fresh local pairing offer for connecting a new client. Owns the `daemon.*`
- * RPCs. Reaches no state beyond the never-mutated runtime values injected at
- * construction and the outbound channel.
- */
+/** Daemon management RPCs. Pairing credentials belong only to the requesting socket. */
 export class DaemonSession {
   private readonly host: DaemonSessionHost;
   private readonly clientId: string;
@@ -199,41 +197,73 @@ export class DaemonSession {
     }
   }
 
+  private async currentPairingOffer(qrFormat?: "png") {
+    const runtime = this.daemonRuntimeConfig;
+    const relay = runtime?.getRelayConfig();
+    if (!runtime || !relay?.enabled) return { relayEnabled: false, url: "", qr: null };
+    const identity = runtime.getPairingIdentity?.();
+    if (!identity) throw new Error("Daemon pairing identity unavailable");
+    const pairing = await generateLocalPairingOffer({
+      paseoHome: this.paseoHome,
+      identity,
+      qrFormat,
+      relayEnabled: true,
+      relayPublicEndpoint: relay.publicEndpoint,
+      relayPublicUseTls: relay.publicUseTls,
+      appBaseUrl: runtime.appBaseUrl,
+      logger: this.logger,
+    });
+    // The QR render yields to other clients. Never return a superseded link.
+    const current = runtime.getRelayConfig();
+    if (
+      !current?.enabled ||
+      current.publicEndpoint !== relay.publicEndpoint ||
+      current.publicUseTls !== relay.publicUseTls ||
+      runtime.getPairingIdentity?.().daemonPublicKeyB64 !== identity.daemonPublicKeyB64
+    ) {
+      throw new Error("Relay pairing changed. Request the current link again.");
+    }
+    return pairing;
+  }
+
   async handleGetPairingOfferRequest(
-    msg: Extract<SessionInboundMessage, { type: "daemon.get_pairing_offer.request" }>,
+    msg: Extract<
+      SessionInboundMessage,
+      { type: "daemon.get_pairing_offer.request" | "daemon.rotate_pairing_offer.request" }
+    >,
+    source?: object,
   ): Promise<void> {
     try {
-      const relay = this.daemonRuntimeConfig?.getRelayConfig();
-      const pairing = await generateLocalPairingOffer({
-        paseoHome: this.paseoHome,
-        relayEnabled: relay?.enabled ?? false,
-        relayEndpoint: relay?.endpoint,
-        relayPublicEndpoint: relay?.publicEndpoint,
-        relayUseTls: relay?.useTls,
-        relayPublicUseTls: relay?.publicUseTls,
-        appBaseUrl: this.daemonRuntimeConfig?.appBaseUrl,
-        includeQr: true,
-        logger: this.logger,
-      });
-      this.host.emit({
-        type: "daemon.get_pairing_offer.response",
-        payload: {
-          requestId: msg.requestId,
-          url: pairing.url ?? "",
-          qr: pairing.qr ?? null,
-          relayEnabled: pairing.relayEnabled,
+      const rotate = msg.type === "daemon.rotate_pairing_offer.request";
+      if (rotate) {
+        if (!source || !this.host.rotateRelayPairing) {
+          throw new Error("Relay pairing rotation requires a local connection to the daemon.");
+        }
+        await this.host.rotateRelayPairing(source);
+      }
+      const pairing = await this.currentPairingOffer(msg.qrFormat);
+      this.host.emit(
+        {
+          type: rotate
+            ? "daemon.rotate_pairing_offer.response"
+            : "daemon.get_pairing_offer.response",
+          payload: { ...pairing, requestId: msg.requestId, url: pairing.url ?? "" },
         },
-      });
+        source,
+      );
     } catch (error) {
       this.logger.error({ err: error }, "Failed to handle daemon pairing offer request");
-      this.host.emit({
-        type: "rpc_error",
-        payload: {
-          requestId: msg.requestId,
-          requestType: "daemon.get_pairing_offer.request",
-          error: error instanceof Error ? error.message : String(error),
+      this.host.emit(
+        {
+          type: "rpc_error",
+          payload: {
+            requestId: msg.requestId,
+            requestType: msg.type,
+            error: error instanceof Error ? error.message : String(error),
+          },
         },
-      });
+        source,
+      );
     }
   }
 

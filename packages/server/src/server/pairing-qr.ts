@@ -24,3 +24,8 @@ export async function renderPairingQr(url: string): Promise<string> {
     .map((line) => `${BLACK_ON_WHITE}${line}${RESET_COLORS}`)
     .join("\n");
 }
+
+export async function renderPairingQrDataUrl(url: string): Promise<string> {
+  const QRCode = await loadQrCodeModule();
+  return QRCode.toDataURL(url, { margin: 4, scale: 6 });
+}

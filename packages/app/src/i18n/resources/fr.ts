@@ -1953,14 +1953,14 @@ export const fr: TranslationResources = {
       label: "Adresse du serveur relais",
       history: "Historique des adresses Relay",
       description:
-        "Utilisée lors de l'ajout d'hôtes depuis des liens d'appairage. L'application Web et le daemon doivent se connecter au même relais. Utilisez ws:// ou wss://, ou laissez vide pour employer l'adresse du lien. Le trafic reste chiffré de bout en bout.",
+        "Ce réglage ne concerne que les liens d’appairage ouverts dans cette application et ne modifie pas le daemon. Utilisez la même adresse ws:// ou wss:// que le daemon ou laissez le champ vide pour utiliser celle du lien.",
       invalid:
         "Saisissez une adresse ws:// ou wss:// valide, sans identifiants, paramètres de requête ni fragment. Seuls les chemins / et /ws sont acceptés.",
       save: "Enregistrer l'adresse",
       saving: "Enregistrement...",
       saved: "Le réglage est enregistré et sera appliqué lors du prochain ajout d'hôte.",
       desktopDescription:
-        "L'application de bureau enregistre cette adresse dans le config.json du daemon local, active le relais et l'applique immédiatement. Saisissez une adresse ws:// ou wss:// non vide. L'application Web doit utiliser le même relais. Le trafic reste chiffré de bout en bout.",
+        "Enregistrez une adresse ws:// ou wss:// ou choisissez-en une dans l’historique pour l’appliquer immédiatement au daemon local. Cela n’active ni ne désactive le relais. Pour changer son état, ouvrez Associer un appareil sur l’hôte. Utilisez la même adresse dans l’application Web.",
       desktopSaved:
         "Enregistré dans le config.json du daemon local et appliqué immédiatement, sans redémarrage. Les nouveaux liens d'appairage utiliseront cette adresse.",
       desktopUnavailable:
@@ -1969,26 +1969,37 @@ export const fr: TranslationResources = {
     device: {
       loadingOffer: "Chargement de l'offre d'association...",
       failedToLoadOffer: "Échec du chargement de l'offre d'association.",
-      relayDisabled: "Le relais n'est pas activé. Activer le relais pour coupler un appareil.",
-      enableTitle: "Activer le relais ?",
+      relayEnabled: "Relais : activé",
+      relayDisabled: "Relais : désactivé",
       enableDescription:
-        "Le relais permet à cet appareil de se connecter depuis n’importe où. Le trafic de couplage est chiffré de bout en bout.",
-      relayDocs: "Fonctionnement du relais",
-      relayDocsAccessibility: "Lire comment fonctionne le relais OMP Desktop",
+        "Activez le relais pour obtenir un lien et un code QR d’appairage pour un accès distant chiffré de bout en bout.",
       enableRelay: "Activer le relais",
-      enablingRelay: "Activation...",
-      notNow: "Pas maintenant",
-      directConnectionHint:
-        "Sans relais, connectez-vous directement via TCP, Tailscale ou un autre VPN. Aucun code QR n’est créé.",
-      updateRequired: "Mettez à jour l’hôte pour activer le relais depuis OMP Desktop Desktop.",
-      unavailable: "Offre de jumelage indisponible.",
-      hint: "Copiez ce lien, ouvrez OMP Desktop Web sur un autre appareil et choisissez Ajouter un hôte → Coller un lien d’appairage.",
+      disableRelay: "Désactiver le relais",
+      disableTitle: "Désactiver le relais ?",
+      disableMessage:
+        "Toutes les sessions via le relais seront coupées, y compris la vôtre si vous l’utilisez. Les liens existants fonctionneront à nouveau après réactivation.",
+      rotate: "Réinitialiser",
+      rotateTitle: "Réinitialiser l’appairage du relais ?",
+      rotateMessage:
+        "Tous les anciens liens du relais seront définitivement révoqués. Les appareils utilisant le relais seront déconnectés et devront être associés à nouveau. Les connexions directes sont conservées.",
+      rotated:
+        "Anciens liens révoqués. Associez à nouveau chaque appareil avec le nouveau lien ou code QR ci-dessous.",
+      rotatedOff:
+        "Anciens liens révoqués. Le relais reste désactivé. Activez-le pour obtenir un nouveau lien et un code QR.",
+      locked:
+        "Pour changer l’état du relais, redémarrez le daemon sans --relay, --no-relay ni PASEO_RELAY_ENABLED.",
+      localOnly:
+        "La réinitialisation n’est pas possible via le relais ou à distance. Connectez-vous localement sur l’hôte ou exécutez-y {{command}} via SSH.",
+      updateRequired:
+        "Mettez à jour le daemon de l’hôte pour accéder à toutes les commandes d’appairage du relais.",
+      unavailable: "Offre d’appairage indisponible.",
+      hint: "Scannez le code QR ou ouvrez OMP Desktop Web sur un autre appareil et choisissez Ajouter un hôte → Coller un lien d’appairage.",
       securityWarning:
-        "Traitez ce lien d’association comme un mot de passe. Toute personne qui le possède peut accéder à ce daemon.",
-      qrUnavailable: "CodeQRindisponible.",
+        "Gardez le lien et le code QR confidentiels. Quiconque dispose de l’un ou de l’autre peut accéder à ce daemon.",
+      qrUnavailable: "Code QR indisponible.",
       qrAccessibility: "Code QR de couplage",
       retry: "Réessayer",
-      copy: "Copie",
+      copy: "Copier",
       copied: "Copié",
     },
   },

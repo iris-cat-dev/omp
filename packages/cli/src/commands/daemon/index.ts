@@ -6,6 +6,7 @@ import { runRestartCommand } from "./restart.js";
 import { runSetPasswordCommand } from "./set-password.js";
 import { runDaemonReloadCommand } from "./reload.js";
 import { pairCommand } from "./pair.js";
+import { runDaemonRelayCommand } from "./relay.js";
 import { withOutput } from "../../output/index.js";
 import { addJsonAndDaemonHostOptions, addJsonOption } from "../../utils/command-options.js";
 
@@ -20,6 +21,18 @@ export function createDaemonCommand(): Command {
 
   daemon.addCommand(startCommand());
   daemon.addCommand(pairCommand());
+
+  addJsonOption(
+    daemon
+      .command("relay")
+      .description(
+        "Turn relay access on or off for the running local daemon without rotating links",
+      )
+      .allowExcessArguments(false)
+      .argument("<state>", "on or off"),
+  )
+    .option("--home <path>", "OMP Desktop home directory (default: ~/.omp-desktop)")
+    .action(withOutput(runDaemonRelayCommand));
 
   addJsonAndDaemonHostOptions(
     daemon.command("reload").description("Reload config.json without restarting the daemon"),

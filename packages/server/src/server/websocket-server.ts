@@ -899,7 +899,7 @@ export class PaseoWebSocketServer {
 
   public async attachExternalSocket(
     ws: WebSocketLike,
-    metadata?: ExternalSocketMetadata,
+    metadata: ExternalSocketMetadata = { transport: "relay" },
   ): Promise<void> {
     if (metadata?.transport === "relay") {
       this.incrementRuntimeCounter("relayExternalSocketAttached");
@@ -1610,6 +1610,16 @@ export class PaseoWebSocketServer {
       serverId: this.serverId,
       daemonVersion: this.daemonVersion,
       daemonRuntimeConfig: this.daemonRuntimeConfig,
+      rotateRelayPairing: async (source) => {
+        const rotate = this.daemonRuntimeConfig?.rotateRelayPairing;
+        if (!rotate || !this.canRotateRelayPairing(source as WebSocketLike)) {
+          throw new Error("Relay pairing rotation requires a local connection to the daemon.");
+        }
+        await rotate();
+        // Reuse the configuration notification to invalidate cached offers on
+        // other clients, without broadcasting the link or QR code.
+        this.broadcastDaemonConfigChanged(this.daemonConfigStore.get());
+      },
       getWebSocketRuntimeMetrics: () => this.lastRuntimeMetricsSnapshot,
     });
   }
@@ -1707,7 +1717,7 @@ export class PaseoWebSocketServer {
       this.externalSessionsByKey.set(clientId, connection);
     }
     pending.identity.sessionId = connection.session.getSessionId();
-    this.sendToClient(ws, this.createServerInfoMessage());
+    this.sendToClient(ws, this.createServerInfoMessage(ws));
     connection.connectionLogger.info(
       {
         ...toConnectionLogFields(pending.identity),
@@ -1749,7 +1759,7 @@ export class PaseoWebSocketServer {
     existing.sockets.add(ws);
     this.sessions.set(ws, existing);
     pending.identity.sessionId = existing.session.getSessionId();
-    this.sendToClient(ws, this.createServerInfoMessage());
+    this.sendToClient(ws, this.createServerInfoMessage(ws));
     pending.connectionLogger.info(
       {
         ...toConnectionLogFields(pending.identity),
@@ -1760,7 +1770,19 @@ export class PaseoWebSocketServer {
     );
   }
 
-  private buildServerInfoStatusPayload(): ServerInfoStatusPayload {
+  private canRotateRelayPairing(ws: WebSocketLike): boolean {
+    // A session can have several sockets, including both direct and relay.
+    // Authorize the actual source, never its cached hello or clientId.
+    const identity = this.socketIdentities.get(ws);
+    return (
+      !!this.daemonRuntimeConfig?.rotateRelayPairing &&
+      identity?.transport === "direct" &&
+      (identity.peer === "loopback" || identity.peer === "local_ipc") &&
+      !this.pluginSocketIds.has(ws)
+    );
+  }
+
+  private buildServerInfoStatusPayload(ws: WebSocketLike): ServerInfoStatusPayload {
     return {
       status: "server_info",
       serverId: this.serverId,
@@ -1841,6 +1863,8 @@ export class PaseoWebSocketServer {
         imageGenerationCursor: true,
         // COMPAT(relayConfig): added in v0.2.6, remove gate after 2027-01-31.
         ...(this.advertiseRelayConfig ? { relayConfig: true } : {}),
+        relayEnabledMutable: this.daemonRuntimeConfig?.relayEnabledMutable,
+        relayPairingRotation: this.canRotateRelayPairing(ws),
         // COMPAT(pushTokenRevocation): added in v0.3.2, remove gate after 2027-02-10.
         pushTokenRevocation: true,
         // COMPAT(plugins): added in v0.3.0, remove gate after 2027-08-07.
@@ -1960,12 +1984,12 @@ export class PaseoWebSocketServer {
     };
   }
 
-  private createServerInfoMessage(): WSOutboundMessage {
+  private createServerInfoMessage(ws: WebSocketLike): WSOutboundMessage {
     return {
       type: "session",
       message: {
         type: "status",
-        payload: this.buildServerInfoStatusPayload(),
+        payload: this.buildServerInfoStatusPayload(ws),
       },
     };
   }

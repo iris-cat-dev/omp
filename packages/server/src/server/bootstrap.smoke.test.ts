@@ -5,6 +5,7 @@ import { access, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promise
 import pino from "pino";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { WebSocket } from "ws";
+import { parseConnectionOfferFromUrl } from "@omp-desktop/protocol/connection-offer";
 
 import {
   createPaseoDaemon,
@@ -65,6 +66,68 @@ describe("paseo daemon bootstrap", () => {
       expect(typeof payload.timestamp).toBe("string");
     } finally {
       await daemonHandle.close();
+    }
+  });
+
+  test("rotation revokes old relay offers without changing host identity or enabling relay", async () => {
+    const handle = await createTestPaseoDaemon({ relayEndpoint: "127.0.0.1:9" });
+    const client = new DaemonClient({ url: `ws://127.0.0.1:${handle.port}/ws` });
+    try {
+      await client.connect();
+      await client.patchDaemonConfig({ relay: { enabled: true } });
+      const original = await client.getDaemonPairingOffer();
+      const before = parseConnectionOfferFromUrl(original.url)!;
+      await client.patchDaemonConfig({ relay: { enabled: false } });
+      expect(await client.rotateDaemonPairingOffer()).toMatchObject({
+        relayEnabled: false,
+        url: "",
+        qr: null,
+      });
+      expect((await client.getDaemonConfig()).config.relay?.enabled).toBe(false);
+      await client.patchDaemonConfig({ relay: { enabled: true } });
+      const after = parseConnectionOfferFromUrl((await client.getDaemonPairingOffer()).url)!;
+      expect(after.serverId).toBe(before.serverId);
+      expect(after.daemonPublicKeyB64).not.toBe(before.daemonPublicKeyB64);
+
+      const rotated = await client.rotateDaemonPairingOffer({ qrFormat: "png" });
+      expect(rotated.qrDataUrl).toMatch(/^data:image\/png;base64,/);
+      const current = parseConnectionOfferFromUrl(rotated.url)!;
+      expect(current.serverId).toBe(before.serverId);
+      expect(current.daemonPublicKeyB64).not.toBe(after.daemonPublicKeyB64);
+      const persisted = await generateLocalPairingOffer({
+        paseoHome: handle.paseoHome,
+        relayEnabled: true,
+        relayEndpoint: "127.0.0.1:9",
+        includeQr: false,
+      });
+      expect(parseConnectionOfferFromUrl(persisted.url!)).toEqual(current);
+    } finally {
+      await client.close();
+      await handle.close();
+    }
+  });
+
+  test("pairing uses the live key after file loss and failed replacement", async () => {
+    const handle = await createTestPaseoDaemon({
+      relayEnabled: true,
+      relayEndpoint: "127.0.0.1:9",
+    });
+    const client = new DaemonClient({ url: `ws://127.0.0.1:${handle.port}/ws` });
+    const keyFile = path.join(handle.paseoHome, "daemon-keypair.json");
+    try {
+      await client.connect();
+      const original = await client.getDaemonPairingOffer();
+      await rm(keyFile);
+      expect((await client.getDaemonPairingOffer()).url).toBe(original.url);
+      // A directory at the target prevents atomic rename even as root.
+      await mkdir(keyFile);
+      await expect(client.rotateDaemonPairingOffer()).rejects.toThrow(/rename|EISDIR|EPERM|EACCES/);
+      expect((await client.getDaemonPairingOffer()).url).toBe(original.url);
+      await rm(keyFile, { recursive: true });
+      expect((await client.rotateDaemonPairingOffer()).url).not.toBe(original.url);
+    } finally {
+      await client.close();
+      await handle.close();
     }
   });
 
