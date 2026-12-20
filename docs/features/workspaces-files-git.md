@@ -191,6 +191,8 @@ Open **Changes → Git actions → Diff mode**. The checked mode is:
 
 Modes can switch with empty or populated lists. Forge account setup never blocks local diff viewing or mode changes. Operation names, comparison labels, and action feedback follow General language in every supported locale. **Archive workspace** and **Open Changes tab** are not Git-menu actions.
 
+In **Changes**, click a supported binary image to preview the current checkout copy. On a local Desktop workspace, clicking a supported binary audio or video entry opens that copy in the system's default player. This does not preview Git revisions. Text diffs and deleted entries keep their diff navigation. Download remote audio or video to play it locally.
+
 Syntax highlighting for supported file types is consistent across LF, Windows CRLF, and mixed line endings. Each diff side keeps its own syntax context even when the committed file uses LF and the working tree uses CRLF, including C/C++ files with preprocessor directives.
 
 Diff scrolling preserves transparent wallpaper without accumulated red/green shading or text trails. Pixel reuse depends on document/viewport heights, not a fixed changed-line threshold.

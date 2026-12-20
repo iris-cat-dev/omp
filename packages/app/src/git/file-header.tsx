@@ -1,3 +1,7 @@
+import {
+  imagePreviewMimeTypeForExtension,
+  isSystemMediaFilePath,
+} from "@omp-desktop/protocol/path-utils";
 import { memo, type ReactElement, useCallback, useMemo, useState } from "react";
 import { Text, View, type PressableStateCallbackType } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
@@ -33,6 +37,7 @@ export interface FileHeaderProps {
   onActivate?: (path: string) => void;
   onSelect?: (path: string) => void;
   onOpenFile?: (path: string) => void;
+  onOpenSystemMedia?: (path: string) => void;
   onAddToChat?: (path: string) => void;
   onCopyPath?: (path: string) => void;
   onCopyRelativePath?: (path: string) => void;
@@ -48,6 +53,17 @@ export interface FileHeaderProps {
 
 function fileNameForPath(path: string): string {
   return path.split("/").pop() ?? path;
+}
+
+function canOpenBinaryMedia(file: ParsedDiffFile, systemMedia: boolean): boolean {
+  if (file.isDeleted || file.status !== "binary") return false;
+  if (systemMedia) return true;
+  const { path } = file;
+  const dot = path.lastIndexOf(".");
+  return (
+    dot > path.lastIndexOf("/") + 1 &&
+    imagePreviewMimeTypeForExtension(path.slice(dot)) !== undefined
+  );
 }
 
 function directorySuffix(path: string): string {
@@ -192,6 +208,8 @@ export const FileHeader = memo(function FileHeader({
   interactive = true,
   onActivate,
   onSelect,
+  onOpenFile,
+  onOpenSystemMedia,
   onHeaderHeightChange,
   trailingAction,
   testID,
@@ -199,6 +217,10 @@ export const FileHeader = memo(function FileHeader({
 }: FileHeaderProps) {
   const touchSized = useShowPersistentActions();
   const hover = useFileHeaderHover(interactive);
+  const systemMedia = isSystemMediaFilePath(file.path);
+  const openFile = systemMedia ? onOpenSystemMedia : onOpenFile;
+  const openMedia = canOpenBinaryMedia(file, systemMedia) ? openFile : undefined;
+  const showsExpandedState = showsBodyState && !openMedia;
   const dragSourceRef = useWorkspaceFileDragSource({
     enabled: interactive,
     disabled: file.isDeleted,
@@ -210,7 +232,7 @@ export const FileHeader = memo(function FileHeader({
     path: file.path,
     enabled: interactive,
     onSelect,
-    onActivate,
+    onActivate: openMedia ?? onActivate,
     stickyPressFallback: showsBodyState,
     onLayout: useCallback(
       (height: number) => onHeaderHeightChange?.(file.path, height),
@@ -238,8 +260,9 @@ export const FileHeader = memo(function FileHeader({
     [depth, hover.isHovered, isSelected, showsBodyState, touchSized],
   );
   const accessibilityState = useMemo(
-    () => fileHeaderAccessibilityState({ showsBodyState, bodyVisible, isSelected }),
-    [bodyVisible, isSelected, showsBodyState],
+    () =>
+      fileHeaderAccessibilityState({ showsBodyState: showsExpandedState, bodyVisible, isSelected }),
+    [bodyVisible, isSelected, showsExpandedState],
   );
   const fileName = fileNameForPath(file.path);
   const nameStyle = fileHeaderNameStyle(showsBodyState, hover.isHovered);
@@ -294,7 +317,7 @@ export const FileHeader = memo(function FileHeader({
         onContextMenu={interaction.select}
         onPress={interaction.activate}
         accessibilityState={accessibilityState}
-        aria-expanded={expandedAriaValue(showsBodyState, bodyVisible)}
+        aria-expanded={expandedAriaValue(showsExpandedState, bodyVisible)}
         aria-selected={isSelected}
       >
         {content}
@@ -319,7 +342,13 @@ export const FileHeader = memo(function FileHeader({
           </TooltipContent>
         </Tooltip>
         {interactive ? (
-          <FileHeaderMenu file={file} testID={testID} {...actions} bodyVisible={bodyVisible} />
+          <FileHeaderMenu
+            file={file}
+            testID={testID}
+            {...actions}
+            onOpenFile={openFile}
+            bodyVisible={bodyVisible}
+          />
         ) : null}
       </ContextMenu>
     </View>

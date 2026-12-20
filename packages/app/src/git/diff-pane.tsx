@@ -60,6 +60,7 @@ import {
 import * as Clipboard from "expo-clipboard";
 import { useFileDownload } from "@/hooks/use-file-download";
 import { useIsLocalDaemon } from "@/hooks/use-is-local-daemon";
+import { useOpenDesktopWorkspaceFile } from "@/desktop/use-open-workspace-file";
 import { buildAbsoluteExplorerPath } from "@/utils/explorer-paths";
 import { Tooltip, TooltipTrigger, TooltipContent } from "@/components/ui/tooltip";
 import { GitActionsSplitButton } from "@/git/actions-split-button";
@@ -1203,6 +1204,7 @@ function renderChangedFilesTreeRow({
       onActivate={onSelectFile}
       onSelect={onSelectPath}
       onOpenFile={mode.onOpenFile}
+      onOpenSystemMedia={mode.onOpenSystemMedia}
       onAddToChat={mode.onAddToChat}
       onCopyPath={mode.onCopyPath}
       onCopyRelativePath={mode.onCopyRelativePath}
@@ -2004,6 +2006,7 @@ export function ChangesSurface({
 
   const toast = useToast();
   const isLocalDaemon = useIsLocalDaemon(serverId);
+  const openDesktopFile = useOpenDesktopWorkspaceFile(cwd, isLocalDaemon);
   const { targets: desktopOpenTargets } = useDesktopOpenTargets({
     isLocalExecution: isLocalDaemon,
   });
@@ -2309,6 +2312,7 @@ export function ChangesSurface({
       focusRequestId: documentFocusRequest?.revision,
       workspaceFileDragScope: workspaceId ? { serverId, workspaceId } : undefined,
       onOpenFile,
+      onOpenSystemMedia: openDesktopFile,
       onAddToChat,
       onCopyPath: handleCopyPath,
       onCopyRelativePath: handleCopyRelativePath,
@@ -2326,6 +2330,7 @@ export function ChangesSurface({
       serverId,
       workspaceId,
       onOpenFile,
+      openDesktopFile,
       onAddToChat,
       handleCopyPath,
       handleCopyRelativePath,

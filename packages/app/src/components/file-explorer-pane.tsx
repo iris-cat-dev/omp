@@ -115,7 +115,7 @@ import { moveExplorerSelection } from "@/file-explorer/move-selection";
 import { createDirectoryComposerAttachment } from "@/attachments/directory";
 import { createWorkspaceFileAttachment } from "@/attachments/workspace-file";
 import { isHtmlAssistantFile } from "@/assistant-file-links/parse";
-import { getDesktopHost } from "@/desktop/host";
+import { useOpenDesktopWorkspaceFile } from "@/desktop/use-open-workspace-file";
 
 const FILE_EXPLORER_ROW_SELECTOR = '[data-testid^="file-explorer-row-"]';
 const FILE_EXPLORER_ROOT_DROP_BLOCKED_SELECTOR = '[data-explorer-root-drop-blocked="true"]';
@@ -1310,44 +1310,24 @@ export function FileExplorerPane({
     [workspaceStateKey, requestDirectoryListing, setExpandedPathsForWorkspace],
   );
 
+  const openDesktopFile = useOpenDesktopWorkspaceFile(normalizedWorkspaceRoot, isLocalDaemon);
   const handleOpenFile = useCallback(
     (location: WorkspaceFileLocation, origin?: "tree") => {
       if (!hasWorkspaceScope) {
         return;
       }
       const { path, lineStart } = location;
-      const desktop = getDesktopHost();
       if (
-        isLocalDaemon &&
-        desktop &&
+        openDesktopFile &&
         !lineStart &&
         (isSystemMediaFilePath(path) || (origin === "tree" && isHtmlAssistantFile(path)))
       ) {
-        const open = async () => {
-          if (!desktop.opener?.openPath)
-            throw new Error("Local desktop file opening is unavailable.");
-          await desktop.opener.openPath({
-            path: buildAbsoluteExplorerPath({
-              workspaceRoot: normalizedWorkspaceRoot,
-              entryPath: path,
-            }),
-            workspaceRoot: normalizedWorkspaceRoot,
-          });
-        };
-        void open().catch((openError: unknown) => {
-          toast.show(
-            t("common.errors.linkOpenFailed", {
-              token: path,
-              reason: openError instanceof Error ? openError.message : String(openError),
-            }),
-            { variant: "error" },
-          );
-        });
+        openDesktopFile(path);
         return;
       }
       onOpenFile?.(location);
     },
-    [hasWorkspaceScope, onOpenFile, isLocalDaemon, normalizedWorkspaceRoot, t, toast],
+    [hasWorkspaceScope, onOpenFile, openDesktopFile],
   );
 
   const handleCollapseDirectory = useCallback(
