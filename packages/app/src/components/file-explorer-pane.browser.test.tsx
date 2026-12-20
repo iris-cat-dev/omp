@@ -50,6 +50,8 @@ const fixture = vi.hoisted(() => ({
   shortcutOs: "mac" as "mac" | "non-mac",
   copyText: vi.fn(),
   openFile: vi.fn(),
+  isLocalDaemon: false,
+  openSystemFile: vi.fn(),
 }));
 
 interface FixturePanelState {
@@ -100,7 +102,7 @@ vi.mock("@/hooks/use-file-explorer-actions", () => ({
   }),
 }));
 vi.mock("@/hooks/use-file-download", () => ({ useFileDownload: () => fixture.download }));
-vi.mock("@/hooks/use-is-local-daemon", () => ({ useIsLocalDaemon: () => false }));
+vi.mock("@/hooks/use-is-local-daemon", () => ({ useIsLocalDaemon: () => fixture.isLocalDaemon }));
 vi.mock("@/workspace/desktop-open-targets", () => ({
   useDesktopOpenTargets: () => ({ targets: [] }),
   openDesktopTarget: vi.fn(),
@@ -213,6 +215,7 @@ beforeEach(async () => {
   vi.stubGlobal("React", React);
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   fixture.shortcutOs = "mac";
+  fixture.isLocalDaemon = false;
   fixture.revealRequest = null;
   fixture.directories.clear();
   fixture.directories.set(".", {
@@ -276,6 +279,35 @@ afterEach(async () => {
   container.remove();
   vi.clearAllMocks();
   vi.unstubAllGlobals();
+});
+
+it("opens local audio on a plain click but never hands remote audio to the local player", async () => {
+  fixture.isLocalDaemon = true;
+  vi.stubGlobal("paseoDesktop", { opener: { openPath: fixture.openSystemFile } });
+  const directory = fixture.directories.get(".")!;
+  fixture.directories.set(".", {
+    ...directory,
+    entries: [...directory.entries, entry("试听.WAV", "file")],
+  });
+  const explorers = fixture.sessions["server-1"].fileExplorer;
+  const [key, explorer] = [...explorers.entries()][0];
+  explorers.set(key, { ...explorer, directories: new Map(fixture.directories) });
+  await renderPane();
+
+  await act(async () => userEvent.click(row("试听.WAV"), { modifiers: ["Meta"] }));
+  expect(fixture.openSystemFile).not.toHaveBeenCalled();
+  await act(async () => userEvent.click(row("试听.WAV")));
+  expect(fixture.openSystemFile).toHaveBeenCalledExactlyOnceWith({
+    path: "/workspace/试听.WAV",
+    workspaceRoot: "/workspace",
+  });
+  expect(fixture.openFile).not.toHaveBeenCalled();
+
+  fixture.isLocalDaemon = false;
+  await renderPane();
+  await act(async () => userEvent.click(row("试听.WAV")));
+  expect(fixture.openFile).toHaveBeenCalledExactlyOnceWith({ path: "试听.WAV" });
+  expect(fixture.openSystemFile).toHaveBeenCalledTimes(1);
 });
 
 describe("retained file explorer activity", () => {

@@ -250,6 +250,25 @@ describe("assistant Markdown links in the DOM", () => {
     },
   );
 
+  it("resolves a bare audio filename in chat and opens it outside the file pane", async () => {
+    const workspaceRoot = "C:/work/demo";
+    mocks.windows = true;
+    getDirectorySuggestions.mockResolvedValueOnce({
+      entries: [{ path: "deliverables/tone.WAV", kind: "file" }],
+      error: null,
+    });
+    renderLink("tone.WAV", "Play recording", { workspaceRoot });
+
+    fireEvent.click(screen.getByText("Play recording"));
+    await waitFor(() =>
+      expect(mocks.openWindowsChatPath).toHaveBeenCalledExactlyOnceWith({
+        path: `${workspaceRoot}/deliverables/tone.WAV`,
+        locale: "en",
+      }),
+    );
+    expect(openedFiles).not.toHaveBeenCalled();
+  });
+
   it("never sends a remote Windows path to a native opener, even inside the workspace", () => {
     mocks.windows = true;
     mocks.localDaemon = false;

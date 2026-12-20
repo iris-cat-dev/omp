@@ -2,6 +2,7 @@ import { open, realpath, stat } from "node:fs/promises";
 import type { BigIntStats } from "node:fs";
 import { win32 } from "node:path";
 import { clipboard, dialog, shell, type IpcMainInvokeEvent } from "electron";
+import { isAudioFilePath } from "@omp-desktop/protocol/path-utils";
 import { getMainWindowDocumentVersion, getMainWindows } from "../window/main-windows.js";
 import { getWindowsChatPathCopy, type WindowsChatPathCopy } from "./windows-chat-path-copy.js";
 
@@ -43,7 +44,7 @@ function classifyChatPath(
   const extension = win32.extname(target).toLowerCase();
   if (INSTALLERS[extension] === true) return "confirm";
   if (extension === ".html" || extension === ".htm") return "html";
-  return DOCUMENTS[extension] === true ? "document" : "blocked";
+  return DOCUMENTS[extension] === true || isAudioFilePath(target) ? "document" : "blocked";
 }
 
 function isDrivePath(value: unknown): value is string {
@@ -85,6 +86,35 @@ function isMissing(error: unknown): boolean {
   return code === "ENOENT" || code === "ENOTDIR";
 }
 
+async function readTextChatPreview(
+  source: string,
+  { target, info }: ResolvedChatPath,
+  copy: WindowsChatPathCopy,
+  isCurrent: () => boolean,
+) {
+  if (win32.resolve(source).toLowerCase() !== target.toLowerCase()) {
+    throw new Error(copy.redirected);
+  }
+  if (!info.isFile() || !TEXT_DOCUMENT.test(target)) {
+    return { error: "unsupported" as const };
+  }
+  const limit = 2 * 1024 * 1024;
+  if (info.size > BigInt(limit)) return { error: "tooLarge" as const };
+  const handle = await open(target, "r");
+  try {
+    const before = await handle.stat({ bigint: true });
+    if (!sameFile(info, before)) throw new Error(copy.changed);
+    const buffer = Buffer.allocUnsafe(Number(before.size));
+    const { bytesRead } = await handle.read({ buffer, length: buffer.length, position: 0 });
+    if (bytesRead !== buffer.length || !sameFile(before, await handle.stat({ bigint: true }))) {
+      throw new Error(copy.changed);
+    }
+    return isCurrent() ? { bytes: new Uint8Array(buffer) } : undefined;
+  } finally {
+    await handle.close();
+  }
+}
+
 async function promptForPathAction(
   owner: Electron.BrowserWindow,
   source: string,
@@ -99,11 +129,7 @@ async function promptForPathAction(
     type: "warning",
     message: copy[prompt],
     detail: target,
-    buttons: [
-      opensFile ? copy.run : copy.copy,
-      copy.reveal,
-      copy.cancel,
-    ],
+    buttons: [opensFile ? copy.run : copy.copy, copy.reveal, copy.cancel],
     defaultId: 2,
     cancelId: 2,
     noLink: true,
@@ -134,9 +160,10 @@ export function createWindowsChatPathHandler(
   openDocument: (target: string, html: boolean) => Promise<void>,
 ) {
   const prompting = new WeakSet<Electron.WebContents>();
-  return async (event: IpcMainInvokeEvent, input: unknown): Promise<
-    { bytes: Uint8Array<ArrayBuffer> } | { error: "unsupported" | "tooLarge" } | void
-  > => {
+  return async (
+    event: IpcMainInvokeEvent,
+    input: unknown,
+  ): Promise<{ bytes: Uint8Array<ArrayBuffer> } | { error: "unsupported" | "tooLarge" } | void> => {
     const { sender, senderFrame } = event;
     const owner = getMainWindows().find((window) => window.webContents === sender);
     if (!owner || !senderFrame || senderFrame !== sender.mainFrame) {
@@ -158,30 +185,7 @@ export function createWindowsChatPathHandler(
     });
     if (!resolved) throw new Error(copy.invalid);
     if (!isCurrent()) return;
-    if (preview === true) {
-      if (win32.resolve(source).toLowerCase() !== resolved.target.toLowerCase()) {
-        throw new Error(copy.redirected);
-      }
-      if (!resolved.info.isFile() || !TEXT_DOCUMENT.test(resolved.target)) {
-        return { error: "unsupported" as const };
-      }
-      const limit = 2 * 1024 * 1024;
-      if (resolved.info.size > BigInt(limit)) return { error: "tooLarge" as const };
-      const handle = await open(resolved.target, "r");
-      try {
-        const before = await handle.stat({ bigint: true });
-        if (!sameFile(resolved.info, before)) throw new Error(copy.changed);
-        const buffer = Buffer.allocUnsafe(Number(before.size));
-        const { bytesRead } = await handle.read({ buffer, length: buffer.length, position: 0 });
-        if (bytesRead !== buffer.length || !sameFile(before, await handle.stat({ bigint: true }))) {
-          throw new Error(copy.changed);
-        }
-        if (isCurrent()) return { bytes: new Uint8Array(buffer) };
-      } finally {
-        await handle.close();
-      }
-      return;
-    }
+    if (preview === true) return readTextChatPreview(source, resolved, copy, isCurrent);
 
     const kind = classifyChatPath(source, resolved);
     let prompt: ChatPathPrompt;

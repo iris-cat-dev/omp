@@ -20,7 +20,12 @@ vi.mock("../window/main-windows.js", () => ({
 }));
 vi.mock("node:fs/promises", async (original) => {
   const actual = await original<typeof fs>();
-  return { ...actual, open: vi.fn(actual.open), realpath: vi.fn(actual.realpath), stat: vi.fn(actual.stat) };
+  return {
+    ...actual,
+    open: vi.fn(actual.open),
+    realpath: vi.fn(actual.realpath),
+    stat: vi.fn(actual.stat),
+  };
 });
 
 const realFs = await vi.importActual<typeof fs>("node:fs/promises");
@@ -48,7 +53,9 @@ beforeEach(async () => {
   vi.mocked(getMainWindowDocumentVersion).mockReturnValue(1);
   vi.mocked(dialog.showMessageBox).mockResolvedValue({ response: 2, checkboxChecked: false });
   vi.mocked(shell.openPath).mockResolvedValue("");
-  vi.mocked(fs.open).mockImplementation((filePath, flags) => realFs.open(toDisk(String(filePath)), flags));
+  vi.mocked(fs.open).mockImplementation((filePath, flags) =>
+    realFs.open(toDisk(String(filePath)), flags),
+  );
   vi.mocked(fs.realpath).mockImplementation(async (filePath) =>
     toWindows(await realFs.realpath(toDisk(String(filePath)))),
   );
@@ -137,13 +144,20 @@ describe("Windows chat path opener", () => {
   it("opens ordinary files and directories locally, and uses the selected browser for HTML", async () => {
     const workspace = await file("workspace/report.pdf");
     const downloads = await file("Downloads/image.png");
+    const audio = await file("Downloads/试听 音频.WAV");
     const downloadDir = toWindows(path.join(fixture, "Downloads"));
     const html = await file("Downloads/中文 page.html");
     await click(workspace);
     await click(downloads);
+    await click(audio);
     await click(`${downloadDir}/`);
     await click(html);
-    expect(vi.mocked(shell.openPath).mock.calls).toEqual([[workspace], [downloads], [downloadDir]]);
+    expect(vi.mocked(shell.openPath).mock.calls).toEqual([
+      [workspace],
+      [downloads],
+      [audio],
+      [downloadDir],
+    ]);
     expect(openBrowser).toHaveBeenCalledExactlyOnceWith(
       expect.stringMatching(/^file:\/\/\/[A-Za-z]:\/.*\/%E4%B8%AD%E6%96%87%20page\.html$/),
     );
@@ -190,7 +204,7 @@ describe("Windows chat path opener", () => {
   it("reveals a junction target but does not open it as a document or installer", async () => {
     const inside = path.join(fixture, "workspace", "linked");
     await fs.symlink(path.join(fixture, "Downloads"), inside, "junction");
-    for (const name of ["setup.exe", "report.pdf"]) {
+    for (const name of ["setup.exe", "report.pdf", "试听.WAV"]) {
       const target = await file(`Downloads/${name}`);
       choose(1);
       await click(toWindows(path.join(inside, name)));

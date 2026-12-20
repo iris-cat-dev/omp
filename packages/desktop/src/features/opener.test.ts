@@ -500,6 +500,16 @@ describe("workspace path opener", () => {
     expect(shell.openPath).not.toHaveBeenCalled();
   });
 
+  it("does not open a directory whose name has an audio extension as a file", async () => {
+    const handler = getRegisteredPathHandler();
+    const directory = path.join(workspaceRoot, "album.mp3");
+    await mkdir(directory);
+    await expect(handler({}, { path: directory, workspaceRoot })).rejects.toThrow(
+      "Path does not resolve to an audio file",
+    );
+    expect(shell.openPath).not.toHaveBeenCalled();
+  });
+
   it("propagates shell.openPath failures", async () => {
     const handler = getRegisteredPathHandler();
     vi.mocked(shell.openPath).mockResolvedValue("Cannot open path");

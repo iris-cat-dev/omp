@@ -11,6 +11,7 @@ import {
   type RefCallback,
 } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { isAudioFilePath } from "@omp-desktop/protocol/path-utils";
 import { useTranslation } from "react-i18next";
 import {
   FlatList,
@@ -1310,19 +1311,25 @@ export function FileExplorerPane({
   );
 
   const handleOpenFile = useCallback(
-    (entry: ExplorerEntry) => {
+    (location: WorkspaceFileLocation, origin?: "tree") => {
       if (!hasWorkspaceScope) {
         return;
       }
+      const { path, lineStart } = location;
       const desktop = getDesktopHost();
-      if (isLocalDaemon && desktop && isHtmlAssistantFile(entry.path)) {
+      if (
+        isLocalDaemon &&
+        desktop &&
+        !lineStart &&
+        (isAudioFilePath(path) || (origin === "tree" && isHtmlAssistantFile(path)))
+      ) {
         const open = async () => {
           if (!desktop.opener?.openPath)
             throw new Error("Local desktop file opening is unavailable.");
           await desktop.opener.openPath({
             path: buildAbsoluteExplorerPath({
               workspaceRoot: normalizedWorkspaceRoot,
-              entryPath: entry.path,
+              entryPath: path,
             }),
             workspaceRoot: normalizedWorkspaceRoot,
           });
@@ -1330,7 +1337,7 @@ export function FileExplorerPane({
         void open().catch((openError: unknown) => {
           toast.show(
             t("common.errors.linkOpenFailed", {
-              token: entry.path,
+              token: path,
               reason: openError instanceof Error ? openError.message : String(openError),
             }),
             { variant: "error" },
@@ -1338,7 +1345,7 @@ export function FileExplorerPane({
         });
         return;
       }
-      onOpenFile?.({ path: entry.path });
+      onOpenFile?.(location);
     },
     [hasWorkspaceScope, onOpenFile, isLocalDaemon, normalizedWorkspaceRoot, t, toast],
   );
@@ -1921,7 +1928,7 @@ export function FileExplorerPane({
         handleToggleDirectory(entry);
         return;
       }
-      handleOpenFile(entry);
+      handleOpenFile({ path: entry.path }, "tree");
     },
     [
       commitSelectedEntryPaths,
@@ -2117,7 +2124,7 @@ export function FileExplorerPane({
       <FileExplorerPaneContent
         serverId={serverId}
         workspaceRoot={normalizedWorkspaceRoot}
-        onOpenFile={onOpenFile}
+        onOpenFile={handleOpenFile}
         workspaceTextSearchEnabled={workspaceTextSearchEnabled}
         error={error}
         isCompact={isCompact}

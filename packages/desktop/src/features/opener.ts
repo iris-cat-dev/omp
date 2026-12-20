@@ -3,6 +3,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { shell, ipcMain } from "electron";
+import { isAudioFilePath } from "@omp-desktop/protocol/path-utils";
 
 import { listBrowserTargets, openBrowserTarget } from "./browser-targets.js";
 import { createExternalAppRuntime, type ExternalAppRuntime } from "./external-app-runtime.js";
@@ -80,6 +81,26 @@ function isAbsoluteLocalPath(value: unknown): value is string {
   );
 }
 
+async function isWorkspacePathRevealOnly(requestedPath: string, target: string): Promise<boolean> {
+  const executableExtension =
+    EXECUTABLE_EXTENSIONS[path.extname(requestedPath).toLowerCase()] === true ||
+    EXECUTABLE_EXTENSIONS[path.extname(target).toLowerCase()] === true;
+  const audioRequested = isAudioFilePath(requestedPath);
+  if (!audioRequested && (executableExtension || process.platform === "win32")) {
+    return executableExtension;
+  }
+
+  const targetStat = await stat(target);
+  if (audioRequested && (!targetStat.isFile() || !isAudioFilePath(target))) {
+    throw new Error("Path does not resolve to an audio file");
+  }
+  // On Unix the file manager can also launch files with executable mode bits.
+  return (
+    executableExtension ||
+    (process.platform !== "win32" && targetStat.isFile() && (targetStat.mode & 0o111) !== 0)
+  );
+}
+
 async function resolveWorkspacePath(
   input: unknown,
   action: "open" | "reveal" = "open",
@@ -105,17 +126,7 @@ async function resolveWorkspacePath(
     throw new Error("Path is outside workspace");
   }
 
-  const requestedExtension = path.extname(targetPath).toLowerCase();
-  const resolvedExtension = path.extname(target).toLowerCase();
-  let revealOnly =
-    EXECUTABLE_EXTENSIONS[requestedExtension] === true ||
-    EXECUTABLE_EXTENSIONS[resolvedExtension] === true;
-  // On Unix an extensionless executable/script can also be launched by the file manager.
-  if (!revealOnly && process.platform !== "win32") {
-    const targetStat = await stat(target);
-    revealOnly = targetStat.isFile() && (targetStat.mode & 0o111) !== 0;
-  }
-  return { target, revealOnly };
+  return { target, revealOnly: await isWorkspacePathRevealOnly(targetPath, target) };
 }
 
 interface IpcHandlerRegistry {

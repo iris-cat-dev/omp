@@ -66,6 +66,7 @@ On mobile Web, long-press an image in chat or fullscreen preview and use the bro
 - HTTP(S) links open externally.
 - Text/source links open in the workspace file panel. Ordinary local Desktop `.html` / `.htm` links open in the selected external browser; explicit source-line links still open internally at that line.
 - On a local Desktop host, existing images, documents, archives, and directories inside the workspace open with the OS. Executables are revealed in the file manager, **not executed**.
+- Local Desktop links to supported audio files open in the system's default app for the format, not an in-app preview.
 - Web conversation headings support native `#heading` navigation.
 - Workspace-external changed-file chips are dimmed and show the full path on hover. On local Windows Desktop, click an external `.md`, `.markdown`, or `.txt` file (up to 2 MiB) to open a read-only tab. Right-click to reveal the file in File Explorer or copy its path. Workspace files still open in the workspace panel; remote conversations cannot open paths on the local machine.
 
