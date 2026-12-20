@@ -25,6 +25,8 @@ import {
 import { StyleSheet, useUnistyles } from "react-native-unistyles";
 import { useShallow } from "zustand/shallow";
 import { Settings2 } from "lucide-react-native";
+import { Button } from "@/components/ui/button";
+import type { DraftTeamCapabilityNotice } from "@/hooks/use-draft-agent-features";
 import { getAgentFeatureIcon, getAgentFeatureOptionIcon } from "@/agent-controls/icons";
 import {
   formatAgentFeatureLabel,
@@ -173,6 +175,7 @@ interface ControlledAgentControlsProps {
   features?: AgentFeature[];
   onSetFeature?: (featureId: string, value: unknown) => void;
   featureMetadataStatus?: "loading" | "error" | "ready";
+  teamCapabilityNotice?: DraftTeamCapabilityNotice;
   onDropdownClose?: () => void;
   onModelSelectorOpen?: () => void;
   onRetryModelProvider?: (provider: AgentProvider) => void;
@@ -206,6 +209,7 @@ export interface DraftAgentControlsProps {
   onSetFeature?: (featureId: string, value: unknown) => void;
   featureMetadataStatus?: "loading" | "error" | "ready";
   onEnsureFeatureMetadata?: () => void;
+  teamCapabilityNotice?: DraftTeamCapabilityNotice;
   onDropdownClose?: () => void;
   onModelSelectorOpen?: () => void;
   onRetryModelProvider?: (provider: AgentProvider) => void;
@@ -523,6 +527,7 @@ function ControlledAgentControls({
   features,
   onSetFeature,
   featureMetadataStatus,
+  teamCapabilityNotice,
   onDropdownClose: restoreComposerFocus,
   onModelSelectorOpen,
   onRetryModelProvider,
@@ -892,6 +897,10 @@ function ControlledAgentControls({
     />
   ) : null;
   /* eslint-enable react-perf/jsx-no-jsx-as-prop */
+  const workflowFooter = useMemo(
+    () => (teamCapabilityNotice ? <TeamCapabilityFooter notice={teamCapabilityNotice} /> : null),
+    [teamCapabilityNotice],
+  );
 
   if (!hasAnyControl) {
     return null;
@@ -943,6 +952,7 @@ function ControlledAgentControls({
             handleCloseSheet={handleCloseSheet}
             modelSelectorServerId={modelSelectorServerId}
             workflowQuotaAccounts={workflowQuotaAccounts}
+            workflowFooter={workflowFooter}
           />
         ) : (
           <SheetAgentControlsContent
@@ -980,6 +990,7 @@ function ControlledAgentControls({
             openSelector={openSelector}
             handleOpenChange={handleOpenChange}
             onSetFeature={onSetFeature}
+            footer={workflowFooter}
             compactToolbar
           />
         ) : null}
@@ -1041,6 +1052,7 @@ interface DesktopAgentControlsContentProps {
   handleCloseSheet: () => void;
   modelSelectorServerId: string | null;
   workflowQuotaAccounts?: OmpWorkflowQuotaDisplayAccount[];
+  workflowFooter?: ReactNode;
 }
 
 const DESKTOP_SEARCH_THRESHOLD = 6;
@@ -1089,6 +1101,7 @@ function DesktopAgentControlsContent(props: DesktopAgentControlsContentProps) {
     handleOpenSheet,
     handleCloseSheet,
     workflowQuotaAccounts,
+    workflowFooter,
   } = props;
   const visibleFeatures = useMemo(() => features?.filter(isComposerFeatureVisible), [features]);
   const modelToolbar = useMemo(
@@ -1224,6 +1237,7 @@ function DesktopAgentControlsContent(props: DesktopAgentControlsContentProps) {
                 openSelector={openSelector}
                 handleOpenChange={handleNestedOpenChange}
                 onSetFeature={onSetFeature}
+                footer={feature.id === WORKFLOW_MODE_FEATURE_ID ? workflowFooter : undefined}
               />
             ))}
           </AdaptiveModalSheet>
@@ -1242,6 +1256,7 @@ function DesktopAgentControlsContent(props: DesktopAgentControlsContentProps) {
             handleOpenChange={handleOpenChange}
             onSetFeature={onSetFeature}
             onActionComplete={onDropdownClose}
+            footer={feature.id === WORKFLOW_MODE_FEATURE_ID ? workflowFooter : undefined}
           />
         ))
       )}
@@ -1487,6 +1502,28 @@ function FeatureSelectComboboxOption({
   );
 }
 
+function TeamCapabilityFooter({ notice }: { notice: DraftTeamCapabilityNotice }) {
+  const { t } = useTranslation();
+  return (
+    <View style={styles.workflowNotice}>
+      <Text
+        accessibilityLiveRegion="polite"
+        style={styles.workflowNoticeText}
+        testID="team-capability-notice"
+      >
+        {notice.status === "checking"
+          ? t("agentControls.features.workflow.teamChecking")
+          : t("agentControls.features.workflow.teamCheckFailed", { reason: notice.reason })}
+      </Text>
+      {notice.status === "error" && notice.retry ? (
+        <Button variant="ghost" size="sm" onPress={notice.retry} testID="team-capability-retry">
+          {t("common.actions.retry")}
+        </Button>
+      ) : null}
+    </View>
+  );
+}
+
 function DesktopFeatureItem({
   provider,
   feature,
@@ -1496,6 +1533,7 @@ function DesktopFeatureItem({
   handleOpenChange,
   onSetFeature,
   onActionComplete,
+  footer,
   compactToolbar = false,
 }: {
   provider: string;
@@ -1506,6 +1544,7 @@ function DesktopFeatureItem({
   handleOpenChange: (selector: AgentControlSelector) => (nextOpen: boolean) => void;
   onSetFeature?: (featureId: string, value: unknown) => void;
   onActionComplete?: () => void;
+  footer?: ReactNode;
   compactToolbar?: boolean;
 }) {
   const { theme } = useUnistyles();
@@ -1665,6 +1704,7 @@ function DesktopFeatureItem({
           desktopPlacement="top-start"
           searchable={false}
           renderOption={renderSelectOption}
+          footer={footer}
         />
       </>
     );
@@ -1681,6 +1721,7 @@ function SheetFeatureItem({
   openSelector,
   handleOpenChange,
   onSetFeature,
+  footer,
 }: {
   provider: string;
   feature: AgentFeature;
@@ -1689,6 +1730,7 @@ function SheetFeatureItem({
   openSelector: AgentControlSelector | null;
   handleOpenChange: (selector: AgentControlSelector) => (nextOpen: boolean) => void;
   onSetFeature?: (featureId: string, value: unknown) => void;
+  footer?: ReactNode;
 }) {
   const { theme } = useUnistyles();
   const { t } = useTranslation();
@@ -1833,6 +1875,7 @@ function SheetFeatureItem({
           header={sheetHeader}
           searchable={false}
           renderOption={renderSelectOption}
+          footer={footer}
         />
       </>
     );
@@ -2262,6 +2305,14 @@ export const AgentControls = memo(function AgentControls({
   );
 });
 
+const DEFAULT_DRAFT_WORKFLOW: AgentFeature = {
+  id: WORKFLOW_MODE_FEATURE_ID,
+  type: "select",
+  label: "Workflow",
+  value: "standard",
+  options: [{ id: "standard", label: "Standard" }],
+};
+
 export function DraftAgentControls({
   providerDefinitions,
   selectedProvider,
@@ -2281,6 +2332,7 @@ export function DraftAgentControls({
   features,
   featureMetadataStatus,
   onEnsureFeatureMetadata,
+  teamCapabilityNotice,
   onSetFeature,
   onDropdownClose,
   onModelSelectorOpen,
@@ -2299,10 +2351,15 @@ export function DraftAgentControls({
     (selectedProvider === "omp" || selectedProvider === "antigravity") &&
     Boolean(teamSetup) &&
     supportsTeam;
-  const visibleFeatures = useMemo(
-    () => resolveWorkflowFeatures(features, selectedProvider, canUseTeam),
-    [canUseTeam, features, selectedProvider],
-  );
+  const workflowNotice = canUseTeam ? teamCapabilityNotice : undefined;
+  const visibleFeatures = useMemo(() => {
+    const resolved = resolveWorkflowFeatures(features, selectedProvider, canUseTeam);
+    if (workflowNotice && !resolved?.some(({ id }) => id === WORKFLOW_MODE_FEATURE_ID)) {
+      // The engine still defaults to Standard while its first workflow response is unavailable.
+      return [...(resolved ?? []), DEFAULT_DRAFT_WORKFLOW];
+    }
+    return resolved;
+  }, [canUseTeam, features, selectedProvider, workflowNotice]);
   const mappedThinkingOptions = useMemo<AgentControlOption[]>(
     () => toThinkingControlOptions(thinkingOptions),
     [thinkingOptions],
@@ -2412,6 +2469,7 @@ export function DraftAgentControls({
       teamSetup={canUseTeam ? teamSetup : undefined}
       teamSetupKey={modelSelectorServerId ?? undefined}
       featureMetadataStatus={selectedProvider === "omp" ? featureMetadataStatus : undefined}
+      teamCapabilityNotice={workflowNotice}
       onSetFeature={onSetFeature}
       onDropdownClose={onDropdownClose}
       onModelSelectorOpen={handleDraftModelSelectorOpen}
@@ -2492,5 +2550,15 @@ const styles = StyleSheet.create((theme) => ({
   },
   combinedSheetControls: {
     gap: theme.spacing[1],
+  },
+  workflowNotice: {
+    alignItems: "flex-start",
+    paddingHorizontal: theme.spacing[2],
+    paddingVertical: theme.spacing[1],
+    maxWidth: 280,
+  },
+  workflowNoticeText: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
   },
 }));

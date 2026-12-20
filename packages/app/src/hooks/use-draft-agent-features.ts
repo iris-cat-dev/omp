@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import type {
   AgentFeature,
+  AgentModelDefinition,
   AgentProvider,
   AgentSessionConfig,
 } from "@omp-desktop/protocol/agent-types";
@@ -48,16 +49,28 @@ type DraftFeatureConfig = Pick<
   "provider" | "cwd" | "modeId" | "model" | "thinkingOptionId" | "featureValues"
 >;
 
+export type DraftTeamCapabilityNotice =
+  | { status: "checking" }
+  | { status: "error"; reason: string; retry?: () => void };
+
 export interface DraftAgentFeaturesResult {
   features: AgentFeature[];
   featureValues: Record<string, unknown> | undefined;
   isLoading: boolean;
   metadataStatus: "loading" | "error" | "ready";
+  teamCapabilityNotice?: DraftTeamCapabilityNotice;
   ensureMetadata: () => void;
   setFeatureValue: (featureId: string, value: unknown) => void;
 }
 
-export function useDraftAgentFeatures(input: {
+class DraftFeatureResponseError extends Error {}
+
+function retryDraftTeamFeatures(failureCount: number, error: Error): boolean {
+  // Retry a transport failure once, not a rejection such as an invalid working directory.
+  return failureCount === 0 && !(error instanceof DraftFeatureResponseError);
+}
+
+interface DraftAgentFeatureInput {
   serverId: string | null | undefined;
   provider: AgentProvider | null;
   cwd: string | null | undefined;
@@ -68,10 +81,11 @@ export function useDraftAgentFeatures(input: {
   initialWorkflowMode?: "chat";
   allowTeam?: boolean;
   persistPreferences?: boolean;
-}): DraftAgentFeaturesResult {
+}
+
+export function useDraftAgentFeatures(input: DraftAgentFeatureInput): DraftAgentFeaturesResult {
   const { t, i18n } = useTranslation();
-  const { serverId, provider, cwd, modeId, modelId, thinkingOptionId, initialFeatureValues } =
-    input;
+  const { serverId, provider, modelId, initialFeatureValues } = input;
   const [localFeatureValues, setLocalFeatureValues] = useState<Record<string, unknown>>(() => {
     const inherited = sanitizePersistentAgentFeatureValues(initialFeatureValues ?? {});
     const workflowMode =
@@ -79,16 +93,9 @@ export function useDraftAgentFeatures(input: {
       (initialFeatureValues?.[WORKFLOW_MODE_FEATURE_ID] === "goal" ? "standard" : undefined);
     return workflowMode ? { ...inherited, [WORKFLOW_MODE_FEATURE_ID]: workflowMode } : inherited;
   });
-  const client = useHostRuntimeClient(serverId ?? "");
-  const isConnected = useHostRuntimeIsConnected(serverId ?? "");
-  const hostSupportsTeam = useHostFeature(serverId, "ompTeamWorkflow");
-  const hostSupportsDraftFeatureScopes = useHostFeature(serverId, "draftFeatureScopes");
-  const allowTeam = input.allowTeam !== false;
   const { preferences, updatePreferences } = useFormPreferences();
-  const normalizedCwd = cwd?.trim() || "";
-  const normalizedProvider = provider ?? null;
-  const isOmp = normalizedProvider === "omp";
-  const previousProviderRef = useRef<AgentProvider | null>(normalizedProvider);
+  const isOmp = provider === "omp";
+  const previousProviderRef = useRef<AgentProvider | null>(provider);
   const persistedFeatureValues = useMemo(
     () => (provider ? (preferences.providerPreferences?.[provider]?.featureValues ?? {}) : {}),
     [preferences.providerPreferences, provider],
@@ -110,134 +117,26 @@ export function useDraftAgentFeatures(input: {
     [isOmp, selectedModel],
   );
   const ompBaseModel = isOmp ? (selectedModel?.id ?? modelId?.trim() ?? null) : null;
-  // For a canonical OMP catalog model, the base response varies by upstream
-  // provider (OAuth accounts), not by model within that provider.
-  const ompModelSeparator = selectedModel?.id.indexOf("/") ?? -1;
-  const ompBaseModelKey =
-    ompBaseModel && ompModelSeparator > 0
-      ? ["provider", ompBaseModel.slice(0, ompModelSeparator)]
-      : ["model", ompBaseModel];
-  const isTeamCapableProvider = isOmp || normalizedProvider === "antigravity";
-  const baseDraftConfig = useMemo<Pick<
-    DraftFeatureConfig,
-    "provider" | "cwd" | "model"
-  > | null>(() => {
-    if (!normalizedProvider || !normalizedCwd) return null;
-    return {
-      provider: normalizedProvider,
-      cwd: normalizedCwd,
-      ...(ompBaseModel ? { model: ompBaseModel } : {}),
-    };
-  }, [normalizedCwd, normalizedProvider, ompBaseModel]);
-  const draftConfig = useMemo<DraftFeatureConfig | null>(() => {
-    if (isOmp || !normalizedProvider || !normalizedCwd) {
-      return null;
-    }
-    if (normalizedProvider === "antigravity") {
-      return {
-        provider: normalizedProvider,
-        cwd: normalizedCwd,
-        ...(modelId ? { model: modelId } : {}),
-        ...(thinkingOptionId ? { thinkingOptionId } : {}),
-      };
-    }
-
-    return {
-      provider: normalizedProvider,
-      cwd: normalizedCwd,
-      ...(modeId ? { modeId } : {}),
-      ...(modelId ? { model: modelId } : {}),
-      ...(thinkingOptionId ? { thinkingOptionId } : {}),
-      featureValues: { oauth_account_credential: account },
-    };
-  }, [account, isOmp, modeId, modelId, normalizedCwd, normalizedProvider, thinkingOptionId]);
-
-  const modelCapabilities = useMemo(
-    () =>
-      isOmp
-        ? null
-        : JSON.stringify([
-            selectedModel?.metadata?.provider,
-            selectedModel?.metadata?.modelId,
-            selectedModel?.metadata?.serviceTiers,
-            catalogFeatures?.map((feature) => [
-              feature.id,
-              feature.type,
-              ...(feature.type === "select" ? [feature.options.map((option) => option.id)] : []),
-            ]),
-          ]),
-    [catalogFeatures, isOmp, selectedModel],
-  );
-
-  const useScopedDraftFeatures = hostSupportsDraftFeatureScopes;
-  const needsModelProbe =
-    !isOmp && !(useScopedDraftFeatures && normalizedProvider === "antigravity");
-  const baseFeaturesQuery = useQuery({
-    queryKey: [
-      ...providerFeaturesQueryRoot(serverId ?? null, normalizedProvider ?? undefined),
-      "base",
-      normalizedCwd || null,
-      allowTeam,
-      hostSupportsTeam,
-      // OAuth mutations publish a new snapshot even when model declarations
-      // did not change. Refresh only the base request when that happens.
-      ...(isOmp ? [ompBaseModelKey, providerEntry?.fetchedAt ?? null] : []),
-    ],
-    enabled: Boolean(
-      useScopedDraftFeatures && serverId && client && isConnected && baseDraftConfig,
-    ),
-    staleTime: PROVIDER_FEATURES_STALE_TIME_MS,
-    gcTime: PROVIDER_FEATURES_GC_TIME_MS,
-    refetchOnMount: true,
-    retry: false,
-    refetchOnWindowFocus: false,
-    queryFn: async () => {
-      if (!client || !baseDraftConfig) {
-        throw new Error(t("workspace.terminal.hostDisconnected"));
-      }
-      const payload = await client.listProviderFeatures(baseDraftConfig, {
-        scope: "base",
-        allowTeam,
-      });
-      if (payload.error) {
-        throw new Error(payload.error);
-      }
-      return payload.features ?? [];
-    },
+  const codexAccountModel = isTeamCodexModel("omp", ompBaseModel) ? ompBaseModel : null;
+  const {
+    isConnected,
+    hostCanTeam,
+    baseResponse,
+    accountResponse,
+    modelResponse,
+    baseFeaturesQuery,
+    activeFullQuery,
+    accountMetadataPending,
+    teamMetadataPending,
+    ensureMetadata,
+    isLoading,
+  } = useDraftFeatureQueries(input, {
+    account,
+    catalogFeatures,
+    selectedModel,
+    codexAccountModel,
+    catalogFetchedAt: providerEntry?.fetchedAt,
   });
-  const featuresQuery = useQuery({
-    queryKey: [
-      ...providerFeaturesQueryRoot(serverId ?? null, normalizedProvider ?? undefined),
-      normalizedCwd || null,
-      modeId ?? null,
-      modelId ?? null,
-      thinkingOptionId ?? null,
-      account,
-      modelCapabilities,
-      hostSupportsTeam,
-    ],
-    enabled: Boolean(needsModelProbe && serverId && client && isConnected && draftConfig),
-    staleTime: PROVIDER_FEATURES_STALE_TIME_MS,
-    gcTime: PROVIDER_FEATURES_GC_TIME_MS,
-    refetchOnMount: true,
-    retry: false,
-    refetchOnWindowFocus: false,
-    queryFn: async () => {
-      if (!client || !draftConfig) {
-        throw new Error(t("workspace.terminal.hostDisconnected"));
-      }
-      const payload = await (allowTeam
-        ? client.listProviderFeatures(draftConfig)
-        : client.listProviderFeatures(draftConfig, { allowTeam: false }));
-      if (payload.error) {
-        throw new Error(payload.error);
-      }
-      return payload.features ?? [];
-    },
-  });
-  const hostCanTeam = allowTeam && isTeamCapableProvider && hostSupportsTeam;
-  const baseResponse = useScopedDraftFeatures ? baseFeaturesQuery.data : undefined;
-  const modelResponse = needsModelProbe ? featuresQuery.data : undefined;
   const mergedResponse = useMemo(
     () => mergeDraftFeatures(baseResponse, modelResponse),
     [baseResponse, modelResponse],
@@ -249,27 +148,38 @@ export function useDraftAgentFeatures(input: {
         (feature) => feature.id === FAST_MODE_FEATURE_ID || feature.id === WORKFLOW_MODE_FEATURE_ID,
       );
       return resolveWorkflowFeatures(
-        mergeDraftFeatures(base, catalog),
-        normalizedProvider,
+        mergeDraftFeatures(mergeDraftFeatures(base, catalog), accountResponse),
+        provider,
         hostCanTeam && base?.some(hasTeamWorkflowOption),
       );
     }
     return resolveWorkflowFeatures(
       mergedResponse ?? catalogFeatures,
-      normalizedProvider,
+      provider,
       hostCanTeam && mergedResponse !== undefined,
     );
-  }, [baseResponse, catalogFeatures, hostCanTeam, isOmp, mergedResponse, normalizedProvider]);
+  }, [
+    accountResponse,
+    baseResponse,
+    catalogFeatures,
+    hostCanTeam,
+    isOmp,
+    mergedResponse,
+    provider,
+  ]);
   const availableFeatures = useMemo(() => availableFeaturesRaw ?? [], [availableFeaturesRaw]);
   const supportsTeam = availableFeatures.some(hasTeamWorkflowOption);
-  const teamMetadataConfirmed = baseResponse !== undefined || modelResponse !== undefined;
-  const teamMetadataLoading =
-    (useScopedDraftFeatures && (baseFeaturesQuery.isPending || baseFeaturesQuery.isFetching)) ||
-    (needsModelProbe && (featuresQuery.isPending || featuresQuery.isFetching));
-  const teamMetadataPending =
-    hostCanTeam &&
-    !teamMetadataConfirmed &&
-    (teamMetadataLoading || (isOmp && useScopedDraftFeatures && baseFeaturesQuery.isError));
+  const refetchWorkflow = baseFeaturesQuery.refetch;
+  const retryTeamMetadata = useCallback(() => {
+    void refetchWorkflow({ cancelRefetch: false });
+  }, [refetchWorkflow]);
+  const teamError = activeFullQuery.isFetching ? null : activeFullQuery.error;
+  const teamCapabilityNotice = useMemo<DraftTeamCapabilityNotice | undefined>(() => {
+    if (!teamMetadataPending) return undefined;
+    if (!isConnected) return { status: "error", reason: t("workspace.terminal.hostDisconnected") };
+    if (teamError) return { status: "error", reason: teamError.message, retry: retryTeamMetadata };
+    return { status: "checking" };
+  }, [isConnected, retryTeamMetadata, t, teamError, teamMetadataPending]);
   const featureValues = useMemo(() => {
     const resolved =
       availableFeaturesRaw === undefined
@@ -282,8 +192,8 @@ export function useDraftAgentFeatures(input: {
     if (isOmp && resolved[WORKFLOW_MODE_FEATURE_ID] === "enhanced") {
       return { ...resolved, [WORKFLOW_MODE_FEATURE_ID]: "standard" };
     }
-    // Changing models can briefly switch the metadata query. Never send a draft
-    // explicitly configured as Team as Standard merely because that lookup is pending.
+    // A new host, engine, or workspace needs its own capability check.
+    // Do not silently turn a configured Team draft into Standard while waiting.
     if (teamMetadataPending && localFeatureValues[WORKFLOW_MODE_FEATURE_ID] === "team") {
       return {
         ...resolved,
@@ -303,7 +213,6 @@ export function useDraftAgentFeatures(input: {
     teamMetadataPending,
   ]);
 
-  const activeFullQuery = needsModelProbe ? featuresQuery : baseFeaturesQuery;
   const modelSpeedReady =
     isOmp || (isConnected && activeFullQuery.isSuccess && !activeFullQuery.isFetching);
   const features = useMemo(() => {
@@ -314,19 +223,15 @@ export function useDraftAgentFeatures(input: {
   }, [availableFeatures, featureValues, modelSpeedReady]);
 
   const selectedNonCodexLead =
-    normalizedProvider !== null &&
-    (!isOmp || (Boolean(ompBaseModel) && !isTeamCodexModel("omp", ompBaseModel)));
+    provider !== null && (!isOmp || (Boolean(ompBaseModel) && !codexAccountModel));
   useEffect(() => {
     const previousProvider = previousProviderRef.current;
-    previousProviderRef.current = normalizedProvider;
-    const changedProvider = previousProvider !== null && previousProvider !== normalizedProvider;
+    previousProviderRef.current = provider;
+    const changedProvider = previousProvider !== null && previousProvider !== provider;
     if (!changedProvider && !selectedNonCodexLead) return;
     setLocalFeatureValues((current) => {
       const next = changedProvider
-        ? retainDraftWorkflowValues(
-            current,
-            normalizedProvider === "omp" || normalizedProvider === "antigravity",
-          )
+        ? retainDraftWorkflowValues(current, provider === "omp" || provider === "antigravity")
         : current;
       if (!selectedNonCodexLead || !Object.hasOwn(next, TEAM_SETUP_FEATURE_ID)) return next;
       const setup = TeamSetupSchema.safeParse(next[TEAM_SETUP_FEATURE_ID]).data;
@@ -334,11 +239,10 @@ export function useDraftAgentFeatures(input: {
       delete setup.leadAccountId;
       return { ...next, [TEAM_SETUP_FEATURE_ID]: setup };
     });
-  }, [normalizedProvider, selectedNonCodexLead]);
+  }, [provider, selectedNonCodexLead]);
 
   useEffect(() => {
     if (
-      !useScopedDraftFeatures ||
       baseResponse === undefined ||
       !baseFeaturesQuery.isSuccess ||
       baseFeaturesQuery.isFetching
@@ -352,19 +256,20 @@ export function useDraftAgentFeatures(input: {
     baseResponse,
     localFeatureValues,
     supportsTeam,
-    useScopedDraftFeatures,
   ]);
 
   useEffect(() => {
     if (
       availableFeaturesRaw === undefined ||
       !activeFullQuery.isSuccess ||
-      activeFullQuery.isFetching
+      activeFullQuery.isFetching ||
+      accountMetadataPending
     ) {
       return;
     }
     setLocalFeatureValues((current) => pruneFeatureValues(current, availableFeatures));
   }, [
+    accountMetadataPending,
     availableFeatures,
     availableFeaturesRaw,
     localFeatureValues,
@@ -374,16 +279,16 @@ export function useDraftAgentFeatures(input: {
 
   const localizedFeatureValues = useMemo(
     () =>
-      normalizedProvider === "omp"
+      isOmp
         ? applyWorkflowLocale(
             featureValues,
             (i18n.resolvedLanguage ?? i18n.language) as SupportedLocale,
           )
         : featureValues,
-    [featureValues, i18n.language, i18n.resolvedLanguage, normalizedProvider],
+    [featureValues, i18n.language, i18n.resolvedLanguage, isOmp],
   );
   const effectiveFeatureValues = resolveEffectiveDraftFeatureValues(
-    normalizedProvider,
+    provider,
     localizedFeatureValues,
   );
   const setFeatureValue = useCallback(
@@ -442,41 +347,6 @@ export function useDraftAgentFeatures(input: {
       modelSpeedReady,
     ],
   );
-  const refetchBaseMetadata = baseFeaturesQuery.refetch;
-  const refetchMetadata = featuresQuery.refetch;
-  const ensureMetadata = useCallback(() => {
-    if (!isConnected) return;
-    if (
-      useScopedDraftFeatures &&
-      baseDraftConfig &&
-      !baseFeaturesQuery.isFetching &&
-      (baseFeaturesQuery.isStale || baseFeaturesQuery.isError)
-    ) {
-      void refetchBaseMetadata();
-    }
-    if (
-      needsModelProbe &&
-      draftConfig &&
-      !featuresQuery.isFetching &&
-      (featuresQuery.isStale || featuresQuery.isError)
-    ) {
-      void refetchMetadata();
-    }
-  }, [
-    baseDraftConfig,
-    baseFeaturesQuery.isError,
-    baseFeaturesQuery.isFetching,
-    baseFeaturesQuery.isStale,
-    draftConfig,
-    featuresQuery.isError,
-    featuresQuery.isFetching,
-    featuresQuery.isStale,
-    isConnected,
-    needsModelProbe,
-    refetchBaseMetadata,
-    refetchMetadata,
-    useScopedDraftFeatures,
-  ]);
   const metadataStatus = useMemo<DraftAgentFeaturesResult["metadataStatus"]>(() => {
     // This status is used by the model settings UI for Speed. OMP's
     // background workflow/account lookup cannot make catalog Speed unready.
@@ -497,11 +367,230 @@ export function useDraftAgentFeatures(input: {
   return {
     features,
     featureValues: effectiveFeatureValues,
-    isLoading: activeFullQuery.isLoading,
+    isLoading,
     metadataStatus,
+    teamCapabilityNotice,
     ensureMetadata,
     setFeatureValue,
   };
+}
+
+function useDraftFeatureQueryContext(input: DraftAgentFeatureInput) {
+  const { serverId, provider, cwd } = input;
+  const normalizedCwd = cwd?.trim() || "";
+  const hostId = serverId ?? "";
+  const client = useHostRuntimeClient(hostId);
+  const isConnected = useHostRuntimeIsConnected(hostId);
+  const hostSupportsTeam = useHostFeature(serverId, "ompTeamWorkflow");
+  const useScopedDraftFeatures = useHostFeature(serverId, "draftFeatureScopes");
+  const allowTeam = input.allowTeam !== false;
+  const hostCanTeam =
+    allowTeam && hostSupportsTeam && (provider === "omp" || provider === "antigravity");
+  const baseDraftConfig = useMemo<Pick<DraftFeatureConfig, "provider" | "cwd"> | null>(() => {
+    if (!provider || !normalizedCwd) return null;
+    return { provider, cwd: normalizedCwd };
+  }, [normalizedCwd, provider]);
+  return {
+    client,
+    isConnected,
+    hostSupportsTeam,
+    useScopedDraftFeatures,
+    allowTeam,
+    hostCanTeam,
+    baseDraftConfig,
+    normalizedCwd,
+    canQuery: Boolean(serverId && client && isConnected && baseDraftConfig),
+    queryRoot: providerFeaturesQueryRoot(serverId ?? null, provider ?? undefined),
+    usesBaseFeatures: useScopedDraftFeatures || hostCanTeam,
+  };
+}
+
+function useDraftFeatureQueries(
+  input: DraftAgentFeatureInput,
+  options: {
+    account: unknown;
+    catalogFeatures: AgentFeature[] | undefined;
+    selectedModel: AgentModelDefinition | null;
+    codexAccountModel: string | null;
+    catalogFetchedAt: string | undefined;
+  },
+) {
+  const { t } = useTranslation();
+  const { serverId, provider: normalizedProvider, modeId, modelId, thinkingOptionId } = input;
+  const { account, catalogFeatures, selectedModel, codexAccountModel, catalogFetchedAt } = options;
+  const {
+    client,
+    isConnected,
+    hostSupportsTeam,
+    useScopedDraftFeatures,
+    allowTeam,
+    hostCanTeam,
+    baseDraftConfig,
+    normalizedCwd,
+    canQuery,
+    queryRoot,
+    usesBaseFeatures,
+  } = useDraftFeatureQueryContext(input);
+  const isOmp = normalizedProvider === "omp";
+  const draftConfig = useMemo<DraftFeatureConfig | null>(() => {
+    if (isOmp || !normalizedProvider || !normalizedCwd) {
+      return null;
+    }
+    if (normalizedProvider === "antigravity") {
+      return {
+        provider: normalizedProvider,
+        cwd: normalizedCwd,
+        ...(modelId ? { model: modelId } : {}),
+        ...(thinkingOptionId ? { thinkingOptionId } : {}),
+      };
+    }
+
+    return {
+      provider: normalizedProvider,
+      cwd: normalizedCwd,
+      ...(modeId ? { modeId } : {}),
+      ...(modelId ? { model: modelId } : {}),
+      ...(thinkingOptionId ? { thinkingOptionId } : {}),
+      featureValues: { oauth_account_credential: account },
+    };
+  }, [account, isOmp, modeId, modelId, normalizedCwd, normalizedProvider, thinkingOptionId]);
+
+  const modelCapabilities = useMemo(
+    () =>
+      isOmp
+        ? null
+        : JSON.stringify([
+            selectedModel?.metadata?.provider,
+            selectedModel?.metadata?.modelId,
+            selectedModel?.metadata?.serviceTiers,
+            catalogFeatures?.map((feature) => [
+              feature.id,
+              feature.type,
+              ...(feature.type === "select" ? [feature.options.map((option) => option.id)] : []),
+            ]),
+          ]),
+    [catalogFeatures, isOmp, selectedModel],
+  );
+
+  const needsModelProbe = !isOmp && !(usesBaseFeatures && normalizedProvider === "antigravity");
+  const baseFeaturesQuery = useQuery({
+    // Team is a capability of the local engine, not the selected inference endpoint.
+    queryKey: [
+      ...queryRoot,
+      "base",
+      useScopedDraftFeatures,
+      normalizedCwd,
+      allowTeam,
+      hostSupportsTeam,
+    ],
+    enabled: usesBaseFeatures && canQuery,
+    staleTime: PROVIDER_FEATURES_STALE_TIME_MS,
+    gcTime: PROVIDER_FEATURES_GC_TIME_MS,
+    refetchOnMount: true,
+    retry: hostCanTeam && retryDraftTeamFeatures,
+    refetchOnWindowFocus: false,
+    queryFn: async () => {
+      if (!client || !baseDraftConfig) {
+        throw new Error(t("workspace.terminal.hostDisconnected"));
+      }
+      const payload = await client.listProviderFeatures(baseDraftConfig, {
+        ...(useScopedDraftFeatures ? { scope: "base" as const } : {}),
+        allowTeam,
+      });
+      if (payload.error) {
+        throw new DraftFeatureResponseError(payload.error);
+      }
+      return payload.features ?? [];
+    },
+  });
+  const accountFeaturesQuery = useQuery({
+    queryKey: [
+      ...providerFeaturesQueryRoot(serverId ?? null, "omp"),
+      "codex-accounts",
+      normalizedCwd,
+      catalogFetchedAt,
+    ],
+    enabled: useScopedDraftFeatures && canQuery && codexAccountModel !== null,
+    staleTime: PROVIDER_FEATURES_STALE_TIME_MS,
+    gcTime: PROVIDER_FEATURES_GC_TIME_MS,
+    retry: false,
+    refetchOnWindowFocus: false,
+    queryFn: async () => {
+      if (!client || !baseDraftConfig || !codexAccountModel) {
+        throw new Error(t("workspace.terminal.hostDisconnected"));
+      }
+      const payload = await client.listProviderFeatures(
+        { ...baseDraftConfig, model: codexAccountModel },
+        { scope: "base", allowTeam: false },
+      );
+      if (payload.error) throw new DraftFeatureResponseError(payload.error);
+      return payload.features?.filter((feature) => feature.id === "oauth_account_credential") ?? [];
+    },
+  });
+  const featuresQuery = useQuery({
+    queryKey: [
+      ...queryRoot,
+      normalizedCwd,
+      modeId,
+      modelId,
+      thinkingOptionId,
+      account,
+      modelCapabilities,
+      hostSupportsTeam,
+      allowTeam,
+    ],
+    enabled: needsModelProbe && canQuery,
+    staleTime: PROVIDER_FEATURES_STALE_TIME_MS,
+    gcTime: PROVIDER_FEATURES_GC_TIME_MS,
+    refetchOnMount: true,
+    retry: false,
+    refetchOnWindowFocus: false,
+    queryFn: async () => {
+      if (!client || !draftConfig) {
+        throw new Error(t("workspace.terminal.hostDisconnected"));
+      }
+      const payload = await (allowTeam
+        ? client.listProviderFeatures(draftConfig)
+        : client.listProviderFeatures(draftConfig, { allowTeam: false }));
+      if (payload.error) {
+        throw new DraftFeatureResponseError(payload.error);
+      }
+      return payload.features ?? [];
+    },
+  });
+  const baseResponse = usesBaseFeatures ? baseFeaturesQuery.data : undefined;
+  const accountResponse =
+    useScopedDraftFeatures && codexAccountModel ? accountFeaturesQuery.data : undefined;
+  const modelResponse = needsModelProbe ? featuresQuery.data : undefined;
+  const refetchBase = staleFeatureRefetch(baseFeaturesQuery);
+  const refetchAccounts = staleFeatureRefetch(accountFeaturesQuery);
+  const refetchModel = staleFeatureRefetch(featuresQuery);
+  const ensureMetadata = useCallback(() => {
+    void refetchBase?.();
+    void refetchAccounts?.();
+    void refetchModel?.();
+  }, [refetchAccounts, refetchBase, refetchModel]);
+  const activeFullQuery = needsModelProbe ? featuresQuery : baseFeaturesQuery;
+  return {
+    isConnected,
+    hostCanTeam,
+    baseResponse,
+    accountResponse,
+    modelResponse,
+    baseFeaturesQuery,
+    activeFullQuery,
+    accountMetadataPending:
+      codexAccountModel !== null && useScopedDraftFeatures && !accountFeaturesQuery.isSuccess,
+    teamMetadataPending: hostCanTeam && baseDraftConfig !== null && baseResponse === undefined,
+    ensureMetadata,
+    isLoading: activeFullQuery.isLoading || accountFeaturesQuery.isLoading,
+  };
+}
+
+function staleFeatureRefetch(query: UseQueryResult<AgentFeature[]>) {
+  return query.isEnabled && !query.isFetching && (query.isStale || query.isError)
+    ? query.refetch
+    : undefined;
 }
 
 function mergeDraftFeatures(

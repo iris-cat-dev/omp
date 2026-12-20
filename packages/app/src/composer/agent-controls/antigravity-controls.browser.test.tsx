@@ -4,7 +4,9 @@ import { View as NativeView } from "react-native";
 import type * as Reanimated from "react-native-reanimated";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type {
+  AgentFeature,
   AgentModelDefinition,
   ProviderSnapshotEntry,
 } from "@omp-desktop/protocol/agent-types";
@@ -12,6 +14,7 @@ import { i18n } from "@/i18n/i18next";
 import { AgentControls, DraftAgentControls } from "./index";
 import { buildSelectableProviderSelectorProviders } from "@/provider-selection/provider-selection";
 import { useSessionStore } from "@/stores/session-store";
+import { useDraftAgentFeatures } from "@/hooks/use-draft-agent-features";
 
 vi.mock("@react-native-async-storage/async-storage", () => ({
   default: {
@@ -70,6 +73,11 @@ const mockState = vi.hoisted(() => ({
   setAgentThinkingOption: vi.fn(async () => null),
   setAgentFeature: vi.fn(async () => undefined),
   applyAgentConfig: vi.fn(async () => null),
+  listProviderFeatures: vi.fn(),
+}));
+vi.mock("@/runtime/host-runtime", () => ({
+  useHostRuntimeClient: () => ({ listProviderFeatures: mockState.listProviderFeatures }),
+  useHostRuntimeIsConnected: (serverId: string) => serverId === "team-host",
 }));
 
 vi.mock("@/hooks/use-providers-snapshot", () => ({
@@ -156,6 +164,66 @@ const DRAFT_TEAM_SETUP = {
   setup: undefined,
   onApply: vi.fn(),
 };
+
+const OMP_WORKFLOW: Extract<AgentFeature, { type: "select" }> = {
+  id: "workflow_mode",
+  type: "select",
+  label: "Workflow",
+  value: "standard",
+  options: ["standard", "chat", "plan"].map((id) => ({ id, label: id })),
+};
+const CUSTOM_MODEL: AgentModelDefinition = {
+  provider: "omp",
+  id: "custom-gateway/sol",
+  label: "Gateway Sol",
+  metadata: { draftFeatures: [OMP_WORKFLOW] },
+};
+const noop = () => undefined;
+
+function GatewayDraft({ compact }: { compact: boolean }) {
+  const draft = useDraftAgentFeatures({
+    serverId: "team-host",
+    provider: "omp",
+    cwd: "/repo",
+    modeId: "full",
+    modelId: CUSTOM_MODEL.id,
+    thinkingOptionId: null,
+    persistPreferences: false,
+  });
+  return (
+    <>
+      <DraftAgentControls
+        providerDefinitions={[]}
+        selectedProvider="omp"
+        modeOptions={[]}
+        selectedMode="full"
+        onSelectMode={noop}
+        models={[CUSTOM_MODEL]}
+        selectedModel={CUSTOM_MODEL.id}
+        onSelectModel={noop}
+        isModelLoading={false}
+        modelSelectorProviders={buildSelectableProviderSelectorProviders(
+          mockState.snapshotEntries,
+          {
+            forNewConversation: true,
+          },
+        )}
+        isAllModelsLoading={false}
+        onSelectProviderAndModel={noop}
+        thinkingOptions={[]}
+        selectedThinkingOptionId=""
+        onSelectThinkingOption={noop}
+        features={draft.features}
+        teamCapabilityNotice={draft.teamCapabilityNotice}
+        onSetFeature={draft.setFeatureValue}
+        modelSelectorServerId="team-host"
+        isCompactLayout={compact}
+        teamSetup={DRAFT_TEAM_SETUP}
+      />
+      <output data-testid="draft-workflow">{String(draft.featureValues?.workflow_mode)}</output>
+    </>
+  );
+}
 
 describe("Antigravity unified draft and live controls", () => {
   let container: HTMLDivElement;
@@ -309,6 +377,71 @@ describe("Antigravity unified draft and live controls", () => {
       .element(page.getByTestId("agent-controls-combined-sheet-controls"))
       .not.toBeInTheDocument();
   });
+
+  it.each([false, true])(
+    "explains and retries the first Team check (compact: %s)",
+    async (compact) => {
+      await page.viewport(compact ? 390 : 1024, 768);
+      useSessionStore.getState().initializeSession("team-host", null);
+      useSessionStore.setState(({ sessions }) => ({
+        sessions: {
+          ...sessions,
+          "team-host": {
+            ...sessions["team-host"]!,
+            serverInfo: { features: { ompTeamWorkflow: true, draftFeatureScopes: true } } as never,
+          },
+        },
+      }));
+      mockState.snapshotEntries = [
+        {
+          provider: "omp",
+          label: "Oh My Pi",
+          enabled: true,
+          status: "ready",
+          models: [{ ...CUSTOM_MODEL, metadata: compact ? undefined : CUSTOM_MODEL.metadata }],
+        },
+      ];
+      const first = Promise.withResolvers<{ error: string }>();
+      const second = Promise.withResolvers<{ features: AgentFeature[] }>();
+      mockState.listProviderFeatures
+        .mockReset()
+        .mockReturnValueOnce(first.promise)
+        .mockReturnValueOnce(second.promise);
+      const query = new QueryClient();
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={query}>
+            <GatewayDraft compact={compact} />
+          </QueryClientProvider>,
+        );
+      });
+      try {
+        await page.getByTestId("agent-feature-workflow_mode").click();
+        const notice = page.getByTestId("team-capability-notice");
+        await expect.element(notice).toHaveTextContent("Checking Team availability…");
+        await act(async () => first.resolve({ error: "Working directory does not exist" }));
+        await expect.element(notice).toHaveTextContent("Working directory does not exist");
+        await expect.element(page.getByTestId("agent-workflow-team")).not.toBeInTheDocument();
+        await page.getByTestId("team-capability-retry").click();
+        await expect.element(notice).toHaveTextContent("Checking Team availability…");
+        await act(async () =>
+          second.resolve({
+            features: [
+              {
+                ...OMP_WORKFLOW,
+                options: [...OMP_WORKFLOW.options, { id: "team", label: "Team" }],
+              },
+            ],
+          }),
+        );
+        await expect.element(notice).not.toBeInTheDocument();
+        await page.getByTestId("agent-workflow-team").click();
+        await expect.element(page.getByTestId("draft-workflow")).toHaveTextContent("team");
+      } finally {
+        query.clear();
+      }
+    },
+  );
 
   it("uses the same unified model selector and settings panel for live Antigravity sessions instead of standalone feature buttons", async () => {
     useSessionStore.getState().initializeSession("host-1", null);

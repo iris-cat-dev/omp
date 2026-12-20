@@ -496,6 +496,14 @@ function applyDaemonConfigStatus(input: {
     void input.queryClient.invalidateQueries({
       queryKey: providerFeaturesQueryRoot(input.serverId),
     });
+  } else if (
+    previous.mcp.enabled !== payload.config.mcp.enabled ||
+    previous.mcp.injectIntoAgents !== payload.config.mcp.injectIntoAgents
+  ) {
+    // OMP Team requires Desktop tools; refresh open drafts when that setting changes.
+    void input.queryClient.invalidateQueries({
+      queryKey: providerFeaturesQueryRoot(input.serverId, "omp"),
+    });
   }
   void input.queryClient.invalidateQueries({
     queryKey: daemonPairingOfferQueryKey(input.serverId),

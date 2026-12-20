@@ -114,6 +114,8 @@ export const teamWorkflowStrings = {
     workflow: {
       team: "Team",
       teamDescription: "Have a lead assign work to OMP workers and review their results.",
+      teamChecking: "Checking Team availability…",
+      teamCheckFailed: "Could not check Team availability: {{reason}}",
     },
     setup: {
       title: "Team configuration",
@@ -244,7 +246,12 @@ export const teamWorkflowStrings = {
     },
   },
   "zh-CN": {
-    workflow: { team: "团队", teamDescription: "由负责人向 OMP Worker 派发任务并验收结果。" },
+    workflow: {
+      team: "团队",
+      teamDescription: "由负责人向 OMP Worker 派发任务并验收结果。",
+      teamChecking: "正在检查团队模式是否可用…",
+      teamCheckFailed: "无法确认团队模式是否可用：{{reason}}",
+    },
     setup: {
       title: "团队配置",
       presets: "预设",
@@ -463,6 +470,8 @@ export const teamWorkflowStrings = {
     workflow: {
       team: "فريق",
       teamDescription: "يفوّض قائد الفريق المهام إلى عمّال OMP ويراجع نتائجهم.",
+      teamChecking: "جارٍ التحقق من توفر وضع الفريق…",
+      teamCheckFailed: "تعذّر التحقق من توفر وضع الفريق: {{reason}}",
     },
     setup: {
       ...setupAdditionsEn,
@@ -597,6 +606,8 @@ export const teamWorkflowStrings = {
     workflow: {
       team: "Equipo",
       teamDescription: "Un líder asigna tareas a los agentes de OMP y revisa sus resultados.",
+      teamChecking: "Comprobando si el modo Equipo está disponible…",
+      teamCheckFailed: "No se pudo comprobar si el modo Equipo está disponible: {{reason}}",
     },
     setup: {
       ...setupAdditionsEn,
@@ -742,6 +753,8 @@ export const teamWorkflowStrings = {
       team: "Équipe",
       teamDescription:
         "Un chef d’équipe répartit les tâches entre les agents OMP et vérifie leurs résultats.",
+      teamChecking: "Vérification de la disponibilité du mode Équipe…",
+      teamCheckFailed: "Impossible de vérifier la disponibilité du mode Équipe : {{reason}}",
     },
     setup: {
       ...setupAdditionsEn,
@@ -878,6 +891,8 @@ export const teamWorkflowStrings = {
     workflow: {
       team: "チーム",
       teamDescription: "リーダーが OMP ワーカーに作業を割り当て、結果を確認します。",
+      teamChecking: "チームモードが利用可能か確認しています…",
+      teamCheckFailed: "チームモードが利用可能か確認できませんでした：{{reason}}",
     },
     setup: {
       ...setupAdditionsEn,
@@ -1012,6 +1027,8 @@ export const teamWorkflowStrings = {
     workflow: {
       team: "팀",
       teamDescription: "리더가 OMP 작업자에게 작업을 배정하고 결과를 검토합니다.",
+      teamChecking: "팀 모드를 사용할 수 있는지 확인하는 중…",
+      teamCheckFailed: "팀 모드를 사용할 수 있는지 확인하지 못했습니다: {{reason}}",
     },
     setup: {
       ...setupAdditionsEn,
@@ -1142,6 +1159,8 @@ export const teamWorkflowStrings = {
     workflow: {
       team: "Equipe",
       teamDescription: "Um líder atribui tarefas aos agentes OMP e revisa os resultados.",
+      teamChecking: "Verificando a disponibilidade do modo Equipe…",
+      teamCheckFailed: "Não foi possível verificar a disponibilidade do modo Equipe: {{reason}}",
     },
     setup: {
       ...setupAdditionsEn,
@@ -1287,6 +1306,8 @@ export const teamWorkflowStrings = {
       team: "Команда",
       teamDescription:
         "Руководитель распределяет задачи между исполнителями OMP и проверяет результаты.",
+      teamChecking: "Проверка доступности командного режима…",
+      teamCheckFailed: "Не удалось проверить доступность командного режима: {{reason}}",
     },
     setup: {
       ...setupAdditionsEn,

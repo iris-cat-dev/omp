@@ -245,6 +245,29 @@ export function useAgentInputDraft(input: UseAgentInputDraftInput): AgentInputDr
     };
   }, [draftKey]);
 
+  const composerState = useDraftComposerState(formState, composerOptions);
+
+  return {
+    text,
+    getSnapshot,
+    editText,
+    replaceText,
+    textReplacementKey: `${draftKey}:${textReplacementRevision}`,
+    attachments,
+    setAttachments,
+    restoreIfEmpty,
+    clear,
+    isHydrated,
+    attachmentFocusRequestId,
+    composerState,
+  };
+}
+
+function useDraftComposerState(
+  formState: UseAgentFormStateResult,
+  composerOptions: AgentInputDraftComposerOptions | null,
+): DraftComposerState | null {
+  const persistPreferences = composerOptions?.persistPreferences;
   const lockedWorkingDir = composerOptions?.lockedWorkingDir?.trim() ?? "";
   useEffect(() => {
     if (!composerOptions || !lockedWorkingDir) {
@@ -292,6 +315,7 @@ export function useAgentInputDraft(input: UseAgentInputDraftInput): AgentInputDr
     setFeatureValue: setDraftFeatureValue,
     metadataStatus: featureMetadataStatus,
     ensureMetadata: ensureFeatureMetadata,
+    teamCapabilityNotice,
   } = useDraftAgentFeatures({
     serverId: formState.selectedServerId,
     provider: formState.selectedProvider,
@@ -326,7 +350,7 @@ export function useAgentInputDraft(input: UseAgentInputDraftInput): AgentInputDr
     ],
   );
 
-  const composerState = useMemo<DraftComposerState | null>(() => {
+  return useMemo<DraftComposerState | null>(() => {
     if (!composerOptions) {
       return null;
     }
@@ -343,6 +367,7 @@ export function useAgentInputDraft(input: UseAgentInputDraftInput): AgentInputDr
         onSetFeature: setDraftFeatureValue,
         featureMetadataStatus,
         onEnsureFeatureMetadata: ensureFeatureMetadata,
+        teamCapabilityNotice,
       }),
       commandDraftConfig,
     };
@@ -357,23 +382,9 @@ export function useAgentInputDraft(input: UseAgentInputDraftInput): AgentInputDr
     draftFeatureValues,
     formState,
     setDraftFeatureValue,
+    teamCapabilityNotice,
     workingDir,
   ]);
-
-  return {
-    text,
-    getSnapshot,
-    editText,
-    replaceText,
-    textReplacementKey: `${draftKey}:${textReplacementRevision}`,
-    attachments,
-    setAttachments,
-    restoreIfEmpty,
-    clear,
-    isHydrated,
-    attachmentFocusRequestId,
-    composerState,
-  };
 }
 
 export const __private__ = {

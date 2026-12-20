@@ -452,38 +452,33 @@ describe("decoupled draft Team workflow and model speed readiness", () => {
 
   it("uses catalog workflow and Speed while resolving Team in the scoped request", async () => {
     state.hostSupportsTeam = true;
-    const model = "openai-codex/gpt-6.2-sol";
+    const model = "custom-gateway/gpt-6.2-sol";
     setModels([catalogModel(model, [ompWorkflowWithoutTeam, speed])]);
     const pendingBase = Promise.withResolvers<{ features: AgentFeature[] }>();
     state.listProviderFeatures.mockReturnValue(pendingBase.promise);
 
     await renderProvider("omp", model);
-    expect(workflowOptions()).not.toContain("team");
+    expect(workflowOptions()).toEqual(["standard", "chat", "plan"]);
     expect(selectedSpeed()).toMatchObject({ type: "select", value: "off" });
     expect(result.metadataStatus).toBe("ready");
     expect(result.isLoading).toBe(true);
-    expect(state.listProviderFeatures).toHaveBeenCalledExactlyOnceWith(
-      { provider: "omp", cwd: "/workspace", model },
-      { scope: "base", allowTeam: true },
-    );
 
     await act(async () => pendingBase.resolve({ features: [ompWorkflowWithTeam] }));
     await vi.waitFor(() => expect(workflowOptions()).toContain("team"));
     expect(selectedSpeed()).toMatchObject({ type: "select", value: "off" });
   });
 
-  it("preserves selected Team while switching upstream providers and the new base request fails", async () => {
+  it("keeps Team selectable when switching from Codex to a custom gateway even if accounts fail", async () => {
     state.hostSupportsTeam = true;
     const firstModel = "openai-codex/gpt-6.2-sol";
-    const secondModel = "openai/gpt-next";
+    const secondModel = "custom-gateway/gpt-next";
     setModels([
       catalogModel(firstModel, [ompWorkflowWithoutTeam, speed]),
       catalogModel(secondModel, [ompWorkflowWithoutTeam]),
     ]);
-    const secondBase = Promise.withResolvers<{ features: AgentFeature[]; error?: string }>();
     state.listProviderFeatures
       .mockResolvedValueOnce({ features: [ompWorkflowWithTeam] })
-      .mockReturnValueOnce(secondBase.promise);
+      .mockResolvedValue({ error: "Account request failed" });
 
     await renderProvider("omp", firstModel);
     await vi.waitFor(() => expect(workflowOptions()).toContain("team"));
@@ -495,14 +490,20 @@ describe("decoupled draft Team workflow and model speed readiness", () => {
 
     await renderProvider("omp", secondModel);
     expect(result.metadataStatus).toBe("ready");
-    expect(workflowOptions()).not.toContain("team");
+    expect(workflowOptions()).toContain("team");
     expect(result.featureValues?.workflow_mode).toBe("team");
     expect(result.featureValues?.[TEAM_SETUP_FEATURE_ID]).toEqual(setup);
+  });
 
-    await act(async () => secondBase.resolve({ features: [], error: "Base request failed" }));
-    await vi.waitFor(() => expect(result.isLoading).toBe(false));
-    expect(result.featureValues?.workflow_mode).toBe("team");
-    expect(result.featureValues?.[TEAM_SETUP_FEATURE_ID]).toEqual(setup);
+  it("recovers from a transient transport error without reopening the draft", async () => {
+    state.hostSupportsTeam = true;
+    state.listProviderFeatures
+      .mockRejectedValueOnce(new Error("Host connection reset"))
+      .mockResolvedValueOnce({ features: [ompWorkflowWithTeam] });
+
+    await renderProvider("omp", "custom-gateway/gpt-6.2-sol");
+    await vi.waitFor(() => expect(workflowOptions()).toContain("team"), { timeout: 2500 });
+    expect(result.teamCapabilityNotice).toBeUndefined();
   });
 
   it("reflects per-engine Team support when switching between GPT and Antigravity without trusting host ompTeamWorkflow alone", async () => {

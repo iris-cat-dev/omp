@@ -32,6 +32,7 @@ export function buildDraftAgentControls(input: {
   onDropdownClose?: DraftAgentControlsProps["onDropdownClose"];
   featureMetadataStatus?: DraftAgentControlsProps["featureMetadataStatus"];
   onEnsureFeatureMetadata?: DraftAgentControlsProps["onEnsureFeatureMetadata"];
+  teamCapabilityNotice?: DraftAgentControlsProps["teamCapabilityNotice"];
 }): DraftAgentControlsProps {
   const { formState, features, onSetFeature, onDropdownClose } = input;
   return {
@@ -54,6 +55,7 @@ export function buildDraftAgentControls(input: {
     onSetFeature,
     featureMetadataStatus: input.featureMetadataStatus,
     onEnsureFeatureMetadata: input.onEnsureFeatureMetadata,
+    teamCapabilityNotice: input.teamCapabilityNotice,
     onDropdownClose,
     onModelSelectorOpen: formState.refetchProviderModelsIfStale,
     onRetryModelProvider: formState.refreshProviderModels,
