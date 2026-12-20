@@ -25,6 +25,11 @@ const patchedPackages = [
     nodeModulesPath: "node_modules/app-builder-lib",
     patchPrefix: "app-builder-lib+",
   },
+  // Independent Windows terminal workers can start with identical Math.random sequences.
+  {
+    nodeModulesPath: "node_modules/node-pty",
+    patchPrefix: "node-pty+",
+  },
   {
     nodeModulesPath: "node_modules/@tencent-connect/qqbot-nodejs",
     patchPrefix: "@tencent-connect+qqbot-nodejs+",

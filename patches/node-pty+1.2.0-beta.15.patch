@@ -1,0 +1,12 @@
+diff --git a/node_modules/node-pty/lib/windowsPtyAgent.js b/node_modules/node-pty/lib/windowsPtyAgent.js
+--- a/node_modules/node-pty/lib/windowsPtyAgent.js
++++ b/node_modules/node-pty/lib/windowsPtyAgent.js
+@@ -238,7 +238,7 @@
+         configurable: true
+     });
+     WindowsPtyAgent.prototype._generatePipeName = function () {
+-        return "conpty-".concat(Math.random() * 10000000);
++        return "conpty-".concat(require("node:crypto").randomUUID());
+     };
+     /**
+      * Triggered from the native side when a contpy process exits.

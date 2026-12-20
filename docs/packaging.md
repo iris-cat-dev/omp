@@ -480,6 +480,7 @@ Windows daemon and CLI process-tree cleanup launch `taskkill.exe /T /F` directly
 Desktop packaging keeps build/test-only dependencies out of the production dependency graph and excludes third-party TypeScript sources, declarations, and MCP SDK examples from the unpacked `resources/app` tree. Standard packages retain the bundled OMP executable, runtime workers, shell integration, and the target platform's native bindings.
 
 The early OMP catalog hook is loaded through an encoded module URL, so installation directories containing spaces remain valid. Windows ConPTY files are loaded from the matching node-pty prebuild, not its duplicate `third_party` directory.
+Run the root `npm run postinstall` after updating an existing dependency tree. The Windows `node-pty` patch gives each ConPTY session a fresh UUID pipe name: separate packaged workers can start with the same `Math.random()` sequence. To check for collisions, leave a terminal open in an installed copy while running the packaged smoke above.
 
 Desktop uses Koffi for system-browser integration; its production dependency and after-pack loader/binary checks remain required. Koffi's `src/` contains runtime JavaScript, not build-only source. Existing `asar: false` keeps relative loaders on disk. The optional monitor's native dependencies and Windows input adapter are documented in [Agent Speed](https://github.com/iris-cat-dev/omp-plugins/blob/main/agent-speed/README.md#native-windows-dependencies).
 
