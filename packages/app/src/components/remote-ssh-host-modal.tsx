@@ -9,7 +9,7 @@ import {
   type DesktopRemoteSshProfile,
 } from "@/desktop/host";
 import { useAppSettings } from "@/hooks/use-settings";
-import { PairHostError, pairHostFromOffer } from "@/pairing/pair-host-from-offer";
+import { pairHostFromOffer } from "@/pairing/pair-host-from-offer";
 import { useHostMutations } from "@/runtime/host-runtime";
 import type { HostProfile } from "@/types/host-connection";
 import { AdaptiveModalSheet, AdaptiveTextInput, type SheetHeader } from "./adaptive-modal-sheet";
@@ -123,6 +123,7 @@ export function RemoteSshHostModal({
       const offer = parseConnectionOfferFromUrl(result.offerUrl);
       if (!offer) throw new Error(t("pairing.link.errors.invalid"));
       const profile = await pairHostFromOffer({
+        t,
         offer,
         configuredRelayAddress: settings.relayServerAddress,
         upsertConnectionFromOffer,
@@ -139,16 +140,9 @@ export function RemoteSshHostModal({
       onSaved?.(profile);
       onClose();
     } catch (error) {
-      const detail = error instanceof Error ? error.message : String(error);
       setState({
         status: "failed",
-        message:
-          error instanceof PairHostError
-            ? t("pairing.link.errors.relayConnectionFailed", {
-                ...error.relayContext,
-                detail,
-              })
-            : detail,
+        message: error instanceof Error ? error.message : String(error),
       });
     } finally {
       operationId.current = null;

@@ -1,4 +1,5 @@
-import type { ConnectionOffer } from "@omp-desktop/protocol/connection-offer";
+import type { TFunction } from "i18next";
+import { parseRelayAddress, type ConnectionOffer } from "@omp-desktop/protocol/connection-offer";
 import type { HostProfile } from "@/types/host-connection";
 import {
   applyConfiguredRelayToOffer,
@@ -8,56 +9,45 @@ import {
 } from "@/utils/daemon-endpoints";
 import { connectToDaemon } from "@/utils/test-daemon-connection";
 
-export interface PairHostRelayContext {
-  relay: string;
-  advertisedRelay: string;
-}
-
-export class PairHostError extends Error {
-  constructor(
-    message: string,
-    public readonly relayContext: PairHostRelayContext,
-  ) {
-    super(message);
-    this.name = "PairHostError";
-  }
-}
-
 function formatOfferRelayAddress(relay: ConnectionOffer["relay"]): string {
-  return formatRelayServerAddress({
-    endpoint: normalizeHostPort(relay.endpoint),
-    useTls: relay.useTls ?? shouldUseTlsForDefaultHostedRelay(relay.endpoint),
-  });
+  const endpoint = normalizeHostPort(relay.endpoint);
+  const useTls = relay.useTls ?? shouldUseTlsForDefaultHostedRelay(endpoint);
+  return formatRelayServerAddress(parseRelayAddress(endpoint, useTls));
 }
 
 export async function pairHostFromOffer(input: {
+  t: TFunction;
   offer: ConnectionOffer;
   configuredRelayAddress: string;
   upsertConnectionFromOffer: (offer: ConnectionOffer, label?: string) => Promise<HostProfile>;
 }): Promise<HostProfile> {
   const effectiveOffer = applyConfiguredRelayToOffer(input.offer, input.configuredRelayAddress);
-  const relayContext = {
-    relay: formatOfferRelayAddress(effectiveOffer.relay),
-    advertisedRelay: formatOfferRelayAddress(input.offer.relay),
-  };
+  const advertisedRelay = formatOfferRelayAddress(input.offer.relay);
+  const relay =
+    effectiveOffer === input.offer
+      ? advertisedRelay
+      : formatOfferRelayAddress(effectiveOffer.relay);
 
-  try {
-    const { client, hostname, serverId } = await connectToDaemon(
-      {
-        id: "probe",
-        type: "relay",
-        relayEndpoint: normalizeHostPort(effectiveOffer.relay.endpoint),
-        useTls: effectiveOffer.relay.useTls,
-        daemonPublicKeyB64: effectiveOffer.daemonPublicKeyB64,
-      },
-      { serverId: effectiveOffer.serverId },
-    );
-    await client.close().catch(() => undefined);
-    if (serverId !== effectiveOffer.serverId) {
-      throw new Error("The daemon identity did not match the pairing offer");
-    }
-    return await input.upsertConnectionFromOffer(effectiveOffer, hostname ?? undefined);
-  } catch (error) {
-    throw new PairHostError(error instanceof Error ? error.message : String(error), relayContext);
+  const { client, hostname, serverId } = await connectToDaemon(
+    {
+      id: "probe",
+      type: "relay",
+      relayEndpoint: normalizeHostPort(effectiveOffer.relay.endpoint),
+      useTls: effectiveOffer.relay.useTls,
+      daemonPublicKeyB64: effectiveOffer.daemonPublicKeyB64,
+    },
+    { serverId: effectiveOffer.serverId },
+  ).catch((error: unknown) => {
+    const detail = error instanceof Error ? error.message : String(error);
+    const message =
+      relay === advertisedRelay
+        ? input.t("pairing.link.errors.relayConnectionFailed", { relay, detail })
+        : input.t("pairing.link.errors.relayAddressMismatch", { relay, advertisedRelay, detail });
+    throw new Error(message, { cause: error });
+  });
+  await client.close().catch(() => undefined);
+  if (serverId !== effectiveOffer.serverId) {
+    throw new Error(input.t("pairing.link.errors.identityMismatch"));
   }
+  return input.upsertConnectionFromOffer(effectiveOffer, hostname ?? undefined);
 }

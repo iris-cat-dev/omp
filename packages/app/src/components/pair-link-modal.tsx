@@ -7,7 +7,7 @@ import type { HostProfile } from "@/types/host-connection";
 import { useAppSettings } from "@/hooks/use-settings";
 import { useHostMutations } from "@/runtime/host-runtime";
 import { decodeOfferFragmentPayload } from "@/utils/daemon-endpoints";
-import { PairHostError, pairHostFromOffer } from "@/pairing/pair-host-from-offer";
+import { pairHostFromOffer } from "@/pairing/pair-host-from-offer";
 import { AdaptiveModalSheet, AdaptiveTextInput, type SheetHeader } from "./adaptive-modal-sheet";
 import { Button } from "@/components/ui/button";
 
@@ -52,6 +52,7 @@ export function PairLinkModal({
       if (!encoded) throw new Error(t("pairing.link.errors.emptyOffer"));
       const offer = ConnectionOfferSchema.parse(decodeOfferFragmentPayload(encoded));
       const profile = await pairHostFromOffer({
+        t,
         offer,
         configuredRelayAddress,
         upsertConnectionFromOffer,
@@ -59,12 +60,8 @@ export function PairLinkModal({
       onSaved?.(profile);
       onClose();
     } catch (error) {
-      const detail = error instanceof Error ? error.message : t("pairing.link.errors.unableToPair");
-      const relayContext = error instanceof PairHostError ? error.relayContext : null;
       setErrorMessage(
-        relayContext
-          ? t("pairing.link.errors.relayConnectionFailed", { ...relayContext, detail })
-          : detail,
+        error instanceof Error ? error.message : t("pairing.link.errors.unableToPair"),
       );
     } finally {
       busy.current = false;

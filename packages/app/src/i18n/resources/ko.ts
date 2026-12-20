@@ -1887,7 +1887,10 @@ export const ko: TranslationResources = {
         invalid: "잘못된 페어링 링크",
         unableToPair: "호스트를 페어링할 수 없습니다",
         relayConnectionFailed:
-          "{{relay}}을(를) 통해 연결할 수 없습니다. Web 앱과 데몬은 같은 릴레이를 사용해야 하며 이 링크는 {{advertisedRelay}}을(를) 지정합니다. 데몬의 릴레이 상태를 확인하거나 앱 설정을 비워 링크 주소를 사용하세요. 세부 정보: {{detail}}",
+          "{{relay}}을(를) 통해 연결할 수 없습니다. 데몬의 릴레이 상태, 네트워크 연결, 프록시 및 DNS 설정을 확인하세요. 세부 정보: {{detail}}",
+        relayAddressMismatch:
+          "{{relay}}을(를) 통해 연결할 수 없습니다. 페어링 링크에는 다른 릴레이({{advertisedRelay}})가 지정되어 있습니다. 데몬에서 사용하는 주소를 확인하고 릴레이 설정을 변경하세요. 세부 정보: {{detail}}",
+        identityMismatch: "데몬의 식별 정보가 페어링 링크와 일치하지 않습니다.",
       },
       alert: {
         failedTitle: "페어링 실패",

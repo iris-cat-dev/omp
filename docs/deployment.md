@@ -115,6 +115,12 @@ Desktop may generate an offer URL using its loopback Web shell. Do not open that
 
 The daemon initiates the outbound connection; **do not expose port `6770` to the Internet**. Keep `PASEO_APP_BASE_URL` / `app.baseUrl` pointed at your own Web deployment so generated links open the right client.
 
+### Troubleshoot a failed Relay pairing
+
+If the client reports two different Relay addresses, compare the scheme, host and port with the daemon's **public** Relay address. Correct the client setting or generate a fresh link as appropriate. If the addresses match, clearing the setting won't change the destination. Check that Relay is enabled on the daemon and that the reverse proxy accepts WebSocket upgrades on `/ws`.
+
+`Transport closed (code 1006)` means the WebSocket closed abnormally. It does not identify the cause. On Windows, mini-electron 0.1.51 can block a hostname that resolves to a non-public address before the TLS handshake. If a TUN proxy uses Fake-IP, check the system DNS result for the Relay hostname. If it falls in `198.18.0.0/15`, try excluding **only that hostname** from Fake-IP and retry with the same `wss://` URL. Keep certificate verification and private-network protections enabled.
+
 ## Pause Relay or revoke pairing links
 
 Open **Settings → Host → Pair device** for the target daemon, or run these commands on the machine running it. Use `--home <path>` for a non-default daemon home.

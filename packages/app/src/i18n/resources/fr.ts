@@ -290,7 +290,8 @@ export const fr: TranslationResources = {
         high: "Élevé",
         max: "Maximum",
         persistent: "Persistant",
-        persistentDescription: "Poursuit le travail sur plusieurs étapes sans attendre une nouvelle demande.",
+        persistentDescription:
+          "Poursuit le travail sur plusieurs étapes sans attendre une nouvelle demande.",
       },
       select: "Sélectionnez l'option de réflexion",
       selectWithValue: "Sélectionnez l'option de réflexion ({{value}})",
@@ -1924,7 +1925,10 @@ export const fr: TranslationResources = {
         invalid: "Lien d'association invalide",
         unableToPair: "Impossible de coupler l'hôte",
         relayConnectionFailed:
-          "Connexion impossible via {{relay}}. L'application Web et le daemon doivent utiliser le même relais ; ce lien annonce {{advertisedRelay}}. Vérifiez l'état du relais du daemon ou effacez le réglage de l'application pour utiliser l'adresse du lien. Détails : {{detail}}",
+          "Connexion impossible via {{relay}}. Vérifiez l’état du relais du daemon, la connexion réseau et les paramètres du proxy et du DNS. Détails : {{detail}}",
+        relayAddressMismatch:
+          "Connexion impossible via {{relay}}. Le lien de couplage indique un autre relais : {{advertisedRelay}}. Vérifiez l’adresse utilisée par le daemon et ajustez les paramètres du relais. Détails : {{detail}}",
+        identityMismatch: "L’identité du daemon ne correspond pas au lien de couplage.",
       },
       alert: {
         failedTitle: "Échec du couplage",

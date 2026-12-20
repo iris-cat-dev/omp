@@ -28,6 +28,7 @@ async function install(hostId: string, capabilities: string[], packageId = "sche
   };
   const api = { agents: { create() { throw new Error("Unexpected privileged operation"); } } } as unknown as OmpApi;
   const instance = await setupPluginClient({
+    activationSource: owner,
     hostId, installation, scope, mode: "active", format: "package", setup() {},
     services: {
       getOmp: () => createPluginOmpApi(api, installation, scope, { mode: "active" }),

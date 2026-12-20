@@ -34,6 +34,7 @@ const search = defineRpc({ name: "search", input: z.object({ query: z.string() }
 const unavailable = (): never => { throw new Error("Unexpected host API access"); };
 async function install(hostId: string, owner: "desktop" | "daemon", title: string) {
   const instance = await setupPluginClient({
+    activationSource: owner,
     hostId, installation: { id: "same-name", packageId: "fixture", owner, version: "1.0.0", generation: 1, enabled: true, declaredCapabilities: [], grantedCapabilities: [] },
     mode: "active", format: "package", scope: createActivationScope(1),
     services: { getOmp: unavailable, storage: { get: async () => unavailable(), patch: async () => unavailable() }, secrets: { configured: async () => unavailable(), set: async () => unavailable(), delete: async () => unavailable() }, native: { invoke: async () => unavailable(), subscribe: unavailable }, invoke: async (method) => { if (method !== "search") throw new Error("Unknown fixture RPC"); return { items: [resource] }; } },
@@ -111,6 +112,7 @@ describe("local file attachments", () => {
   const list = defineRpc({ name: "archive-list", input: z.object({ query: z.string() }), output: z.object({ items: z.array(z.unknown()) }) });
   async function installZipSource(load: () => Promise<{ data: string }>) {
     const instance = await setupPluginClient({
+      activationSource: "desktop",
       hostId: "desktop", installation: { id: "zip", packageId: "zip", owner: "desktop", version: "1.0.0", generation: 1, enabled: true, declaredCapabilities: [], grantedCapabilities: [] },
       mode: "active", format: "package", scope: createActivationScope(1),
       services: { getOmp: unavailable, storage: { get: async () => unavailable(), patch: async () => unavailable() }, secrets: { configured: async () => unavailable(), set: async () => unavailable(), delete: async () => unavailable() }, native: { invoke: async () => unavailable(), subscribe: unavailable },

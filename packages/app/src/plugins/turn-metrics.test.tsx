@@ -44,6 +44,7 @@ const unavailable = (): never => {
 
 async function installSpeed(hostId: string, owner: "desktop" | "daemon") {
   const instance = await setupPluginClient({
+    activationSource: owner,
     hostId,
     installation: {
       id: "speed",

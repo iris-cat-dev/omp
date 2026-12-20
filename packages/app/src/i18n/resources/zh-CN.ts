@@ -2052,7 +2052,10 @@ export const zhCN: TranslationResources = {
         invalid: "无效的配对链接",
         unableToPair: "无法配对 host",
         relayConnectionFailed:
-          "无法通过 {{relay}} 连接。Web 应用和 Daemon 必须使用同一个 Relay；此配对链接声明的是 {{advertisedRelay}}。请检查 Daemon 的 Relay 状态，或清空应用 Relay 设置以使用链接中的地址。详情：{{detail}}",
+          "无法通过 {{relay}} 连接。请检查 Daemon 的 Relay 状态、网络连接、代理和 DNS 设置。详情：{{detail}}",
+        relayAddressMismatch:
+          "无法通过 {{relay}} 连接。配对链接中的 Relay 地址不同：{{advertisedRelay}}。请核对 Daemon 使用的地址并调整 Relay 设置。详情：{{detail}}",
+        identityMismatch: "Daemon 身份与配对链接不符。",
       },
       alert: {
         failedTitle: "配对失败",
@@ -2743,6 +2746,10 @@ export const zhCN: TranslationResources = {
           "模型服务商凭据保留在本机，工具、文件和终端在远端主机运行。请保持 OMP Desktop 及本地 Daemon 运行；来源断开时不会自动回退到远端模型。",
         remoteHint: "改为使用远端主机配置的模型和凭据，不会复制或同步本机凭据。",
         openLocalSettings: "打开本机模型设置",
+        locked: "本机模型已受控锁定。请恢复保护策略插件，或在本机解除此主机的锁定。",
+        corrupted: "本机模型保护配置无法读取，已安全锁定。只能在本机解除此锁定。",
+        unlockAllHint: "解除后，新添加的主机也将不再默认受保护。其他已添加的主机仍受保护。",
+        unlock: "解除受控锁定",
         status: {
           remote: "模型来源：远端主机",
           connecting: "正在连接所选模型来源…",

@@ -1465,6 +1465,25 @@ export class HostRuntimeStore {
     return this.hosts;
   }
 
+  // Other windows can add hosts without refreshing this window's live controllers.
+  async readKnownHostIds(): Promise<string[]> {
+    const stored = await readValidatedJson(
+      this.storage,
+      REGISTRY_STORAGE_KEY,
+      StoredHostRegistrySchema,
+      { invalid: "throw" },
+    );
+    if (stored === null) throw new Error("Missing host registry");
+    const ids = new Set<string>();
+    for (const entry of stored) {
+      const profile = normalizeStoredHostProfile(entry);
+      if (!profile) throw new Error("Invalid host registry");
+      if (!isPlaceholderServerId(profile.serverId)) ids.add(profile.serverId);
+    }
+    for (const host of this.hosts) ids.add(host.serverId);
+    return [...ids];
+  }
+
   getHostRegistryStatus(): HostRegistryStatus {
     return this.hostRegistryStatus;
   }
