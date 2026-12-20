@@ -4,7 +4,7 @@ import { getIsElectronRuntime } from "@/constants/layout";
 import { getDesktopHost } from "@/desktop/host";
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
 import { setCommandCenterFocusRestoreElement } from "@/utils/command-center-focus-restore";
-import { navigateToWorkspace } from "@/stores/navigation-active-workspace-store";
+import { returnFromSettings } from "@/navigation/settings-navigation";
 import { useKeyboardActionDispatcher } from "@/keyboard/keyboard-action-dispatcher-context";
 import {
   type ChordState,
@@ -28,7 +28,7 @@ import { keyboardShortcutsAvailable } from "@/keyboard/availability";
 import { isImeComposingKeyboardEvent } from "@/utils/keyboard-ime";
 import {
   type ActiveWorkspaceSelection,
-  navigateToLastWorkspace,
+  navigateToWorkspace,
   useActiveWorkspaceSelection,
 } from "@/stores/navigation-active-workspace-store";
 import { dispatchTopWebOverlayKeyDown } from "@/lib/overlay-root";
@@ -153,8 +153,9 @@ export function useKeyboardShortcuts({
           };
           navigateToWorkspace({ serverId: action.serverId, workspaceId: action.workspaceId });
           return true;
-        case "navigate-last-workspace":
-          return navigateToLastWorkspace();
+        case "return-from-settings":
+          returnFromSettings({ kind: "root" });
+          return true;
         case "router-replace":
           router.replace(action.route as Parameters<typeof router.replace>[0]);
           return true;

@@ -43,7 +43,7 @@ export function redirectIfArchivingActiveWorkspace(
         navigateToWorkspace({ serverId, workspaceId, restoreProjectSelection: true });
       }
     },
-    navigateToOpenProject: () => router.replace(buildOpenProjectRoute()),
+    navigateToOpenProject: () => router.dismissTo(buildOpenProjectRoute()),
     readWorkspaces: (serverId) =>
       useSessionStore.getState().sessions[serverId]?.workspaces.values() ?? [],
   });

@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve as resolvePath } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
@@ -2077,6 +2077,92 @@ describe("WorkspaceGitServiceImpl D2 read methods", () => {
 
     service.dispose();
   });
+
+  test.each(["metadata", "worktree"])(
+    "%s polling keeps a warm diff until a change with the same summary",
+    async (kind) => {
+      const cwd = realpathSync(mkdtempSync(join(tmpdir(), "workspace-git-poll-")));
+      const git = (...args: string[]) => execFileSync("git", args, { cwd, stdio: "pipe" });
+      const file = join(cwd, "tracked file.txt");
+      const metadata = kind === "metadata";
+      const unavailable = metadata ? join(cwd, ".git") : cwd;
+      const getCheckoutDiff = vi.fn(getCheckoutDiffUncached);
+      const subscribe = vi.fn(async (directory: string) => {
+        if (directory === unavailable) throw new Error("watcher unavailable");
+        return createAsyncSubscription();
+      });
+      const runGitCommand = vi.fn(runGitCommandReal);
+      const service = createService({ subscribe, runGitCommand, getCheckoutDiff });
+      try {
+        git("init", "-b", "main");
+        writeFileSync(file, "before\n");
+        git("add", ".");
+        git(
+          "-c",
+          "user.name=Test",
+          "-c",
+          "user.email=test@test.com",
+          "-c",
+          "commit.gpgsign=false",
+          "commit",
+          "-m",
+          "initial",
+        );
+        writeFileSync(file, "first\n");
+        const changed = vi.fn();
+        service.registerWorkspace({ cwd }, vi.fn());
+        const watch = await service.requestWorkingTreeWatch(cwd, changed);
+        await vi.waitFor(() => {
+          expect(subscribe).toHaveBeenCalledWith(
+            unavailable,
+            expect.any(Function),
+            expect.anything(),
+          );
+          expect(service.getMetrics().workspaceObservationSetupInFlightCount).toBe(0);
+        });
+
+        // The first poll covers the gap between the last good watch and fallback.
+        await vi.advanceTimersByTimeAsync(5_000);
+        await vi.waitFor(() => expect(changed).toHaveBeenCalledOnce());
+        const read = () =>
+          service.getCheckoutDiff(cwd, {
+            mode: "uncommitted",
+            includeStructured: true,
+            detail: metadata ? "summary" : "full",
+          });
+        const initial = await read();
+        if (metadata) expect(initial.staging?.unstagedFiles[0]?.path).toBe("tracked file.txt");
+        else expect(initial.diff).toContain("+first");
+
+        // Wait for the asynchronous poll to re-arm before changing anything.
+        const armed = vi.getTimerCount();
+        runGitCommand.mockClear();
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(runGitCommand).toHaveBeenCalled();
+        await runGitCommand.mock.results[0]!.value;
+        await vi.waitUntil(() => vi.getTimerCount() === armed);
+        expect(await read()).toBe(initial);
+        expect(changed).toHaveBeenCalledOnce();
+        expect(getCheckoutDiff).toHaveBeenCalledOnce();
+
+        if (metadata) {
+          git("add", ".");
+        } else {
+          writeFileSync(file, "other\n");
+          utimesSync(file, 1_700_000_000, 1_700_000_000);
+        }
+        await vi.advanceTimersByTimeAsync(5_000);
+        await vi.waitFor(() => expect(changed).toHaveBeenCalledTimes(2));
+        const updated = await read();
+        if (metadata) expect(updated.staging?.stagedFiles[0]?.path).toBe("tracked file.txt");
+        else expect(updated.diff).toContain("+other");
+        watch.unsubscribe();
+      } finally {
+        await service.dispose();
+        rmSync(cwd, { recursive: true, force: true });
+      }
+    },
+  );
 
   test("working tree observation prunes ignored trees but retains trees with tracked files", async () => {
     const tempDir = realpathSync(mkdtempSync(join(tmpdir(), "workspace-git-service-ignored-")));

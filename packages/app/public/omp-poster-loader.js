@@ -1,14 +1,15 @@
 import initPoster, { create_stencil } from "./poster-DKlr3gMi.js";
 
-let POSTER_ENABLED = true;
+// Concurrent route mounts must share the same WASM instance and its stencil handles.
+let initialization;
 
 globalThis.__OMP_POSTER_MODULE__ = {
-  get enabled() {
-    return POSTER_ENABLED;
+  init() {
+    initialization ??= initPoster({ module_or_path: "/poster_bg-DAFj3nST.wasm" }).catch((error) => {
+      initialization = undefined;
+      throw error;
+    });
+    return initialization;
   },
-  set enabled(value) {
-    POSTER_ENABLED = value;
-  },
-  init: () => initPoster({ module_or_path: "/poster_bg-DAFj3nST.wasm" }),
   createStencil: create_stencil,
 };

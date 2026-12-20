@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { lstat, readFile } from "node:fs/promises";
 import { basename, join, resolve } from "node:path";
 import { LRUCache } from "lru-cache";
 import pLimit from "p-limit";
@@ -85,6 +85,69 @@ const WORKSPACE_GIT_INTERNAL_MIN_GAP_MS = 2_000;
 const WORKSPACE_GIT_CHECKOUT_DIFF_CACHE_MAX = 64;
 // Small values (booleans, short strings, small arrays); generous cap.
 const WORKSPACE_GIT_AUXILIARY_CACHE_MAX = 256;
+
+// A missing watcher must still notice equal-size edits, staging and ref moves.
+// Limit filesystem work on very dirty checkouts; an unknown signature means
+// refresh conservatively, never treat a partial listing as unchanged.
+const POLL_FILE_LIMIT = 512;
+
+async function fileStamp(path: string): Promise<string> {
+  try {
+    const s = await lstat(path, { bigint: true });
+    return `${s.ino}:${s.size}:${s.mtimeNs}:${s.ctimeNs}`;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return "missing";
+    throw error;
+  }
+}
+
+async function worktreePollStamp(cwd: string, run: typeof runGitCommand): Promise<string | null> {
+  const result = await run(
+    ["status", "--porcelain=v2", "--branch", "--no-ahead-behind", "--no-renames", "-z", "-uall"],
+    { cwd, envOverlay: READ_ONLY_GIT_ENV, maxOutputBytes: 256 * 1024 },
+  );
+  if (result.truncated) return null;
+  const paths: string[] = [];
+  for (const record of result.stdout.split("\0")) {
+    if (!record || record.startsWith("# ")) continue;
+    // Porcelain v2 includes staged object IDs but not the content of dirty files.
+    // Type 1 and unmerged records have 8 and 10 fields before the literal path.
+    const prefix = /^(?:\? |1 (?:[^ ]+ ){7}|u (?:[^ ]+ ){9})/.exec(record);
+    if (!prefix || paths.length === POLL_FILE_LIMIT) return null;
+    paths.push(join(cwd, record.slice(prefix[0].length)));
+  }
+  const hash = createHash("sha256").update(result.stdout);
+  for (let i = 0; i < paths.length; i += 32) {
+    const stamps = await Promise.all(paths.slice(i, i + 32).map(fileStamp));
+    hash.update(stamps.join("\0"));
+  }
+  return hash.digest("hex");
+}
+
+async function metadataPollStamp(
+  cwd: string,
+  gitDir: string,
+  commonDir: string,
+  run: typeof runGitCommand,
+): Promise<string | null> {
+  // show-ref covers packed refs, reftables and explicit comparison branches.
+  // Linked worktrees share refs but have their own HEAD, index and config.
+  const refs = await run(["show-ref", "--head"], {
+    cwd,
+    envOverlay: READ_ONLY_GIT_ENV,
+    acceptExitCodes: [0, 1],
+  });
+  if (refs.truncated) return null;
+  const stamps = await Promise.all([
+    fileStamp(join(gitDir, "HEAD")),
+    fileStamp(join(gitDir, "index")),
+    fileStamp(join(gitDir, "config.worktree")),
+    fileStamp(join(gitDir, "paseo", "worktree.json")),
+    fileStamp(join(commonDir, "config")),
+    fileStamp(join(commonDir, "info", "exclude")),
+  ]);
+  return createHash("sha256").update(refs.stdout).update(stamps.join("\0")).digest("hex");
+}
 
 function mergeSets<T>(
   left: ReadonlySet<T>,
@@ -437,6 +500,7 @@ interface WorkingTreeWatchTarget {
 interface WatchRecoveryState {
   attemptCount: number;
   timer: NodeJS.Timeout | null;
+  controller: AbortController | null;
 }
 
 type WorkingTreeWatchFallbackReason =
@@ -504,7 +568,6 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     concurrency: WORKSPACE_GIT_OBSERVATION_SETUP_CONCURRENCY,
     rejectOnClear: true,
   });
-  private readonly disposeController = new AbortController();
   private disposed = false;
   private disposePromise: Promise<void> | null = null;
   private readonly snapshotUpdatedListeners = new Set<WorkspaceGitSnapshotUpdatedListener>();
@@ -938,7 +1001,6 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
   dispose(): Promise<void> {
     if (this.disposePromise) return this.disposePromise;
     this.disposed = true;
-    this.disposeController.abort(new WorkspaceGitServiceDisposedError());
     this.workspaceRefreshLimit.clearQueue();
     this.workspaceObservationSetupLimit.clearQueue();
 
@@ -1262,6 +1324,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     repoRoot: string | null,
   ): Promise<WorkingTreeWatchTarget> {
     const ignoredDirectories = repoRoot ? await this.loadIgnoredDirs(watchPath) : new Set<string>();
+    this.assertNotDisposed();
     const target: WorkingTreeWatchTarget = {
       cwd,
       watchPath,
@@ -1274,7 +1337,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       workspaceKeys: new Set(),
       fallbackPolling: false,
       fallbackPollTimer: null,
-      recovery: { attemptCount: 0, timer: null },
+      recovery: { attemptCount: 0, timer: null, controller: null },
       listeners: new Set(),
       closed: false,
     };
@@ -1292,77 +1355,52 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
   }
 
   private async subscribeWithDeadline(
-    watchPath: string,
+    target: WorkingTreeWatchTarget | RepoGitTarget,
     callback: FileObserverCallback,
     options: FileObserverOptions,
-    onSubscribeSettled: () => void,
   ): Promise<FileObserverSubscription> {
     this.assertNotDisposed();
-    const signal = this.disposeController.signal;
-    let outcome: "pending" | "accepted" | "expired" = "pending";
-    let timeout: NodeJS.Timeout | null = null;
-    let removeAbortListener = () => {};
-    let unsubscribePromise: Promise<void> | null = null;
-    let subscriptionPromise: Promise<FileObserverSubscription>;
+    const watchPath = "watchPath" in target ? target.watchPath : target.repoGitRoot;
+    const controller = new AbortController();
+    target.recovery.controller = controller;
+    const { signal } = controller;
+    const aborted = Promise.withResolvers<never>();
+    const rejectForAbort = () => aborted.reject(signal.reason);
+    const timeout = setTimeout(() => {
+      controller.abort(new WorkspaceGitWatcherSubscriptionTimeoutError(watchPath));
+    }, WORKSPACE_GIT_WATCHER_SUBSCRIBE_TIMEOUT_MS);
+    let pending: Promise<FileObserverSubscription> | undefined;
     try {
-      subscriptionPromise = this.deps
-        .subscribe(watchPath, callback, options)
-        .finally(onSubscribeSettled);
+      pending = this.deps.subscribe(
+        watchPath,
+        (error, events) => {
+          if (!signal.aborted) callback(error, events);
+        },
+        options,
+      );
+      if (signal.aborted) rejectForAbort();
+      else signal.addEventListener("abort", rejectForAbort, { once: true });
+      return await Promise.race([pending, aborted.promise]);
     } catch (error) {
-      onSubscribeSettled();
+      if (!pending || !signal.aborted) {
+        controller.abort(error);
+        throw error;
+      }
+      // The backend cannot cancel a pending open. Retire its callbacks immediately and
+      // close a late handle without tying up admission or waiting forever to retry.
+      void pending
+        .then(
+          (subscription) => this.unsubscribeWatcherSubscription(subscription, watchPath),
+          () => undefined,
+        )
+        .finally(() => {
+          // If the old open settled before retry, back off from its actual cleanup.
+          if (target.recovery.controller === controller) target.recovery.timer?.refresh();
+        });
       throw error;
-    }
-    void subscriptionPromise.then(
-      (subscription) => {
-        if (outcome === "expired" || signal.aborted) {
-          unsubscribePromise ??= this.unsubscribeWatcherSubscription(subscription, watchPath);
-          return unsubscribePromise;
-        }
-        return undefined;
-      },
-      () => undefined,
-    );
-    const timeoutPromise = new Promise<never>((_resolve, reject) => {
-      timeout = setTimeout(() => {
-        outcome = "expired";
-        reject(new WorkspaceGitWatcherSubscriptionTimeoutError(watchPath));
-      }, WORKSPACE_GIT_WATCHER_SUBSCRIBE_TIMEOUT_MS);
-    });
-    const disposalPromise = new Promise<never>((_resolve, reject) => {
-      const rejectForDisposal = () => {
-        outcome = "expired";
-        reject(signal.reason);
-      };
-      if (signal.aborted) {
-        rejectForDisposal();
-        return;
-      }
-      signal.addEventListener("abort", rejectForDisposal, { once: true });
-      removeAbortListener = () => signal.removeEventListener("abort", rejectForDisposal);
-    });
-
-    try {
-      const subscription = await Promise.race([
-        subscriptionPromise,
-        timeoutPromise,
-        disposalPromise,
-      ]);
-      if (signal.aborted) {
-        outcome = "expired";
-        unsubscribePromise ??= this.unsubscribeWatcherSubscription(subscription, watchPath);
-        await unsubscribePromise;
-        throw signal.reason;
-      }
-      outcome = "accepted";
-      return subscription;
     } finally {
-      if (outcome === "pending") {
-        outcome = "expired";
-      }
-      if (timeout) {
-        clearTimeout(timeout);
-      }
-      removeAbortListener();
+      clearTimeout(timeout);
+      signal.removeEventListener("abort", rejectForAbort);
     }
   }
 
@@ -1383,16 +1421,9 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
   ): Promise<boolean> {
     const ignore = [join(target.watchPath, ".git"), ...target.ignoredDirectories];
     let watcherErrored = false;
-    let subscribeSettled = false;
-    const markSubscribeSettled = () => {
-      subscribeSettled = true;
-      if (watcherErrored) {
-        this.scheduleWorkingTreeWatchRecovery(target);
-      }
-    };
     try {
       const subscription = await this.subscribeWithDeadline(
-        target.watchPath,
+        target,
         (error, events) => {
           if (error) {
             if (watcherErrored) {
@@ -1405,9 +1436,6 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
               "Working tree watcher error; using degraded polling",
             );
             this.degradeWorkingTreeWatch(target, "watcher_error");
-            if (subscribeSettled) {
-              this.scheduleWorkingTreeWatchRecovery(target);
-            }
             return;
           }
           if (watcherErrored) {
@@ -1422,13 +1450,9 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
           this.notifyWorkingTreeChanged(target, "working-tree-watch");
         },
         { ignore },
-        markSubscribeSettled,
       );
-      if (watcherErrored) {
-        await this.unsubscribeWatcherSubscription(subscription, target.watchPath);
-        return false;
-      }
       if (
+        watcherErrored ||
         target.closed ||
         (target.fallbackPolling && !options?.replaceFallback) ||
         target.subscription
@@ -1438,19 +1462,12 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       }
       target.subscription = subscription;
       if (options?.replaceFallback && target.repoRoot !== null) {
-        target.fallbackPolling = false;
-        if (target.fallbackPollTimer) {
-          clearTimeout(target.fallbackPollTimer);
-          target.fallbackPollTimer = null;
-        }
+        this.stopWatchFallback(target);
       }
       return true;
     } catch (error) {
-      if (watcherErrored) {
+      if (watcherErrored || target.closed) {
         return false;
-      }
-      if (this.disposed || target.closed) {
-        throw error;
       }
       this.logger.warn(
         { err: error, cwd: target.cwd },
@@ -1460,7 +1477,18 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
         this.startWorkingTreeWatchFallback(target, "watcher_setup_failed");
       }
       return false;
+    } finally {
+      if (!target.subscription) this.scheduleWatchRecovery(target);
     }
+  }
+
+  private stopWatchFallback(target: WorkingTreeWatchTarget | RepoGitTarget): void {
+    // A running poll owns the flag until it finishes. A new failure in the meantime
+    // must not start a second polling loop.
+    if (!target.fallbackPollTimer) return;
+    clearTimeout(target.fallbackPollTimer);
+    target.fallbackPollTimer = null;
+    target.fallbackPolling = false;
   }
 
   private startWorkingTreeWatchFallback(
@@ -1472,9 +1500,23 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     }
     target.fallbackPolling = true;
     const { cwd } = target;
+    let previousStamp: string | null = null;
     const poll = async () => {
       target.fallbackPollTimer = null;
       if (target.closed || this.workingTreeWatchTargets.get(target.cwd) !== target) {
+        return;
+      }
+      const trackDiff =
+        target.repoRoot && (target.listeners.size > 0 || this.checkoutDiffCache.size > 0);
+      const stamp = trackDiff
+        ? await worktreePollStamp(cwd, this.deps.runGitCommand).catch((error) => {
+            this.logger.debug({ err: error, cwd }, "Cannot compare working tree polling state");
+            return null;
+          })
+        : null;
+      if (target.closed || !target.fallbackPolling) return;
+      if (target.subscription && target.repoRoot !== null) {
+        target.fallbackPolling = false;
         return;
       }
       await Promise.all(
@@ -1499,9 +1541,12 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
           }
         }),
       );
-      this.notifyWorkingTreeConsumers(target);
       if (!target.closed && (target.subscription === null || target.repoRoot === null)) {
-        target.fallbackPollTimer = setTimeout(poll, DEGRADED_GIT_POLL_INTERVAL_MS);
+        if (stamp === null || stamp !== previousStamp) this.notifyWorkingTreeConsumers(target);
+        previousStamp = stamp;
+        if (!target.closed) {
+          target.fallbackPollTimer = setTimeout(poll, DEGRADED_GIT_POLL_INTERVAL_MS);
+        }
       } else {
         target.fallbackPolling = false;
       }
@@ -1521,13 +1566,15 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     const subscription = target.subscription;
     target.subscription = null;
     if (subscription) {
+      target.recovery.controller?.abort();
       void this.unsubscribeWatcherSubscription(subscription, target.watchPath);
+      this.scheduleWatchRecovery(target);
     }
     this.notifyWorkingTreeChanged(target, "working-tree-watch-error");
     this.startWorkingTreeWatchFallback(target, reason);
   }
 
-  private scheduleWorkingTreeWatchRecovery(target: WorkingTreeWatchTarget): void {
+  private scheduleWatchRecovery(target: WorkingTreeWatchTarget | RepoGitTarget): void {
     if (
       target.closed ||
       target.subscription ||
@@ -1540,7 +1587,11 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     const delayMs = WATCH_RECOVERY_BASE_DELAY_MS * 2 ** (target.recovery.attemptCount - 1);
     target.recovery.timer = setTimeout(() => {
       target.recovery.timer = null;
-      void this.recoverWorkingTreeWatch(target);
+      if ("watchPath" in target) {
+        void this.recoverWorkingTreeWatch(target);
+      } else {
+        void this.recoverRepoMetadataWatch(target);
+      }
     }, delayMs);
   }
 
@@ -1553,10 +1604,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       return;
     }
     const recovered = await this.startWorkingTreeSubscription(target, { replaceFallback: true });
-    if (!recovered) {
-      this.scheduleWorkingTreeWatchRecovery(target);
-      return;
-    }
+    if (!recovered) return;
     this.logger.info({ cwd: target.cwd }, "Working tree watcher recovered");
     this.notifyWorkingTreeChanged(target, "working-tree-watch-recovered");
   }
@@ -1570,11 +1618,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     }
     target.repoRoot = repoRoot;
     if (target.subscription && target.fallbackPolling) {
-      target.fallbackPolling = false;
-      if (target.fallbackPollTimer) {
-        clearTimeout(target.fallbackPollTimer);
-        target.fallbackPollTimer = null;
-      }
+      this.stopWatchFallback(target);
     }
     await this.refreshWorkingTreeIgnoredDirectories(target);
   }
@@ -1650,11 +1694,12 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       try {
         await subscription.updateIgnore([join(target.watchPath, ".git"), ...ignoredDirectories]);
       } catch (error) {
+        if (target.subscription !== subscription) return;
         target.subscription = null;
-        if (!target.closed && !target.fallbackPolling) {
-          this.startWorkingTreeWatchFallback(target, "watcher_update_failed");
-          this.scheduleWorkingTreeWatchRecovery(target);
-        }
+        target.recovery.controller?.abort();
+        void this.unsubscribeWatcherSubscription(subscription, target.watchPath);
+        this.startWorkingTreeWatchFallback(target, "watcher_update_failed");
+        this.scheduleWatchRecovery(target);
         this.logger.warn(
           { err: error, cwd: target.cwd },
           "Failed to update working tree watcher ignore paths",
@@ -1756,7 +1801,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       subscription: null,
       fallbackPolling: false,
       fallbackPollTimer: null,
-      recovery: { attemptCount: 0, timer: null },
+      recovery: { attemptCount: 0, timer: null, controller: null },
       closed: false,
     };
     this.repoTargets.set(repoGitRoot, repoTarget);
@@ -1774,16 +1819,9 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     const canary = this.deps.createWatcherLivenessCanary(target.repoGitRoot);
     let openedSubscription: FileObserverSubscription | null = null;
     let watcherErrored = false;
-    let subscribeSettled = false;
-    const markSubscribeSettled = () => {
-      subscribeSettled = true;
-      if (watcherErrored) {
-        this.scheduleRepoMetadataWatchRecovery(target);
-      }
-    };
     try {
       const subscription = await this.subscribeWithDeadline(
-        target.repoGitRoot,
+        target,
         (error, events) => {
           const liveEvents = canary.filterEvents(events);
           if (error) {
@@ -1797,9 +1835,6 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
               "Repository metadata watcher error; using degraded polling",
             );
             this.degradeRepoMetadataWatch(target);
-            if (subscribeSettled) {
-              this.scheduleRepoMetadataWatchRecovery(target);
-            }
             return;
           }
           if (watcherErrored) {
@@ -1825,15 +1860,13 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
           }
         },
         { ignore },
-        markSubscribeSettled,
       );
       openedSubscription = subscription;
-      await canary.verify(this.disposeController.signal);
-      if (watcherErrored) {
-        await this.unsubscribeWatcherSubscription(subscription, target.repoGitRoot);
-        return false;
+      if (!watcherErrored && !target.closed) {
+        await canary.verify(target.recovery.controller?.signal);
       }
       if (
+        watcherErrored ||
         target.closed ||
         (target.fallbackPolling && !options?.replaceFallback) ||
         this.repoTargets.get(target.repoGitRoot) !== target
@@ -1843,22 +1876,16 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       }
       target.subscription = subscription;
       if (options?.replaceFallback) {
-        target.fallbackPolling = false;
-        if (target.fallbackPollTimer) {
-          clearTimeout(target.fallbackPollTimer);
-          target.fallbackPollTimer = null;
-        }
+        this.stopWatchFallback(target);
       }
       return true;
     } catch (error) {
       if (openedSubscription) {
+        target.recovery.controller?.abort();
         await this.unsubscribeWatcherSubscription(openedSubscription, target.repoGitRoot);
       }
-      if (watcherErrored) {
+      if (watcherErrored || target.closed) {
         return false;
-      }
-      if (this.disposed || target.closed) {
-        throw error;
       }
       this.logger.warn(
         { err: error, repoGitRoot: target.repoGitRoot },
@@ -1868,6 +1895,8 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
         this.startRepoMetadataFallback(target);
       }
       return false;
+    } finally {
+      if (!target.subscription) this.scheduleWatchRecovery(target);
     }
   }
 
@@ -1875,27 +1904,12 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     const subscription = target.subscription;
     target.subscription = null;
     if (subscription) {
+      target.recovery.controller?.abort();
       void this.unsubscribeWatcherSubscription(subscription, target.repoGitRoot);
+      this.scheduleWatchRecovery(target);
     }
     this.scheduleRepoMetadataRefresh(target, "git-metadata-watch-error", true);
     this.startRepoMetadataFallback(target);
-  }
-
-  private scheduleRepoMetadataWatchRecovery(target: RepoGitTarget): void {
-    if (
-      target.closed ||
-      target.subscription ||
-      target.recovery.timer ||
-      target.recovery.attemptCount >= WATCH_RECOVERY_MAX_ATTEMPTS
-    ) {
-      return;
-    }
-    target.recovery.attemptCount += 1;
-    const delayMs = WATCH_RECOVERY_BASE_DELAY_MS * 2 ** (target.recovery.attemptCount - 1);
-    target.recovery.timer = setTimeout(() => {
-      target.recovery.timer = null;
-      void this.recoverRepoMetadataWatch(target);
-    }, delayMs);
   }
 
   private async recoverRepoMetadataWatch(target: RepoGitTarget): Promise<void> {
@@ -1903,11 +1917,9 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       return;
     }
     const recovered = await this.startRepoMetadataObservation(target, { replaceFallback: true });
-    if (!recovered) {
-      this.scheduleRepoMetadataWatchRecovery(target);
-      return;
-    }
+    if (!recovered) return;
     this.logger.info({ repoGitRoot: target.repoGitRoot }, "Repository metadata watcher recovered");
+    this.scheduleRepoMetadataRefresh(target, "git-metadata-watch-recovered", true);
   }
 
   private routeRepoMetadataEvents(
@@ -2177,6 +2189,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       return;
     }
     target.fallbackPolling = true;
+    const stamps = new WeakMap<WorkspaceGitTarget, string>();
     const poll = async () => {
       target.fallbackPollTimer = null;
       if (target.closed || this.repoTargets.get(target.repoGitRoot) !== target) {
@@ -2189,9 +2202,29 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
           if (!workspaceTarget) {
             return;
           }
+          const facts = workspaceTarget.latestFacts;
+          const stamp =
+            facts?.isGit && facts.absoluteGitDir
+              ? await metadataPollStamp(
+                  workspaceTarget.cwd,
+                  facts.absoluteGitDir,
+                  target.repoGitRoot,
+                  this.deps.runGitCommand,
+                ).catch((error) => {
+                  this.logger.debug(
+                    { err: error, workspaceKey },
+                    "Cannot compare Git polling state",
+                  );
+                  return null;
+                })
+              : null;
+          if (target.closed || target.subscription || workspaceTarget.closed) return;
+          if (stamp !== null && stamp === stamps.get(workspaceTarget)) return;
+          stamps.delete(workspaceTarget);
+          const previous = workspaceTarget.latestSnapshot;
           this.invalidateCheckoutDiffCache(workspaceTarget.cwd, "base");
-          if (workspaceTarget.latestFacts?.isGit) {
-            this.invalidateCheckoutDiffCache(workspaceTarget.latestFacts.worktreeRoot, "base");
+          if (facts?.isGit && facts.worktreeRoot !== workspaceTarget.cwd) {
+            this.invalidateCheckoutDiffCache(facts.worktreeRoot, "base");
           }
           const workingTreeTarget = this.getWorkingTreeWatchTargetForWorkspace(workspaceTarget);
           if (workingTreeTarget) {
@@ -2208,13 +2241,18 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
             queueIfBusy: true,
             movedRemoteRefs: new Set(),
           });
+          if (stamp !== null && workspaceTarget.latestSnapshot !== previous) {
+            stamps.set(workspaceTarget, stamp);
+          }
         }),
       );
-      for (const workingTreeTarget of workingTreeTargets) {
-        this.notifyWorkingTreeConsumers(workingTreeTarget);
-      }
       if (!target.closed && target.subscription === null) {
-        target.fallbackPollTimer = setTimeout(poll, DEGRADED_GIT_POLL_INTERVAL_MS);
+        for (const workingTreeTarget of workingTreeTargets) {
+          if (!workingTreeTarget.closed) this.notifyWorkingTreeConsumers(workingTreeTarget);
+        }
+        if (!target.closed) {
+          target.fallbackPollTimer = setTimeout(poll, DEGRADED_GIT_POLL_INTERVAL_MS);
+        }
       } else {
         target.fallbackPolling = false;
       }
@@ -3094,6 +3132,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       target.fallbackPollTimer = null;
     }
     target.fallbackPolling = false;
+    target.recovery.controller?.abort();
     if (target.recovery.timer) {
       clearTimeout(target.recovery.timer);
       target.recovery.timer = null;
@@ -3117,6 +3156,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       target.fallbackPollTimer = null;
     }
     target.fallbackPolling = false;
+    target.recovery.controller?.abort();
     if (target.recovery.timer) {
       clearTimeout(target.recovery.timer);
       target.recovery.timer = null;

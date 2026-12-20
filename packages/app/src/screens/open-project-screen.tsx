@@ -1,12 +1,14 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type ComponentType,
   type CSSProperties,
 } from "react";
+import { useIsFocused } from "@react-navigation/native";
 import { useTranslation } from "react-i18next";
 import { Platform, Pressable, Text, View, type ViewStyle } from "react-native";
 import { StyleSheet, useUnistyles } from "react-native-unistyles";
@@ -14,9 +16,11 @@ import { useRouter } from "expo-router";
 import { ArrowRight, Boxes, FolderOpen, Inbox, Sparkles } from "lucide-react-native";
 import { OmpIcon } from "@/components/icons/omp-icon";
 import { MenuHeader } from "@/components/headers/menu-header";
+import { RetainedPanelActivity, useRetainedPanelActive } from "@/components/retained-panel";
 import { Switch } from "@/components/ui/switch";
 import { useOpenAddProject } from "@/hooks/use-open-add-project";
 import { useAppSettings } from "@/hooks/use-settings";
+import { useAppActivelyVisible } from "@/hooks/use-app-visible";
 import { usePluginBackgroundState } from "@/plugins/background";
 import { usePanelStore } from "@/stores/panel-store";
 import {
@@ -105,8 +109,13 @@ interface PosterStencil {
   resize: (width: number, height: number) => void;
 }
 
+interface PosterRenderer {
+  pause(): void;
+  resume(): void;
+  dispose(): void;
+}
+
 interface PosterModule {
-  enabled: boolean;
   init: () => Promise<unknown>;
   createStencil: (
     canvas: HTMLCanvasElement,
@@ -173,143 +182,169 @@ const webHomeCanvasStyle =
       })
     : null;
 
-function HomePoster({ animationsEnabled }: { animationsEnabled: boolean }) {
-  const hostRef = useRef<View>(null);
+function createPosterRenderer(host: HTMLDivElement): PosterRenderer {
+  const canvas = document.createElement("canvas");
+  canvas.setAttribute("aria-hidden", "true");
+  Object.assign(canvas.style, {
+    position: "absolute",
+    inset: "0",
+    width: "100%",
+    height: "100%",
+    imageRendering: "pixelated",
+  });
+  host.append(canvas);
 
-  useEffect(() => {
-    if (Platform.OS !== "web" || !("gpu" in navigator)) return;
+  const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
+  let stencil: PosterStencil | null = null;
+  let animationFrame: number | null = null;
+  let needsResize = true;
+  let active = false;
+  let initializing = false;
+  let elapsedMs = 0;
+  let startedAt: number | null = null;
+  let disposed = false;
 
-    const loadedPosterModule = window.__OMP_POSTER_MODULE__;
-    if (!animationsEnabled) {
-      if (loadedPosterModule) loadedPosterModule.enabled = false;
+  const resolveRenderSize = () => {
+    const bounds = host.getBoundingClientRect();
+    const width = Math.max(320, bounds.width);
+    const height = Math.max(240, bounds.height);
+    const devicePixelRatio = Math.max(1, window.devicePixelRatio || 1);
+    const budgetScale = Math.sqrt(POSTER_PIXEL_BUDGET / (width * height));
+    const renderScale = Math.max(0.55, Math.min(devicePixelRatio, budgetScale));
+    return {
+      width: Math.round(width * renderScale),
+      height: Math.round(height * renderScale),
+    };
+  };
+
+  const initialize = async () => {
+    const posterModule = await loadPosterModule();
+    if (!active) return;
+    await posterModule.init();
+    if (!active) return;
+    const nextStencil = await posterModule.createStencil(canvas, HOME_POSTER_HUE);
+    if (disposed) {
+      nextStencil.free();
+    } else {
+      stencil = nextStencil;
+    }
+  };
+
+  // Initialization, resize and animation share one frame. A late GPU promise or
+  // ResizeObserver notification must not restart a paused or disposed poster.
+  function scheduleFrame() {
+    if (!active || initializing || animationFrame !== null) return;
+    if (!needsResize && reducedMotion.matches) return;
+    animationFrame = window.requestAnimationFrame(renderFrame);
+  }
+
+  function renderFrame(timestamp: number) {
+    animationFrame = null;
+    if (!stencil) {
+      initializing = true;
+      void initialize().then(
+        () => {
+          initializing = false;
+          return scheduleFrame();
+        },
+        (error: unknown) => {
+          initializing = false;
+          if (!disposed) console.error("Failed to initialize the OMP poster renderer", error);
+        },
+      );
       return;
     }
-    if (loadedPosterModule) loadedPosterModule.enabled = true;
-
-    const host = hostRef.current as unknown as HTMLDivElement | null;
-    if (!host) return;
-
-    const canvas = document.createElement("canvas");
-    canvas.setAttribute("aria-hidden", "true");
-    Object.assign(canvas.style, {
-      position: "absolute",
-      inset: "0",
-      width: "100%",
-      height: "100%",
-      imageRendering: "pixelated",
-    });
-    host.append(canvas);
-
-    const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)");
-    let stencil: PosterStencil | null = null;
-    let animationFrame: number | null = null;
-    let resizeFrame: number | null = null;
-    let elapsedMs = 0;
-    let startedAt: number | null = null;
-    let disposed = false;
-
-    const resolveRenderSize = () => {
-      const bounds = host.getBoundingClientRect();
-      const width = Math.max(320, bounds.width);
-      const height = Math.max(240, bounds.height);
-      const devicePixelRatio = Math.max(1, window.devicePixelRatio || 1);
-      const budgetScale = Math.sqrt(POSTER_PIXEL_BUDGET / (width * height));
-      const renderScale = Math.max(0.55, Math.min(devicePixelRatio, budgetScale));
-      return {
-        width: Math.round(width * renderScale),
-        height: Math.round(height * renderScale),
-      };
-    };
-
-    const stopAnimation = () => {
-      if (animationFrame !== null) {
-        window.cancelAnimationFrame(animationFrame);
-        animationFrame = null;
-      }
-    };
-    const renderFrame = (timestamp: number) => {
-      if (!stencil || startedAt === null) return;
-      elapsedMs = timestamp - startedAt;
-      stencil.render(elapsedMs);
-      animationFrame = window.requestAnimationFrame(renderFrame);
-    };
-    const startAnimation = () => {
-      if (!stencil || animationFrame !== null || reducedMotion.matches || !animationsEnabled)
-        return;
-      startedAt = performance.now() - elapsedMs;
-      animationFrame = window.requestAnimationFrame(renderFrame);
-    };
-    const resizeAndRender = () => {
-      if (!stencil) return;
+    if (needsResize) {
       const size = resolveRenderSize();
       stencil.resize(size.width, size.height);
-      stencil.render(elapsedMs);
-    };
-    const scheduleResize = () => {
-      if (resizeFrame !== null) return;
-      resizeFrame = window.requestAnimationFrame(() => {
-        resizeFrame = null;
-        resizeAndRender();
-      });
-    };
-    const handleMotionChange = () => {
-      if (reducedMotion.matches || !animationsEnabled) {
-        stopAnimation();
-        stencil?.render(elapsedMs);
-      } else {
-        startAnimation();
-      }
-    };
+      needsResize = false;
+    }
+    if (!reducedMotion.matches) {
+      startedAt ??= timestamp - elapsedMs;
+      elapsedMs = timestamp - startedAt;
+    }
+    stencil.render(elapsedMs);
+    scheduleFrame();
+  }
 
-    const resizeObserver = new ResizeObserver(scheduleResize);
-    resizeObserver.observe(host);
-    reducedMotion.addEventListener("change", handleMotionChange);
-    window.addEventListener("pagehide", stopAnimation, { once: true });
+  const cancelFrame = () => {
+    startedAt = null;
+    if (animationFrame !== null) {
+      window.cancelAnimationFrame(animationFrame);
+      animationFrame = null;
+    }
+  };
+  const handleMotionChange = () => {
+    cancelFrame();
+    scheduleFrame();
+  };
+  const resizeObserver = new ResizeObserver(() => {
+    needsResize = true;
+    scheduleFrame();
+  });
+  resizeObserver.observe(host);
+  reducedMotion.addEventListener("change", handleMotionChange);
 
-    const initializeFrame = window.requestAnimationFrame(() => {
-      void (async () => {
-        const posterModule = await loadPosterModule();
-        if (disposed || !posterModule.enabled) {
-          canvas.remove();
-          return;
-        }
-        await posterModule.init();
-        if (disposed) return;
-
-        const nextStencil = await posterModule.createStencil(canvas, HOME_POSTER_HUE);
-        if (disposed) {
-          nextStencil.free();
-          return;
-        }
-        stencil = nextStencil;
-        resizeAndRender();
-        startAnimation();
-      })().catch((error: unknown) => {
-        if (!disposed) {
-          console.error("Failed to initialize the OMP poster renderer", error);
-        }
-      });
-    });
-
-    return () => {
+  return {
+    resume() {
+      active = true;
+      scheduleFrame();
+    },
+    pause() {
+      active = false;
+      cancelFrame();
+    },
+    dispose() {
       disposed = true;
-      window.cancelAnimationFrame(initializeFrame);
-      stopAnimation();
-      if (resizeFrame !== null) {
-        window.cancelAnimationFrame(resizeFrame);
-      }
       resizeObserver.disconnect();
       reducedMotion.removeEventListener("change", handleMotionChange);
-      window.removeEventListener("pagehide", stopAnimation);
       stencil?.free();
       canvas.remove();
+    },
+  };
+}
+
+function HomePoster() {
+  const hostRef = useRef<View>(null);
+  const rendererRef = useRef<PosterRenderer | null>(null);
+  const panelActive = useRetainedPanelActive();
+  const appActive = useAppActivelyVisible();
+
+  useLayoutEffect(() => {
+    if (!panelActive || !appActive || !("gpu" in navigator)) return;
+    const host = hostRef.current as unknown as HTMLDivElement;
+    rendererRef.current ??= createPosterRenderer(host);
+    const renderer = rendererRef.current;
+    renderer.resume();
+    window.addEventListener("pagehide", renderer.pause);
+    window.addEventListener("pageshow", renderer.resume);
+    return () => {
+      renderer.pause();
+      window.removeEventListener("pagehide", renderer.pause);
+      window.removeEventListener("pageshow", renderer.resume);
     };
-  }, [animationsEnabled]);
+  }, [appActive, panelActive]);
+
+  useLayoutEffect(() => {
+    return () => {
+      rendererRef.current?.dispose();
+      rendererRef.current = null;
+    };
+  }, []);
 
   return <View ref={hostRef} style={styles.posterHost} testID="home-poster" />;
 }
 
 export function OpenProjectScreen() {
+  const isFocused = useIsFocused();
+  return (
+    <RetainedPanelActivity active={isFocused}>
+      <OpenProjectScreenContent />
+    </RetainedPanelActivity>
+  );
+}
+
+function OpenProjectScreenContent() {
   const { t } = useTranslation();
   const { theme } = useUnistyles();
   const router = useRouter();
@@ -394,9 +429,7 @@ export function OpenProjectScreen() {
         showDarkCanvas && webHomeCanvasStyle,
       ]}
     >
-      {Platform.OS === "web" && showDarkCanvas ? (
-        <HomePoster animationsEnabled={homeAnimationsEnabled} />
-      ) : null}
+      {Platform.OS === "web" && showDarkCanvas && homeAnimationsEnabled ? <HomePoster /> : null}
       <MenuHeader borderless />
       <View style={styles.content}>
         <TitlebarDragRegion />

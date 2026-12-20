@@ -67,12 +67,12 @@ describe("returning from settings", () => {
     navigation.navigateToLastWorkspace.mockReturnValue(true);
     returnFromSettings({ kind: "root" });
     expect(navigation.navigateToLastWorkspace).toHaveBeenCalledOnce();
-    expect(navigation.replace).not.toHaveBeenCalled();
+    expect(navigation.dismissTo).not.toHaveBeenCalled();
   });
 
   it("uses the project chooser when the last workspace is unavailable", () => {
     navigation.navigateToLastWorkspace.mockReturnValue(false);
     returnFromSettings({ kind: "root" });
-    expect(navigation.replace).toHaveBeenCalledWith("/open-project");
+    expect(navigation.dismissTo).toHaveBeenCalledWith("/open-project");
   });
 });

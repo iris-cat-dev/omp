@@ -38,7 +38,8 @@ export function openProjectSettings(serverId: string, projectId: string): void {
 export function returnFromSettings(view: SettingsView): void {
   if (view.kind === "root") {
     if (!navigateToLastWorkspace()) {
-      router.replace(buildOpenProjectRoute());
+      // Pop back to the existing chooser, or replace settings if opened directly.
+      router.dismissTo(buildOpenProjectRoute());
     }
     return;
   }

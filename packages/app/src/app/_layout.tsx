@@ -959,8 +959,9 @@ function RootStack() {
         <Stack.Screen name="welcome" />
         <Stack.Screen name="settings/index" />
         <Stack.Screen name="settings/[section]" />
-        <Stack.Screen name="open-project" />
-        <Stack.Screen name="sessions" />
+        {/* Sidebar and command center pushes should keep Back, not duplicate these screens. */}
+        <Stack.Screen name="open-project" dangerouslySingular />
+        <Stack.Screen name="sessions" dangerouslySingular />
         <Stack.Screen name="file-preview" />
         <Stack.Screen name="plugin/[pluginId]/[contributionKind]/[contributionId]" />
       </Stack.Protected>

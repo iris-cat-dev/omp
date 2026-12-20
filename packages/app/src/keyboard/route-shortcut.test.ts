@@ -307,7 +307,7 @@ describe("routeKeyboardShortcut — settings.toggle", () => {
     ).toEqual<ShortcutAction>({ kind: "router-push", route: "/settings" });
   });
 
-  it("navigates to the last workspace when leaving settings on desktop", () => {
+  it("uses the settings exit destination on desktop", () => {
     expect(
       routeKeyboardShortcut(
         { action: "settings.toggle", payload: null },
@@ -316,7 +316,7 @@ describe("routeKeyboardShortcut — settings.toggle", () => {
           isMobile: false,
         }),
       ),
-    ).toEqual<ShortcutAction>({ kind: "navigate-last-workspace" });
+    ).toEqual<ShortcutAction>({ kind: "return-from-settings" });
   });
 
   it("falls back to router.back() on mobile", () => {

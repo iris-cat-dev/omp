@@ -135,6 +135,14 @@ export const GIT_METADATA_EVENT_RULES = [
     route: "ignore",
     prune: true,
   },
+  {
+    id: "lfs-object-database",
+    scope: "common",
+    match: "prefix",
+    path: "lfs/objects/",
+    route: "ignore",
+    prune: true,
+  },
 ] as const satisfies readonly GitMetadataEventRule[];
 
 export function getPrunedGitMetadataPaths(scope: GitMetadataScope): string[] {

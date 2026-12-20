@@ -3,6 +3,14 @@ import type { ComponentType } from "react";
 import { createRoot } from "react-dom/client";
 import type { Root } from "react-dom/client";
 import { View as NativeView } from "react-native";
+import {
+  BaseNavigationContainer,
+  createNavigationContainerRef,
+  createNavigatorFactory,
+  StackActions,
+  StackRouter,
+  useNavigationBuilder,
+} from "@react-navigation/native";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { userEvent } from "vitest/browser";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -14,6 +22,11 @@ import {
 import type { AppSettings } from "@/hooks/use-settings/storage";
 import { darkTheme, lightTheme } from "@/styles/theme";
 import type { Theme } from "@/styles/theme";
+import { returnFromSettings } from "@/navigation/settings-navigation";
+import {
+  navigateToHostWorkspaceRoute,
+  registerWorkspaceRouteNavigationRef,
+} from "@/navigation/workspace-route-navigation";
 import { OpenProjectScreen } from "./open-project-screen";
 
 const state = vi.hoisted(() => ({
@@ -25,6 +38,8 @@ const state = vi.hoisted(() => ({
   openPicker: vi.fn(),
   openAgentList: vi.fn(),
   push: vi.fn(),
+  hasWorkspace: false,
+  renderPoster: vi.fn(),
   initPoster: vi.fn(async () => undefined),
   createStencil: vi.fn(),
   freeStencil: vi.fn(),
@@ -74,7 +89,20 @@ vi.mock("react-i18next", () => ({
     t: (key: string) => (key === "openProject.motion.accessibilityLabel" ? "Home animations" : key),
   }),
 }));
-vi.mock("expo-router", () => ({ useRouter: () => ({ push: state.push }) }));
+vi.mock("expo-router", () => ({
+  useRouter: () => ({ push: state.push }),
+  router: {
+    dismissTo: (path: string) => navigation.dispatch(StackActions.popTo(path)),
+    replace: (path: string) => navigation.dispatch(StackActions.replace(path)),
+  },
+}));
+vi.mock("@/stores/navigation-active-workspace-store", () => ({
+  navigateToLastWorkspace: () => {
+    if (!state.hasWorkspace) return false;
+    navigateToHostWorkspaceRoute("/h/local-test/workspace/last");
+    return true;
+  },
+}));
 vi.mock("@/hooks/use-open-add-project", () => ({ useOpenAddProject: () => state.openPicker }));
 vi.mock("@/hooks/use-is-local-daemon", () => ({ useLocalDaemonServerId: () => "local-test" }));
 vi.mock("@/hooks/use-open-project", () => ({ useOpenProject: () => vi.fn() }));
@@ -121,6 +149,25 @@ vi.mock("react-native-unistyles", () => ({
       createElement(Component, { ...mapTheme?.(state.theme!), ...props }),
 }));
 
+// Keep inactive screens mounted, as Expo's web stack does. Use the real stack
+// reducer and focus context so both the route history and the DOM are observable.
+const navigation = createNavigationContainerRef();
+const Stack = createNavigatorFactory(function TestStack({ children }: React.PropsWithChildren) {
+  const {
+    state: stack,
+    descriptors,
+    NavigationContent,
+  } = useNavigationBuilder(StackRouter, {
+    children,
+  });
+  return (
+    <NavigationContent>
+      {stack.routes.map((route) => descriptors[route.key].render())}
+    </NavigationContent>
+  );
+})();
+const EmptyScreen = () => null;
+
 let container: HTMLDivElement;
 let root: Root;
 let queryClient: QueryClient;
@@ -133,13 +180,15 @@ beforeEach(() => {
   state.pendingRead = null;
   state.theme = darkTheme;
   state.backgroundStatus = "idle";
+  state.hasWorkspace = false;
+  vi.spyOn(document, "hasFocus").mockReturnValue(true);
+  window.dispatchEvent(new Event("focus"));
   state.createStencil.mockImplementation(() => ({
     free: state.freeStencil,
-    render: vi.fn(),
+    render: state.renderPoster,
     resize: vi.fn(),
   }));
   window.__OMP_POSTER_MODULE__ = {
-    enabled: true,
     init: state.initPoster,
     createStencil: state.createStencil,
   };
@@ -150,6 +199,7 @@ beforeEach(() => {
   container.style.cssText = "width: 1000px; height: 800px; display: flex";
   document.body.append(container);
   root = createRoot(container);
+  return registerWorkspaceRouteNavigationRef(navigation);
 });
 
 afterEach(async () => {
@@ -161,6 +211,7 @@ afterEach(async () => {
   if (gpuDescriptor) Object.defineProperty(navigator, "gpu", gpuDescriptor);
   else Reflect.deleteProperty(navigator, "gpu");
   vi.clearAllMocks();
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
@@ -173,11 +224,190 @@ async function renderHome(settings?: Partial<AppSettings>): Promise<void> {
   await act(async () => {
     root.render(
       <QueryClientProvider client={queryClient}>
-        <OpenProjectScreen />
+        <BaseNavigationContainer ref={navigation}>
+          <Stack.Navigator>
+            <Stack.Screen name="/open-project" component={OpenProjectScreen} />
+            <Stack.Screen name="/settings" component={EmptyScreen} />
+            <Stack.Screen name="h/[serverId]" component={EmptyScreen} />
+          </Stack.Navigator>
+        </BaseNavigationContainer>
       </QueryClientProvider>,
     );
   });
 }
+
+async function advanceFrames(count = 3) {
+  for (let i = 0; i < count; i++) {
+    const { promise, resolve } = Promise.withResolvers<number>();
+    window.requestAnimationFrame(resolve);
+    await promise;
+  }
+}
+
+function stackRoutes() {
+  return navigation.getRootState()!.routes;
+}
+
+async function pushScreen(name: string) {
+  await act(async () => navigation.dispatch(StackActions.push(name)));
+}
+
+it("pops settings back to the original chooser without retaining animated pages", async () => {
+  await renderHome({ homeAnimationsEnabled: true });
+  await vi.waitFor(() => expect(state.renderPoster).toHaveBeenCalled());
+  const initialRoutes = stackRoutes();
+  const canvas = container.querySelector("canvas");
+  for (let i = 0; i < 3; i++) {
+    await pushScreen("/settings");
+    expect(container.querySelector("canvas")).toBe(canvas);
+    state.renderPoster.mockClear();
+    await advanceFrames();
+    expect(state.renderPoster).not.toHaveBeenCalled();
+
+    await act(async () => returnFromSettings({ kind: "root" }));
+    expect(stackRoutes()).toEqual(initialRoutes);
+    await vi.waitFor(() => expect(state.renderPoster).toHaveBeenCalled());
+    expect(container.querySelectorAll("canvas")).toHaveLength(1);
+    expect(state.createStencil).toHaveBeenCalledOnce();
+    expect(state.freeStencil).not.toHaveBeenCalled();
+  }
+});
+
+it("returns past Home to an existing workspace without reviving hidden posters", async () => {
+  await renderHome({ homeAnimationsEnabled: true });
+  await act(async () => navigation.dispatch(StackActions.replace("h/[serverId]")));
+  state.hasWorkspace = true;
+  const workspaceKey = stackRoutes()[0].key;
+  for (let i = 0; i < 2; i++) {
+    await pushScreen("/open-project");
+    await vi.waitFor(() => expect(state.renderPoster).toHaveBeenCalled());
+    await pushScreen("/settings");
+    await act(async () => returnFromSettings({ kind: "root" }));
+    expect(stackRoutes()).toMatchObject([{ key: workspaceKey }]);
+    state.renderPoster.mockClear();
+    await advanceFrames();
+    expect(state.renderPoster).not.toHaveBeenCalled();
+    expect(container.querySelector("canvas")).toBeNull();
+  }
+});
+
+it("holds a stencil that finishes loading under Settings until Home actually regains focus", async () => {
+  const stencil = { free: vi.fn(), render: vi.fn(), resize: vi.fn() };
+  const pending = Promise.withResolvers<typeof stencil>();
+  state.createStencil.mockReturnValueOnce(pending.promise);
+  await renderHome({ homeAnimationsEnabled: true });
+  await vi.waitFor(() => expect(state.createStencil).toHaveBeenCalledOnce());
+  await pushScreen("/settings");
+
+  pending.resolve(stencil);
+  window.dispatchEvent(new Event("pageshow"));
+  await advanceFrames();
+  expect(stencil.resize).not.toHaveBeenCalled();
+  expect(stencil.render).not.toHaveBeenCalled();
+  expect(stencil.free).not.toHaveBeenCalled();
+
+  await act(async () => returnFromSettings({ kind: "root" }));
+  await advanceFrames();
+  expect(stencil.render).toHaveBeenCalled();
+  expect(state.createStencil).toHaveBeenCalledOnce();
+});
+
+it("frees a late stencil without disturbing the next focused home", async () => {
+  const stale = { free: vi.fn(), render: vi.fn(), resize: vi.fn() };
+  const late = Promise.withResolvers<typeof stale>();
+  state.createStencil.mockReturnValueOnce(late.promise);
+  await renderHome({ homeAnimationsEnabled: true });
+  await vi.waitFor(() => expect(state.createStencil).toHaveBeenCalledOnce());
+  await act(async () => navigation.dispatch(StackActions.replace("/open-project")));
+  await vi.waitFor(() => expect(state.renderPoster).toHaveBeenCalled());
+
+  state.renderPoster.mockClear();
+  late.resolve(stale);
+  await advanceFrames();
+  expect(stale.render).not.toHaveBeenCalled();
+  expect(stale.free).toHaveBeenCalledOnce();
+  expect(state.renderPoster).toHaveBeenCalled();
+  expect(state.freeStencil).not.toHaveBeenCalled();
+  expect(container.querySelectorAll("canvas")).toHaveLength(1);
+});
+
+it("does not restart a covered poster on app activation or when preferences change", async () => {
+  await renderHome({ homeAnimationsEnabled: true });
+  await vi.waitFor(() => expect(state.renderPoster).toHaveBeenCalled());
+  await pushScreen("h/[serverId]");
+  state.hasWorkspace = true;
+  await pushScreen("/settings");
+  await act(async () => returnFromSettings({ kind: "root" }));
+  expect(stackRoutes().map((route) => route.name)).toEqual(["/open-project", "h/[serverId]"]);
+  state.renderPoster.mockClear();
+
+  await setBackgroundActive(true);
+  expect(state.freeStencil).toHaveBeenCalledOnce();
+  await setBackgroundActive(false);
+  window.dispatchEvent(new Event("pageshow"));
+  await advanceFrames();
+  expect(state.renderPoster).not.toHaveBeenCalled();
+  expect(state.createStencil).toHaveBeenCalledOnce();
+
+  await act(async () => navigation.goBack());
+  await vi.waitFor(() => expect(state.renderPoster).toHaveBeenCalled());
+  expect(state.createStencil).toHaveBeenCalledTimes(2);
+});
+
+it("pauses drawing on blur, page hide and document hide, even on resize or motion changes", async () => {
+  const focused = vi.spyOn(document, "hasFocus");
+  const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+  const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
+  const reduced = vi.spyOn(motion, "matches", "get").mockReturnValue(false);
+  const matchMedia = window.matchMedia.bind(window);
+  vi.spyOn(window, "matchMedia").mockImplementation((query) =>
+    query === motion.media ? motion : matchMedia(query),
+  );
+  await renderHome({ homeAnimationsEnabled: true });
+  await vi.waitFor(() => expect(state.renderPoster).toHaveBeenCalled());
+
+  focused.mockReturnValue(false);
+  act(() => {
+    window.dispatchEvent(new Event("blur"));
+  });
+  state.renderPoster.mockClear();
+  container.style.width = "900px";
+  await advanceFrames();
+  expect(state.renderPoster).not.toHaveBeenCalled();
+
+  act(() => {
+    visibility.mockReturnValue("hidden");
+    document.dispatchEvent(new Event("visibilitychange"));
+    focused.mockReturnValue(true);
+    window.dispatchEvent(new Event("focus"));
+  });
+  reduced.mockReturnValue(true);
+  motion.dispatchEvent(new Event("change"));
+  container.style.width = "850px";
+  await advanceFrames();
+  expect(state.renderPoster).not.toHaveBeenCalled();
+
+  act(() => {
+    visibility.mockReturnValue("visible");
+    document.dispatchEvent(new Event("visibilitychange"));
+  });
+  await advanceFrames();
+  expect(state.renderPoster).toHaveBeenCalledOnce();
+  reduced.mockReturnValue(false);
+  motion.dispatchEvent(new Event("change"));
+  state.renderPoster.mockClear();
+  await advanceFrames();
+  expect(state.renderPoster.mock.calls.length).toBeGreaterThan(1);
+
+  window.dispatchEvent(new Event("pagehide"));
+  state.renderPoster.mockClear();
+  await advanceFrames();
+  expect(state.renderPoster).not.toHaveBeenCalled();
+  window.dispatchEvent(new Event("pageshow"));
+  await advanceFrames();
+  expect(state.renderPoster).toHaveBeenCalled();
+  expect(state.createStencil).toHaveBeenCalledOnce();
+});
 
 function homeBackground(): string {
   return getComputedStyle(container.firstElementChild!).backgroundImage;
@@ -241,6 +471,7 @@ it.each([true, false])(
     expect(getComputedStyle(addProject).transitionProperty).not.toContain("transform");
     await act(async () => userEvent.click(addProject));
     await act(async () => userEvent.click(providers));
+    await act(async () => userEvent.unhover(providers));
     expect(state.openPicker).toHaveBeenCalledOnce();
     expect(state.push).toHaveBeenCalledOnce();
 

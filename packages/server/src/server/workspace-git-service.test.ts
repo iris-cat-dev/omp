@@ -22,6 +22,7 @@ function createLogger() {
   const logger = {
     child: () => logger,
     debug: vi.fn(),
+    info: vi.fn(),
     warn: vi.fn(),
   };
   return logger;
@@ -1071,17 +1072,26 @@ describe("WorkspaceGitServiceImpl", () => {
     service.dispose();
   });
 
-  test("sets a bounded polling fallback when recursive observation is unavailable", async () => {
-    const subscribe = vi.fn(async () => {
-      throw new Error("watcher unavailable");
-    });
+  test("a transient working tree setup failure stops polling after recovery", async () => {
+    const recovered = createAsyncSubscription();
+    const subscribe = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("watcher unavailable"))
+      .mockResolvedValue(recovered);
     const service = createService({ subscribe });
-    const subscription = await service.requestWorkingTreeWatch(REPO_CWD, vi.fn());
+    const changed = vi.fn();
+    const subscription = await service.requestWorkingTreeWatch(REPO_CWD, changed);
 
-    expect(vi.getTimerCount()).toBe(1);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(changed).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(25_000);
+    changed.mockClear();
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(changed).not.toHaveBeenCalled();
 
     subscription.unsubscribe();
-    service.dispose();
+    expect(recovered.unsubscribe).toHaveBeenCalledOnce();
+    await service.dispose();
   });
 
   test("non-git directories fall back to watching cwd with polling", async () => {

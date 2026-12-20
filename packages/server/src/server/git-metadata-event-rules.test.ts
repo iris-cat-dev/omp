@@ -12,7 +12,12 @@ describe("Git metadata event rules", () => {
   });
 
   test("derives watcher pruning from the same inventory", () => {
-    expect(getPrunedGitMetadataPaths("common")).toEqual(["hooks", "logs", "objects"]);
+    expect(getPrunedGitMetadataPaths("common")).toEqual([
+      "hooks",
+      "logs",
+      "objects",
+      "lfs/objects",
+    ]);
     expect(getPrunedGitMetadataPaths("worktree")).toEqual([]);
   });
 
@@ -38,6 +43,8 @@ describe("Git metadata event rules", () => {
     ["common", "hooks/pre-commit", { kind: "ignore" }],
     ["common", "logs/refs/heads/main", { kind: "ignore" }],
     ["common", "objects/ab/cdef", { kind: "ignore" }],
+    ["common", "lfs\\objects\\ab\\cd\\abcdef", { kind: "ignore" }],
+    ["common", "refs/heads/lfs/objects", { kind: "ref", namespace: "local", ref: "lfs/objects" }],
     ["common", "refs/tags/v1", { kind: "ignore" }],
     ["common", "FETCH_HEAD", { kind: "ignore" }],
     ["common", "packed-refs.lock", { kind: "ignore" }],

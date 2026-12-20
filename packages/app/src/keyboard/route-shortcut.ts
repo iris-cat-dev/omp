@@ -26,7 +26,7 @@ export type ShortcutAction =
   | { kind: "none" }
   | { kind: "dispatch"; action: KeyboardActionDefinition }
   | { kind: "navigate-workspace"; serverId: string; workspaceId: string }
-  | { kind: "navigate-last-workspace" }
+  | { kind: "return-from-settings" }
   | { kind: "router-replace"; route: string }
   | { kind: "router-back" }
   | { kind: "router-push"; route: string }
@@ -164,7 +164,7 @@ function routeSettingsToggle(ctx: ShortcutRoutingContext): ShortcutAction {
     return { kind: "router-push", route: buildSettingsRoute() };
   }
   if (!ctx.isMobile) {
-    return { kind: "navigate-last-workspace" };
+    return { kind: "return-from-settings" };
   }
   return { kind: "router-back" };
 }

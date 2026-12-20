@@ -172,7 +172,7 @@ function SessionsScreenContent() {
   const showLoadError = agents.length === 0 && (isError || noHostReached);
 
   const handleBack = useCallback(() => {
-    router.navigate(buildOpenProjectRoute());
+    router.dismissTo(buildOpenProjectRoute());
   }, []);
 
   const handleClearSearch = useCallback(() => setSearchInput(""), []);

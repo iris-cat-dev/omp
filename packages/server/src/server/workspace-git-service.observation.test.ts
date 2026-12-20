@@ -4,7 +4,10 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { CheckoutSnapshotFacts, CheckoutStatusGit } from "../utils/checkout-git.js";
 import { CheckoutDiffManager } from "./checkout-diff-manager.js";
 import type { FileObserver } from "./file-observer/index.js";
-import { WorkspaceGitServiceImpl } from "./workspace-git-service.js";
+import {
+  WORKSPACE_GIT_WATCHER_SUBSCRIBE_TIMEOUT_MS,
+  WorkspaceGitServiceImpl,
+} from "./workspace-git-service.js";
 
 const REPO_CWD = path.resolve("/tmp/paseo-observation-repo");
 const GIT_DIR = path.join(REPO_CWD, ".git");
@@ -24,7 +27,10 @@ interface WatchRecord {
   unsubscribe: ReturnType<typeof vi.fn>;
 }
 
-function createWatcherHarness(harnessOptions?: { failDirectories?: Set<string> }) {
+function createWatcherHarness(harnessOptions?: {
+  failDirectories?: Set<string>;
+  openGates?: Map<string, Promise<void>[]>;
+}) {
   const records: WatchRecord[] = [];
   const subscribe = vi.fn(
     async (
@@ -47,6 +53,8 @@ function createWatcherHarness(harnessOptions?: { failDirectories?: Set<string> }
         updateIgnore,
         unsubscribe,
       });
+      const gate = harnessOptions?.openGates?.get(directory)?.shift();
+      if (gate) await gate;
       return { updateIgnore, unsubscribe };
     },
   );
@@ -694,12 +702,13 @@ describe("WorkspaceGitService checkout observation", () => {
     getCheckoutStatus.mockClear();
     listener.mockClear();
 
-    watcher.records
-      .find((record) => record.directory === GIT_DIR)
-      ?.callback(null, [
-        { path: GIT_DIR, type: "update" },
-        { path: path.join(GIT_DIR, "objects", "pack", "temporary.pack"), type: "update" },
-      ]);
+    const [repositoryWatcher] = getWatcherRecordsForDirectory(watcher, GIT_DIR);
+    expect(repositoryWatcher?.ignore).toContain(path.join(GIT_DIR, "lfs", "objects"));
+    repositoryWatcher?.callback(null, [
+      { path: GIT_DIR, type: "update" },
+      { path: path.join(GIT_DIR, "objects", "pack", "temporary.pack"), type: "update" },
+      { path: path.join(GIT_DIR, "lfs", "objects", "ab", "cd", "abcdef"), type: "create" },
+    ]);
     await vi.advanceTimersByTimeAsync(1_000);
     await flushPromises();
 
@@ -976,8 +985,9 @@ describe("WorkspaceGitService checkout observation", () => {
     service.dispose();
   });
 
-  test("watcher setup failure uses scoped non-overlapping polling", async () => {
-    const watcher = createWatcherHarness({ failDirectories: new Set([REPO_CWD]) });
+  test("watcher setup failure uses scoped non-overlapping polling until recovery", async () => {
+    const failDirectories = new Set([REPO_CWD]);
+    const watcher = createWatcherHarness({ failDirectories });
     const blockedPoll = createDeferred<CheckoutStatusGit>();
     const getCheckoutSnapshotFacts = vi.fn(async (cwd: string) => createCheckoutFacts(cwd));
     const getCheckoutStatus = vi
@@ -1025,8 +1035,122 @@ describe("WorkspaceGitService checkout observation", () => {
       expect(getCheckoutStatus).toHaveBeenCalledTimes(3);
     });
 
+    failDirectories.clear();
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(getWatcherRecordsForDirectory(watcher, REPO_CWD)).toHaveLength(1);
     subscription.unsubscribe();
     service.dispose();
+  });
+
+  test.each([
+    [REPO_CWD, "tracked.txt"],
+    [GIT_DIR, "HEAD"],
+  ])("recovers %s while its first open is still pending", async (directory, file) => {
+    const lateOpen = createDeferred<void>();
+    const watcher = createWatcherHarness({ openGates: new Map([[directory, [lateOpen.promise]]]) });
+    let isDirty = false;
+    const getCheckoutStatus = vi.fn(async (cwd: string) => createCheckoutStatus(cwd, { isDirty }));
+    const runGitCommand = vi.fn(async (args: string[]) => ({
+      stdout: args[0] === "rev-parse" ? `${REPO_CWD}\n` : "",
+      stderr: "",
+      truncated: false,
+      exitCode: 0,
+      signal: null,
+    }));
+    const service = createService(watcher, { getCheckoutStatus, runGitCommand });
+    const subscription = service.registerWorkspace({ cwd: REPO_CWD }, vi.fn());
+
+    await vi.advanceTimersByTimeAsync(WORKSPACE_GIT_WATCHER_SUBSCRIBE_TIMEOUT_MS);
+    expect(service.getMetrics().workspaceObservationSetupInFlightCount).toBe(0);
+    const [expired] = getWatcherRecordsForDirectory(watcher, directory);
+    const beforePoll = getCheckoutStatus.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(5_000);
+    await vi.waitFor(() => {
+      expect(getCheckoutStatus.mock.calls.length).toBeGreaterThan(beforePoll);
+    });
+    await vi.advanceTimersByTimeAsync(23_000);
+    expect(getWatcherSubscribeCallCount(watcher, directory)).toBe(1);
+    isDirty = true;
+    await vi.advanceTimersByTimeAsync(2_000);
+    const [, recovered] = getWatcherRecordsForDirectory(watcher, directory);
+    expect(recovered).toBeDefined();
+
+    const event = { path: path.join(directory, file), type: "update" } as const;
+    expired?.callback(new Error("expired watcher stopped"), []);
+    lateOpen.resolve();
+    await vi.waitFor(() => expect(expired?.unsubscribe).toHaveBeenCalledTimes(1));
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(service.peekSnapshot(REPO_CWD)?.git).toMatchObject({ isDirty: true });
+    getCheckoutStatus.mockClear();
+    runGitCommand.mockClear();
+    expired?.callback(null, [event]);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(service.getMetrics().watcherErrorCallbackCount).toBe(0);
+    expect(recovered?.unsubscribe).not.toHaveBeenCalled();
+    expect(getCheckoutStatus).not.toHaveBeenCalled();
+    expect(runGitCommand).not.toHaveBeenCalled();
+
+    recovered?.callback(null, [event]);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(getCheckoutStatus).toHaveBeenCalledTimes(1);
+    subscription.unsubscribe();
+    await service.dispose();
+    expect(expired?.unsubscribe).toHaveBeenCalledTimes(1);
+    expect(recovered?.unsubscribe).toHaveBeenCalledTimes(1);
+  });
+
+  test("repeated watcher deadlines exhaust the backoff without blocking fallback", async () => {
+    const stalled = createDeferred<void>();
+    const watcher = createWatcherHarness({
+      openGates: new Map([[REPO_CWD, Array<Promise<void>>(4).fill(stalled.promise)]]),
+    });
+    const listener = vi.fn();
+    const service = createService(watcher);
+    const watching = service.requestWorkingTreeWatch(REPO_CWD, listener);
+
+    await vi.advanceTimersByTimeAsync(WORKSPACE_GIT_WATCHER_SUBSCRIBE_TIMEOUT_MS);
+    const subscription = await watching;
+    for (const [index, delay] of [30_000, 60_000, 120_000].entries()) {
+      await vi.advanceTimersByTimeAsync(delay - 1);
+      expect(getWatcherSubscribeCallCount(watcher, REPO_CWD)).toBe(index + 1);
+      await vi.advanceTimersByTimeAsync(1 + WORKSPACE_GIT_WATCHER_SUBSCRIBE_TIMEOUT_MS);
+      expect(getWatcherSubscribeCallCount(watcher, REPO_CWD)).toBe(index + 2);
+    }
+
+    listener.mockClear();
+    stalled.reject(new Error("late backend failure"));
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(getWatcherSubscribeCallCount(watcher, REPO_CWD)).toBe(4);
+    expect(listener).toHaveBeenCalled();
+    subscription.unsubscribe();
+    await service.dispose();
+  });
+
+  test.each([
+    ["unsubscribe", REPO_CWD],
+    ["dispose", GIT_DIR],
+  ])("%s releases late watchers during recovery", async (action, directory) => {
+    const late = createDeferred<void>();
+    const watcher = createWatcherHarness({
+      openGates: new Map([[directory, [late.promise, late.promise]]]),
+    });
+    const service = createService(watcher);
+    const subscription = service.registerWorkspace({ cwd: REPO_CWD }, vi.fn());
+    await vi.advanceTimersByTimeAsync(WORKSPACE_GIT_WATCHER_SUBSCRIBE_TIMEOUT_MS + 30_000);
+    const pending = getWatcherRecordsForDirectory(watcher, directory);
+    expect(pending).toHaveLength(2);
+
+    if (action === "unsubscribe") subscription.unsubscribe();
+    else await service.dispose();
+    late.resolve();
+    await vi.waitFor(() => {
+      for (const record of pending) expect(record.unsubscribe).toHaveBeenCalledTimes(1);
+    });
+    for (const record of pending) record.callback(new Error("retired watcher"), []);
+    await vi.advanceTimersByTimeAsync(300_000);
+    expect(service.getMetrics().watcherErrorCallbackCount).toBe(0);
+    expect(getWatcherSubscribeCallCount(watcher, directory)).toBe(2);
+    await service.dispose();
   });
 
   test("non-Git fallback promotes an externally initialized checkout", async () => {
@@ -1167,13 +1291,13 @@ describe("WorkspaceGitService checkout observation", () => {
     service.dispose();
   });
 
-  test("repository watcher canary timeout closes the subscription and starts fallback polling", async () => {
+  test("repository watcher canary timeout closes the subscription and retries after polling", async () => {
     const watcher = createWatcherHarness();
     const logger = createLogger();
     const getCheckoutStatus = vi.fn(async (cwd: string) => createCheckoutStatus(cwd));
-    const verifyCanary = vi.fn(async () => {
-      throw new Error("watcher did not report its liveness canary");
-    });
+    const verifyCanary = vi
+      .fn(async () => {})
+      .mockRejectedValueOnce(new Error("watcher did not report its liveness canary"));
     const service = createService(
       watcher,
       {
@@ -1204,6 +1328,10 @@ describe("WorkspaceGitService checkout observation", () => {
       expect(getCheckoutStatus.mock.calls.length).toBeGreaterThan(statusCallsBeforePoll);
     });
 
+    await vi.advanceTimersByTimeAsync(25_000);
+    expect(verifyCanary).toHaveBeenCalledTimes(2);
+    repositoryWatcher?.callback(new Error("stale canary"), []);
+    expect(service.getMetrics().watcherErrorCallbackCount).toBe(0);
     subscription.unsubscribe();
     service.dispose();
   });

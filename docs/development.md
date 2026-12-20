@@ -323,6 +323,11 @@ Subtree removal follows the directory index instead of rescanning every tracked
 file for each deleted child, and scoped diffs no longer copy the whole matching
 file set. Safety audits and the 250,000-entry observation limit remain enabled.
 
+Git metadata observation skips the local `.git/lfs/objects` cache, not the
+checked-out assets. If a watcher fails to start, Desktop polls for changes
+while retrying with backoff. A recovered watcher replaces polling. Unchanged
+polls reuse cached diffs; an incomplete change check triggers a fresh read.
+
 The Windows real-filesystem smoke covered 6,000 files through full initial
 inventory, every rename create/delete pair, every subtree deletion, and empty
 inventory after unsubscribe. Its 10 ms event-loop probe observed a maximum
