@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useState, useSyncExternalStore } from "react";
 import { Text, View } from "react-native";
 import { router } from "expo-router";
 import { useTranslation } from "react-i18next";
@@ -8,6 +8,7 @@ import { Switch } from "@/components/ui/switch";
 import { useLocalDaemonServerId } from "@/hooks/use-is-local-daemon";
 import { shouldUseDesktopDaemon } from "@/desktop/daemon/desktop-daemon";
 import { useLocalModelBridgeStatus } from "@/runtime/local-model-bridge-runtime";
+import { localModelBridgePolicies } from "@/runtime/local-model-bridge-policy";
 import { useHostMutations, useHosts } from "@/runtime/host-runtime";
 import { settingsStyles } from "@/styles/settings";
 import { buildSettingsHostSectionRoute } from "@/utils/host-routes";
@@ -16,7 +17,13 @@ import { SettingsSection } from "./settings-section";
 export function HostModelSourceSection({ serverId }: { serverId: string }) {
   const { t } = useTranslation();
   const bridge = useLocalModelBridgeStatus(serverId);
-  const host = useHosts().find((candidate) => candidate.serverId === serverId);
+  const hosts = useHosts();
+  const host = hosts.find((candidate) => candidate.serverId === serverId);
+  const lock = useSyncExternalStore(
+    localModelBridgePolicies.subscribe,
+    () => localModelBridgePolicies.lockState(serverId),
+    () => null,
+  );
   const { setHostModelSource } = useHostMutations();
   const localServerId = useLocalDaemonServerId();
   const [saving, setSaving] = useState(false);
@@ -35,8 +42,18 @@ export function HostModelSourceSection({ serverId }: { serverId: string }) {
   const handleOpenLocalSettings = useCallback(() => {
     if (localServerId) router.push(buildSettingsHostSectionRoute(localServerId, "providers"));
   }, [localServerId]);
+  const handleUnlock = useCallback(() => {
+    try {
+      const remoteIds = hosts.map((item) => item.serverId).filter((id) => id !== localServerId);
+      localModelBridgePolicies.unlockHost(serverId, remoteIds);
+      setError(null);
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause));
+    }
+  }, [hosts, localServerId, serverId]);
   if (!shouldUseDesktopDaemon() || !host || serverId === localServerId) return null;
   const local = host.modelSource === "local";
+  const displayError = error ?? bridge?.error;
   return (
     <SettingsSection title={t("settings.host.modelSource.title")}>
       <View style={[settingsStyles.card, styles.content]} testID="host-model-source-settings">
@@ -61,9 +78,34 @@ export function HostModelSourceSection({ serverId }: { serverId: string }) {
             },
           )}
         </Text>
-        {error || bridge?.error ? (
+        {local && lock ? (
+          <>
+            <Text accessibilityRole="alert" style={settingsStyles.rowError}>
+              {t(
+                lock === "corrupted"
+                  ? "settings.host.modelSource.corrupted"
+                  : "settings.host.modelSource.locked",
+              )}
+            </Text>
+            {lock !== "host" ? (
+              <Text style={settingsStyles.rowHint}>
+                {t("settings.host.modelSource.unlockAllHint")}
+              </Text>
+            ) : null}
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={saving || !localServerId}
+              onPress={handleUnlock}
+              testID="host-model-source-unlock"
+            >
+              {t("settings.host.modelSource.unlock")}
+            </Button>
+          </>
+        ) : null}
+        {displayError && displayError !== localModelBridgePolicies.lockMessage(serverId) ? (
           <Text accessibilityRole="alert" style={settingsStyles.rowError}>
-            {error ?? bridge?.error}
+            {displayError}
           </Text>
         ) : null}
         {local ? (

@@ -4,6 +4,7 @@ import type { HostRuntimeStore } from "./host-runtime";
 import { LocalModelBridgeController, type ModelBridgeConnection } from "./local-model-bridge";
 
 let controller: LocalModelBridgeController | null = null;
+let localServerId: string | null = null;
 let assertClientReady: ((client: object) => void) | null = null;
 
 export function mountLocalModelBridgeRuntime(store: HostRuntimeStore): void {
@@ -11,7 +12,6 @@ export function mountLocalModelBridgeRuntime(store: HostRuntimeStore): void {
   const activeController = new LocalModelBridgeController();
   controller = activeController;
   const knownHosts = new Set<string>();
-  let localServerId: string | null = null;
   let sourceIdentified = false;
   let sourceRevision = 0;
   let watchedSource: ModelBridgeConnection | null = null;
@@ -96,7 +96,7 @@ export function mountLocalModelBridgeRuntime(store: HostRuntimeStore): void {
     .then((status) => {
       localServerId = status.serverId || null;
       sourceIdentified = true;
-      syncHosts();
+      return syncHosts();
     })
     .catch((error: unknown) => {
       console.error("[LocalModelBridge] Failed to identify local daemon", error);
@@ -104,6 +104,11 @@ export function mountLocalModelBridgeRuntime(store: HostRuntimeStore): void {
       syncHosts();
     });
   syncHosts();
+}
+
+export function getLocalModelBridgeRuntime() {
+  if (!controller) throw new Error("Local model bridge is unavailable");
+  return { controller, localServerId };
 }
 
 export function useLocalModelBridgeStatus(serverId: string) {
