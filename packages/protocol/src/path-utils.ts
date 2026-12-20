@@ -18,6 +18,30 @@ export function isAudioFilePath(filePath: string): boolean {
   return dot !== -1 && AUDIO_FILE_EXTENSIONS[filePath.slice(dot).toLowerCase()] === true;
 }
 
+/** Formats served directly to the workspace and local-drop image viewers. */
+export function imagePreviewMimeTypeForExtension(extension: string): string | undefined {
+  switch (extension.toLowerCase()) {
+    case ".apng":
+      return "image/apng";
+    case ".bmp":
+      return "image/bmp";
+    case ".gif":
+      return "image/gif";
+    case ".ico":
+      return "image/x-icon";
+    case ".jfif":
+    case ".jpg":
+    case ".jpeg":
+      return "image/jpeg";
+    case ".png":
+      return "image/png";
+    case ".svg":
+      return "image/svg+xml";
+    case ".webp":
+      return "image/webp";
+  }
+}
+
 export function stripCwdPrefix(filePath: string, cwd?: string): string {
   if (!cwd || !filePath) {
     return filePath;

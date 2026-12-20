@@ -45,7 +45,7 @@ Chat previews match the image's displayed width and screen pixel density, updati
 
 Image-tool badges follow interface language and show one action label without repeated status text. When multiple tools preview the same image in one turn, Desktop keeps the first preview and both tool records. Standalone tools, different images, and images repeated in a later turn retain previews.
 
-Native generation/publication previews are copied into private content-addressed image files. History also understands OMP image-blob references, avoiding dependence on native temporary files. Workspace tabs preview ICO (case-insensitive `.ico`) alongside PNG, JPEG, GIF, WebP, and SVG; see [File discovery](workspaces-files-git.md#file-discovery-and-editing).
+Native generation/publication previews are copied into private content-addressed image files. History also understands OMP image-blob references, avoiding dependence on native temporary files. To preview a local image without attaching it, drop it onto chat history or another ordinary area. See [file previews](workspaces-files-git.md#file-discovery-and-editing) for supported formats.
 
 To annotate a screenshot or revise text before sending it back to AI, choose **+ → Screenshot annotation**. See [Screenshot annotation and text feedback](tools-and-plugins.md#screenshot-annotation-and-text-feedback) for the editor, AI tool, capture permissions, and submission behavior.
 

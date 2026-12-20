@@ -126,10 +126,10 @@ export const en = {
     empty: "This file is empty.",
     expired: "This local preview has expired. Drop the file again to preview it.",
     errors: {
-      directory: "Directories cannot be previewed. Drop individual text files instead.",
+      directory: "Directories cannot be previewed. Drop individual files instead.",
       tooLarge: "This file exceeds the 2 MiB preview limit.",
-      unsupported:
-        "Preview supports UTF-8 text only. Binary files and other encodings are not supported.",
+      imageTooLarge: "This image exceeds the 16 MiB preview limit.",
+      unsupported: "Preview supports UTF-8 text and supported image formats only.",
       unreadable: "This item could not be read from your device. Try dropping the file again.",
     },
   },

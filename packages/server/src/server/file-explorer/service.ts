@@ -4,6 +4,7 @@ import path from "path";
 import { randomUUID } from "crypto";
 import { isUtf8 } from "node:buffer";
 import { MAX_WORKSPACE_FILE_BYTES } from "@omp-desktop/protocol/messages";
+import { imagePreviewMimeTypeForExtension } from "@omp-desktop/protocol/path-utils";
 import { expandUserPath, resolvePathFromBase } from "../path-utils.js";
 import { runGitCommand } from "../../utils/run-git-command.js";
 
@@ -120,16 +121,6 @@ function matchesExpectedRevision(
     ? fileRevision(stats) === expectedRevision
     : stats.mtime.toISOString() === expectedModifiedAt;
 }
-
-const IMAGE_MIME_TYPES: Record<string, string> = {
-  ".png": "image/png",
-  ".jpg": "image/jpeg",
-  ".jpeg": "image/jpeg",
-  ".gif": "image/gif",
-  ".webp": "image/webp",
-  ".svg": "image/svg+xml",
-  ".ico": "image/x-icon",
-};
 
 type ScopedPathParams = ListDirectoryParams;
 
@@ -296,13 +287,14 @@ export async function readExplorerFileBytes({
     };
 
     const buffer = await handle.readFile();
-    if (ext in IMAGE_MIME_TYPES) {
+    const imageMimeType = imagePreviewMimeTypeForExtension(ext);
+    if (imageMimeType) {
       return {
         ...basePayload,
         kind: "image",
         encoding: "binary",
         bytes: buffer,
-        mimeType: IMAGE_MIME_TYPES[ext],
+        mimeType: imageMimeType,
       };
     }
 
@@ -341,17 +333,17 @@ export async function streamExplorerFile(
     const advertisedSize = Number(stats.size);
     const advertisedRevision = fileRevision(stats);
     const ext = path.extname(filePath.resolvedPath).toLowerCase();
-    const isImage = ext in IMAGE_MIME_TYPES;
-    const isBinary = isImage || (await isFileHandleBinary(handle, advertisedSize));
-    let kind: ExplorerFileKind = "text";
-    let mimeType = textMimeTypeForExtension(ext);
-    if (isImage) {
+    const imageMimeType = imagePreviewMimeTypeForExtension(ext);
+    const isBinary =
+      imageMimeType !== undefined || (await isFileHandleBinary(handle, advertisedSize));
+    let kind: ExplorerFileKind;
+    if (imageMimeType) {
       kind = "image";
-      mimeType = IMAGE_MIME_TYPES[ext];
-    } else if (isBinary) {
-      kind = "binary";
-      mimeType = "application/octet-stream";
+    } else {
+      kind = isBinary ? "binary" : "text";
     }
+    const mimeType =
+      imageMimeType ?? (isBinary ? "application/octet-stream" : textMimeTypeForExtension(ext));
 
     await consume({
       path: normalizeRelativePath({ root, targetPath: filePath.requestedPath, strict }),
@@ -631,10 +623,9 @@ export async function getDownloadableFileInfo({ root, relativePath }: ReadFilePa
     }
 
     const ext = path.extname(filePath.resolvedPath).toLowerCase();
-    let mimeType = "application/octet-stream";
-    if (ext in IMAGE_MIME_TYPES) {
-      mimeType = IMAGE_MIME_TYPES[ext];
-    } else {
+    const imageMimeType = imagePreviewMimeTypeForExtension(ext);
+    let mimeType = imageMimeType ?? "application/octet-stream";
+    if (!imageMimeType) {
       const sample = Buffer.alloc(FILE_TYPE_SAMPLE_BYTES);
       const { bytesRead } = await handle.read(sample, 0, sample.length, 0);
       const chunk = bytesRead < sample.length ? sample.subarray(0, bytesRead) : sample;

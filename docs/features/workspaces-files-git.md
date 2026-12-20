@@ -125,7 +125,7 @@ These actions add content without sending the draft:
 
 Desktop paste prefers native file-backed images when the same clipboard event also exposes a synthesized PNG bitmap, preventing one copied image from becoming two attachments. Screenshot-only pastes, multiple original images, other attached files, and separate repeated pastes remain intact; images are not deduplicated by filename, content, or timing.
 
-Drop external UTF-8 text files onto history or ordinary areas to open local read-only file tabs, not a dialog or upload. Each offers **Preview / Source**, rendering Markdown/HTML in Preview. Outside workspaces they use a dedicated tabbed preview page. Mode survives tab switching; closing releases content; reload removes these session-only tabs. Files up to **2 MiB**, including extensionless files, are supported; directories, binary files, and larger files show explanations. Terminal surfaces retain their file-path drop behavior.
+Drop external UTF-8 text files or [supported images](#file-discovery-and-editing) onto chat history or another ordinary area to open local read-only tabs without uploading anything. Images up to **16 MiB** use the same zoom and pan controls as workspace images. Text files up to **2 MiB**, including extensionless files, offer **Preview / Source** for Markdown and HTML. Outside workspaces, drops open a dedicated preview page. Closing a tab releases its content; reloading removes these session-only tabs. Directories, unsupported formats, and oversize files show an explanation. The composer still accepts drops as attachments, and terminals still insert paths.
 
 Long Markdown previews scroll inside the file pane, keeping the toolbar and file metadata visible while the final paragraph remains reachable.
 
@@ -139,7 +139,7 @@ Windows does not open scripts, shortcuts, unknown file types, or paths redirecte
 
 ## File discovery and editing
 
-File tabs preview PNG, JPEG, GIF, WebP, SVG, and case-insensitive `.ico` as images rather than binary placeholders.
+File tabs and local image drops preview PNG, APNG, JPEG (including `.jfif`), GIF, WebP, BMP, SVG, and ICO. Extensions are case-insensitive. AVIF, HEIC/HEIF, TIFF, PSD, and camera RAW are not supported by the file preview.
 
 Images open fitted to the available pane space, keeping their aspect ratio and all edges visible as the pane resizes. Scroll over a detail to zoom toward it, or use **− / +** in the file toolbar. Drag an enlarged image to pan. Click the zoom percentage for **Actual size (100%)**, or choose **Fit to window** to recenter the whole image.
 

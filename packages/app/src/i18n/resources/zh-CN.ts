@@ -124,9 +124,10 @@ export const zhCN: TranslationResources = {
     empty: "此文件为空。",
     expired: "此本地预览已失效，请重新拖入文件进行预览。",
     errors: {
-      directory: "无法预览文件夹，请拖入单个文本文件。",
+      directory: "无法预览文件夹，请拖入单个文件。",
       tooLarge: "此文件超过 2 MiB 的预览大小限制。",
-      unsupported: "仅支持 UTF-8 文本预览，不支持二进制文件或其他编码。",
+      imageTooLarge: "此图片超过 16 MiB 的预览大小限制。",
+      unsupported: "仅支持 UTF-8 文本和受支持的图片格式。",
       unreadable: "无法从此设备读取该项目，请尝试重新拖入文件。",
     },
   },

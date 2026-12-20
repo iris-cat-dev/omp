@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ScrollView, Text, View } from "react-native";
 import { StyleSheet, UnistylesRuntime } from "react-native-unistyles";
@@ -6,6 +6,7 @@ import { filePreviewRenderKind } from "@/components/file-pane-render-mode";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { FilePanelBar } from "@/file-pane/bar";
 import { FileHtmlPreview } from "@/file-pane/html-preview";
+import { FileImagePreview } from "@/file-pane/image-preview";
 import { FileMarkdownPreview } from "@/file-pane/markdown-preview";
 import { FileSourceView } from "@/file-pane/source/view";
 import {
@@ -33,7 +34,9 @@ export function LocalFilePreview({ previewId }: { previewId: string }) {
   }, [previewId]);
 
   const result = entry?.result;
-  const content = result?.status === "ready" ? result.content : undefined;
+  const ready = result?.status === "ready" ? result : undefined;
+  const image = ready?.kind === "image" ? ready.blob : undefined;
+  const content = ready?.kind === "text" ? ready.content : undefined;
   const lineCount = useMemo(() => {
     if (content === undefined) return undefined;
     let count = 1;
@@ -45,7 +48,7 @@ export function LocalFilePreview({ previewId }: { previewId: string }) {
 
   return (
     <View style={styles.root} testID="local-file-preview">
-      {entry ? (
+      {entry && !image ? (
         <FilePanelBar
           size={entry.file?.size ?? 0}
           lineCount={lineCount}
@@ -65,7 +68,11 @@ export function LocalFilePreview({ previewId }: { previewId: string }) {
         </Text>
       </View>
       <View style={styles.content}>
-        <LocalPreviewBody entry={entry} previewId={previewId} content={content} />
+        {image ? (
+          <LocalImagePreview key={previewId} blob={image} filename={name} />
+        ) : (
+          <LocalPreviewBody entry={entry} previewId={previewId} content={content} />
+        )}
       </View>
       {content === "" ? (
         <Text style={styles.empty} testID="local-file-preview-empty">
@@ -74,6 +81,16 @@ export function LocalFilePreview({ previewId }: { previewId: string }) {
       ) : null}
     </View>
   );
+}
+
+function LocalImagePreview({ blob, filename }: { blob: Blob; filename: string }) {
+  const [uri, setUri] = useState<string | null>(null);
+  useEffect(() => {
+    const url = URL.createObjectURL(blob);
+    setUri(url);
+    return () => URL.revokeObjectURL(url);
+  }, [blob]);
+  return <FileImagePreview uri={uri} filename={filename} size={blob.size} showTreeToggle={false} />;
 }
 
 function LocalPreviewBody({
