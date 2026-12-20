@@ -288,7 +288,8 @@ export const ptBR: TranslationResources = {
         high: "Alto",
         max: "Máximo",
         persistent: "Persistente",
-        persistentDescription: "Continua trabalhando em várias etapas sem esperar outra solicitação.",
+        persistentDescription:
+          "Continua trabalhando em várias etapas sem esperar outra solicitação.",
       },
       select: "Selecionar opção de raciocínio",
       selectWithValue: "Selecionar opção de raciocínio ({{value}})",
@@ -1916,7 +1917,10 @@ export const ptBR: TranslationResources = {
         invalid: "Link de pareamento inválido",
         unableToPair: "Não foi possível parear host",
         relayConnectionFailed:
-          "Não foi possível conectar por {{relay}}. O aplicativo Web e o daemon devem usar o mesmo relay; este link informa {{advertisedRelay}}. Verifique o relay do daemon ou limpe a configuração do aplicativo para usar o endereço do link. Detalhes: {{detail}}",
+          "Não foi possível conectar por {{relay}}. Verifique o status do relay do daemon, a conexão de rede e as configurações de proxy e DNS. Detalhes: {{detail}}",
+        relayAddressMismatch:
+          "Não foi possível conectar por {{relay}}. O link de pareamento indica outro relay: {{advertisedRelay}}. Confira o endereço usado pelo daemon e ajuste as configurações do relay. Detalhes: {{detail}}",
+        identityMismatch: "A identidade do daemon não corresponde ao link de pareamento.",
       },
       alert: {
         failedTitle: "Falha no pareamento",

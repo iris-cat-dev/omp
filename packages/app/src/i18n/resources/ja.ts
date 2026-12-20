@@ -1894,7 +1894,10 @@ export const ja: TranslationResources = {
         invalid: "無効なペアリングリンク",
         unableToPair: "ホストをペアリングできません",
         relayConnectionFailed:
-          "{{relay}} 経由で接続できません。Web アプリとデーモンは同じリレーを使用する必要があります。このリンクは {{advertisedRelay}} を指定しています。デーモンのリレー状態を確認するか、アプリの設定を空にしてリンクのアドレスを使用してください。詳細: {{detail}}",
+          "{{relay}} 経由で接続できません。デーモンのリレーの状態、ネットワーク接続、プロキシと DNS の設定を確認してください。詳細: {{detail}}",
+        relayAddressMismatch:
+          "{{relay}} 経由で接続できません。ペアリングリンクには別のリレー（{{advertisedRelay}}）が指定されています。デーモンが使用するアドレスを確認し、リレーの設定を変更してください。詳細: {{detail}}",
+        identityMismatch: "デーモンの識別情報がペアリングリンクと一致しません。",
       },
       alert: {
         failedTitle: "ペアリングに失敗しました",

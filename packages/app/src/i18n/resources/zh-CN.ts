@@ -2051,7 +2051,10 @@ export const zhCN: TranslationResources = {
         invalid: "无效的配对链接",
         unableToPair: "无法配对 host",
         relayConnectionFailed:
-          "无法通过 {{relay}} 连接。Web 应用和 Daemon 必须使用同一个 Relay；此配对链接声明的是 {{advertisedRelay}}。请检查 Daemon 的 Relay 状态，或清空应用 Relay 设置以使用链接中的地址。详情：{{detail}}",
+          "无法通过 {{relay}} 连接。请检查 Daemon 的 Relay 状态、网络连接、代理和 DNS 设置。详情：{{detail}}",
+        relayAddressMismatch:
+          "无法通过 {{relay}} 连接。配对链接中的 Relay 地址不同：{{advertisedRelay}}。请核对 Daemon 使用的地址并调整 Relay 设置。详情：{{detail}}",
+        identityMismatch: "Daemon 身份与配对链接不符。",
       },
       alert: {
         failedTitle: "配对失败",

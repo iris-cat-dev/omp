@@ -1924,7 +1924,10 @@ export const es: TranslationResources = {
         invalid: "Enlace de emparejamiento no válido",
         unableToPair: "No se puede emparejar el host",
         relayConnectionFailed:
-          "No se pudo conectar mediante {{relay}}. La aplicación web y el daemon deben usar el mismo servidor; este enlace anuncia {{advertisedRelay}}. Comprueba el estado del relay del daemon o borra el ajuste de la aplicación para usar la dirección del enlace. Detalles: {{detail}}",
+          "No se pudo conectar a través de {{relay}}. Comprueba el estado del relay del daemon, la conexión de red y la configuración del proxy y del DNS. Detalles: {{detail}}",
+        relayAddressMismatch:
+          "No se pudo conectar a través de {{relay}}. El enlace de emparejamiento indica otro relay: {{advertisedRelay}}. Comprueba qué dirección usa el daemon y ajusta la configuración del relay. Detalles: {{detail}}",
+        identityMismatch: "La identidad del daemon no coincide con el enlace de emparejamiento.",
       },
       alert: {
         failedTitle: "El emparejamiento falló",

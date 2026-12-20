@@ -2093,7 +2093,10 @@ export const en = {
         invalid: "Invalid pairing link",
         unableToPair: "Unable to pair host",
         relayConnectionFailed:
-          "Could not connect through {{relay}}. The Web app and daemon must use the same relay; this pairing link advertises {{advertisedRelay}}. Confirm the daemon relay status, or clear the app relay setting to use the link address. Details: {{detail}}",
+          "Could not connect through {{relay}}. Check the daemon’s Relay status, network connection, proxy and DNS settings. Details: {{detail}}",
+        relayAddressMismatch:
+          "Could not connect through {{relay}}. The pairing link specifies a different Relay: {{advertisedRelay}}. Check which address the daemon uses and update your Relay settings. Details: {{detail}}",
+        identityMismatch: "The daemon identity did not match the pairing link.",
       },
       alert: {
         failedTitle: "Pairing failed",
