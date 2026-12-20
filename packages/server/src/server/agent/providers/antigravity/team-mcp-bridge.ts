@@ -102,7 +102,7 @@ export async function openAntigravityTeamMcpBridge(
     activeSockets.add(socket);
     const mcp = new McpServerCtor({
       name: ANTIGRAVITY_TEAM_MCP_SERVER_NAME,
-      version: "0.7.11",
+      version: "0.7.12",
     });
     activeServers.add(mcp);
     for (const tool of catalog.tools.values()) {
