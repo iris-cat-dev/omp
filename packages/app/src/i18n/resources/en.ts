@@ -398,7 +398,8 @@ export const en = {
         high: "High",
         max: "Maximum",
         persistent: "Persistent",
-        persistentDescription: "Keep working across multiple steps without pausing for another prompt.",
+        persistentDescription:
+          "Keep working across multiple steps without pausing for another prompt.",
       },
       select: "Select thinking option",
       selectWithValue: "Select thinking option ({{value}})",
@@ -2841,6 +2842,13 @@ export const en = {
         remoteHint:
           "Use models and credentials configured on the remote host instead. Local credentials are not copied or synchronized.",
         openLocalSettings: "Open local model settings",
+        locked:
+          "Local model access is locked. Restore the protection plugin or unlock this host on this computer.",
+        corrupted:
+          "Local model protection settings could not be read. Access stays locked until you unlock it here.",
+        unlockAllHint:
+          "Unlocking also turns off default protection for new hosts. Other known hosts stay protected.",
+        unlock: "Unlock local model access",
         status: {
           remote: "Source: remote host",
           connecting: "Connecting to selected model source…",

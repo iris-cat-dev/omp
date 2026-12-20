@@ -124,7 +124,7 @@ export function HostPluginCatalogBridge({ hostId }: { hostId: string }) {
           // Cold-start bundle split: load the plugin runtime and full Lucide barrel only when a plugin activates.
           const { loadTrustedPluginClient } = await import("./load");
           if (!isDesired(key, candidate) || scope.signal.aborted) { await stop(key); continue; }
-          const instance = await setupPluginClient({ hostId, installation: entry, format: entry.format, mode, scope, services: pluginServices(client!, entry, scope, mode), setup: loadTrustedPluginClient(bundle), changed: () => pluginClientRegistry.changed(key) });
+          const instance = await setupPluginClient({ activationSource: "daemon", hostId, installation: entry, format: entry.format, mode, scope, services: pluginServices(client!, entry, scope, mode), setup: loadTrustedPluginClient(bundle), changed: () => pluginClientRegistry.changed(key) });
           if (!instance || !isDesired(key, candidate) || scope.signal.aborted) { await stop(key); continue; }
           pluginClientRegistry.replace(instance);
         } catch (error) {
@@ -141,7 +141,7 @@ export function HostPluginCatalogBridge({ hostId }: { hostId: string }) {
         currentRevision = result.revision;
         // Older connected daemons still advertise their preinstalled client bundles.
         // Keep their processes untouched; only manually installed code enters this GUI.
-        const entries = result.plugins.filter((entry) => entry.bundled !== true);
+        const entries = result.plugins.filter((entry) => entry.owner === "daemon" && entry.bundled !== true);
         publish(hostId, { status: "ready", plugins: entries, revision: result.revision, pluginsEnabled: result.pluginsEnabled, error: null });
         desired = new Map(entries.flatMap((entry) => { const candidate = describe(entry); return candidate ? [[pluginInstanceKey(hostId, entry.id, "daemon"), candidate] as const] : []; }));
         for (const [key, current] of running) if (!isDesired(key, current)) void stop(key);

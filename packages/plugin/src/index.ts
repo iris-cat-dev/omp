@@ -35,5 +35,6 @@ export type {
 export { useOmp } from "./omp-context.js";
 export { useAgent, useWorkspace } from "./client-state.js";
 export { useRpc } from "./rpc-context.js";
+export { LOCAL_MODEL_BRIDGE_POLICY_CAPABILITY } from "./runtime-contracts.js";
 export type * from "./runtime-contracts.js";
 export type { JsonValue } from "./contracts.js";
