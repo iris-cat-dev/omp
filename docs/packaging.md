@@ -181,6 +181,11 @@ MINI_ELECTRON_DIST_PATH=/absolute/path/to/mini-electron/out/mac-arm64/runtime-di
 
 The packager reads the selected runtime's `version.json`, defaults to that runtime's architecture (including when Node runs under Rosetta), and rejects a different target OS or architecture. `MINI_ELECTRON_DIST_PATH` must point to an extracted distribution for the requested target; it cannot reuse the host's runtime for another platform.
 
+Windows runtime `0.1.51` rejects drops above 50 MiB before Composer sees
+them. To test path-only drops before a native release includes the fix, select
+a local distribution built from the repaired Mini Electron checkout. Rebuilding
+only the frontend does not change the native drop limit.
+
 See [local runtime regressions](development.md#locally-repaired-runtime-regressions) before packaging a repaired macOS runtime, and [Windows builds](#windows-builds) for a PowerShell distribution override.
 
 ### Windows rendering diagnostic build
