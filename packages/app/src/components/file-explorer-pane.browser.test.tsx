@@ -281,34 +281,37 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
-it("opens local audio on a plain click but never hands remote audio to the local player", async () => {
-  fixture.isLocalDaemon = true;
-  vi.stubGlobal("paseoDesktop", { opener: { openPath: fixture.openSystemFile } });
-  const directory = fixture.directories.get(".")!;
-  fixture.directories.set(".", {
-    ...directory,
-    entries: [...directory.entries, entry("试听.WAV", "file")],
-  });
-  const explorers = fixture.sessions["server-1"].fileExplorer;
-  const [key, explorer] = [...explorers.entries()][0];
-  explorers.set(key, { ...explorer, directories: new Map(fixture.directories) });
-  await renderPane();
+it.each(["试听.WAV", "短片.MP4"])(
+  "opens local %s on a plain click but never hands it to the local player from a remote host",
+  async (fileName) => {
+    fixture.isLocalDaemon = true;
+    vi.stubGlobal("paseoDesktop", { opener: { openPath: fixture.openSystemFile } });
+    const directory = fixture.directories.get(".")!;
+    fixture.directories.set(".", {
+      ...directory,
+      entries: [...directory.entries, entry(fileName, "file")],
+    });
+    const explorers = fixture.sessions["server-1"].fileExplorer;
+    const [key, explorer] = [...explorers.entries()][0];
+    explorers.set(key, { ...explorer, directories: new Map(fixture.directories) });
+    await renderPane();
 
-  await act(async () => userEvent.click(row("试听.WAV"), { modifiers: ["Meta"] }));
-  expect(fixture.openSystemFile).not.toHaveBeenCalled();
-  await act(async () => userEvent.click(row("试听.WAV")));
-  expect(fixture.openSystemFile).toHaveBeenCalledExactlyOnceWith({
-    path: "/workspace/试听.WAV",
-    workspaceRoot: "/workspace",
-  });
-  expect(fixture.openFile).not.toHaveBeenCalled();
+    await act(async () => userEvent.click(row(fileName), { modifiers: ["Meta"] }));
+    expect(fixture.openSystemFile).not.toHaveBeenCalled();
+    await act(async () => userEvent.click(row(fileName)));
+    expect(fixture.openSystemFile).toHaveBeenCalledExactlyOnceWith({
+      path: `/workspace/${fileName}`,
+      workspaceRoot: "/workspace",
+    });
+    expect(fixture.openFile).not.toHaveBeenCalled();
 
-  fixture.isLocalDaemon = false;
-  await renderPane();
-  await act(async () => userEvent.click(row("试听.WAV")));
-  expect(fixture.openFile).toHaveBeenCalledExactlyOnceWith({ path: "试听.WAV" });
-  expect(fixture.openSystemFile).toHaveBeenCalledTimes(1);
-});
+    fixture.isLocalDaemon = false;
+    await renderPane();
+    await act(async () => userEvent.click(row(fileName)));
+    expect(fixture.openFile).toHaveBeenCalledExactlyOnceWith({ path: fileName });
+    expect(fixture.openSystemFile).toHaveBeenCalledTimes(1);
+  },
+);
 
 describe("retained file explorer activity", () => {
   it("releases obsolete refresh queries without dropping the mounted pane's query", async () => {

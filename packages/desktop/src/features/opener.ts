@@ -3,7 +3,7 @@ import path from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { shell, ipcMain } from "electron";
-import { isAudioFilePath } from "@omp-desktop/protocol/path-utils";
+import { isSystemMediaFilePath } from "@omp-desktop/protocol/path-utils";
 
 import { listBrowserTargets, openBrowserTarget } from "./browser-targets.js";
 import { createExternalAppRuntime, type ExternalAppRuntime } from "./external-app-runtime.js";
@@ -85,14 +85,14 @@ async function isWorkspacePathRevealOnly(requestedPath: string, target: string):
   const executableExtension =
     EXECUTABLE_EXTENSIONS[path.extname(requestedPath).toLowerCase()] === true ||
     EXECUTABLE_EXTENSIONS[path.extname(target).toLowerCase()] === true;
-  const audioRequested = isAudioFilePath(requestedPath);
-  if (!audioRequested && (executableExtension || process.platform === "win32")) {
+  const mediaRequested = isSystemMediaFilePath(requestedPath);
+  if (!mediaRequested && (executableExtension || process.platform === "win32")) {
     return executableExtension;
   }
 
   const targetStat = await stat(target);
-  if (audioRequested && (!targetStat.isFile() || !isAudioFilePath(target))) {
-    throw new Error("Path does not resolve to an audio file");
+  if (mediaRequested && (!targetStat.isFile() || !isSystemMediaFilePath(target))) {
+    throw new Error("Path does not resolve to a supported media file");
   }
   // On Unix the file manager can also launch files with executable mode bits.
   return (

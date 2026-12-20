@@ -11,7 +11,7 @@ import {
   type RefCallback,
 } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { isAudioFilePath } from "@omp-desktop/protocol/path-utils";
+import { isSystemMediaFilePath } from "@omp-desktop/protocol/path-utils";
 import { useTranslation } from "react-i18next";
 import {
   FlatList,
@@ -1321,7 +1321,7 @@ export function FileExplorerPane({
         isLocalDaemon &&
         desktop &&
         !lineStart &&
-        (isAudioFilePath(path) || (origin === "tree" && isHtmlAssistantFile(path)))
+        (isSystemMediaFilePath(path) || (origin === "tree" && isHtmlAssistantFile(path)))
       ) {
         const open = async () => {
           if (!desktop.opener?.openPath)

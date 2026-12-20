@@ -2,7 +2,7 @@ import { open, realpath, stat } from "node:fs/promises";
 import type { BigIntStats } from "node:fs";
 import { win32 } from "node:path";
 import { clipboard, dialog, shell, type IpcMainInvokeEvent } from "electron";
-import { isAudioFilePath } from "@omp-desktop/protocol/path-utils";
+import { isSystemMediaFilePath } from "@omp-desktop/protocol/path-utils";
 import { getMainWindowDocumentVersion, getMainWindows } from "../window/main-windows.js";
 import { getWindowsChatPathCopy, type WindowsChatPathCopy } from "./windows-chat-path-copy.js";
 
@@ -44,7 +44,7 @@ function classifyChatPath(
   const extension = win32.extname(target).toLowerCase();
   if (INSTALLERS[extension] === true) return "confirm";
   if (extension === ".html" || extension === ".htm") return "html";
-  return DOCUMENTS[extension] === true || isAudioFilePath(target) ? "document" : "blocked";
+  return DOCUMENTS[extension] === true || isSystemMediaFilePath(target) ? "document" : "blocked";
 }
 
 function isDrivePath(value: unknown): value is string {

@@ -145,17 +145,20 @@ describe("Windows chat path opener", () => {
     const workspace = await file("workspace/report.pdf");
     const downloads = await file("Downloads/image.png");
     const audio = await file("Downloads/试听 音频.WAV");
+    const video = await file("Downloads/短片.MP4");
     const downloadDir = toWindows(path.join(fixture, "Downloads"));
     const html = await file("Downloads/中文 page.html");
     await click(workspace);
     await click(downloads);
     await click(audio);
+    await click(video);
     await click(`${downloadDir}/`);
     await click(html);
     expect(vi.mocked(shell.openPath).mock.calls).toEqual([
       [workspace],
       [downloads],
       [audio],
+      [video],
       [downloadDir],
     ]);
     expect(openBrowser).toHaveBeenCalledExactlyOnceWith(
@@ -204,7 +207,7 @@ describe("Windows chat path opener", () => {
   it("reveals a junction target but does not open it as a document or installer", async () => {
     const inside = path.join(fixture, "workspace", "linked");
     await fs.symlink(path.join(fixture, "Downloads"), inside, "junction");
-    for (const name of ["setup.exe", "report.pdf", "试听.WAV"]) {
+    for (const name of ["setup.exe", "report.pdf", "试听.WAV", "短片.MP4"]) {
       const target = await file(`Downloads/${name}`);
       choose(1);
       await click(toWindows(path.join(inside, name)));

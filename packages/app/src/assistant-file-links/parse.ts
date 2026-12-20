@@ -1,4 +1,4 @@
-import { isAudioFilePath } from "@omp-desktop/protocol/path-utils";
+import { isSystemMediaFilePath } from "@omp-desktop/protocol/path-utils";
 import { isAbsolutePath } from "@/utils/path";
 
 function safeDecodeURIComponent(value: string): string {
@@ -682,7 +682,7 @@ function isPlausibleAssistantFileName(fileName: string | undefined): boolean {
   return (
     ASSISTANT_FILE_EXTENSIONS[extension] === true ||
     SYSTEM_FILE_EXTENSIONS[extension] === true ||
-    isAudioFilePath(fileName)
+    isSystemMediaFilePath(fileName)
   );
 }
 

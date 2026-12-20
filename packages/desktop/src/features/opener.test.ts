@@ -500,12 +500,12 @@ describe("workspace path opener", () => {
     expect(shell.openPath).not.toHaveBeenCalled();
   });
 
-  it("does not open a directory whose name has an audio extension as a file", async () => {
+  it("does not hand a directory named like a video file to the system player", async () => {
     const handler = getRegisteredPathHandler();
-    const directory = path.join(workspaceRoot, "album.mp3");
+    const directory = path.join(workspaceRoot, "clips.mp4");
     await mkdir(directory);
     await expect(handler({}, { path: directory, workspaceRoot })).rejects.toThrow(
-      "Path does not resolve to an audio file",
+      "Path does not resolve to a supported media file",
     );
     expect(shell.openPath).not.toHaveBeenCalled();
   });

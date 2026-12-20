@@ -1,21 +1,27 @@
-const AUDIO_FILE_EXTENSIONS: Record<string, true> = {
+const SYSTEM_MEDIA_FILE_EXTENSIONS: Record<string, true> = {
   ".aac": true,
   ".aif": true,
   ".aiff": true,
+  ".avi": true,
   ".flac": true,
   ".m4a": true,
   ".m4b": true,
+  ".m4v": true,
+  ".mkv": true,
+  ".mov": true,
   ".mp3": true,
+  ".mp4": true,
   ".oga": true,
   ".ogg": true,
   ".opus": true,
   ".wav": true,
+  ".webm": true,
   ".wma": true,
 };
 
-export function isAudioFilePath(filePath: string): boolean {
+export function isSystemMediaFilePath(filePath: string): boolean {
   const dot = filePath.lastIndexOf(".");
-  return dot !== -1 && AUDIO_FILE_EXTENSIONS[filePath.slice(dot).toLowerCase()] === true;
+  return dot !== -1 && SYSTEM_MEDIA_FILE_EXTENSIONS[filePath.slice(dot).toLowerCase()] === true;
 }
 
 /** Formats served directly to the workspace and local-drop image viewers. */
