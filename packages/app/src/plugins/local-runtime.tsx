@@ -115,6 +115,7 @@ export function LocalPluginCatalogBridge() {
           if (!isDesired(key, candidate) || scope.signal.aborted) { stop(key); continue; }
           const setup = loadTrustedPluginClient(bundle!);
           const instance = await setupPluginClient({
+            activationSource: "desktop",
             hostId: "desktop", installation: record, format: record.format === "legacy" ? "legacy" : "package", mode, scope, setup, changed: () => pluginClientRegistry.changed(key),
             services: {
               getOmp() {

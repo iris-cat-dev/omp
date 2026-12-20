@@ -28,6 +28,7 @@ import {
   type HostRuntimeStorage,
 } from "./host-runtime";
 import { DaemonStartService } from "./daemon-start-service";
+import { LocalModelBridgePolicyRegistry } from "./local-model-bridge-policy";
 import type { DesktopDaemonStatus } from "@/desktop/daemon/desktop-daemon";
 import { ReplicaCache } from "./replica-cache";
 import {
@@ -546,6 +547,18 @@ function createMemoryHostRuntimeStorage(entries: Record<string, string> = {}): H
       values.delete(key);
     },
   };
+}
+
+async function createGloballyLockedRegistry() {
+  const values = new Map<string, string>();
+  const registry = new LocalModelBridgePolicyRegistry({
+    getItem: (key) => values.get(key) ?? null,
+    setItem: (key, value) => {
+      values.set(key, value);
+    },
+  });
+  await registry.setProtectionState({ defaultProtectAll: true });
+  return registry;
 }
 
 function createAppearanceStore(storage: HostRuntimeStorage): HostRuntimeStore {
@@ -1819,6 +1832,60 @@ describe("HostRuntimeStore", () => {
     expect(store.getHosts()[0]?.appearance).toEqual({ color: "none", badgeDisplay: null });
 
     store.syncHosts([]);
+  });
+
+  it("keeps both newly persisted and in-memory hosts locked when unlocking one host", async () => {
+    const first = makeHost({ serverId: "first", lifecycle: { autoConnect: false } });
+    const live = makeHost({ serverId: "live", lifecycle: { autoConnect: false } });
+    const storage = createMemoryHostRuntimeStorage({
+      "@omp-desktop:daemon-registry": JSON.stringify([first, live]),
+      "@omp-desktop:e2e": "1",
+    });
+    const store = createAppearanceStore(storage);
+    await store.boot();
+    const registry = await createGloballyLockedRegistry();
+    const otherWindow = JSON.stringify([first, makeHost({ serverId: "new" })]);
+    await storage.setItem("@omp-desktop:daemon-registry", otherWindow);
+
+    await registry.unlockHost(first.serverId, () => store.readKnownHostIds());
+
+    expect(registry.lockState(first.serverId)).toBeNull();
+    expect(registry.lockState("new")).toBe("host");
+    expect(registry.lockState(live.serverId)).toBe("host");
+    expect(store.getHosts().map((host) => host.serverId)).toEqual(["first", "live"]);
+    expect(await storage.getItem("@omp-desktop:daemon-registry")).toBe(otherWindow);
+    store.syncHosts([]);
+  });
+
+  it.each([
+    null,
+    "{",
+    JSON.stringify([{ serverId: "missing-connections" }]),
+    JSON.stringify([{ serverId: "bad-socket", connections: [{ type: "directSocket", path: "" }] }]),
+  ])("preserves global protection and an invalid host registry (%s)", async (raw) => {
+    const key = "@omp-desktop:daemon-registry";
+    const storage = createMemoryHostRuntimeStorage();
+    if (raw !== null) await storage.setItem(key, raw);
+    const store = createAppearanceStore(storage);
+    const registry = await createGloballyLockedRegistry();
+
+    await expect(registry.unlockHost("first", () => store.readKnownHostIds())).rejects.toThrow();
+    expect(registry.lockState("first")).toBe("all");
+    expect(await storage.getItem(key)).toBe(raw);
+  });
+
+  it("keeps global protection when the latest host registry cannot be read", async () => {
+    const storage = createMemoryHostRuntimeStorage();
+    storage.getItem = async () => {
+      throw new Error("storage unavailable");
+    };
+    const store = createAppearanceStore(storage);
+    const registry = await createGloballyLockedRegistry();
+
+    await expect(registry.unlockHost("first", () => store.readKnownHostIds())).rejects.toThrow(
+      "storage unavailable",
+    );
+    expect(registry.lockState("first")).toBe("all");
   });
 
   it("persists independent model choices for TCP and paired hosts across restart", async () => {

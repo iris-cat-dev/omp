@@ -36,11 +36,11 @@ describe("local model bridge protection", () => {
   it("keeps protection but not live policies across a restart", async () => {
     const storage = memoryStorage();
     const registry = new LocalModelBridgePolicyRegistry(storage);
-    const release = registry.registerPolicy({
+    const release = registry.registerPolicy("quota", {
       id: "guard",
       authorizeRequest: () => ({ allowed: true }),
     });
-    registry.setProtectionState({ protectedServerIds: ["host", "host"] });
+    await registry.setProtectionState({ protectedServerIds: ["host", "host"] });
     expect(registry.lockMessage("host")).toBeNull();
     const restarted = new LocalModelBridgePolicyRegistry(storage);
     expect(restarted.getProtectionState()).toEqual({
@@ -58,8 +58,51 @@ describe("local model bridge protection", () => {
     });
     await release();
     expect(registry.lockMessage("host")).not.toBeNull();
-    registry.setProtectionState({ defaultProtectAll: true });
+    await registry.setProtectionState({ defaultProtectAll: true });
     expect(registry.lockMessage("new-host")).not.toBeNull();
+  });
+
+  it("merges patches with the latest persisted protection even before a storage event", async () => {
+    const storage = memoryStorage();
+    const owner = new LocalModelBridgePolicyRegistry(storage);
+    const other = new LocalModelBridgePolicyRegistry(storage);
+    await owner.setProtectionState({ protectedServerIds: ["host"] });
+    await other.setProtectionState({ defaultProtectAll: true });
+    expect(other.getProtectionState().protectedServerIds).toEqual(["host"]);
+    const changed: boolean[] = [];
+    owner.subscribe((affected) => changed.push(affected("other")));
+    owner.refreshProtection();
+    expect(owner.lockState("other")).toBe("all");
+    expect(changed).toEqual([true]);
+    await owner.unlockHost("host", async () => ["host", "other"]);
+    other.refreshProtection();
+    expect(other.lockState("host")).toBeNull();
+    expect(other.lockState("other")).toBe("host");
+  });
+
+  it("keeps all hosts protected when a complete host list cannot be read", async () => {
+    const storage = memoryStorage();
+    const registry = new LocalModelBridgePolicyRegistry(storage);
+    await registry.setProtectionState({ defaultProtectAll: true });
+    await expect(
+      registry.unlockHost("host", async () => {
+        throw new Error("unavailable");
+      }),
+    ).rejects.toThrow("unavailable");
+    expect(new LocalModelBridgePolicyRegistry(storage).lockState("host")).toBe("all");
+  });
+
+  it("locks live policies on external corruption until local recovery in another window", async () => {
+    const storage = memoryStorage();
+    const registry = new LocalModelBridgePolicyRegistry(storage);
+    registry.registerPolicy("quota", { id: "guard", filterModels: ({ models: subset }) => subset });
+    storage.setItem(storageKey, "{");
+    registry.refreshProtection();
+    expect(registry.lockState("host")).toBe("corrupted");
+    const other = new LocalModelBridgePolicyRegistry(storage);
+    await other.unlockHost("host", async () => ["host"]);
+    registry.refreshProtection();
+    expect(registry.lockState("host")).toBeNull();
   });
 
   it.each(["{", "null", '{"defaultProtectAll":false,"protectedServerIds":[1]}'])(
@@ -68,33 +111,33 @@ describe("local model bridge protection", () => {
       const storage = memoryStorage(raw);
       const registry = new LocalModelBridgePolicyRegistry(storage);
       const authorizeRequest = vi.fn(() => ({ allowed: true as const }));
-      registry.registerPolicy({ id: "guard", authorizeRequest });
-      expect(() => registry.setProtectionState({ defaultProtectAll: false })).toThrow();
+      registry.registerPolicy("quota", { id: "guard", authorizeRequest });
+      await expect(registry.setProtectionState({ defaultProtectAll: false })).rejects.toThrow();
       expect(storage.getItem(storageKey)).toBe(raw);
       expect(await registry.authorizeRequest(input)).toMatchObject({ allowed: false });
       expect(authorizeRequest).not.toHaveBeenCalled();
-      registry.unlockHost("host", ["host", "other"]);
+      await registry.unlockHost("host", async () => ["host", "other"]);
       const restarted = new LocalModelBridgePolicyRegistry(storage);
       expect(restarted.lockMessage("host")).toBeNull();
       expect(restarted.lockMessage("other")).not.toBeNull();
     },
   );
 
-  it("keeps the safety lock if recovery cannot be persisted", () => {
+  it("keeps the safety lock if recovery cannot be persisted", async () => {
     const registry = new LocalModelBridgePolicyRegistry({
       getItem: () => "{",
       setItem: () => {
         throw new Error("disk full");
       },
     });
-    expect(() => registry.unlockHost("host", ["host"])).toThrow("disk full");
+    await expect(registry.unlockHost("host", async () => ["host"])).rejects.toThrow("disk full");
     expect(registry.lockMessage("host")).not.toBeNull();
-    expect(() => registry.setProtectionState({ protectedServerIds: [] })).toThrow();
+    await expect(registry.setProtectionState({ protectedServerIds: [] })).rejects.toThrow();
   });
 
   it("intersects filters by identity while passing trimmed metadata to later policies", async () => {
     const registry = new LocalModelBridgePolicyRegistry();
-    registry.registerPolicy({
+    registry.registerPolicy("quota", {
       id: "first",
       filterModels: ({ models: subset }) => {
         subset[2]!.maxTokens = 64;
@@ -102,7 +145,7 @@ describe("local model bridge protection", () => {
       },
     });
     const seen: LocalModel[] = [];
-    registry.registerPolicy({
+    registry.registerPolicy("quota", {
       id: "second",
       filterModels: async ({ models: subset }) => {
         seen.push(...subset);
@@ -114,7 +157,7 @@ describe("local model bridge protection", () => {
       error: null,
     });
     expect(seen).toEqual([models[1], { ...models[2], maxTokens: 64 }]);
-    registry.registerPolicy({
+    registry.registerPolicy("quota", {
       id: "broken",
       filterModels: () => {
         throw new Error("unavailable");
@@ -128,7 +171,7 @@ describe("local model bridge protection", () => {
 
   it("fails closed instead of advertising malformed model metadata", async () => {
     const registry = new LocalModelBridgePolicyRegistry();
-    registry.registerPolicy({
+    registry.registerPolicy("quota", {
       id: "invalid",
       filterModels: () => [{ ...models[0]!, maxTokens: 0 }],
     });
@@ -138,16 +181,42 @@ describe("local model bridge protection", () => {
     });
   });
 
+  it("isolates nested catalog metadata between approvals, hosts and the source", async () => {
+    const registry = new LocalModelBridgePolicyRegistry();
+    const catalog = [{ ...models[0]!, thinking: { efforts: ["high"] } }];
+    const seen: string[][] = [];
+    registry.registerPolicy("quota", {
+      id: "edit",
+      authorizeRequest({ serverId, advertisedModels }) {
+        if (serverId === "host") advertisedModels[0]!.thinking!.efforts!.push("low");
+        return { allowed: true };
+      },
+    });
+    registry.registerPolicy("quota", {
+      id: "observe",
+      authorizeRequest({ advertisedModels }) {
+        seen.push(advertisedModels[0]!.thinking!.efforts!);
+        return { allowed: true };
+      },
+    });
+    for (const serverId of ["host", "other"]) {
+      const result = await registry.evaluateCatalog(serverId, serverId, catalog);
+      await registry.authorizeRequest({ ...input, serverId, advertisedModels: result.models });
+    }
+    expect(seen).toEqual([["high"], ["high"]]);
+    expect(catalog[0]!.thinking.efforts).toEqual(["high"]);
+  });
+
   it.each(["deny", "throw"])("releases earlier reservations on a later %s", async (failure) => {
     const registry = new LocalModelBridgePolicyRegistry();
     const onCancel = vi.fn();
     const rewritten = { ...body, options: { maxTokens: 42 } };
-    registry.registerPolicy({
+    registry.registerPolicy("quota", {
       id: "reserve",
       authorizeRequest: () => ({ allowed: true, request: rewritten, onCancel }),
     });
     const inspect = vi.fn();
-    registry.registerPolicy({
+    registry.registerPolicy("quota", {
       id: "limit",
       authorizeRequest: async (request) => {
         inspect(request.body);
@@ -169,13 +238,13 @@ describe("local model bridge protection", () => {
 
   it("revokes access before asynchronous cleanup and does not remove a replacement lease", async () => {
     const registry = new LocalModelBridgePolicyRegistry(memoryStorage());
-    registry.setProtectionState({ defaultProtectAll: true });
+    await registry.setProtectionState({ defaultProtectAll: true });
     const activation = new AbortController();
     const policy = { id: "guard", authorizeRequest: () => ({ allowed: true as const }) };
-    const release = registry.registerPolicy(policy, activation.signal);
+    const release = registry.registerPolicy("quota", policy, activation.signal);
     activation.abort();
     expect(registry.lockState("host")).toBe("all");
-    registry.registerPolicy(policy);
+    registry.registerPolicy("quota", policy);
     await release();
     expect(registry.lockState("host")).toBeNull();
   });

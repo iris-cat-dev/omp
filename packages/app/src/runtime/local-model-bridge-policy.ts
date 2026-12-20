@@ -2,7 +2,6 @@ import { z } from "zod";
 import type {
   PluginCleanup,
   PluginLocalModelBridgeApi,
-  PluginLocalModelBridgeCancelReason,
   PluginLocalModelBridgeDecision,
   PluginLocalModelBridgePolicy,
   PluginLocalModelBridgeProtectionState,
@@ -25,6 +24,11 @@ type AuthorizeInput = Parameters<NonNullable<PluginLocalModelBridgePolicy["autho
 type ChangeListener = (affected: (serverId: string) => boolean) => void;
 export type BridgeAdmission = Extract<PluginLocalModelBridgeDecision, { allowed: true }>;
 type Denial = Extract<PluginLocalModelBridgeDecision, { allowed: false }>;
+
+const browserStorage: Pick<Storage, "getItem" | "setItem"> = {
+  getItem: (key) => (typeof window === "undefined" ? null : window.localStorage.getItem(key)),
+  setItem: (key, value) => window.localStorage.setItem(key, value),
+};
 
 const LOCKED =
   "本机模型受控锁定：保护策略未运行。请重新启用策略插件，或在本机主机设置中解除受控锁定。";
@@ -78,22 +82,24 @@ export class LocalModelBridgePolicyRegistry {
   private protection: Protection = { defaultProtectAll: false, protectedServerIds: [] };
   private corruptedFailClosed = false;
 
-  constructor(
-    private readonly storage: Pick<Storage, "getItem" | "setItem"> = {
-      getItem: (key) =>
-        typeof window === "undefined" && !globalThis.localStorage
-          ? null
-          : globalThis.localStorage.getItem(key),
-      setItem: (key, value) => globalThis.localStorage.setItem(key, value),
-    },
-  ) {
+  constructor(private readonly storage = browserStorage) {
+    this.refreshProtection();
+  }
+
+  // Read the latest value rather than replaying possibly out-of-order storage events.
+  refreshProtection(): void {
+    let next: Protection;
     try {
-      const raw = storage.getItem(STORAGE_KEY);
-      if (raw !== null) this.protection = protectionSchema.parse(JSON.parse(raw));
+      const raw = this.storage.getItem(STORAGE_KEY);
+      next =
+        raw === null
+          ? { defaultProtectAll: false, protectedServerIds: [] }
+          : protectionSchema.parse(JSON.parse(raw));
     } catch {
-      this.protection.defaultProtectAll = true;
-      this.corruptedFailClosed = true;
+      this.applyProtection({ defaultProtectAll: true, protectedServerIds: [] }, true);
+      return;
     }
+    this.applyProtection(next, false);
   }
 
   subscribe = (listener: ChangeListener): (() => void) => {
@@ -137,49 +143,79 @@ export class LocalModelBridgePolicyRegistry {
     return lock ? LOCKED : null;
   }
 
-  setProtectionState(input: ProtectionPatch): PluginLocalModelBridgeProtectionState {
-    if (this.corruptedFailClosed) throw new Error(CORRUPTED);
-    this.persist(protectionSchema.parse({ ...this.protection, ...input }));
-    return this.getProtectionState();
+  private async withProtectionLock<T>(operation: () => Promise<T>): Promise<T> {
+    const update = () => {
+      // A different window may have written a patch before its notification arrived.
+      this.refreshProtection();
+      return operation();
+    };
+    if (this.storage !== browserStorage || typeof window === "undefined") return update();
+    if (!navigator.locks) throw new Error("Secure browser storage locking is unavailable");
+    return navigator.locks.request(STORAGE_KEY, update);
+  }
+
+  setProtectionState(
+    input: ProtectionPatch,
+    signal?: AbortSignal,
+  ): Promise<PluginLocalModelBridgeProtectionState> {
+    return this.withProtectionLock(async () => {
+      signal?.throwIfAborted();
+      if (this.corruptedFailClosed) throw new Error(CORRUPTED);
+      this.persist(protectionSchema.parse({ ...this.protection, ...input }));
+      return this.getProtectionState();
+    });
   }
 
   // Only the local settings surface may recover an unreadable protection record.
-  unlockHost(serverId: string, knownHosts: readonly string[]): void {
-    if (!this.lockMessage(serverId)) return;
-    const ids = new Set(this.protection.protectedServerIds);
-    if (this.protection.defaultProtectAll) {
-      for (const id of knownHosts) ids.add(id);
-    }
-    ids.delete(serverId);
-    this.persist({ defaultProtectAll: false, protectedServerIds: [...ids] });
+  unlockHost(serverId: string, readKnownHosts: () => Promise<readonly string[]>): Promise<void> {
+    return this.withProtectionLock(async () => {
+      if (!this.lockMessage(serverId)) return;
+      const ids = new Set(this.protection.protectedServerIds);
+      if (this.protection.defaultProtectAll) {
+        for (const id of await readKnownHosts()) ids.add(id);
+        if (!this.lockMessage(serverId)) return;
+      }
+      ids.delete(serverId);
+      this.persist({ defaultProtectAll: false, protectedServerIds: [...ids] });
+    });
   }
 
   private persist(next: Protection): void {
     next.protectedServerIds = [...new Set(next.protectedServerIds)];
+    this.storage.setItem(STORAGE_KEY, JSON.stringify(next));
+    this.applyProtection(next, false);
+  }
+
+  private applyProtection(next: Protection, corrupted: boolean): void {
     const previous = this.protection;
-    const corrupted = this.corruptedFailClosed;
+    const corruptionChanged = this.corruptedFailClosed !== corrupted;
     if (
-      !corrupted &&
+      !corruptionChanged &&
       previous.defaultProtectAll === next.defaultProtectAll &&
       previous.protectedServerIds.length === next.protectedServerIds.length &&
       next.protectedServerIds.every((id, i) => previous.protectedServerIds[i] === id)
     )
       return;
-    this.storage.setItem(STORAGE_KEY, JSON.stringify(next));
     this.protection = next;
-    this.corruptedFailClosed = false;
+    this.corruptedFailClosed = corrupted;
     this.changed(
       (id) =>
-        corrupted ||
+        corruptionChanged ||
         (previous.defaultProtectAll || previous.protectedServerIds.includes(id)) !==
           this.isProtected(id),
     );
   }
 
-  registerPolicy(policy: PluginLocalModelBridgePolicy, signal?: AbortSignal): PluginCleanup {
+  registerPolicy(
+    installationId: string,
+    policy: PluginLocalModelBridgePolicy,
+    signal?: AbortSignal,
+  ): PluginCleanup {
     signal?.throwIfAborted();
-    const id = policy.id.trim();
-    if (!id || this.policies.has(id)) throw new Error(`Invalid or duplicate bridge policy: ${id}`);
+    const policyId = policy.id.trim();
+    const id = `${installationId}/${policyId}`;
+    if (!policyId || this.policies.has(id))
+      throw new Error(`Invalid or duplicate bridge policy: ${id}`);
     let revoked = false;
     const revoke = () => {
       if (revoked) return;
@@ -237,10 +273,11 @@ export class LocalModelBridgePolicyRegistry {
 
   async authorizeRequest(
     input: AuthorizeInput,
-    cancelled?: () => PluginLocalModelBridgeCancelReason | undefined,
+    signal?: AbortSignal,
   ): Promise<PluginLocalModelBridgeDecision> {
     const lock = this.lockMessage(input.serverId);
     if (lock) return { allowed: false, message: lock };
+    if (signal?.aborted) return { allowed: false, message: POLICY_FAILURE };
     const admissions: BridgeAdmission[] = [];
     let released = false;
     const onCancel: NonNullable<BridgeAdmission["onCancel"]> = (
@@ -250,21 +287,34 @@ export class LocalModelBridgePolicyRegistry {
       if (released) return;
       released = true;
       for (const admission of admissions) notify(() => admission.onCancel?.(reason, info));
+      admissions.length = 0;
     };
+    const abort = () => onCancel(signal?.reason);
+    signal?.addEventListener("abort", abort, { once: true });
     try {
       let body = input.body;
       for (const policy of this.policies.values()) {
         if (!policy.authorizeRequest) continue;
-        const decision = await policy.authorizeRequest({ ...input, body });
+        const decision = await policy.authorizeRequest({
+          ...input,
+          body,
+          advertisedModels: structuredClone(input.advertisedModels),
+        });
+        if (signal?.aborted) {
+          // Earlier reservations were released by the abort listener while this policy waited.
+          if (decision.allowed === true) {
+            notify(() => decision.onCancel?.(signal.reason, { dispatched: false }));
+          }
+          return { allowed: false, message: POLICY_FAILURE };
+        }
         if (decision.allowed !== true) {
-          onCancel(cancelled?.() ?? "request_error");
+          onCancel("request_error");
           return decision.allowed === false && typeof decision.message === "string"
             ? decision
             : { allowed: false, message: POLICY_FAILURE };
         }
         admissions.push(decision);
         body = decision.request ?? body;
-        if (cancelled?.()) break;
       }
       return {
         allowed: true,
@@ -275,10 +325,19 @@ export class LocalModelBridgePolicyRegistry {
         onCancel,
       };
     } catch {
-      onCancel(cancelled?.() ?? "request_error");
+      onCancel("request_error");
       return { allowed: false, message: POLICY_FAILURE };
+    } finally {
+      signal?.removeEventListener("abort", abort);
     }
   }
 }
 
 export const localModelBridgePolicies = new LocalModelBridgePolicyRegistry();
+
+if (typeof window !== "undefined" && window.addEventListener) {
+  window.addEventListener("storage", (event) => {
+    if (event.key === STORAGE_KEY || event.key === null)
+      localModelBridgePolicies.refreshProtection();
+  });
+}

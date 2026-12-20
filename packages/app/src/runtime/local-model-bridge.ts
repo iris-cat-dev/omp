@@ -41,10 +41,6 @@ export interface LocalModelBridgeStatus {
   modelCount: number;
 }
 
-interface Authorization {
-  cancelled?: PluginLocalModelBridgeCancelReason;
-}
-
 interface Binding {
   connection: ModelBridgeConnection;
   source: ModelBridgeConnection | null;
@@ -54,7 +50,7 @@ interface Binding {
   advertisedModels: LocalModel[];
   advertisedIds: Set<string>;
   policyError: string | null;
-  authorizing: Map<string, Authorization>;
+  authorizing: Map<string, AbortController>;
   unsubscribe: () => void;
   pending: Map<string, string>;
 }
@@ -106,7 +102,7 @@ export class LocalModelBridgeController {
       return structuredClone(models);
     } finally {
       this.catalogReaders--;
-      if (!this.catalogReaders && !this.bindings.size) this.updateSource(null);
+      this.closeUnusedSource();
     }
   }
 
@@ -150,12 +146,12 @@ export class LocalModelBridgeController {
       }),
     );
     this.availableSource = source;
-    const nextSource = wanted.size || this.catalogReaders ? source : null;
-    this.updateSource(nextSource);
+    if (!this.sameConnection(this.source, source)) this.updateSource(null);
 
     for (const [serverId, binding] of this.bindings) {
       const hostRetained = this.sameConnection(binding.connection, wanted.get(serverId));
-      if (hostRetained && this.sameConnection(binding.source, this.source)) continue;
+      const nextSource = this.policies.lockMessage(serverId) ? null : source;
+      if (hostRetained && this.sameConnection(binding.source, nextSource)) continue;
       binding.active = false;
       binding.unsubscribe();
       this.cancelPending(binding, hostRetained ? "source_disconnect" : "host_disconnect");
@@ -212,7 +208,7 @@ export class LocalModelBridgeController {
       if (this.bindings.has(serverId)) continue;
       const binding: Binding = {
         connection,
-        source: this.source,
+        source: null,
         active: true,
         ready: false,
         revision: 0,
@@ -235,17 +231,9 @@ export class LocalModelBridgeController {
         unsubscribe();
         offPolicies();
       };
-      if (!binding.source) {
-        this.publish(serverId, {
-          profile,
-          status: "error",
-          error: SOURCE_UNAVAILABLE,
-          modelCount: 0,
-        });
-        continue;
-      }
       this.refreshCatalog(serverId, binding);
     }
+    this.closeUnusedSource();
     for (const serverId of this.statuses.keys()) {
       if (!this.profiles.has(serverId)) {
         this.statuses.delete(serverId);
@@ -258,14 +246,15 @@ export class LocalModelBridgeController {
 
   private refreshCatalog(serverId: string, binding: Binding): void {
     const profile = this.profiles.get(serverId);
-    const catalog = this.sourceCatalog;
-    if (!profile || !binding.source || !catalog) return;
+    if (!profile) return;
+    const lock = this.policies.lockMessage(serverId);
+    if (lock && binding.policyError === lock) return;
     const revision = ++binding.revision;
     const current = () => binding.active && binding.revision === revision;
-    binding.policyError =
-      this.policies.lockMessage(serverId) ?? (revision > 1 ? POLICY_CHANGED : null);
+    binding.policyError = lock ?? (revision > 1 && this.availableSource ? POLICY_CHANGED : null);
     this.cancelPending(binding, "policy_replaced");
     this.publish(serverId, { profile, status: "connecting", error: null, modelCount: 0 });
+    if (!current()) return;
     const fail = (error: unknown) => {
       if (!current()) return;
       this.cancelPending(binding, "request_error");
@@ -276,54 +265,83 @@ export class LocalModelBridgeController {
         modelCount: 0,
       });
     };
-    // Do not let an obsolete plugin's pending filter block a subsequent fail-closed attach.
+    const attach = (models: LocalModel[], error: string | null, policyError = error) => {
+      if (!current()) return;
+      this.enqueue(serverId, async () => {
+        if (!current()) return;
+        binding.policyError = policyError;
+        binding.advertisedModels = models;
+        binding.advertisedIds = new Set(models.map((model) => `${model.provider}/${model.id}`));
+        // Requests can arrive during attach, before the daemon acknowledges it.
+        binding.ready = !error;
+        try {
+          await binding.connection.client.attachLocalModels(models);
+          if (!current()) return;
+          this.publish(serverId, {
+            profile: this.profiles.get(serverId) ?? profile,
+            status: error ? "error" : "ready",
+            error,
+            modelCount: models.length,
+          });
+        } catch (cause) {
+          fail(cause);
+        }
+      });
+    };
+    // Clearing the remote catalog must not wait for the source or a stale policy filter.
+    if (lock) {
+      if (binding.source) {
+        binding.source = null;
+        this.closeUnusedSource();
+      }
+      attach([], lock);
+      return;
+    }
+    this.updateSource(this.availableSource);
+    binding.source = this.source;
+    const catalog = this.sourceCatalog;
+    if (!catalog) return fail(SOURCE_UNAVAILABLE);
     void catalog
       .then(async ({ models: raw }) => {
         if (!current()) return undefined;
-        const { models, error } = raw.length
-          ? await this.policies.evaluateCatalog(serverId, profile.label ?? serverId, raw)
-          : {
-              models: [],
-              error: "No local models are configured. Open local model settings before continuing.",
-            };
-        if (!current()) return undefined;
-        return this.enqueue(serverId, async () => {
-          if (!current()) return;
-          binding.policyError = raw.length ? error : null;
-          binding.advertisedModels = models;
-          binding.advertisedIds = new Set(models.map((model) => `${model.provider}/${model.id}`));
-          // Requests can arrive during attach, before the daemon acknowledges it.
-          binding.ready = !error;
-          try {
-            await binding.connection.client.attachLocalModels(models);
-            if (!current()) return;
-            this.publish(serverId, {
-              profile: this.profiles.get(serverId) ?? profile,
-              status: error ? "error" : "ready",
-              error,
-              modelCount: models.length,
-            });
-          } catch (cause) {
-            fail(cause);
-          }
-        });
+        if (!raw.length) {
+          return attach(
+            [],
+            "No local models are configured. Open local model settings before continuing.",
+            null,
+          );
+        }
+        const { models, error } = await this.policies.evaluateCatalog(
+          serverId,
+          profile.label ?? serverId,
+          raw,
+        );
+        return attach(models, error);
       })
       .catch(fail);
+  }
+
+  private closeUnusedSource(): void {
+    if (!this.source || this.catalogReaders) return;
+    for (const binding of this.bindings.values()) {
+      if (binding.source) return;
+    }
+    this.updateSource(null);
   }
 
   private updateSource(nextSource: ModelBridgeConnection | null): void {
     if (this.sameConnection(this.source, nextSource)) return;
     const previousSource = this.source;
-    this.sourceUnsubscribe?.();
-    this.sourceUnsubscribe = null;
-    if (previousSource) {
+    if (previousSource && this.sourceUnsubscribe) {
+      this.sourceUnsubscribe();
+      this.sourceUnsubscribe = null;
       this.closingSource = previousSource.client.closeLocalModelSource().catch(() => undefined);
     }
-    this.sourceCatalog = nextSource
-      ? this.closingSource.then(() => nextSource.client.openLocalModelSource())
-      : null;
+    this.sourceCatalog = null;
     this.source = nextSource;
-    if (nextSource) {
+    if (!nextSource) return;
+    const catalog: Promise<{ models: LocalModel[] }> = this.closingSource.then(() => {
+      if (this.sourceCatalog !== catalog) throw new Error(SOURCE_UNAVAILABLE);
       this.sourceUnsubscribe = nextSource.client.subscribe((event) => {
         if (event.type !== "local_model_frame" || this.source !== nextSource) return;
         const request = this.requests.get(event.requestId);
@@ -339,7 +357,9 @@ export class LocalModelBridgeController {
           request.decision.onCancel?.("request_error", { dispatched: true });
         }
       });
-    }
+      return nextSource.client.openLocalModelSource();
+    });
+    this.sourceCatalog = catalog;
   }
 
   private sameConnection(
@@ -352,8 +372,6 @@ export class LocalModelBridgeController {
   private handleRemoteEvent(serverId: string, binding: Binding, event: DaemonEvent): void {
     if (!binding.active) return;
     if (event.type === "local_model_cancel") {
-      const authorization = binding.authorizing.get(event.requestId);
-      if (authorization) authorization.cancelled ??= "remote_cancel";
       this.cancelRequest(binding, event.requestId, "remote_cancel");
     } else if (event.type === "local_model_request") {
       if (binding.authorizing.has(event.requestId) || binding.pending.has(event.requestId)) return;
@@ -381,7 +399,7 @@ export class LocalModelBridgeController {
     }
     let decision: PluginLocalModelBridgeDecision = { allowed: true };
     if (this.policies.hasPolicies) {
-      const authorization: Authorization = {};
+      const authorization = new AbortController();
       binding.authorizing.set(requestId, authorization);
       decision = await this.policies.authorizeRequest(
         {
@@ -391,13 +409,16 @@ export class LocalModelBridgeController {
           body: event.body,
           advertisedModels: binding.advertisedModels,
         },
-        () => authorization.cancelled,
+        authorization.signal,
       );
-      binding.authorizing.delete(requestId);
-      if (authorization.cancelled) {
-        if (decision.allowed) decision.onCancel?.(authorization.cancelled, { dispatched: false });
+      if (binding.authorizing.get(requestId) !== authorization) {
+        // Cancellation may have arrived after approval, before this continuation ran.
+        if (decision.allowed) {
+          decision.onCancel?.(authorization.signal.reason, { dispatched: false });
+        }
         return;
       }
+      binding.authorizing.delete(requestId);
       if (!decision.allowed) {
         this.reject(binding, requestId, decision);
         return;
@@ -468,27 +489,33 @@ export class LocalModelBridgeController {
     requestId: string,
     reason: PluginLocalModelBridgeCancelReason,
   ): void {
-    const localId = binding.pending.get(requestId);
-    if (!localId) return;
-    const request = this.requests.get(localId);
-    binding.pending.delete(requestId);
-    this.requests.delete(localId);
-    try {
-      binding.source?.client.cancelLocalModel(localId);
-    } catch {
-      /* Source session closed. */
-    }
-    request?.decision.onCancel?.(reason, { dispatched: true });
-    if (reason === "policy_replaced") {
-      if (request?.started) {
+    const authorization = binding.authorizing.get(requestId);
+    if (authorization) {
+      binding.authorizing.delete(requestId);
+      authorization.abort(reason);
+    } else {
+      const localId = binding.pending.get(requestId);
+      if (!localId) return;
+      const request = this.requests.get(localId);
+      binding.pending.delete(requestId);
+      this.requests.delete(localId);
+      try {
+        binding.source?.client.cancelLocalModel(localId);
+      } catch {
+        /* Source session closed. */
+      }
+      request?.decision.onCancel?.(reason, { dispatched: true });
+      if (reason === "policy_replaced" && request?.started) {
         // Headers are already committed. A second status line would invalidate the stream.
         this.sendFrame(binding, requestId, { type: "end" });
-      } else {
-        this.reject(binding, requestId, {
-          allowed: false,
-          message: binding.policyError ?? POLICY_CHANGED,
-        });
+        return;
       }
+    }
+    if (reason === "policy_replaced") {
+      this.reject(binding, requestId, {
+        allowed: false,
+        message: binding.policyError ?? POLICY_CHANGED,
+      });
     } else if (reason !== "remote_cancel") {
       this.sendFrame(binding, requestId, { type: "error", message: SOURCE_UNAVAILABLE });
     }
@@ -496,17 +523,8 @@ export class LocalModelBridgeController {
 
   private cancelPending(binding: Binding, reason: PluginLocalModelBridgeCancelReason): void {
     binding.ready = false;
-    for (const [requestId, authorization] of binding.authorizing) {
-      if (authorization.cancelled) continue;
-      authorization.cancelled = reason;
-      if (reason === "policy_replaced") {
-        this.reject(binding, requestId, {
-          allowed: false,
-          message: binding.policyError ?? POLICY_CHANGED,
-        });
-      } else {
-        this.sendFrame(binding, requestId, { type: "error", message: SOURCE_UNAVAILABLE });
-      }
+    for (const requestId of binding.authorizing.keys()) {
+      this.cancelRequest(binding, requestId, reason);
     }
     for (const requestId of binding.pending.keys()) this.cancelRequest(binding, requestId, reason);
   }

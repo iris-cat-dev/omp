@@ -187,11 +187,13 @@ SDK 只为 API 命名空间与所属激活的资源句柄加调用 guard；普�
 
 客户端通过公开的 `ctx.hosts.list()/subscribe()/get(id)` 访问主机目录。daemon-owned 插件只返回同 package／installation 的受信任 active 实例，调用同时受发起端和目标端授权约束；management 模式不能取得这类连接。Desktop-owned 插件使用应用已有的真实主机连接，不要求远端安装同一个插件；仅在线主机可取得 `omp` 与变更订阅，本机服务 RPC 使用 `ctx.rpc()`。撤销和 generation 替换使旧调用／回调失效。
 
-仅启用中的 Desktop 客户端插件可调用 `ctx.localModelBridge`，且必须显式声明并获批 `models.bridge.policy`。`listHosts()` 只列出远端主机，`getLocalCatalog()` 返回本机原始模型目录。`setHostModelSource()` 选择模型来源；`getProtectionState()` / `setProtectionState()` 管理保护范围。`registerPolicy()` 按注册顺序取目录交集、串行审批请求；插件可改写请求、读取响应帧，因而该权限还涉及提示词及回复内容。后续策略拒绝或抛错会释放前置预占，拒绝默认返回 HTTP 403 JSON。策略的 `subscribe()` 仅用于通知策略变化，重新挂载目录会中止受影响主机的在途请求。
+仅由本机 Desktop 入口激活的已启用客户端插件可调用 `ctx.localModelBridge`，且必须显式声明并获批 `models.bridge.policy`。daemon 目录不能声明 Desktop 归属。`listHosts()` 只列出远端主机，`getLocalCatalog()` 返回本机原始模型目录。`setHostModelSource()` 选择模型来源；`getProtectionState()` / `setProtectionState()` 管理保护范围。
+
+`registerPolicy()` 按注册顺序取目录交集、串行审批请求。策略 ID 在安装实例内唯一，`activePolicyIds` 使用 `安装 ID/策略 ID`。插件可改写请求、读取响应帧，因而该权限还涉及提示词及回复内容。每个审批回调收到独立的模型目录快照。后续策略拒绝或抛错会释放前置预占，拒绝默认返回 HTTP 403 JSON。取消审批时立即释放已取得的预占，不等待后续策略；迟到的允许结果单独释放一次。策略的 `subscribe()` 仅用于通知策略变化，重新挂载目录会中止受影响主机的在途请求。
 
 每轮 `filterModels()` 的返回值按 `LocalModelCatalogSchema` 校验，同一 `provider/id` 只保留首项，不允许恢复已隐藏的模型或修改 `provider`、`id`、`api`。裁剪后的能力和限额传入下轮过滤、远端目录与 `authorizeRequest()`。`onCancel(reason, info)` 的 `info.dispatched` 以本机 `requestLocalModel()` 成功返回为界：准入期间取消、请求校验失败或同步派发抛错为 `false`，派发后即使尚未收到首帧也为 `true`。计费插件不能根据首帧缺失推断请求未派发。
 
-本机 `omp.localModelBridge.protection.v1` 只持久化 `defaultProtectAll` 与 `protectedServerIds`。受保护主机没有活跃策略时清空远端模型目录，不回退到远端模型。配置损坏时即使插件已启用也保持锁定，须在本机「主机设置 → 模型来源」选择「解除受控锁定」。解除全局保护下的一台主机会将其他已知主机保留在保护名单中，新主机不再自动受保护。
+本机 `omp.localModelBridge.protection.v1` 只持久化 `defaultProtectAll` 与 `protectedServerIds`。各窗口通过 Web Locks 串行更新保护记录，在写入前读取最新值，并通过 `storage` 事件同步变更。受保护主机没有活跃策略时直接挂载空目录，不等待本机模型源打开，也不回退到远端模型。配置损坏时即使插件已启用也保持锁定，须在本机「主机设置 → 模型来源」选择「解除受控锁定」。解除全局保护下的一台主机时，合并最新持久化目录和当前窗口中的其他已知主机并保留其保护，新主机不再自动受保护。主机目录读取或校验失败时保留原锁定。
 
 Desktop management 模式保留受限创作能力：`agents.events` 允许 provider 数据和 `host.info()`，`agents.create` 允许新建工作区及在该新工作区内创建会话。既有工作区／会话的读取和修改仍禁止；daemon management 的限制不变。公开 `omp.agents.list()` 保留协议的可选 `sync` 目录修订，用于完成读取后的 freshness 与 generation 再验证。
 

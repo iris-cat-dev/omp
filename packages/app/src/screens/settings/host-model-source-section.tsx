@@ -9,12 +9,16 @@ import { useLocalDaemonServerId } from "@/hooks/use-is-local-daemon";
 import { shouldUseDesktopDaemon } from "@/desktop/daemon/desktop-daemon";
 import { useLocalModelBridgeStatus } from "@/runtime/local-model-bridge-runtime";
 import { localModelBridgePolicies } from "@/runtime/local-model-bridge-policy";
-import { useHostMutations, useHosts } from "@/runtime/host-runtime";
+import { getHostRuntimeStore, useHostMutations, useHosts } from "@/runtime/host-runtime";
 import { settingsStyles } from "@/styles/settings";
 import { buildSettingsHostSectionRoute } from "@/utils/host-routes";
 import { SettingsSection } from "./settings-section";
 
 export function HostModelSourceSection({ serverId }: { serverId: string }) {
+  return <HostModelSourceSettings key={serverId} serverId={serverId} />;
+}
+
+function HostModelSourceSettings({ serverId }: { serverId: string }) {
   const { t } = useTranslation();
   const bridge = useLocalModelBridgeStatus(serverId);
   const hosts = useHosts();
@@ -28,29 +32,39 @@ export function HostModelSourceSection({ serverId }: { serverId: string }) {
   const localServerId = useLocalDaemonServerId();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const save = useCallback(
+    async (update: () => Promise<void>) => {
+      if (saving) return;
+      setSaving(true);
+      setError(null);
+      try {
+        await update();
+      } catch (cause) {
+        setError(cause instanceof Error ? cause.message : String(cause));
+      } finally {
+        setSaving(false);
+      }
+    },
+    [saving],
+  );
   const handleSourceChange = useCallback(
     (enabled: boolean) => {
       if (!host) return;
-      setSaving(true);
-      setError(null);
-      void setHostModelSource(serverId, enabled ? "local" : "remote")
-        .catch((cause: unknown) => setError(cause instanceof Error ? cause.message : String(cause)))
-        .finally(() => setSaving(false));
+      void save(() => setHostModelSource(serverId, enabled ? "local" : "remote"));
     },
-    [host, serverId, setHostModelSource],
+    [host, save, serverId, setHostModelSource],
   );
   const handleOpenLocalSettings = useCallback(() => {
     if (localServerId) router.push(buildSettingsHostSectionRoute(localServerId, "providers"));
   }, [localServerId]);
   const handleUnlock = useCallback(() => {
-    try {
-      const remoteIds = hosts.map((item) => item.serverId).filter((id) => id !== localServerId);
-      localModelBridgePolicies.unlockHost(serverId, remoteIds);
-      setError(null);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-    }
-  }, [hosts, localServerId, serverId]);
+    if (!localServerId) return;
+    const readRemoteHosts = async () => {
+      const ids = await getHostRuntimeStore().readKnownHostIds();
+      return ids.filter((id) => id !== localServerId);
+    };
+    void save(() => localModelBridgePolicies.unlockHost(serverId, readRemoteHosts));
+  }, [localServerId, save, serverId]);
   if (!shouldUseDesktopDaemon() || !host || serverId === localServerId) return null;
   const local = host.modelSource === "local";
   const displayError = error ?? bridge?.error;

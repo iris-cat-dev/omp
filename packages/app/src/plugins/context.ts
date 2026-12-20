@@ -34,6 +34,7 @@ export interface PluginClientServices {
 }
 
 export async function setupPluginClient(input: {
+  activationSource: PluginInstallation["owner"];
   hostId: string;
   installation: PluginInstallation;
   mode: "manage" | "active";
@@ -43,11 +44,13 @@ export async function setupPluginClient(input: {
   setup: PluginClientSetup;
   changed?: () => void;
 }): Promise<PluginClientInstance | null> {
-  const { scope, services } = input;
+  const { activationSource, scope, services } = input;
+  if (input.installation.owner !== activationSource)
+    throw new Error("Plugin owner does not match the activation source");
   const installation: PluginInstallation = Object.freeze({
     id: input.installation.id,
     packageId: input.installation.packageId,
-    owner: input.installation.owner,
+    owner: activationSource,
     version: input.installation.version,
     generation: input.installation.generation,
     enabled: input.installation.enabled,
@@ -91,7 +94,7 @@ export async function setupPluginClient(input: {
 
   function assertBridgeAccess(): void {
     scope.assertCurrent(installation.generation);
-    if (installation.owner !== "desktop" || input.mode !== "active") {
+    if (activationSource !== "desktop" || !installation.enabled || input.mode !== "active") {
       throw new Error("Local model bridge requires an active Desktop plugin");
     }
     if (
@@ -170,13 +173,17 @@ export async function setupPluginClient(input: {
     },
     async setProtectionState(patch) {
       assertBridgeAccess();
-      const state = localModelBridgePolicies.setProtectionState(patch);
+      const state = await localModelBridgePolicies.setProtectionState(patch, scope.signal);
       assertBridgeAccess();
       return state;
     },
     registerPolicy(policy) {
       assertBridgeAccess();
-      const release = localModelBridgePolicies.registerPolicy(policy, scope.signal);
+      const release = localModelBridgePolicies.registerPolicy(
+        installation.id,
+        policy,
+        scope.signal,
+      );
       return scope.own(release);
     },
   };
@@ -189,7 +196,7 @@ export async function setupPluginClient(input: {
       return services.getOmp();
     },
     hosts: createPluginHostDirectory(input.hostId, installation, scope, input.mode),
-    ...(installation.owner === "desktop" ? { localModelBridge } : {}),
+    ...(activationSource === "desktop" ? { localModelBridge } : {}),
     storage: {
       get: <T>() => guarded(() => services.storage.get<T>()),
       patch: <T>(patch: Partial<T>, revision: number) =>
@@ -290,7 +297,7 @@ export async function setupPluginClient(input: {
       throw new Error(`Sidebar ${sidebar.id} references missing surface ${sidebar.surface}`);
   }
   return {
-    key: pluginInstanceKey(input.hostId, input.installation.id, input.installation.owner),
+    key: pluginInstanceKey(input.hostId, installation.id, activationSource),
     hostId: input.hostId,
     installation,
     scope,

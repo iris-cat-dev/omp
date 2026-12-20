@@ -196,9 +196,12 @@ describe("local model bridge lifecycle", () => {
 });
 
 function bridgeFixture() {
+  let stored: string | null = null;
   const registry = new LocalModelBridgePolicyRegistry({
-    getItem: () => null,
-    setItem: () => undefined,
+    getItem: () => stored,
+    setItem: (_key, value) => {
+      stored = value;
+    },
   });
   const controller = new LocalModelBridgeController(registry);
   const local = new BridgeClient();
@@ -217,7 +220,7 @@ describe("local model bridge admission", () => {
     connections.set("other", { client: unaffected, generation: "1" });
     controller.reconcile(source, connections);
     await vi.waitFor(() => expect(controller.getStatus("remote")?.status).toBe("ready"));
-    registry.setProtectionState({ protectedServerIds: ["remote"] });
+    await registry.setProtectionState({ protectedServerIds: ["remote"] });
     await vi.waitFor(() =>
       expect(controller.getStatus("remote")).toMatchObject({
         status: "error",
@@ -241,13 +244,97 @@ describe("local model bridge admission", () => {
       ["locked", { type: "end" }],
     ]);
     expect(local.requestLocalModel).not.toHaveBeenCalled();
-    const release = registry.registerPolicy({ id: "guard", filterModels: ({ models }) => models });
+    const release = registry.registerPolicy("plugin", {
+      id: "guard",
+      filterModels: ({ models }) => models,
+    });
     await vi.waitFor(() => expect(controller.getStatus("remote")?.status).toBe("ready"));
     expect(remote.attachLocalModels).toHaveBeenLastCalledWith(local.models);
     await release();
     await vi.waitFor(() => expect(controller.getStatus("remote")?.status).toBe("error"));
     expect(remote.attachLocalModels).toHaveBeenLastCalledWith([]);
     expect(remote.detachLocalModels).not.toHaveBeenCalled();
+  });
+
+  it("attaches an empty catalog without a source and skips source changes while locked", async () => {
+    const { controller, registry, remote, local, source, connections } = bridgeFixture();
+    await registry.setProtectionState({ protectedServerIds: ["remote"] });
+    controller.reconcile(null, connections);
+    await vi.waitFor(() =>
+      expect(controller.getStatus("remote")).toMatchObject({
+        status: "error",
+        error: registry.lockMessage("remote"),
+        modelCount: 0,
+      }),
+    );
+    expect(remote.attachLocalModels).toHaveBeenCalledExactlyOnceWith([]);
+    controller.reconcile(source, connections);
+    controller.reconcile({ ...source, generation: "2" }, connections);
+    await Promise.resolve();
+    expect(local.openLocalModelSource).not.toHaveBeenCalled();
+    expect(remote.attachLocalModels).toHaveBeenCalledExactlyOnceWith([]);
+    await registry.unlockHost("remote", async () => ["remote"]);
+    await vi.waitFor(() => expect(controller.getStatus("remote")?.status).toBe("ready"));
+    expect(local.openLocalModelSource).toHaveBeenCalledTimes(1);
+    expect(remote.attachLocalModels.mock.calls).toEqual([[[]], [local.models]]);
+  });
+
+  it.each(["disconnected", "failed", "opening"])(
+    "clears a retained catalog on policy revocation when the source is %s",
+    async (state) => {
+      const { controller, registry, remote, local, source, connections } = bridgeFixture();
+      await registry.setProtectionState({ defaultProtectAll: true });
+      const release = registry.registerPolicy("plugin", { id: "guard" });
+      controller.reconcile(source, connections);
+      await vi.waitFor(() => expect(controller.getStatus("remote")?.status).toBe("ready"));
+      const opening = Promise.withResolvers<{ models: LocalModel[] }>();
+      if (state === "disconnected") {
+        controller.reconcile(null, connections);
+      } else {
+        local.openLocalModelSource.mockReturnValueOnce(opening.promise);
+        controller.reconcile({ ...source, generation: "2" }, connections);
+        await vi.waitFor(() => expect(local.openLocalModelSource).toHaveBeenCalledTimes(2));
+        if (state === "failed") {
+          opening.reject(new Error("open failed"));
+          await vi.waitFor(() => expect(controller.getStatus("remote")?.error).toBe("open failed"));
+        }
+      }
+      await release();
+      await vi.waitFor(() =>
+        expect(controller.getStatus("remote")?.error).toBe(registry.lockMessage("remote")),
+      );
+      expect(remote.attachLocalModels.mock.calls).toEqual([[local.models], [[]]]);
+      expect(remote.detachLocalModels).not.toHaveBeenCalled();
+      if (state === "opening") {
+        opening.resolve({ models: local.models });
+        await opening.promise;
+      }
+      controller.reconcile({ ...source, generation: "3" }, connections);
+      registry.registerPolicy("plugin", { id: "guard" });
+      await vi.waitFor(() => expect(controller.getStatus("remote")?.status).toBe("ready"));
+      expect(remote.attachLocalModels.mock.calls).toEqual([[local.models], [[]], [local.models]]);
+    },
+  );
+
+  it("skips an unopened source when the only policy is revoked immediately", async () => {
+    const { controller, registry, remote, local, source, connections } = bridgeFixture();
+    await registry.setProtectionState({ defaultProtectAll: true });
+    const release = registry.registerPolicy("plugin", { id: "guard" });
+    controller.reconcile(source, connections);
+    await release();
+    await vi.waitFor(() => expect(remote.attachLocalModels).toHaveBeenCalledExactlyOnceWith([]));
+    expect(local.openLocalModelSource).not.toHaveBeenCalled();
+  });
+
+  it("closes a catalog reader's source when all connected hosts are locked", async () => {
+    const { controller, registry, remote, local, source, connections } = bridgeFixture();
+    await registry.setProtectionState({ defaultProtectAll: true });
+    controller.reconcile(source, connections);
+    await vi.waitFor(() => expect(remote.attachLocalModels).toHaveBeenCalledExactlyOnceWith([]));
+    expect(local.openLocalModelSource).not.toHaveBeenCalled();
+    expect(await controller.getLocalCatalog()).toEqual(local.models);
+    expect(local.closeLocalModelSource).toHaveBeenCalledTimes(1);
+    expect(remote.attachLocalModels).toHaveBeenCalledExactlyOnceWith([]);
   });
 
   it("attaches only the capabilities and limits advertised by the policy", async () => {
@@ -263,7 +350,7 @@ describe("local model bridge admission", () => {
         reasoning: true,
       },
     ];
-    registry.registerPolicy({
+    registry.registerPolicy("plugin", {
       id: "guard",
       filterModels: ({ models }) =>
         models.map((item) => {
@@ -294,7 +381,7 @@ describe("local model bridge admission", () => {
     const { controller, registry, remote, local, source, connections } = bridgeFixture();
     let changed!: () => void;
     let visible = false;
-    registry.registerPolicy({
+    registry.registerPolicy("plugin", {
       id: "models",
       subscribe(listener) {
         changed = listener;
@@ -338,11 +425,11 @@ describe("local model bridge admission", () => {
 
   it("preempts a stale async catalog filter when a protected host loses its policy", async () => {
     const { controller, registry, remote, local, source, connections } = bridgeFixture();
-    registry.setProtectionState({ defaultProtectAll: true });
+    await registry.setProtectionState({ defaultProtectAll: true });
     const evaluated = vi.spyOn(registry, "evaluateCatalog");
     const delayed = Promise.withResolvers<LocalModel[]>();
     const filterModels = vi.fn(() => delayed.promise);
-    const release = registry.registerPolicy({ id: "pending", filterModels });
+    const release = registry.registerPolicy("plugin", { id: "pending", filterModels });
     controller.reconcile(source, connections);
     await vi.waitFor(() => expect(filterModels).toHaveBeenCalled());
     await release();
@@ -354,39 +441,91 @@ describe("local model bridge admission", () => {
   });
 
   it.each(["remote_cancel", "host_disconnect", "source_disconnect", "policy_replaced"])(
-    "prevents dispatch and releases exactly once after %s during admission",
+    "releases prior reservations immediately and late approvals once on %s",
     async (reason) => {
       const { controller, registry, remote, local, source, connections } = bridgeFixture();
       const delayed = Promise.withResolvers<PluginLocalModelBridgeDecision>();
       const authorizeRequest = vi.fn(() => delayed.promise);
       const onCancel = vi.fn();
-      const release = registry.registerPolicy({ id: "guard", authorizeRequest });
+      const reserved = vi.fn();
+      registry.registerPolicy("quota", {
+        id: "reserve",
+        authorizeRequest: () => ({ allowed: true, onCancel: reserved }),
+      });
+      const release = registry.registerPolicy("plugin", { id: "guard", authorizeRequest });
       controller.reconcile(source, connections);
       await vi.waitFor(() => expect(controller.getStatus("remote")?.status).toBe("ready"));
       remote.emit({ type: "local_model_request", requestId: "waiting", body });
       remote.emit({ type: "local_model_request", requestId: "waiting", body });
-      expect(authorizeRequest).toHaveBeenCalledTimes(1);
+      await vi.waitFor(() => expect(authorizeRequest).toHaveBeenCalledTimes(1));
       if (reason === "remote_cancel")
         remote.emit({ type: "local_model_cancel", requestId: "waiting" });
       if (reason === "host_disconnect") controller.reconcile(source, new Map());
       if (reason === "source_disconnect") controller.reconcile(null, connections);
       if (reason === "policy_replaced") await release();
+      expect(reserved).toHaveBeenCalledExactlyOnceWith(reason, { dispatched: false });
       delayed.resolve({ allowed: true, onCancel });
       await vi.waitFor(() =>
         expect(onCancel).toHaveBeenCalledExactlyOnceWith(reason, { dispatched: false }),
       );
+      expect(reserved).toHaveBeenCalledTimes(1);
       expect(local.requestLocalModel).not.toHaveBeenCalled();
       expect(local.cancelLocalModel).not.toHaveBeenCalled();
       if (reason === "remote_cancel") expect(remote.sendLocalModelFrame).not.toHaveBeenCalled();
     },
   );
 
+  it("keeps a reused request ID isolated from a stale approval", async () => {
+    const { controller, registry, remote, local, source, connections } = bridgeFixture();
+    const first = Promise.withResolvers<PluginLocalModelBridgeDecision>();
+    const second = Promise.withResolvers<PluginLocalModelBridgeDecision>();
+    const authorizeRequest = vi.fn(() => second.promise).mockReturnValueOnce(first.promise);
+    const onCancel = vi.fn();
+    registry.registerPolicy("plugin", { id: "guard", authorizeRequest });
+    controller.reconcile(source, connections);
+    await vi.waitFor(() => expect(controller.getStatus("remote")?.status).toBe("ready"));
+    const request = { type: "local_model_request", requestId: "reused", body } as const;
+    remote.emit(request);
+    remote.emit({ type: "local_model_cancel", requestId: request.requestId });
+    remote.emit(request);
+    expect(authorizeRequest).toHaveBeenCalledTimes(2);
+    first.resolve({ allowed: true, onCancel });
+    await vi.waitFor(() =>
+      expect(onCancel).toHaveBeenCalledExactlyOnceWith("remote_cancel", { dispatched: false }),
+    );
+    expect(local.requestLocalModel).not.toHaveBeenCalled();
+    expect(remote.sendLocalModelFrame).not.toHaveBeenCalled();
+    remote.emit(request);
+    expect(authorizeRequest).toHaveBeenCalledTimes(2);
+    second.resolve({ allowed: true });
+    await vi.waitFor(() => expect(local.requestLocalModel).toHaveBeenCalledTimes(1));
+  });
+
+  it("settles an approval cancelled between registry completion and dispatch", async () => {
+    const { controller, registry, remote, local, source, connections } = bridgeFixture();
+    const approval = Promise.withResolvers<PluginLocalModelBridgeDecision>();
+    const onCancel = vi.fn();
+    registry.registerPolicy("plugin", { id: "guard", authorizeRequest: () => approval.promise });
+    controller.reconcile(source, connections);
+    await vi.waitFor(() => expect(controller.getStatus("remote")?.status).toBe("ready"));
+    remote.emit({ type: "local_model_request", requestId: "approved", body });
+    approval.resolve({ allowed: true, onCancel });
+    // Resume after the registry has accepted the decision but before the controller resumes.
+    await approval.promise;
+    remote.emit({ type: "local_model_cancel", requestId: "approved" });
+    await vi.waitFor(() =>
+      expect(onCancel).toHaveBeenCalledExactlyOnceWith("remote_cancel", { dispatched: false }),
+    );
+    expect(local.requestLocalModel).not.toHaveBeenCalled();
+    expect(remote.sendLocalModelFrame).not.toHaveBeenCalled();
+  });
+
   it("forwards a validated rewrite, accounts for frames, and ignores cancels after end", async () => {
     const { controller, registry, remote, local, source, connections } = bridgeFixture();
     const onFrame = vi.fn();
     const onCancel = vi.fn();
     const request = { ...body, options: { maxTokens: 12 } };
-    registry.registerPolicy({
+    registry.registerPolicy("plugin", {
       id: "quota",
       authorizeRequest: ({ advertisedModels, hostLabel }) =>
         hostLabel === "Office" && advertisedModels[0]?.id === "model"
@@ -419,7 +558,7 @@ describe("local model bridge admission", () => {
     const { controller, registry, remote, local, source, connections } = bridgeFixture();
     const onCancel = vi.fn();
     const onFrame = vi.fn();
-    const release = registry.registerPolicy({
+    const release = registry.registerPolicy("plugin", {
       id: "quota",
       authorizeRequest: () => ({ allowed: true, onCancel, onFrame }),
     });
@@ -443,7 +582,7 @@ describe("local model bridge admission", () => {
   it.each(["", "test/hidden"])("releases invalid or hidden rewrites (%s)", async (modelId) => {
     const { controller, registry, remote, local, source, connections } = bridgeFixture();
     const onCancel = vi.fn();
-    registry.registerPolicy({
+    registry.registerPolicy("plugin", {
       id: "invalid",
       authorizeRequest: () => ({
         allowed: true,
@@ -467,7 +606,10 @@ describe("local model bridge admission", () => {
   it("releases without charging when dispatch throws synchronously", async () => {
     const { controller, registry, remote, local, source, connections } = bridgeFixture();
     const onCancel = vi.fn();
-    registry.registerPolicy({ id: "quota", authorizeRequest: () => ({ allowed: true, onCancel }) });
+    registry.registerPolicy("plugin", {
+      id: "quota",
+      authorizeRequest: () => ({ allowed: true, onCancel }),
+    });
     local.requestLocalModel.mockImplementationOnce(() => {
       throw new Error("source closed");
     });
@@ -487,7 +629,7 @@ describe("local model bridge admission", () => {
     local.openLocalModelSource.mockReturnValueOnce(opening.promise);
     controller.reconcile(source, new Map());
     const beforeAttach = controller.getLocalCatalog();
-    registry.registerPolicy({ id: "hidden", filterModels: () => [] });
+    registry.registerPolicy("plugin", { id: "hidden", filterModels: () => [] });
     controller.reconcile(source, connections);
     opening.resolve({ models: local.models });
     const snapshot = await beforeAttach;

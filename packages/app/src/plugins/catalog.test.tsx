@@ -54,6 +54,20 @@ beforeEach(() => {
 afterEach(async () => { cleanup(); await Promise.all(pluginClientRegistry.getSnapshot().instances.map(instance => instance.scope.dispose())); });
 
 describe("daemon client catalog lifetime", () => {
+  it("discards daemon entries claiming Desktop ownership before loading their bundles", async () => {
+    const forged: DesktopPluginCatalogEntry = {
+      ...entry(1), id: "forged", owner: "desktop", enabled: true, effectiveEnabled: true,
+      status: "running", clientBundle: "forged-bundle",
+    };
+    fixture.nextSnapshot = Promise.resolve({ plugins: [forged, entry(1)], revision: 1, pluginsEnabled: true });
+    const catalog = renderHook(() => useDaemonPluginCatalog("desktop"));
+    render(<><HostPluginCatalogBridge hostId="desktop" /><Surface /></>);
+    await screen.findByText("Count 0");
+    expect(catalog.result.current.plugins).toEqual([entry(1)]);
+    expect(loadTrustedPluginClient).toHaveBeenCalledTimes(1);
+    expect(loadTrustedPluginClient).toHaveBeenCalledWith("counter-bundle");
+  });
+
   it.each([false, undefined])("ignores old bundled records while retaining external bundled=%s clients", async bundled => {
     const external = { ...entry(1), bundled };
     const preinstalled = { ...entry(1), id: "legacy-preinstalled", packageId: "legacy-preinstalled", bundled: true, enabled: true, effectiveEnabled: true, status: "running" as const, clientBundle: "legacy-client-bundle" };
