@@ -1915,14 +1915,14 @@ export const ko: TranslationResources = {
       label: "릴레이 서버 주소",
       history: "Relay 주소 기록",
       description:
-        "페어링 링크에서 호스트를 추가할 때 사용합니다. Web 앱과 데몬은 같은 릴레이에 연결해야 합니다. ws:// 또는 wss://를 입력하거나 비워 두어 링크의 주소를 사용하세요. 트래픽은 종단 간 암호화됩니다.",
+        "이 설정은 이 앱에서 여는 페어링 링크에만 적용되며 데몬 설정은 바뀌지 않습니다. 데몬과 같은 ws:// 또는 wss:// 주소를 사용하거나, 비워 두어 링크의 주소를 사용하세요.",
       invalid:
         "인증 정보, 쿼리 또는 프래그먼트가 없는 유효한 ws:// 또는 wss:// 주소를 입력하세요. 경로는 / 또는 /ws만 지원합니다.",
       save: "릴레이 주소 저장",
       saving: "저장 중...",
       saved: "릴레이 설정을 저장했습니다. 다음에 호스트를 추가할 때 적용됩니다.",
       desktopDescription:
-        "데스크톱에서는 이 주소를 로컬 데몬의 config.json에 저장하고 릴레이를 활성화하여 즉시 적용합니다. 비어 있지 않은 ws:// 또는 wss:// 주소를 입력하세요. Web 앱도 같은 릴레이를 사용해야 합니다. 트래픽은 종단 간 암호화됩니다.",
+        "ws:// 또는 wss:// 주소를 저장하거나 기록에서 선택하면 로컬 데몬에 즉시 적용됩니다. 릴레이의 켜짐/꺼짐 상태는 바뀌지 않습니다. 켜거나 끄려면 호스트에서 ‘기기 페어링’을 여세요. Web 앱에서도 같은 주소를 사용하세요.",
       desktopSaved:
         "로컬 데몬의 config.json에 저장하고 재시작 없이 즉시 적용했습니다. 새 페어링 링크는 이 주소를 사용합니다.",
       desktopUnavailable: "로컬 데몬의 연결이 끊어졌습니다. 설정을 저장할 수 없습니다.",
@@ -1930,23 +1930,32 @@ export const ko: TranslationResources = {
     device: {
       loadingOffer: "페어링 정보 불러오는 중...",
       failedToLoadOffer: "페어링 정보를 불러오지 못했습니다.",
-      relayDisabled:
-        "릴레이가 활성화되어 있지 않습니다. 기기를 페어링하려면 릴레이를 활성화하세요.",
-      enableTitle: "릴레이를 활성화하시겠습니까?",
+      relayEnabled: "릴레이: 켜짐",
+      relayDisabled: "릴레이: 꺼짐",
       enableDescription:
-        "릴레이를 사용하면 이 장치를 어디에서나 연결할 수 있습니다. 페어링 트래픽은 종단 간 암호화됩니다.",
-      relayDocs: "릴레이 작동 방식",
-      relayDocsAccessibility: "OMP Desktop 릴레이 작동 방식 읽기",
-      enableRelay: "릴레이 활성화",
-      enablingRelay: "활성화 중...",
-      notNow: "지금은 아님",
-      directConnectionHint:
-        "릴레이 없이 TCP, Tailscale 또는 다른 VPN을 통해 직접 연결하세요. QR 코드가 생성되지 않습니다.",
-      updateRequired: "OMP Desktop 데스크톱에서 릴레이를 활성화하려면 호스트를 업데이트하세요.",
+        "릴레이를 켜면 종단 간 암호화된 원격 접속용 페어링 링크와 QR 코드를 받을 수 있습니다.",
+      enableRelay: "릴레이 켜기",
+      disableRelay: "릴레이 끄기",
+      disableTitle: "릴레이를 끌까요?",
+      disableMessage:
+        "모든 릴레이 연결이 끊깁니다. 지금 릴레이를 사용 중이라면 이 연결도 끊깁니다. 릴레이를 다시 켜면 기존 링크를 다시 사용할 수 있습니다.",
+      rotate: "페어링 초기화",
+      rotateTitle: "릴레이 페어링을 초기화할까요?",
+      rotateMessage:
+        "이전 릴레이 링크가 모두 영구적으로 무효화되고 릴레이로 연결된 모든 기기의 연결이 끊깁니다. 새 링크로 다시 페어링해야 합니다. 직접 연결에는 영향이 없습니다.",
+      rotated:
+        "이전 링크가 무효화되었습니다. 아래의 새 링크나 QR 코드로 각 기기를 다시 페어링하세요.",
+      rotatedOff:
+        "이전 링크가 무효화되었습니다. 릴레이는 여전히 꺼져 있습니다. 릴레이를 켜면 새 링크와 QR 코드를 받을 수 있습니다.",
+      locked:
+        "릴레이 상태를 변경하려면 --relay, --no-relay 또는 PASEO_RELAY_ENABLED 설정 없이 데몬을 다시 시작하세요.",
+      localOnly:
+        "릴레이나 원격 연결에서는 초기화할 수 없습니다. 호스트에서 로컬로 연결하거나 SSH를 통해 호스트에서 {{command}} 명령을 실행하세요.",
+      updateRequired: "릴레이 페어링 기능을 모두 사용하려면 호스트의 데몬을 업데이트하세요.",
       unavailable: "페어링 정보를 사용할 수 없습니다.",
-      hint: "이 링크를 복사한 다음 다른 기기에서 OMP Desktop Web을 열고 호스트 추가 → 페어링 링크 붙여넣기를 선택하세요.",
+      hint: "QR 코드를 스캔하거나 다른 기기에서 OMP Desktop Web을 열고 호스트 추가 → 페어링 링크 붙여넣기를 선택하세요.",
       securityWarning:
-        "이 페어링 링크는 비밀번호처럼 취급하세요. 링크를 가진 사람은 누구나 이 데몬에 접근할 수 있습니다.",
+        "링크와 QR 코드를 안전하게 보관하세요. 둘 중 하나만 있어도 이 데몬에 접근할 수 있습니다.",
       qrUnavailable: "QR 코드를 사용할 수 없습니다.",
       qrAccessibility: "페어링 QR 코드",
       retry: "다시 시도",

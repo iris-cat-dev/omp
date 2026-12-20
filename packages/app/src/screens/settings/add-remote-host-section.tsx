@@ -109,8 +109,7 @@ export function AddRemoteHostSection() {
   const desktopRelayDirty =
     isDesktopApp &&
     parsedRelayDraft !== null &&
-    (localRelay?.enabled !== true ||
-      localRelay.endpoint !== parsedRelayDraft.endpoint ||
+    (localRelay?.endpoint !== parsedRelayDraft.endpoint ||
       localRelay.useTls !== parsedRelayDraft.useTls ||
       localRelay.publicEndpoint !== parsedRelayDraft.endpoint ||
       localRelay.publicUseTls !== parsedRelayDraft.useTls);
@@ -156,7 +155,6 @@ export function AddRemoteHostSection() {
           if (!parsed) throw new Error(t("pairing.relayAddress.invalid"));
           const updated = await patchConfig({
             relay: {
-              enabled: true,
               endpoint: parsed.endpoint,
               useTls: parsed.useTls,
               publicEndpoint: parsed.endpoint,

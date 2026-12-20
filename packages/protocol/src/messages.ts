@@ -1711,6 +1711,11 @@ export const DaemonGetStatusRequestSchema = z.object({
 export const DaemonGetPairingOfferRequestSchema = z.object({
   type: z.literal("daemon.get_pairing_offer.request"),
   requestId: z.string(),
+  qrFormat: z.literal("png").optional(),
+});
+
+export const DaemonRotatePairingOfferRequestSchema = DaemonGetPairingOfferRequestSchema.extend({
+  type: z.literal("daemon.rotate_pairing_offer.request"),
 });
 
 export const DaemonConfigReloadRequestSchema = z.object({
@@ -4015,6 +4020,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   QuickAskRequestSchema,
   DaemonGetStatusRequestSchema,
   DaemonGetPairingOfferRequestSchema,
+  DaemonRotatePairingOfferRequestSchema,
   DaemonConfigReloadRequestSchema,
   HubManagementDaemonConnectRequestSchema,
   HubManagementDaemonGetStatusRequestSchema,
@@ -4365,6 +4371,8 @@ export const ServerInfoStatusPayloadSchema = z
         imageGenerationCursor: z.boolean().optional(),
         // COMPAT(relayConfig): added in v0.2.6, remove gate after 2027-01-31.
         relayConfig: z.boolean().optional(),
+        relayEnabledMutable: z.boolean().optional(),
+        relayPairingRotation: z.boolean().optional(),
         // COMPAT(pushTokenRevocation): added in v0.3.2, remove gate after 2027-02-10.
         pushTokenRevocation: z.boolean().optional(),
         // COMPAT(plugins): added in v0.3.0, remove gate after 2027-08-07.
@@ -5740,9 +5748,14 @@ export const DaemonGetPairingOfferResponseSchema = z.object({
       requestId: z.string(),
       url: z.string(),
       qr: z.string().nullable().optional(),
+      qrDataUrl: z.string().nullable().optional(),
       relayEnabled: z.boolean(),
     })
     .passthrough(),
+});
+
+export const DaemonRotatePairingOfferResponseSchema = DaemonGetPairingOfferResponseSchema.extend({
+  type: z.literal("daemon.rotate_pairing_offer.response"),
 });
 
 export const DaemonConfigReloadResponseSchema = z.object({
@@ -8232,6 +8245,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   SendAgentMessageResponseMessageSchema,
   DaemonGetStatusResponseSchema,
   DaemonGetPairingOfferResponseSchema,
+  DaemonRotatePairingOfferResponseSchema,
   DaemonConfigReloadResponseSchema,
   HubManagementDaemonConnectResponseSchema,
   HubManagementDaemonGetStatusResponseSchema,

@@ -229,6 +229,7 @@ function createServer(options?: {
   logger?: ReturnType<typeof createLogger>;
   startPaused?: boolean;
   pluginRuntime?: SessionOptions["pluginRuntime"];
+  daemonRuntimeConfig?: SessionOptions["daemonRuntimeConfig"];
 }) {
   const daemonConfigStore = {
     onApply: vi.fn(() => () => {}),
@@ -243,6 +244,10 @@ function createServer(options?: {
       subscribe: vi.fn(() => () => {}),
       setAgentAttentionCallback: vi.fn(),
       getAgent: vi.fn(() => null),
+      supportsOmpTeamWorkflow: () => false,
+      supportsAntigravityTeamWorkflow: () => false,
+      supportsOmpTeamAccountSelection: () => false,
+      getTeamService: () => null,
       getMetricsSnapshot: vi.fn(() => ({
         totalAgents: 0,
         idleAgents: 0,
@@ -286,7 +291,7 @@ function createServer(options?: {
     undefined,
     undefined,
     createProviderSnapshotManagerStub().manager,
-    undefined,
+    options?.daemonRuntimeConfig,
     undefined,
     undefined,
     undefined,
@@ -992,11 +997,18 @@ describe("relay external socket reconnect behavior", () => {
   });
 
   test("reuses one session when switching from direct to relay with the same clientId", async () => {
-    const server = createServer();
+    const rotateRelayPairing = vi.fn(async () => undefined);
+    const server = createServer({
+      daemonRuntimeConfig: {
+        listen: "127.0.0.1:6767",
+        getRelayConfig: () => null,
+        rotateRelayPairing,
+      },
+    });
     const clientId = "cid-switch-path";
 
     const directSocket = new MockSocket();
-    await attachDirectAndHello({
+    const directInfo = await attachDirectAndHello({
       server,
       socket: directSocket,
       clientId,
@@ -1005,12 +1017,20 @@ describe("relay external socket reconnect behavior", () => {
     const session = sessionMock.instances[0];
 
     const relaySocket = new MockSocket();
-    await attachRelayAndHello({
+    const relayInfo = await attachRelayAndHello({
       server,
       socket: relaySocket,
       clientId,
     });
     expect(sessionMock.instances).toHaveLength(1);
+    expect(directInfo.features?.relayPairingRotation).toBe(true);
+    expect(relayInfo.features?.relayPairingRotation).toBe(false);
+    // A second transport must not replace the local client's advertised capabilities.
+    expect(sentServerInfoEnvelopes(directSocket)).toHaveLength(1);
+    const rotate = session.args.rotateRelayPairing;
+    if (typeof rotate !== "function") throw new Error("Missing rotation handler");
+    await expect(rotate(relaySocket)).rejects.toThrow(/local connection/);
+    expect(rotateRelayPairing).not.toHaveBeenCalled();
 
     const { onMessage } = session.args;
     expect(onMessage).toBeTypeOf("function");
@@ -1088,7 +1108,7 @@ describe("relay external socket reconnect behavior", () => {
     await server.close();
   });
 
-  test("sends status error when async binary frame handling fails", async () => {
+  test("reports a binary frame failure without exposing the handler error to Relay", async () => {
     const server = createServer();
 
     const socket = new MockSocket();
@@ -1114,16 +1134,15 @@ describe("relay external socket reconnect behavior", () => {
     );
 
     await vi.waitFor(() => {
-      expect(sentEnvelopes(socket).slice(sentBeforeFrame)).toContainEqual({
+      const replies = sentEnvelopes(socket).slice(sentBeforeFrame);
+      expect(replies).toContainEqual({
         type: "session",
         message: {
           type: "status",
-          payload: {
-            status: "error",
-            message: "Invalid message: binary exploded",
-          },
+          payload: { status: "error", message: expect.any(String) },
         },
       });
+      expect(JSON.stringify(replies)).not.toContain("binary exploded");
     });
 
     await server.close();

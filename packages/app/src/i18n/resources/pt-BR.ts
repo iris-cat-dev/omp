@@ -1945,14 +1945,14 @@ export const ptBR: TranslationResources = {
       label: "Endereço do servidor de relay",
       history: "Histórico de endereços Relay",
       description:
-        "Usado ao adicionar hosts por links de pareamento. O aplicativo Web e o daemon devem usar o mesmo relay. Use ws:// ou wss://, ou deixe em branco para usar o endereço do link. O tráfego continua criptografado de ponta a ponta.",
+        "Esta preferência só afeta os links de pareamento abertos neste aplicativo e não altera o daemon. Use o mesmo endereço ws:// ou wss:// do daemon ou deixe o campo em branco para usar o endereço do link.",
       invalid:
         "Informe um endereço ws:// ou wss:// válido, sem credenciais, consulta ou fragmento. Apenas os caminhos / ou /ws são aceitos.",
       save: "Salvar endereço do relay",
       saving: "Salvando...",
       saved: "A configuração foi salva e será aplicada na próxima vez que você adicionar um host.",
       desktopDescription:
-        "O aplicativo Desktop salva este endereço no config.json do daemon local, ativa o relay e aplica a configuração imediatamente. Informe um endereço ws:// ou wss:// não vazio. O aplicativo Web deve usar o mesmo relay. O tráfego continua criptografado de ponta a ponta.",
+        "Salve um endereço ws:// ou wss:// ou escolha um do histórico para aplicá-lo imediatamente ao daemon local. Isso não ativa nem desativa o relay. Para mudar o estado, abra Parear dispositivo no host. Use o mesmo endereço no aplicativo Web.",
       desktopSaved:
         "Salvo no config.json do daemon local e aplicado imediatamente, sem reiniciar. Os novos links de pareamento usarão este endereço.",
       desktopUnavailable:
@@ -1961,22 +1961,33 @@ export const ptBR: TranslationResources = {
     device: {
       loadingOffer: "Carregando oferta de pareamento...",
       failedToLoadOffer: "Falha ao carregar oferta de pareamento.",
-      relayDisabled: "Relay não está ativado. Ative o relay para parear um dispositivo.",
-      enableTitle: "Ativar o relay?",
+      relayEnabled: "Relay: ativado",
+      relayDisabled: "Relay: desativado",
       enableDescription:
-        "O relay permite conectar este dispositivo de qualquer lugar. O tráfego de pareamento é criptografado de ponta a ponta.",
-      relayDocs: "Como o relay funciona",
-      relayDocsAccessibility: "Leia como o relay do OMP Desktop funciona",
+        "Ative o relay para obter um link e um código QR de pareamento para acesso remoto com criptografia de ponta a ponta.",
       enableRelay: "Ativar relay",
-      enablingRelay: "Ativando...",
-      notNow: "Agora não",
-      directConnectionHint:
-        "Sem relay, conecte diretamente por TCP, Tailscale ou outra VPN. Nenhum código QR é criado.",
-      updateRequired: "Atualize o host para ativar o relay pelo OMP Desktop Desktop.",
+      disableRelay: "Desativar relay",
+      disableTitle: "Desativar o relay?",
+      disableMessage:
+        "Todas as sessões via relay serão desconectadas, inclusive a sua se usar o relay. Os links atuais voltarão a funcionar quando o relay for reativado.",
+      rotate: "Redefinir pareamento",
+      rotateTitle: "Redefinir o pareamento do relay?",
+      rotateMessage:
+        "Todos os links anteriores do relay serão revogados permanentemente e os dispositivos via relay serão desconectados. Será necessário pareá-los de novo. As conexões diretas não serão afetadas.",
+      rotated:
+        "Links antigos revogados. Pareie cada dispositivo novamente com o novo link ou código QR abaixo.",
+      rotatedOff:
+        "Links antigos revogados. O relay continua desativado. Ative-o para obter um novo link e código QR.",
+      locked:
+        "Para mudar o estado do relay, reinicie o daemon sem --relay, --no-relay ou PASEO_RELAY_ENABLED.",
+      localOnly:
+        "Não é possível redefinir o pareamento pelo relay ou por conexão remota. Conecte-se localmente no host ou execute {{command}} nele via SSH.",
+      updateRequired:
+        "Atualize o daemon do host para usar todos os controles de pareamento do relay.",
       unavailable: "Oferta de pareamento indisponível.",
-      hint: "Copie este link, abra o OMP Desktop Web em outro dispositivo e escolha Adicionar host → Colar link de pareamento.",
+      hint: "Leia o código QR ou abra o OMP Desktop Web em outro dispositivo e escolha Adicionar host → Colar link de pareamento.",
       securityWarning:
-        "Trate este link de pareamento como uma senha. Qualquer pessoa com o link pode acessar este daemon.",
+        "Mantenha o link e o código QR em sigilo. Qualquer pessoa com um deles pode acessar este daemon.",
       qrUnavailable: "QR code indisponível.",
       qrAccessibility: "Código QR de pareamento",
       retry: "Tentar novamente",

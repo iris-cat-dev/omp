@@ -566,6 +566,7 @@ export interface SessionOptions {
   serverId?: string;
   daemonVersion?: string;
   daemonRuntimeConfig?: DaemonRuntimeConfig;
+  rotateRelayPairing?: (source: object) => Promise<void>;
   getWebSocketRuntimeMetrics?: () => DaemonWebSocketRuntimeDiagnosticSnapshot | null;
 }
 
@@ -1076,7 +1077,8 @@ export class Session {
     });
     this.daemonSession = new DaemonSession({
       host: {
-        emit: (msg) => this.emit(msg),
+        emit: (msg, source) => this.emitForSource(msg, source),
+        rotateRelayPairing: options.rotateRelayPairing,
         emitLifecycleIntent: (intent) => this.emitLifecycleIntent(intent),
       },
       clientId: this.clientId,
@@ -2257,7 +2259,7 @@ export class Session {
       this.dispatchAgentTimelineMessage(msg, source) ??
       this.dispatchHubExecutionMessage(msg) ??
       this.dispatchAgentLifecycleMessage(msg) ??
-      this.dispatchAgentConfigMessage(msg) ??
+      this.dispatchAgentConfigMessage(msg, source) ??
       this.dispatchCheckoutMessage(msg) ??
       this.dispatchWorkspaceRecoveryMessage(msg) ??
       this.dispatchWorkspaceLabelMessage(msg) ??
@@ -2824,7 +2826,10 @@ export class Session {
     }
   }
 
-  private dispatchAgentConfigMessage(msg: SessionInboundMessage): Promise<void> | undefined {
+  private dispatchAgentConfigMessage(
+    msg: SessionInboundMessage,
+    source?: object,
+  ): Promise<void> | undefined {
     switch (msg.type) {
       case "set_agent_mode_request":
         return this.agentConfigSession.handleSetAgentModeRequest(msg);
@@ -2843,11 +2848,14 @@ export class Session {
       case "write_project_config_request":
         return this.projectConfigSession.handleWriteProjectConfigRequest(msg);
       default:
-        return this.dispatchDaemonConfigMessage(msg);
+        return this.dispatchDaemonConfigMessage(msg, source);
     }
   }
 
-  private dispatchDaemonConfigMessage(msg: SessionInboundMessage): Promise<void> | undefined {
+  private dispatchDaemonConfigMessage(
+    msg: SessionInboundMessage,
+    source?: object,
+  ): Promise<void> | undefined {
     switch (msg.type) {
       case "get_daemon_config_request":
         this.emit({
@@ -2858,7 +2866,8 @@ export class Session {
       case "daemon.get_status.request":
         return this.daemonSession.handleGetStatusRequest(msg);
       case "daemon.get_pairing_offer.request":
-        return this.daemonSession.handleGetPairingOfferRequest(msg);
+      case "daemon.rotate_pairing_offer.request":
+        return this.daemonSession.handleGetPairingOfferRequest(msg, source);
       case "daemon.config.reload.request":
         this.daemonSession.handleConfigReloadRequest(msg);
         return undefined;

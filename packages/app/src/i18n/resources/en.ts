@@ -2120,14 +2120,14 @@ export const en = {
       label: "Relay server address",
       history: "Relay address history",
       description:
-        "Used when adding hosts from pairing links. The Web app and daemon must connect to the same relay. Use ws:// or wss://; leave blank to use the address in the link. Pairing traffic stays end-to-end encrypted.",
+        "This preference only affects links you open in this app. Use the same ws:// or wss:// address as the daemon, or leave it blank to use the link’s address. Saving does not change the daemon.",
       invalid:
         "Enter a valid ws:// or wss:// address without credentials, a query, or a fragment. Only / or /ws paths are supported.",
       save: "Save relay address",
       saving: "Saving...",
       saved: "Relay setting saved. It will be applied the next time you add a host.",
       desktopDescription:
-        "Select a previous address to switch immediately, or enter a new address and save. Desktop writes to the local daemon's config.json and enables Relay without restarting. Enter a non-empty ws:// or wss:// address. The Web app must use the same Relay. Traffic remains end-to-end encrypted.",
+        "Save a ws:// or wss:// address or select one from history to update the local daemon immediately. This does not turn Relay on or off. To change that, open Pair device on the host. Use the same address in the Web app.",
       desktopSaved:
         "Saved to the local daemon's config.json and applied immediately; no restart is needed. New pairing links will use this address.",
       desktopUnavailable: "The local daemon is disconnected. Its configuration cannot be saved.",
@@ -2135,22 +2135,30 @@ export const en = {
     device: {
       loadingOffer: "Loading pairing offer...",
       failedToLoadOffer: "Failed to load pairing offer.",
-      relayDisabled: "Relay is not enabled. Enable relay to pair a device.",
-      enableTitle: "Enable relay?",
+      relayEnabled: "Relay: on",
+      relayDisabled: "Relay: off",
       enableDescription:
-        "Relay lets this device connect from anywhere. Pairing traffic is end-to-end encrypted.",
-      relayDocs: "How relay works",
-      relayDocsAccessibility: "Read how OMP Desktop relay works",
-      enableRelay: "Enable relay",
-      enablingRelay: "Enabling...",
-      notNow: "Not now",
-      directConnectionHint:
-        "Without relay, connect directly over TCP, Tailscale, or another VPN. No QR code is created.",
-      updateRequired: "Update the host to enable relay from OMP Desktop Desktop.",
+        "Turn on Relay to get a pairing link and QR code for end-to-end encrypted remote access.",
+      enableRelay: "Enable Relay",
+      disableRelay: "Disable Relay",
+      disableTitle: "Disable Relay?",
+      disableMessage:
+        "All Relay sessions will disconnect, including yours if you use Relay. Existing links will work again when Relay is re-enabled.",
+      rotate: "Reset pairing",
+      rotateTitle: "Reset Relay pairing?",
+      rotateMessage:
+        "This permanently revokes all previous Relay links and disconnects all Relay devices. Pair them again with a new link. Direct connections are unaffected.",
+      rotated: "Old links revoked. Pair each device again with the new link or QR code below.",
+      rotatedOff: "Old links revoked. Relay is still off. Enable it to get a new link and QR code.",
+      locked:
+        "To change Relay, restart the daemon without --relay, --no-relay or PASEO_RELAY_ENABLED.",
+      localOnly:
+        "You can’t reset pairing over Relay or a remote connection. Connect locally on the host or run {{command}} there via SSH.",
+      updateRequired: "Update the daemon on this host to use all Relay pairing controls.",
       unavailable: "Pairing offer unavailable.",
-      hint: "Copy this link, then open OMP Desktop Web on another device and choose Add host → Paste pairing link.",
+      hint: "Scan the QR code or open OMP Desktop Web on another device and choose Add host → Paste pairing link.",
       securityWarning:
-        "Treat this pairing link like a password. Anyone with it can access this daemon.",
+        "Keep the link and QR code private. Anyone with either can access this daemon.",
       qrUnavailable: "QR code unavailable.",
       qrAccessibility: "Pairing QR code",
       retry: "Retry",

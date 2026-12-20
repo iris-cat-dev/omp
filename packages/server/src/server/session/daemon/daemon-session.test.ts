@@ -285,6 +285,7 @@ describe("DaemonSession", () => {
       daemonRuntimeConfig: {
         listen: "127.0.0.1:6767",
         appBaseUrl: "https://app.example.test",
+        getPairingIdentity: () => ({ serverId: "stable-id", daemonPublicKeyB64: "active-key" }),
         getRelayConfig: () => ({
           enabled: true,
           endpoint: "relay.example.test:443",
@@ -318,6 +319,7 @@ describe("DaemonSession", () => {
       daemonRuntimeConfig: {
         listen: "127.0.0.1:6767",
         appBaseUrl: "https://app.example.test",
+        getPairingIdentity: () => ({ serverId: "stable-id", daemonPublicKeyB64: "active-key" }),
         getRelayConfig: () => ({
           enabled,
           endpoint: "relay.example.test:443",

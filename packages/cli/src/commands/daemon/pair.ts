@@ -10,12 +10,16 @@ import {
 } from "@omp-desktop/server";
 import { tryConnectToDaemon } from "../../utils/client.js";
 import { resolveLocalDaemonState } from "./local-daemon.js";
+import { verifyRelayDaemon, withRunningRelayDaemon } from "./relay.js";
 import { addJsonOption } from "../../utils/command-options.js";
 import { formatPairingInstructions } from "../../output/pairing.js";
 
 interface PairOptions {
   home?: string;
   json?: boolean;
+  format?: string;
+  rotate?: boolean;
+  yes?: boolean;
   relay?: boolean;
   relayAddress?: string;
 }
@@ -23,6 +27,7 @@ interface PairOptions {
 export interface PairCommandDependencies {
   resolveOffer: typeof resolveLocalPairingOffer;
   confirmRelay: typeof confirmRelayPairing;
+  confirmRotation: typeof confirmRelayRotation;
   printDirectGuidance: typeof printDirectConnectionGuidance;
   isInteractive: () => boolean;
   output: PairCommandOutput;
@@ -44,6 +49,8 @@ export interface PairingOffer {
 
 const PAIRING_DAEMON_RPC_TIMEOUT_MS = 1500;
 const RELAY_DOCS_URL = "https://paseo.sh/docs/security";
+const ROTATION_WARNING =
+  "Resetting relay pairing revokes all previous links and disconnects all relay devices. Each device must pair again. Direct connections are unaffected.";
 
 function createProcessOutput(): PairCommandOutput {
   return {
@@ -65,9 +72,18 @@ function createProcessOutput(): PairCommandOutput {
 
 export function pairCommand(): Command {
   return addJsonOption(new Command("pair").description("Print the daemon pairing QR code and link"))
+    .allowExcessArguments(false)
     .option("--home <path>", "OMP Desktop home directory (default: ~/.omp-desktop)")
     .option("--relay", "Enable relay without prompting")
     .option("--relay-address <address>", "Persist the relay WebSocket address before pairing")
+    .option(
+      "--rotate",
+      "Revoke previous relay links and devices without changing the relay setting",
+    )
+    .option(
+      "--yes",
+      "Confirm --rotate without prompting (required for JSON or non-interactive use)",
+    )
     .action(async (_options: PairOptions, command: Command) => {
       await runPairCommand(command.optsWithGlobals());
     });
@@ -127,12 +143,7 @@ async function resolveDaemonPairingOffer(
   if (!client) return null;
 
   try {
-    const serverInfo = client.getLastServerInfoMessage();
-    if (serverInfo?.serverId.trim() !== expectedServerId) {
-      throw new Error(
-        "The reachable daemon belongs to a different OMP Desktop home. Check --home or the daemon listen configuration.",
-      );
-    }
+    const serverInfo = verifyRelayDaemon(client, expectedServerId);
     if (serverInfo?.features?.daemonStatusRpc !== true) {
       throw new Error("Update the OMP Desktop daemon before pairing from this command.");
     }
@@ -178,6 +189,11 @@ async function resolveDaemonPairingOffer(
   }
 }
 
+async function confirmRelayRotation(): Promise<boolean> {
+  log.warn(ROTATION_WARNING);
+  return (await confirm({ message: "Reset relay pairing?", initialValue: false })) === true;
+}
+
 export async function confirmRelayPairing(): Promise<boolean> {
   log.message(
     "Your connection is end-to-end encrypted. The relay cannot read your code or messages.",
@@ -202,16 +218,61 @@ export async function runPairCommand(
   options: PairOptions,
   dependencyOverrides: Partial<PairCommandDependencies> = {},
 ): Promise<void> {
-  if (options.home) process.env.OMP_DESKTOP_HOME = options.home;
+  if (options.format?.trim().toLowerCase() === "json") options = { ...options, json: true };
   const dependencies: PairCommandDependencies = {
     resolveOffer: resolveLocalPairingOffer,
     confirmRelay: confirmRelayPairing,
+    confirmRotation: confirmRelayRotation,
     printDirectGuidance: printDirectConnectionGuidance,
     isInteractive: () => Boolean(process.stdin.isTTY && process.stdout.isTTY),
     output: createProcessOutput(),
     ...dependencyOverrides,
   };
 
+  const canPrompt = dependencies.isInteractive() && options.json !== true;
+  const fail = (code: string, message: string) => {
+    dependencies.output.writeStderr(
+      `${options.json ? JSON.stringify({ code, message }) : chalk.red(message)}\n`,
+    );
+    dependencies.output.setExitCode(1);
+  };
+  if (options.rotate) {
+    if (options.relay || options.relayAddress !== undefined) {
+      return fail(
+        "INVALID_OPTIONS",
+        "--rotate cannot be combined with --relay or --relay-address.",
+      );
+    }
+    if (!options.yes) {
+      if (!canPrompt) {
+        return fail("CONFIRMATION_REQUIRED", `${ROTATION_WARNING} Pass --yes to confirm --rotate.`);
+      }
+      if (!(await dependencies.confirmRotation())) {
+        return fail("ROTATION_CANCELLED", "Relay pairing reset cancelled.");
+      }
+    }
+    let pairing: PairingOffer;
+    try {
+      pairing = await withRunningRelayDaemon(options.home, async (client, features) => {
+        if (features?.relayPairingRotation === false) {
+          throw new Error(
+            "Reset relay pairing on the daemon host over loopback or a local socket.",
+          );
+        }
+        if (features?.daemonStatusRpc !== true || features.relayPairingRotation !== true) {
+          throw new Error("Update the OMP Desktop daemon before resetting relay pairing.");
+        }
+        const offer = await client.rotateDaemonPairingOffer();
+        return { relayEnabled: offer.relayEnabled, url: offer.url || null, qr: offer.qr ?? null };
+      });
+    } catch (error) {
+      return fail("ROTATION_FAILED", error instanceof Error ? error.message : String(error));
+    }
+    return outputPairingResult(pairing, options, dependencies.output);
+  }
+  if (options.yes) return fail("INVALID_OPTIONS", "--yes requires --rotate.");
+
+  if (options.home) process.env.OMP_DESKTOP_HOME = options.home;
   const paseoHome = resolvePaseoHome();
   const relayRequested = options.relay === true || Boolean(options.relayAddress);
   let pairing = await dependencies.resolveOffer({
@@ -220,7 +281,6 @@ export async function runPairCommand(
     relayAddress: options.relayAddress,
   });
 
-  const canPrompt = dependencies.isInteractive() && options.json !== true;
   if (!pairing.relayEnabled && canPrompt) {
     const shouldEnable = await dependencies.confirmRelay();
     if (!shouldEnable) {
@@ -241,6 +301,14 @@ function outputPairingResult(
   options: PairOptions,
   output: PairCommandOutput,
 ): void {
+  if (options.rotate && !pairing.relayEnabled) {
+    if (options.json) {
+      output.writeStdout(`${JSON.stringify({ relayEnabled: false, url: null, qr: null })}\n`);
+    } else {
+      output.success("Previous relay links revoked. Relay remains disabled.");
+    }
+    return;
+  }
   if (!pairing.relayEnabled || !pairing.url) {
     if (options.json) {
       output.writeStderr(
@@ -269,6 +337,7 @@ function outputPairingResult(
     return;
   }
 
+  if (options.rotate) output.success("Previous relay links revoked. Pair each device again.");
   output.writeStdout(
     formatPairingInstructions({
       url: pairing.url,

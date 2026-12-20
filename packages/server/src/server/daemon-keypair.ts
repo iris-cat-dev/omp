@@ -84,6 +84,13 @@ export async function loadOrCreateDaemonKeyPair(
     }
   }
 
+  const created = replaceDaemonKeyPair(paseoHome);
+  log?.info({ filePath }, "Saved daemon keypair");
+  return created;
+}
+
+export function replaceDaemonKeyPair(paseoHome: string): DaemonKeyPairBundle {
+  const filePath = path.join(paseoHome, KEYPAIR_FILENAME);
   const keyPair = generateKeyPair();
   const publicKeyB64 = exportPublicKey(keyPair.publicKey);
   const secretKeyB64 = exportSecretKey(keyPair.secretKey);
@@ -95,7 +102,5 @@ export async function loadOrCreateDaemonKeyPair(
   };
 
   writePrivateFileAtomicSync(filePath, JSON.stringify(payload, null, 2) + "\n");
-  log?.info({ filePath }, "Saved daemon keypair");
-
   return { keyPair, publicKeyB64 };
 }

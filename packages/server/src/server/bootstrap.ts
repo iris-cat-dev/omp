@@ -200,7 +200,7 @@ import { setupAutoArchiveOnMerge } from "./auto-archive-on-merge/index.js";
 import { wrapSessionMessage, type SessionOutboundMessage } from "./messages.js";
 import type { TerminalManager } from "../terminal/terminal-manager.js";
 import { createConfiguredTerminalManager } from "../terminal/terminal-manager-factory.js";
-import { loadOrCreateDaemonKeyPair } from "./daemon-keypair.js";
+import { loadOrCreateDaemonKeyPair, replaceDaemonKeyPair } from "./daemon-keypair.js";
 import type { RelayRuntime } from "./relay-runtime.js";
 import type { PushNotificationSender } from "./push/index.js";
 import { getOrCreateServerId } from "./server-id.js";
@@ -707,9 +707,10 @@ export async function createPaseoDaemon(
   });
 
   const serverId = getOrCreateServerId(config.paseoHome, { logger });
-  const daemonKeyPair = await loadOrCreateDaemonKeyPair(config.paseoHome, logger);
+  let daemonKeyPair = await loadOrCreateDaemonKeyPair(config.paseoHome, logger);
   let relayRuntime: RelayRuntime | null = null;
   let relayRuntimeInitPromise: Promise<void> | null = null;
+  let rotatingRelayKey = false;
   let daemonStopping = false;
   const managedProcesses = createBootstrapManagedProcessRegistry(config, logger);
   // Reconcile the helper-process ledger in the background so it never blocks the
@@ -1639,6 +1640,12 @@ export async function createPaseoDaemon(
                 },
                 desktopManaged: config.desktopManaged === true,
                 getRelayConfig,
+                relayEnabledMutable: config.relayEnabledMutable !== false,
+                getPairingIdentity() {
+                  if (rotatingRelayKey) throw new Error("Relay pairing rotation in progress");
+                  return { serverId, daemonPublicKeyB64: daemonKeyPair.publicKeyB64 };
+                },
+                rotateRelayPairing,
               },
               serviceProxyPublicBaseUrl,
               null,
@@ -1654,18 +1661,19 @@ export async function createPaseoDaemon(
               .start()
               .catch((error) => logger.error({ err: error }, "Plugin startup failed"));
             wsServer.beginAcceptingConnections();
-            const syncRelayRuntime = () => {
+            function syncRelayRuntime() {
+              if (daemonStopping || rotatingRelayKey) return;
               const relayConfig = getRelayConfig();
               if (relayRuntime) {
                 relayRuntime.updateConfig(relayConfig);
                 return;
               }
-              if (!relayConfig.enabled || daemonStopping || relayRuntimeInitPromise) {
+              if (!relayConfig.enabled || relayRuntimeInitPromise) {
                 return;
               }
               relayRuntimeInitPromise = loadRelayRuntimeModule()
                 .then(({ createRelayRuntime }) => {
-                  if (daemonStopping) return undefined;
+                  if (daemonStopping || rotatingRelayKey) return;
                   relayRuntime = createRelayRuntime({
                     config: getRelayConfig(),
                     logger,
@@ -1687,11 +1695,36 @@ export async function createPaseoDaemon(
                 .finally(() => {
                   relayRuntimeInitPromise = null;
                 });
-            };
+            }
+
+            async function rotateRelayPairing() {
+              if (rotatingRelayKey) throw new Error("Relay pairing rotation already in progress");
+              if (daemonStopping) throw new Error("Daemon is shutting down");
+              rotatingRelayKey = true;
+              try {
+                await relayRuntimeInitPromise;
+                await relayRuntime?.stop();
+                relayRuntime = null;
+                if (daemonStopping) throw new Error("Daemon is shutting down");
+                // The atomic rename and the in-memory swap share a synchronous
+                // commit point. On write failure the old key remains authoritative.
+                daemonKeyPair = replaceDaemonKeyPair(config.paseoHome);
+              } finally {
+                rotatingRelayKey = false;
+                // stop() is terminal. Rebuild with the latest config, including
+                // any edits received while waiting for the old sockets to drain.
+                syncRelayRuntime();
+              }
+              await relayRuntimeInitPromise;
+              if (!daemonStopping && getRelayConfig().enabled && !relayRuntime) {
+                throw new Error(
+                  "Pairing key rotated but relay failed to restart. Restart the daemon.",
+                );
+              }
+            }
+
             syncRelayRuntime();
-            daemonConfigStore.onChange(() => {
-              syncRelayRuntime();
-            });
+            daemonConfigStore.onChange(syncRelayRuntime);
           };
 
           logAndResolve().then(resolve, reject);

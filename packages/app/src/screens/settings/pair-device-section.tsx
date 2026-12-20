@@ -1,9 +1,13 @@
 import { useCallback, useMemo, useState } from "react";
-import { Text, View } from "react-native";
+import { Image, Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
 import * as Clipboard from "expo-clipboard";
-import { useMutation } from "@tanstack/react-query";
+import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { StyleSheet } from "react-native-unistyles";
+import type {
+  DaemonGetPairingOfferResponse,
+  ServerInfoStatusPayload,
+} from "@omp-desktop/protocol/messages";
 import {
   AdaptiveModalSheet,
   AdaptiveTextInput,
@@ -15,6 +19,8 @@ import { useFetchQuery } from "@/data/query";
 import { daemonPairingOfferQueryKey } from "@/data/daemon-pairing";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
+import { useSessionStore } from "@/stores/session-store";
+import { confirmDialog } from "@/utils/confirm-dialog";
 import { SettingsSection } from "./settings-section";
 
 export function PairDeviceSection({ serverId }: { serverId: string }) {
@@ -36,6 +42,7 @@ export function PairDeviceSection({ serverId }: { serverId: string }) {
           visible
           header={header}
           onClose={handleClose}
+          sizeContentToCurrentSnapPoint
           testID="pair-device-modal"
         >
           <PairDeviceOffer serverId={serverId} />
@@ -45,103 +52,263 @@ export function PairDeviceSection({ serverId }: { serverId: string }) {
   );
 }
 
+type RelayAction = "enable" | "disable" | "rotate";
+
 function PairDeviceOffer({ serverId }: { serverId: string }) {
   const { t } = useTranslation();
   const client = useHostRuntimeClient(serverId);
   const isConnected = useHostRuntimeIsConnected(serverId);
   const { patchConfig } = useDaemonConfig(serverId);
-  const features = client?.getLastServerInfoMessage()?.features;
+  const features = useSessionStore((state) => state.sessions[serverId]?.serverInfo?.features);
+  const queryClient = useQueryClient();
+  const queryKey = daemonPairingOfferQueryKey(serverId);
   const supportsPairing = features?.daemonStatusRpc === true;
   const pairing = useFetchQuery({
-    queryKey: daemonPairingOfferQueryKey(serverId),
+    queryKey,
     queryFn: async () => {
       if (!client) throw new Error(t("workspace.terminal.hostDisconnected"));
-      return client.getDaemonPairingOffer();
+      return client.getDaemonPairingOffer({ qrFormat: "png" });
     },
     enabled: isConnected && supportsPairing,
     dataShape: "value",
     staleTimeMs: 0,
+    gcTime: 0,
     retry: false,
   });
-  const enableRelay = useMutation({
-    mutationFn: async () => {
+  const change = useMutation({
+    gcTime: 0,
+    mutationFn: async (action: RelayAction) => {
       if (!isConnected || !client) throw new Error(t("workspace.terminal.hostDisconnected"));
-      if (features?.relayConfig !== true) throw new Error(t("pairing.device.updateRequired"));
-      const config = await patchConfig({ relay: { enabled: true } });
+      if (action === "rotate") {
+        return client.rotateDaemonPairingOffer({ qrFormat: "png" });
+      }
+      const config = await patchConfig({ relay: { enabled: action === "enable" } });
       if (!config) throw new Error(t("workspace.terminal.hostDisconnected"));
-      await pairing.refetch({ throwOnError: true });
+      return null;
+    },
+    onSettled: async (offer) => {
+      if (offer) {
+        queryClient.setQueryData(queryKey, offer);
+      } else {
+        // A config push may already be refreshing the offer. Also reconcile ambiguous RPC failures.
+        await pairing.refetch({ cancelRefetch: false });
+      }
     },
   });
-  const copyLink = useMutation({
-    mutationFn: async () => {
-      if (pairing.data?.url) await Clipboard.setStringAsync(pairing.data.url);
-    },
-  });
-  const handleEnable = useCallback(() => enableRelay.mutate(), [enableRelay]);
-  const handleCopy = useCallback(() => copyLink.mutate(), [copyLink]);
+  const enabled = pairing.data?.relayEnabled;
+  const busy = change.isPending || pairing.isFetching;
+  const handleToggle = useCallback(async () => {
+    if (enabled) {
+      const confirmed = await confirmDialog({
+        title: t("pairing.device.disableTitle"),
+        message: t("pairing.device.disableMessage"),
+        confirmLabel: t("pairing.device.disableRelay"),
+        destructive: true,
+      });
+      if (!confirmed) return;
+    }
+    change.mutate(enabled ? "disable" : "enable");
+  }, [change, enabled, t]);
+  const handleRotate = useCallback(async () => {
+    const confirmed = await confirmDialog({
+      title: t("pairing.device.rotateTitle"),
+      message: t("pairing.device.rotateMessage"),
+      confirmLabel: t("pairing.device.rotate"),
+      destructive: true,
+    });
+    if (confirmed) change.mutate("rotate");
+  }, [change, t]);
   const handleRetry = useCallback(() => {
     void pairing.refetch();
   }, [pairing]);
 
-  if (!isConnected)
+  if (!isConnected || !client)
     return <Alert variant="error" description={t("workspace.terminal.hostDisconnected")} />;
   if (!supportsPairing)
     return <Alert variant="warning" description={t("pairing.device.updateRequired")} />;
   if (pairing.isPending) return <Text style={styles.text}>{t("pairing.device.loadingOffer")}</Text>;
   if (pairing.error) {
     return (
-      <Alert variant="error" description={pairing.error.message}>
-        <Button onPress={handleRetry} testID="pair-device-retry">
-          {t("pairing.device.retry")}
-        </Button>
-      </Alert>
-    );
-  }
-  if (!pairing.data?.relayEnabled) {
-    return (
-      <View style={styles.content}>
-        <Text style={styles.text}>{t("pairing.device.enableDescription")}</Text>
-        {enableRelay.error ? (
-          <Alert variant="error" description={enableRelay.error.message} />
-        ) : null}
-        {features?.relayConfig === true ? (
-          <Button
-            onPress={handleEnable}
-            disabled={enableRelay.isPending}
-            testID="pair-device-enable-relay"
-          >
-            {t(
-              enableRelay.isPending ? "pairing.device.enablingRelay" : "pairing.device.enableRelay",
-            )}
-          </Button>
-        ) : (
-          <Alert variant="warning" description={t("pairing.device.updateRequired")} />
-        )}
-      </View>
-    );
-  }
-  if (!pairing.data.url) {
-    return (
-      <Alert variant="warning" description={t("pairing.device.unavailable")}>
-        <Button onPress={handleRetry} testID="pair-device-retry">
+      <Alert
+        variant="error"
+        title={t("pairing.device.failedToLoadOffer")}
+        description={pairing.error.message}
+      >
+        <Button onPress={handleRetry} disabled={busy} testID="pair-device-retry">
           {t("pairing.device.retry")}
         </Button>
       </Alert>
     );
   }
   return (
+    <View style={styles.content}>
+      <RelayControls
+        features={features}
+        enabled={pairing.data.relayEnabled}
+        busy={busy}
+        pending={change.isPending ? change.variables : undefined}
+        onToggle={handleToggle}
+        onRotate={handleRotate}
+      />
+      {change.error ? (
+        <Alert variant="error" description={change.error.message} testID="pair-device-error" />
+      ) : null}
+      {!busy && change.data?.url === pairing.data.url ? (
+        <Alert
+          variant="success"
+          description={t(enabled ? "pairing.device.rotated" : "pairing.device.rotatedOff")}
+          testID="pair-device-rotated"
+        />
+      ) : null}
+      <PairingDetails busy={busy} offer={pairing.data} onRetry={handleRetry} />
+    </View>
+  );
+}
+
+function PairingDetails({
+  busy,
+  offer,
+  onRetry,
+}: {
+  busy: boolean;
+  offer: DaemonGetPairingOfferResponse["payload"];
+  onRetry: () => void;
+}) {
+  const { t } = useTranslation();
+  if (busy) return <Text style={styles.text}>{t("pairing.device.loadingOffer")}</Text>;
+  if (!offer.relayEnabled) {
+    return <Text style={styles.text}>{t("pairing.device.enableDescription")}</Text>;
+  }
+  if (offer.url) {
+    return <PairDeviceLink key={offer.url} url={offer.url} qrDataUrl={offer.qrDataUrl} />;
+  }
+  return (
+    <Alert variant="warning" description={t("pairing.device.unavailable")}>
+      <Button onPress={onRetry} testID="pair-device-retry">
+        {t("pairing.device.retry")}
+      </Button>
+    </Alert>
+  );
+}
+
+function RelayControls({
+  features,
+  enabled,
+  busy,
+  pending,
+  onToggle,
+  onRotate,
+}: {
+  features: NonNullable<ServerInfoStatusPayload["features"]>;
+  enabled: boolean;
+  busy: boolean;
+  pending?: RelayAction;
+  onToggle: () => void;
+  onRotate: () => void;
+}) {
+  const { t } = useTranslation();
+  const canToggle = features.relayConfig === true && features.relayEnabledMutable !== false;
+  const rotation = features.relayPairingRotation;
+  return (
+    <View style={styles.content}>
+      <View style={styles.controls}>
+        <Text style={styles.status} testID="pair-device-relay-status">
+          {t(enabled ? "pairing.device.relayEnabled" : "pairing.device.relayDisabled")}
+        </Text>
+        {canToggle ? (
+          <Button
+            variant={enabled ? "outline" : "default"}
+            size="sm"
+            onPress={onToggle}
+            disabled={busy}
+            loading={pending === "enable" || pending === "disable"}
+            testID={enabled ? "pair-device-disable-relay" : "pair-device-enable-relay"}
+          >
+            {t(enabled ? "pairing.device.disableRelay" : "pairing.device.enableRelay")}
+          </Button>
+        ) : null}
+        {rotation === true ? (
+          <Button
+            variant="outline"
+            size="sm"
+            onPress={onRotate}
+            disabled={busy}
+            loading={pending === "rotate"}
+            testID="pair-device-rotate"
+          >
+            {t("pairing.device.rotate")}
+          </Button>
+        ) : null}
+      </View>
+      {features.relayEnabledMutable === false ? (
+        <Alert
+          variant="info"
+          description={t("pairing.device.locked")}
+          testID="pair-device-locked"
+        />
+      ) : null}
+      {features.relayConfig !== true || rotation === undefined ? (
+        <Alert variant="warning" description={t("pairing.device.updateRequired")} />
+      ) : null}
+      {rotation === false ? (
+        <Alert
+          variant="info"
+          description={t("pairing.device.localOnly", {
+            command: "omp-desktop daemon pair --rotate",
+          })}
+          testID="pair-device-local-only"
+        />
+      ) : null}
+    </View>
+  );
+}
+
+function PairDeviceLink({ url, qrDataUrl }: { url: string; qrDataUrl?: string | null }) {
+  const { t } = useTranslation();
+  const [qrFailed, setQrFailed] = useState(false);
+  const qrSource = useMemo(
+    () => (qrDataUrl?.startsWith("data:image/png;base64,") ? { uri: qrDataUrl } : null),
+    [qrDataUrl],
+  );
+  const copyLink = useMutation({
+    mutationFn: async () => {
+      if (!(await Clipboard.setStringAsync(url))) {
+        throw new Error(t("workspace.tabs.toasts.copyFailed"));
+      }
+    },
+  });
+  const handleCopy = useCallback(() => copyLink.mutate(), [copyLink]);
+  const handleQrError = useCallback(() => setQrFailed(true), []);
+  return (
     <View style={styles.content} testID="pair-device-content">
       <Text style={styles.text}>{t("pairing.device.hint")}</Text>
+      {!qrFailed && qrSource ? (
+        <Image
+          source={qrSource}
+          style={styles.qr}
+          resizeMode="contain"
+          accessibilityLabel={t("pairing.device.qrAccessibility")}
+          onError={handleQrError}
+          testID="pair-device-qr"
+        />
+      ) : (
+        <Text style={styles.text}>{t("pairing.device.qrUnavailable")}</Text>
+      )}
       <AdaptiveTextInput
-        initialValue={pairing.data.url}
-        resetKey={pairing.data.url}
+        initialValue={url}
+        resetKey={url}
         readOnly
         selectTextOnFocus
         style={styles.input}
         accessibilityLabel={t("pairing.link.label")}
         testID="pair-device-link"
       />
-      <Button onPress={handleCopy} disabled={copyLink.isPending} testID="pair-device-copy-link">
+      <Button
+        variant="default"
+        onPress={handleCopy}
+        loading={copyLink.isPending}
+        testID="pair-device-copy-link"
+      >
         {t(copyLink.isSuccess ? "pairing.device.copied" : "pairing.device.copy")}
       </Button>
       {copyLink.error ? <Alert variant="error" description={copyLink.error.message} /> : null}
@@ -152,8 +319,22 @@ function PairDeviceOffer({ serverId }: { serverId: string }) {
 
 const styles = StyleSheet.create((theme) => ({
   content: { gap: theme.spacing[3] },
+  controls: {
+    flexDirection: "row",
+    flexWrap: "wrap",
+    alignItems: "center",
+    gap: theme.spacing[2],
+  },
+  status: {
+    flexGrow: 1,
+    color: theme.colors.foreground,
+    fontSize: theme.fontSize.base,
+    fontWeight: theme.fontWeight.semibold,
+  },
+  qr: { width: "100%", maxWidth: 248, aspectRatio: 1, alignSelf: "center" },
   text: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.base },
   input: {
+    minWidth: 0,
     backgroundColor: theme.colors.surface2,
     borderRadius: theme.borderRadius.lg,
     padding: theme.spacing[3],
