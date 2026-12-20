@@ -2290,6 +2290,11 @@ export const ar: TranslationResources = {
           queue: "طابور",
         },
       },
+      composerPrediction: {
+        label: "اقتراح رسالة متابعة",
+        description:
+          "في محادثات OMP، اضغط Tab أو السهم الأيمن لإضافة الاقتراح إلى المسودة. يستهلك توليد الاقتراحات رموزًا إضافية من النموذج.",
+      },
       terminalScrollback: {
         label: "التمرير Terminal",
         description: "يتم الاحتفاظ بالخطوط في المخزن المؤقت الطرفي المدمج",

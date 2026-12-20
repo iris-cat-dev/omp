@@ -2580,6 +2580,11 @@ export const en = {
           queue: "Queue",
         },
       },
+      composerPrediction: {
+        label: "Suggest a follow-up message",
+        description:
+          "In OMP chats, press Tab or Right Arrow to add a suggestion to your draft. Generating suggestions uses extra model tokens.",
+      },
       terminalScrollback: {
         label: "Terminal scrollback",
         description: "Lines kept in the built-in terminal buffer",

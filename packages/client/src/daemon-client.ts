@@ -2109,6 +2109,18 @@ export class DaemonClient {
     });
   }
 
+  async predictAgentNextMessage(agentId: string, turnId: string): Promise<string | null> {
+    if (this.lastServerInfoMessage?.features?.agentComposerPrediction !== true) return null;
+    const { text } = await this.sendCorrelatedSessionRequest({
+      message: { type: "agent.composer_prediction.request", agentId, turnId },
+      responseType: "agent.composer_prediction.response",
+      timeout: 20_000,
+      selectPayload: (payload) =>
+        payload.agentId === agentId && payload.turnId === turnId ? payload : null,
+    });
+    return text;
+  }
+
   private async requestAgentBtw<const Action extends AgentBtwRequestMessage["action"]>(
     agentId: string,
     action: Action,

@@ -1405,6 +1405,13 @@ class OmpCliRuntimeSession implements OmpRuntimeSession {
     });
   }
 
+  async predictNextMessage(): Promise<string | null> {
+    const result = z
+      .object({ text: z.string().nullable() })
+      .parse(await this.request({ type: "predict_next_message" }, 18_000));
+    return result.text;
+  }
+
   respondToExtensionUiRequest(id: string, response: OmpExtensionUiResponse): void {
     this.process.send({ type: "extension_ui_response", id, ...response });
   }

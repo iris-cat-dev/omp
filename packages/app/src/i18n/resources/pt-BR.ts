@@ -2345,6 +2345,11 @@ export const ptBR: TranslationResources = {
           queue: "Fila",
         },
       },
+      composerPrediction: {
+        label: "Sugerir uma mensagem de acompanhamento",
+        description:
+          "Em conversas do OMP, pressione Tab ou a seta para a direita para adicionar a sugestão ao rascunho. Gerar sugestões consome tokens adicionais do modelo.",
+      },
       terminalScrollback: {
         label: "Scrollback do terminal",
         description: "Linhas mantidas no buffer do terminal integrado",

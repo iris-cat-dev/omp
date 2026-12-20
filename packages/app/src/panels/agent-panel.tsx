@@ -2457,6 +2457,7 @@ function ActiveAgentComposer({
         workspaceId={workspaceId}
         externalKeyboardShift
         isPaneFocused={isPaneFocused}
+        liveAgentComposer
         value={agentInputDraft.text}
         onChangeText={agentInputDraft.editText}
         textReplacementKey={agentInputDraft.textReplacementKey}

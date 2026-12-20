@@ -296,6 +296,12 @@ function ChatBehaviorSection({
     },
     [updateSettings],
   );
+  const handleComposerPredictionChange = useCallback(
+    (composerPrediction: boolean) => {
+      void updateSettings({ composerPrediction });
+    },
+    [updateSettings],
+  );
 
   return (
     <>
@@ -342,6 +348,23 @@ function ChatBehaviorSection({
               accessibilityLabel={t("settings.general.showTurnFileChanges.label")}
             />
           </View>
+          {isElectronRuntime() ? (
+            <View style={[settingsStyles.row, settingsStyles.rowBorder]}>
+              <View style={settingsStyles.rowContent}>
+                <Text style={settingsStyles.rowTitle}>
+                  {t("settings.general.composerPrediction.label")}
+                </Text>
+                <Text style={settingsStyles.rowHint}>
+                  {t("settings.general.composerPrediction.description")}
+                </Text>
+              </View>
+              <Switch
+                value={settings.composerPrediction}
+                onValueChange={handleComposerPredictionChange}
+                accessibilityLabel={t("settings.general.composerPrediction.label")}
+              />
+            </View>
+          ) : null}
         </View>
       </SettingsSection>
       <ChatDetailsSection />

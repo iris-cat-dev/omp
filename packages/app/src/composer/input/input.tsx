@@ -53,6 +53,7 @@ import { RenderProfile } from "@/utils/render-profiler";
 import { useComposerHeight } from "./height";
 import { attachComposerContextMenu } from "./context-menu";
 import { resolveComposerInputMode, type ComposerInputMode } from "@/composer/input-mode";
+import { ComposerPredictionGhost, useComposerPrediction, type PredictionGhost } from "./prediction";
 import type { NativePastedFile } from "@/composer/native-pasted-image";
 import {
   EditingTextInput,
@@ -123,6 +124,10 @@ export interface MessageInputProps {
   isAttachmentPasteDisabled?: boolean;
   onPasteImages?: (files: readonly NativePastedFile[]) => void;
   client: DaemonClient | null;
+  liveOmpAgentId?: string;
+  liveOmpModel?: string | null;
+  composerPredictionEnabled?: boolean;
+  composerPredictionBlocked?: boolean;
   placeholder?: string;
   autoFocus?: boolean;
   autoFocusKey?: string;
@@ -187,7 +192,9 @@ type WebTextInputKeyPressEvent = NativeSyntheticEvent<
     metaKey?: boolean;
     ctrlKey?: boolean;
     shiftKey?: boolean;
-    // Web-only: present on DOM KeyboardEvent during IME composition (CJK input).
+    altKey?: boolean;
+    // Web-only: present on the DOM KeyboardEvent.
+    repeat?: boolean;
     isComposing?: boolean;
     keyCode?: number;
   }
@@ -344,26 +351,39 @@ interface DesktopKeyPressContext {
   onSubmitOverride: ((text: string) => boolean) | undefined;
   handleAlternateSendAction: () => void;
   handleDefaultSendAction: () => void;
+  acceptPrediction: (() => boolean) | undefined;
+}
+
+function handleComposerEditorKey(
+  event: WebTextInputKeyPressEvent,
+  ctx: DesktopKeyPressContext,
+): boolean {
+  const { nativeEvent } = event;
+  if (isImeComposingKeyboardEvent(nativeEvent)) return true;
+  if (
+    ctx.onKeyPressCallback?.({
+      key: nativeEvent.key,
+      preventDefault: () => event.preventDefault(),
+      input: ctx.input,
+    })
+  )
+    return true;
+
+  const { key, shiftKey, metaKey, ctrlKey, altKey, repeat } = nativeEvent;
+  if (key !== "Tab" && key !== "ArrowRight") return false;
+  if (shiftKey || metaKey || ctrlKey || altKey || repeat || event.defaultPrevented) return false;
+  if (!ctx.acceptPrediction?.()) return false;
+  event.preventDefault();
+  return true;
 }
 
 function handleDesktopKeyPressImpl(
   event: WebTextInputKeyPressEvent,
   ctx: DesktopKeyPressContext,
 ): void {
-  if (isImeComposingKeyboardEvent(event.nativeEvent)) return;
-
-  if (ctx.onKeyPressCallback) {
-    const handled = ctx.onKeyPressCallback({
-      key: event.nativeEvent.key,
-      preventDefault: () => event.preventDefault(),
-      input: ctx.input,
-    });
-    if (handled) return;
-  }
-
-  const { shiftKey, metaKey, ctrlKey } = event.nativeEvent;
-
-  if (event.nativeEvent.key !== "Enter") return;
+  if (handleComposerEditorKey(event, ctx)) return;
+  const { key, shiftKey, metaKey, ctrlKey } = event.nativeEvent;
+  if (key !== "Enter") return;
   if (!ctx.submitOnEnter) return;
   if (shiftKey) return;
   if (!ctx.disabled && ctx.onSubmitOverride?.(ctx.input.text)) {
@@ -542,6 +562,7 @@ interface ComposerTextSurfaceProps {
   focusHintVisible: boolean;
   focusInputKeys: ShortcutChord | null | undefined;
   focusHintLabel: string;
+  predictionGhost: PredictionGhost | null;
 }
 
 /**
@@ -566,7 +587,7 @@ function ComposerTextSurface(props: ComposerTextSurfaceProps): React.ReactElemen
         dataSet={COMPOSER_INPUT_DATASET}
         initialValue={props.value}
         onChangeText={props.onChangeText}
-        placeholder={props.placeholder}
+        placeholder={props.predictionGhost ? "" : props.placeholder}
         accessibilityLabel={props.accessibilityLabel}
         onFocus={props.onFocus}
         onBlur={props.onBlur}
@@ -580,8 +601,9 @@ function ComposerTextSurface(props: ComposerTextSurfaceProps): React.ReactElemen
         onPasteError={props.onPasteError}
         autoFocus={props.autoFocus}
       />
+      {props.predictionGhost ? <ComposerPredictionGhost ghost={props.predictionGhost} /> : null}
       <FocusHint
-        visible={props.focusHintVisible}
+        visible={props.focusHintVisible && !props.predictionGhost}
         focusInputKeys={props.focusInputKeys}
         label={props.focusHintLabel}
       />
@@ -880,8 +902,36 @@ function resolveMessageInputProps(props: MessageInputProps): ResolvedMessageInpu
   };
 }
 
+function resolvePredictionAvailability(
+  props: MessageInputProps,
+  input: ResolvedMessageInputProps,
+  activeComposer: boolean,
+) {
+  return {
+    enabled:
+      props.liveOmpAgentId !== undefined &&
+      activeComposer &&
+      props.composerPredictionEnabled === true,
+    blocked:
+      input.disabled ||
+      input.hasExternalContent ||
+      input.attachments.length > 0 ||
+      props.composerPredictionBlocked === true,
+  };
+}
+
+function composerMeasurementText(
+  ghost: PredictionGhost | null,
+  predictionEnabled: boolean,
+  nativeText: string,
+  draft: string,
+): string {
+  return ghost?.text ?? (predictionEnabled ? nativeText : draft);
+}
+
 export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
   function MessageInput(props, ref) {
+    const input = resolveMessageInputProps(props);
     const {
       value,
       onChangeText,
@@ -926,7 +976,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       readOnly,
       textReplacementKey,
       submitLabel,
-    } = resolveMessageInputProps(props);
+    } = input;
     const mode = resolveComposerInputMode(inputMode);
     const { t } = useTranslation();
     const isCompact = useIsCompactFormFactor();
@@ -950,8 +1000,22 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     const selectionRef = useRef({ start: value.length, end: value.length });
     const appliedTextReplacementKeyRef = useRef(textReplacementKey);
     const webTextareaRef = useRef<HTMLElement | null>(null);
+    const { isActiveComposer } = useComposerKeyboardScope();
+    const prediction = resolvePredictionAvailability(props, input, isActiveComposer);
+    const {
+      ghost,
+      getAcceptableText,
+      invalidate: invalidatePrediction,
+    } = useComposerPrediction({
+      client,
+      agentId: props.liveOmpAgentId,
+      model: props.liveOmpModel,
+      ...prediction,
+      readOnly,
+      textInputRef,
+    });
     const composerHeight = useComposerHeight({
-      value,
+      value: composerMeasurementText(ghost, prediction.enabled, valueRef.current, value),
       textareaRef: webTextareaRef,
       minHeight: MIN_INPUT_HEIGHT,
       maxHeight: maxInputHeight,
@@ -975,6 +1039,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
 
     const replaceText = useCallback(
       (nextText: string, selection?: { start: number; end: number }) => {
+        invalidatePrediction();
         updateComposerHeightForText?.(valueRef.current, nextText);
         valueRef.current = nextText;
         updateLiveTextPresence(nextText);
@@ -982,7 +1047,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         textInputRef.current?.replaceText(nextText, selection);
         onChangeText(nextText);
       },
-      [onChangeText, updateComposerHeightForText, updateLiveTextPresence],
+      [invalidatePrediction, onChangeText, updateComposerHeightForText, updateLiveTextPresence],
     );
 
     useImperativeHandle(ref, () => ({
@@ -1010,11 +1075,18 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     useEffect(() => {
       if (appliedTextReplacementKeyRef.current === textReplacementKey) return;
       appliedTextReplacementKeyRef.current = textReplacementKey;
+      invalidatePrediction();
       updateComposerHeightForText?.(valueRef.current, value);
       valueRef.current = value;
       updateLiveTextPresence(value);
       textInputRef.current?.replaceText(value);
-    }, [textReplacementKey, updateComposerHeightForText, updateLiveTextPresence, value]);
+    }, [
+      invalidatePrediction,
+      textReplacementKey,
+      updateComposerHeightForText,
+      updateLiveTextPresence,
+      value,
+    ]);
 
     useEffect(() => {
       return () => {
@@ -1158,6 +1230,14 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         onSubmitOverride,
         handleAlternateSendAction,
         handleDefaultSendAction,
+        acceptPrediction: ghost
+          ? () => {
+              const text = getAcceptableText();
+              if (text === null) return false;
+              replaceText(text, { start: text.length, end: text.length });
+              return true;
+            }
+          : undefined,
       });
     }
 
@@ -1204,12 +1284,14 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
 
     const handleInputChange = useCallback(
       (nextValue: string) => {
-        updateComposerHeightForText?.(valueRef.current, nextValue);
+        if (!ghost?.text.startsWith(nextValue)) {
+          updateComposerHeightForText?.(valueRef.current, nextValue);
+        }
         valueRef.current = nextValue;
         updateLiveTextPresence(nextValue);
         onChangeText(nextValue);
       },
-      [onChangeText, updateComposerHeightForText, updateLiveTextPresence],
+      [ghost, onChangeText, updateComposerHeightForText, updateLiveTextPresence],
     );
 
     const handleInputFocus = useCallback(() => {
@@ -1315,6 +1397,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
               onSelectionChange={handleSelectionChange}
               onPasteImages={onPasteImages}
               onPasteError={handlePasteError}
+              predictionGhost={ghost}
               focusHintVisible={isWeb && !isInputFocused && !value}
               focusInputKeys={focusInputKeys}
               focusHintLabel={t("composer.input.focusHint", {

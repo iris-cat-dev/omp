@@ -913,6 +913,8 @@ interface ComposerProps {
   serverId: string;
   workspaceId?: string | null;
   isPaneFocused: boolean;
+  /** Set only by the live conversation panel, never by draft or embedded input surfaces. */
+  liveAgentComposer?: boolean;
   onSubmitMessage?: (payload: MessagePayload, actionTime?: SendActionTime) => Promise<void>;
   onClientSlashCommand?: (command: ClientSlashCommand) => Promise<void>;
   onBtwCommand?: (question: string) => boolean;
@@ -1063,6 +1065,7 @@ function ComposerContentImpl({
   agentId,
   serverId,
   workspaceId,
+  liveAgentComposer = false,
   onSubmitMessage,
   onClientSlashCommand,
   onBtwCommand,
@@ -2838,6 +2841,19 @@ function ComposerContentImpl({
                   }
                   onPasteImages={handleNativePasteImages}
                   client={client}
+                  liveOmpAgentId={
+                    liveAgentComposer &&
+                    inputMode === "chat" &&
+                    agentState.provider === "omp" &&
+                    isElectronRuntime()
+                      ? agentId
+                      : undefined
+                  }
+                  liveOmpModel={agentState.model}
+                  composerPredictionEnabled={appSettings.composerPrediction}
+                  composerPredictionBlocked={
+                    autocompleteVisible || isUploadingFile || pendingNativeImagePastes > 0
+                  }
                   placeholder={messagePlaceholder}
                   autoFocus={messageInputAutoFocus}
                   autoFocusKey={`${serverId}:${agentId}:${autoFocusKey ?? ""}`}

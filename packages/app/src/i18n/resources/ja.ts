@@ -2318,6 +2318,11 @@ export const ja: TranslationResources = {
           queue: "キュー",
         },
       },
+      composerPrediction: {
+        label: "次のメッセージを提案",
+        description:
+          "OMP チャットでは、Tab キーまたは右矢印キーで提案を下書きに追加できます。提案の生成には追加のモデルトークンを消費します。",
+      },
       terminalScrollback: {
         label: "ターミナルスクロールバック",
         description: "組み込みターミナルバッファに保持する行数",

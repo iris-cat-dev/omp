@@ -2478,6 +2478,11 @@ export const zhCN: TranslationResources = {
           queue: "排队",
         },
       },
+      composerPrediction: {
+        label: "建议下一条消息",
+        description:
+          "在 OMP 对话中，按 Tab 或右方向键将建议填入草稿。生成建议会额外消耗模型 Token。",
+      },
       terminalScrollback: {
         label: "终端回滚",
         description: "内置终端缓冲区保留的行数",

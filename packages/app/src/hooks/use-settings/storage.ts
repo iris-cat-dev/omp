@@ -77,6 +77,7 @@ export interface AppSettings {
   pluginThemeId: string | null;
   language: AppLanguage;
   sendBehavior: SendBehavior;
+  composerPrediction: boolean;
   /** Relay used when adding a host; users may clear it to trust each pairing offer. */
   relayServerAddress: string;
   relayServerHistory: string[];
@@ -125,6 +126,7 @@ const StoredAppSettingsSchema = z.strictObject({
     .enum(["system", "ar", "en", "es", "fr", "ja", "ko", "pt-BR", "ru", "zh-CN"])
     .optional(),
   sendBehavior: z.enum(["interrupt", "steer", "queue"]).optional(),
+  composerPrediction: z.boolean().optional(),
   // COMPAT(serviceUrlBehavior): tolerate any retired value without invalidating other settings.
   serviceUrlBehavior: z.unknown().optional(),
   relayServerAddress: z.string().optional(),
@@ -175,6 +177,7 @@ export const DEFAULT_CLIENT_SETTINGS: AppSettings = {
   pluginThemeId: null,
   language: "system",
   sendBehavior: "steer",
+  composerPrediction: false,
   relayServerAddress: DEFAULT_RELAY_SERVER_ADDRESS,
   relayServerHistory: [DEFAULT_RELAY_SERVER_ADDRESS],
   terminalScrollbackLines: DEFAULT_TERMINAL_SCROLLBACK_LINES,
@@ -402,6 +405,9 @@ function parseStoredSidebarChecksDisplay(stored: StoredAppSettings): SidebarChec
 
 function pickBooleanAppSettings(stored: StoredAppSettings): Partial<AppSettings> {
   const result: Partial<AppSettings> = {};
+  if (typeof stored.composerPrediction === "boolean") {
+    result.composerPrediction = stored.composerPrediction;
+  }
   if (typeof stored.useLegacyTerminalRenderer === "boolean") {
     result.useLegacyTerminalRenderer = stored.useLegacyTerminalRenderer;
   }

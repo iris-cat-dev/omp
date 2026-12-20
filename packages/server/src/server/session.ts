@@ -25,6 +25,7 @@ import {
   type SessionOutboundMessage,
   type AgentBtwRequestMessage,
   type AgentBtwResponseMessage,
+  type AgentComposerPredictionRequest,
   type GitSetupOptions,
   type StartWorkspaceScriptRequest,
   type WorkspaceScriptListRequest,
@@ -626,6 +627,11 @@ function sessionRequestId(message: SessionInboundMessage): string | null {
   }
   return null;
 }
+
+const SOURCE_SCOPED_REQUESTS = {
+  agent_btw_request: true,
+  "agent.composer_prediction.request": true,
+} as const;
 
 interface AgentTimelineProjectionSelection {
   timeline: AgentTimelineFetchResult;
@@ -2177,7 +2183,7 @@ export class Session {
                 code: "access_denied",
               },
             },
-            msg.type === "agent_btw_request" ? source : undefined,
+            Object.hasOwn(SOURCE_SCOPED_REQUESTS, msg.type) ? source : undefined,
           );
         }
         return;
@@ -2253,7 +2259,7 @@ export class Session {
     const promise =
       this.dispatchControlMessage(msg) ??
       this.dispatchAgentRewindMessage(msg) ??
-      this.dispatchAgentRelationshipMessage(msg) ??
+      this.dispatchAgentRelationshipMessage(msg, source) ??
       this.dispatchAgentTimelineMessage(msg, source) ??
       this.dispatchHubExecutionMessage(msg) ??
       this.dispatchAgentLifecycleMessage(msg) ??
@@ -2649,10 +2655,15 @@ export class Session {
     }
   }
 
-  private dispatchAgentRelationshipMessage(msg: SessionInboundMessage): Promise<void> | undefined {
+  private dispatchAgentRelationshipMessage(
+    msg: SessionInboundMessage,
+    source?: object,
+  ): Promise<void> | undefined {
     switch (msg.type) {
       case "agent.detach.request":
         return this.handleDetachAgentRequest(msg.agentId, msg.requestId);
+      case "agent.composer_prediction.request":
+        return this.handleAgentComposerPrediction(msg, source);
       default:
         return undefined;
     }
@@ -8713,6 +8724,43 @@ export class Session {
     }
     this.emitForSource(
       { type: "agent_btw_response", payload: { agentId, requestId, result } },
+      source,
+    );
+  }
+
+  private async handleAgentComposerPrediction(
+    { agentId, turnId, requestId }: AgentComposerPredictionRequest,
+    source?: object,
+  ): Promise<void> {
+    const responseType = "agent.composer_prediction.response";
+    if (!isSessionRpcAllowed(this.scopes, responseType)) {
+      this.emitForSource(
+        {
+          type: "rpc_error",
+          payload: {
+            requestId,
+            requestType: "agent.composer_prediction.request",
+            error: `Session is not authorized for ${responseType}`,
+            code: "access_denied",
+          },
+        },
+        source,
+      );
+      return;
+    }
+    // Never load or resume a conversation merely to suggest a message.
+    const agent = this.agentManager.getAgent(agentId);
+    const session = agent?.session;
+    let text: string | null = null;
+    if (agent?.provider === "omp" && !agent.internal && session?.predictNextMessage) {
+      const record = await this.agentStorage.get(agentId);
+      if (!record?.archivedAt && this.agentManager.getAgent(agentId)?.session === session) {
+        text = await session.predictNextMessage(turnId);
+        if (this.agentManager.getAgent(agentId)?.session !== session) text = null;
+      }
+    }
+    this.emitForSource(
+      { type: responseType, payload: { agentId, turnId, requestId, text } },
       source,
     );
   }

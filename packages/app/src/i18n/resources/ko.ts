@@ -2310,6 +2310,11 @@ export const ko: TranslationResources = {
           queue: "대기열",
         },
       },
+      composerPrediction: {
+        label: "후속 메시지 제안",
+        description:
+          "OMP 채팅에서 Tab 또는 오른쪽 화살표 키를 누르면 제안을 초안에 추가할 수 있습니다. 제안을 생성하면 모델 토큰이 추가로 사용됩니다.",
+      },
       terminalScrollback: {
         label: "터미널 스크롤백",
         description: "내장 터미널 버퍼에 보관되는 줄 수",

@@ -1029,6 +1029,8 @@ export const AgentStreamEventPayloadSchema = z.discriminatedUnion("type", [
     provider: AgentProviderSchema,
     turnId: z.string().optional(),
     usage: AgentUsageSchema.optional(),
+    /** This live completion can supply a fresh composer suggestion. */
+    composerPrediction: z.literal(true).optional(),
   }),
   z.object({
     type: z.literal("usage_updated"),
@@ -2823,6 +2825,15 @@ export const AgentBtwRequestMessageSchema = z.object({
 
 export type AgentBtwRequestMessage = z.infer<typeof AgentBtwRequestMessageSchema>;
 
+export const AgentComposerPredictionRequestSchema = z.object({
+  type: z.literal("agent.composer_prediction.request"),
+  agentId: z.string().min(1),
+  turnId: z.string().min(1),
+  requestId: z.string(),
+});
+
+export type AgentComposerPredictionRequest = z.infer<typeof AgentComposerPredictionRequestSchema>;
+
 const CheckoutErrorCodeSchema = z.enum([
   "NOT_GIT_REPO",
   "NOT_ALLOWED",
@@ -4127,6 +4138,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   AgentRewindSyncRequestMessageSchema,
   AgentPermissionResponseMessageSchema,
   AgentBtwRequestMessageSchema,
+  AgentComposerPredictionRequestSchema,
   CheckoutStatusRequestSchema,
   SubscribeCheckoutDiffRequestSchema,
   UnsubscribeCheckoutDiffRequestSchema,
@@ -4431,6 +4443,7 @@ export const ServerInfoStatusPayloadSchema = z
         // COMPAT(providerSubagents): added in v0.1.107, remove gate after 2027-01-12.
         providerSubagents: z.boolean().optional(),
         agentBtw: z.boolean().optional(),
+        agentComposerPrediction: z.boolean().optional(),
         // COMPAT(workspacePinning): added in v0.1.107, remove gate after 2027-01-12.
         workspacePinning: z.boolean().optional(),
         // COMPAT(hubRelationship): added in v0.1.X, drop the gate when floor >= v0.1.X.
@@ -5859,6 +5872,16 @@ export const AgentBtwEventMessageSchema = z.object({
 
 export type AgentBtwResponseMessage = z.infer<typeof AgentBtwResponseMessageSchema>;
 export type AgentBtwEventMessage = z.infer<typeof AgentBtwEventMessageSchema>;
+
+export const AgentComposerPredictionResponseSchema = z.object({
+  type: z.literal("agent.composer_prediction.response"),
+  payload: z.object({
+    agentId: z.string(),
+    turnId: z.string(),
+    requestId: z.string(),
+    text: z.string().nullable(),
+  }),
+});
 
 export const AgentDeletedMessageSchema = z.object({
   type: z.literal("agent_deleted"),
@@ -8264,6 +8287,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   AgentPermissionResolvedMessageSchema,
   AgentBtwResponseMessageSchema,
   AgentBtwEventMessageSchema,
+  AgentComposerPredictionResponseSchema,
   AgentDeletedMessageSchema,
   AgentArchivedMessageSchema,
   CloseItemsResponseSchema,

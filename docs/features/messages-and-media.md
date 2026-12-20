@@ -5,6 +5,7 @@ Read assistant output, inspect/save images, open workspace links safely, and con
 ## Contents
 
 - [Sending messages](#sending-messages)
+- [Follow-up suggestions](#follow-up-suggestions)
 - [Long input messages](#long-input-messages)
 - [Images and previews](#images-and-previews)
 - [Links and local files](#links-and-local-files)
@@ -28,6 +29,12 @@ Uploaded-file attachments preserve their Unicode basename in the composer, messa
 Enabled plugin attachment sources appear in the composer's **+** menu. Local Desktop sources remain available when changing hosts; daemon sources belong to the selected host. Choosing a resource captures its complete text and source metadata. Open the composer's attachment pill to read that snapshot. Sending submits the saved text, without searching or fetching the source again.
 
 After sending, click the attachment card in the message to read its complete saved text. Reopening the conversation or disabling/removing the source plugin preserves both the text and metadata; the reader does not call the source plugin. Registered local commands that finish without invoking the agent also retain their submitted text and attachments in history.
+
+## Follow-up suggestions
+
+In the Desktop app, enable **Settings → Chat behavior → Suggest a follow-up message**. The option is off by default. In the focused OMP conversation, a successful reply can produce a gray suggestion when the composer is empty. Keep typing a matching prefix to see the rest, or press **Tab** or **Right Arrow** at the end to fill the draft without sending it.
+
+Each suggestion uses one additional request to the conversation's current model and can add to token usage, even if you do not accept it. The prediction itself is not saved as a chat message. This feature requires a host with the updated OMP SDK; it does not run in other providers or terminal input.
 
 ## Long input messages
 

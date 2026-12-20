@@ -129,6 +129,7 @@ export interface OmpRuntimeSession {
   onEvent(callback: (event: OmpRuntimeEvent) => void): () => void;
   plan?: OmpPlanControl;
   readonly btw?: OmpBtwControls;
+  predictNextMessage?(): Promise<string | null>;
   pauseGoal(): Promise<OmpGoalResult>;
   prompt(
     message: string,

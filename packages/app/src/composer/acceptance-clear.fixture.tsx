@@ -42,6 +42,8 @@ interface ComposerAcceptanceFixtureProps {
   serverId: string;
   draftKey: string;
   cwd: string;
+  isPaneFocused?: boolean;
+  liveAgentComposer?: boolean;
   onSubmitMessage?: (payload: MessagePayload) => Promise<void>;
   onBtwCommand?: (question: string) => boolean;
   onSendStatusChange?: (status: ComposerSendStatus | null) => void;
@@ -54,6 +56,8 @@ export function ComposerAcceptanceFixture({
   serverId,
   draftKey,
   cwd,
+  isPaneFocused = true,
+  liveAgentComposer,
   onSubmitMessage,
   onBtwCommand,
   onSendStatusChange,
@@ -70,7 +74,8 @@ export function ComposerAcceptanceFixture({
       <Composer
         agentId={agentId}
         serverId={serverId}
-        isPaneFocused
+        isPaneFocused={isPaneFocused}
+        liveAgentComposer={liveAgentComposer}
         value={draft.text}
         onChangeText={draft.editText}
         textReplacementKey={draft.textReplacementKey}

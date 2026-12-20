@@ -491,7 +491,13 @@ export type AgentStreamEvent =
     }
   | { type: "turn_started"; provider: AgentProvider; turnId?: string }
   | { type: "working_intent"; provider: AgentProvider; turnId: string; intent: string }
-  | { type: "turn_completed"; provider: AgentProvider; usage?: AgentUsage; turnId?: string }
+  | {
+      type: "turn_completed";
+      provider: AgentProvider;
+      usage?: AgentUsage;
+      turnId?: string;
+      composerPrediction?: true;
+    }
   | { type: "usage_updated"; provider: AgentProvider; usage: AgentUsage; turnId?: string }
   | { type: "features_changed"; provider: AgentProvider }
   | {
@@ -757,6 +763,8 @@ export interface AgentSession {
   readonly btw?: AgentBtwControls;
   /** Side-question work retains the runtime without occupying a foreground turn. */
   hasPendingBtw?(): boolean;
+  /** Predict only for the identified, still-current live completion. */
+  predictNextMessage?(turnId: string): Promise<string | null>;
   run(prompt: AgentPromptInput, options?: AgentRunOptions): Promise<AgentRunResult>;
   startTurn(prompt: AgentPromptInput, options?: AgentRunOptions): Promise<{ turnId: string }>;
   steerActiveTurn?(prompt: AgentPromptInput, options: SteerActiveTurnOptions): Promise<SteerResult>;

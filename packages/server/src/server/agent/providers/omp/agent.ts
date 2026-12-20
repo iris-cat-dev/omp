@@ -2197,6 +2197,12 @@ export class OmpAgentSession implements AgentSession {
   private pendingAskUserFollowUpResponse: PendingAskUserFollowUpResponse | null = null;
   private activeTurnId: string | null = null;
   private activeTurnGeneration = 0;
+  private composerPrediction: {
+    turnId: string;
+    generation: number;
+    modelRevision: number;
+    result?: Promise<string | null>;
+  } | null = null;
   private pendingTurnAdmission: { turnId: string; controller: AbortController } | null = null;
   private activeClientMessageId: string | null = null;
   private activeAssistantMessageId: string | null = null;
@@ -2449,6 +2455,40 @@ export class OmpAgentSession implements AgentSession {
 
   hasPendingBtw(): boolean {
     return this.pendingBtwAsks > 0 || this.btwStream !== undefined;
+  }
+
+  async predictNextMessage(turnId: string): Promise<string | null> {
+    const completion = this.composerPrediction;
+    if (
+      !completion ||
+      completion.turnId !== turnId ||
+      !this.runtimeSession.predictNextMessage ||
+      !this.isCurrentComposerPrediction(completion)
+    ) {
+      return null;
+    }
+    completion.result ??= this.runtimeSession.predictNextMessage().catch((error) => {
+      this.logger.debug({ err: error }, "OMP composer prediction unavailable");
+      return null;
+    });
+    const text = await completion.result;
+    return this.isCurrentComposerPrediction(completion) ? text : null;
+  }
+
+  private isCurrentComposerPrediction(
+    completion: NonNullable<OmpAgentSession["composerPrediction"]>,
+  ): boolean {
+    return (
+      this.composerPrediction === completion &&
+      completion.generation === this.activeTurnGeneration &&
+      completion.modelRevision === this.modelControlRevision &&
+      !this.activeTurnId &&
+      !this.pendingTurnAdmission &&
+      !this.closed &&
+      !this.runtimeUnloading &&
+      !this.backgroundOwnershipTransition &&
+      !this.pendingExtensionUiRequests.size
+    );
   }
 
   private requireBtwControls(): OmpBtwControls {
@@ -4075,6 +4115,7 @@ export class OmpAgentSession implements AgentSession {
       throw new Error("OMP rewind requires a user message id");
     }
     this.backgroundOwnershipTransition = true;
+    this.composerPrediction = null;
     this.btwRevision++;
     this.restoredGoalNeedsCheck = true;
     try {
@@ -4677,6 +4718,7 @@ export class OmpAgentSession implements AgentSession {
     if (this.outOfBandCompactionEmit) {
       throw new Error("An OMP compact command is already running");
     }
+    this.composerPrediction = null;
     this.outOfBandCompactionEmit = emit;
     this.outOfBandCompactionStarted = false;
     this.outOfBandCompactionCompleted = false;
@@ -5577,6 +5619,7 @@ export class OmpAgentSession implements AgentSession {
   }
 
   private handleProcessExit(error: string): void {
+    this.composerPrediction = null;
     this.btwRuntimeExited = true;
     if (this.btwStream) {
       this.btwStream = undefined;
@@ -5698,6 +5741,7 @@ export class OmpAgentSession implements AgentSession {
         return;
       }
       case "compaction_start":
+        this.composerPrediction = null;
         this.nativeUsage.pause(Date.now());
         this.publishNativeUsage(turnId);
         this.emitCompactionTimeline({
@@ -6429,6 +6473,30 @@ export class OmpAgentSession implements AgentSession {
     });
   }
 
+  private armComposerPrediction(
+    turnId: string | undefined,
+    assistant: Extract<OmpAgentMessage, { role: "assistant" }> | undefined,
+    planReview: OmpPlanReview | undefined,
+  ): { composerPrediction: true } | undefined {
+    if (
+      !turnId ||
+      !this.runtimeSession.predictNextMessage ||
+      this.config.sandbox ||
+      this.desktopTeam?.worker ||
+      planReview ||
+      assistant?.stopReason === "error" ||
+      !assistant?.content.some((part) => part.type === "text" && part.text.trim())
+    ) {
+      return undefined;
+    }
+    this.composerPrediction = {
+      turnId,
+      generation: this.activeTurnGeneration,
+      modelRevision: this.modelControlRevision,
+    };
+    return { composerPrediction: true };
+  }
+
   private completeTurn(
     turnId: string | undefined,
     messages: OmpAgentMessage[],
@@ -6436,6 +6504,7 @@ export class OmpAgentSession implements AgentSession {
   ): void {
     if (!this.ownsActiveTurn(turnId, generation)) return;
     if (this.activeInterrupt?.turnId === turnId) return;
+    this.composerPrediction = null;
     for (const message of messages) {
       if (message.role === "assistant") this.nativeUsage.recordAssistant(message, Date.now());
     }
@@ -6486,6 +6555,7 @@ export class OmpAgentSession implements AgentSession {
       provider: this.provider,
       turnId,
       ...(nativeTurnUsage ? { usage: nativeTurnUsage } : {}),
+      ...this.armComposerPrediction(turnId, latestAssistant, planReview),
     });
     void this.refreshAfterTurn(finalUsage);
   }

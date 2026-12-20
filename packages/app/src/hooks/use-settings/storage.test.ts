@@ -577,6 +577,24 @@ describe("saveAppSettings", () => {
     );
   });
 
+  it("keeps composer prediction off by default and persists opting in", async () => {
+    const deps = makeDeps({
+      storage: createInMemoryKeyValueStorage({
+        [APP_SETTINGS_KEY]: JSON.stringify({ theme: "dark" }),
+      }),
+    });
+    expect((await loadAppSettingsFromStorage(deps)).composerPrediction).toBe(false);
+    await saveAppSettings({
+      queryClient: new QueryClient(),
+      updates: { composerPrediction: true },
+      deps,
+    });
+    expect(await loadAppSettingsFromStorage(deps)).toMatchObject({
+      theme: "dark",
+      composerPrediction: true,
+    });
+  });
+
   it("normalizes a legacy cached settings shape before saving", async () => {
     const deps = makeDeps();
     const queryClient = new QueryClient();

@@ -2358,6 +2358,11 @@ export const es: TranslationResources = {
           queue: "Cola",
         },
       },
+      composerPrediction: {
+        label: "Sugerir un mensaje de seguimiento",
+        description:
+          "En los chats de OMP, pulsa Tab o la flecha derecha para añadir la sugerencia al borrador. Generar sugerencias consume tokens adicionales del modelo.",
+      },
       terminalScrollback: {
         label: "Historial de terminal",
         description: "Líneas mantenidas en el búfer de terminal incorporado",

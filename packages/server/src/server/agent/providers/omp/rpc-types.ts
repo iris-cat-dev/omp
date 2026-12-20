@@ -795,6 +795,7 @@ export const OmpRpcCommandSchema = z.discriminatedUnion("type", [
   }),
   z.object({ ...OmpCommandBase, type: z.literal("btw_cancel"), recordId: z.string().optional() }),
   z.object({ ...OmpCommandBase, type: z.literal("get_btw_history") }),
+  z.object({ ...OmpCommandBase, type: z.literal("predict_next_message") }),
   z.object({
     ...OmpCommandBase,
     type: z.literal("append_session_annotation"),

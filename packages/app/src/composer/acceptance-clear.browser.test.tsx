@@ -23,12 +23,18 @@ import { useSessionStore, type Agent } from "@/stores/session-store";
 import { i18n } from "@/i18n/i18next";
 import { createUserMessage } from "@/types/stream";
 import type { DaemonClient } from "@omp-desktop/client/internal/daemon-client";
+import type {
+  AgentStreamEventPayload,
+  SessionOutboundMessage,
+} from "@omp-desktop/protocol/messages";
+import type * as DesktopHost from "@/desktop/host";
 
-const { storage, reevaluateQueue, sendSettings, host } = vi.hoisted(() => ({
+const { storage, reevaluateQueue, sendSettings, host, preferenceListeners } = vi.hoisted(() => ({
   storage: new Map<string, string>(),
   reevaluateQueue: vi.fn(),
-  sendSettings: { sendBehavior: "interrupt" as "interrupt" | "steer" },
-  host: { client: null as DaemonClient | null },
+  sendSettings: { sendBehavior: "interrupt" as "interrupt" | "steer", composerPrediction: false },
+  preferenceListeners: new Set<() => void>(),
+  host: { client: null as DaemonClient | null, desktop: false },
 }));
 
 // Only platform/configuration boundaries are controlled. Composer, MessageInput,
@@ -66,9 +72,27 @@ vi.mock("@/runtime/host-runtime", () => ({
   getHostRuntimeStore: () => ({ reevaluateQueuedAgentMessages: reevaluateQueue }),
 }));
 vi.mock("@/hooks/use-is-local-daemon", () => ({ useIsLocalDaemon: () => false }));
-vi.mock("@/hooks/use-settings", () => ({
-  useAppSettings: () => ({ settings: sendSettings }),
-}));
+vi.mock("@/desktop/host", async (importOriginal) => {
+  const actual = await importOriginal<typeof DesktopHost>();
+  return { ...actual, isElectronRuntime: () => host.desktop };
+});
+vi.mock("@/hooks/use-settings", () => {
+  const subscribe = (listener: () => void) => {
+    preferenceListeners.add(listener);
+    return () => preferenceListeners.delete(listener);
+  };
+  return {
+    useAppSettings: () => ({
+      settings: {
+        sendBehavior: sendSettings.sendBehavior,
+        composerPrediction: React.useSyncExternalStore(
+          subscribe,
+          () => sendSettings.composerPrediction,
+        ),
+      },
+    }),
+  };
+});
 vi.mock("@/hooks/use-keyboard-shift-style", () => ({
   useKeyboardShiftStyle: () => ({ style: {} }),
 }));
@@ -153,10 +177,14 @@ function submitMessage(payload: MessagePayload): Promise<void> {
 function Harness({
   agentId,
   directSend,
+  liveAgentComposer,
+  isPaneFocused,
   onBtwCommand,
 }: {
   agentId: string;
   directSend?: boolean;
+  liveAgentComposer?: boolean;
+  isPaneFocused?: boolean;
   onBtwCommand?: (question: string) => boolean;
 }) {
   const [sendStatus, setSendStatus] = useState<ComposerSendStatus | null>(null);
@@ -168,6 +196,8 @@ function Harness({
         serverId={serverId}
         draftKey={draftKey(agentId)}
         cwd="/isolated"
+        liveAgentComposer={liveAgentComposer}
+        isPaneFocused={isPaneFocused}
         onDraft={recordDraft}
         onSubmitMessage={directSend ? undefined : submitMessage}
         onBtwCommand={onBtwCommand}
@@ -248,7 +278,9 @@ beforeEach(async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   storage.clear();
   sendSettings.sendBehavior = "interrupt";
+  sendSettings.composerPrediction = false;
   host.client = null;
+  host.desktop = false;
   submissions = [];
   afterPaint = new Set();
   // Keep the actual AfterPaintPublication; control only when the browser paints.
@@ -706,5 +738,224 @@ describe("Composer parent acceptance and deferred draft publication", () => {
       text: "New draft after send",
       attachments: [file],
     });
+  });
+});
+
+function setPredictionEnabled(enabled: boolean) {
+  sendSettings.composerPrediction = enabled;
+  for (const notify of preferenceListeners) notify();
+}
+
+function predictionHost() {
+  const listeners = new Map<string, Set<(message: SessionOutboundMessage) => void>>();
+  const connectionListeners = new Set<() => void>();
+  const responses: ((text: string | null) => void)[] = [];
+  const predict = vi.fn((_agentId: string, _turnId: string) => {
+    const { promise, resolve } = Promise.withResolvers<string | null>();
+    responses.push(resolve);
+    return promise;
+  });
+  const client = {
+    isConnected: true,
+    predictAgentNextMessage: predict,
+    on(type: string, listener: (message: SessionOutboundMessage) => void) {
+      let matching = listeners.get(type);
+      if (!matching) listeners.set(type, (matching = new Set()));
+      matching.add(listener);
+      return () => matching.delete(listener);
+    },
+    subscribeConnectionStatus(listener: () => void) {
+      connectionListeners.add(listener);
+      listener();
+      return () => connectionListeners.delete(listener);
+    },
+  };
+  host.client = client as unknown as DaemonClient;
+  host.desktop = true;
+  const store = useSessionStore.getState();
+  store.initializeSession(serverId, host.client);
+  const now = new Date();
+  const agent: Agent = {
+    serverId,
+    id: "agent-a",
+    provider: "omp",
+    status: "idle",
+    activeTurn: null,
+    createdAt: now,
+    updatedAt: now,
+    lastActivityAt: now,
+    lastUserMessageAt: null,
+    capabilities: {
+      supportsStreaming: true,
+      supportsReasoningStream: true,
+      supportsSessionPersistence: true,
+      supportsDynamicModes: false,
+      supportsMcpServers: false,
+      supportsToolInvocations: true,
+    },
+    currentModeId: null,
+    availableModes: [],
+    pendingPermissions: [],
+    persistence: null,
+    title: "OMP conversation",
+    cwd: "/isolated",
+    model: null,
+    parentAgentId: null,
+    labels: {},
+  };
+  store.setAgents(serverId, new Map([[agent.id, agent]]));
+  function emit(message: SessionOutboundMessage) {
+    for (const handle of listeners.get(message.type) ?? []) handle(message);
+  }
+  function stream(event: AgentStreamEventPayload, agentId = agent.id) {
+    emit({ type: "agent_stream", payload: { agentId, event, timestamp: now.toISOString() } });
+  }
+  return {
+    predict,
+    stream,
+    complete(turnId: string) {
+      stream({ type: "turn_completed", provider: "omp", turnId, composerPrediction: true });
+    },
+    connect(connected: boolean) {
+      client.isConnected = connected;
+      for (const listener of connectionListeners) listener();
+    },
+    respond(text: string | null) {
+      const next = responses.shift();
+      if (!next) throw new Error("No prediction request to resolve");
+      next(text);
+    },
+  };
+}
+
+const predictionGhost = () => page.getByTestId("composer-prediction");
+
+describe("Composer next-message prediction", () => {
+  it.each(["Tab", "ArrowRight"])(
+    "accepts with %s into the real editor without sending",
+    async (key) => {
+      const fixture = predictionHost();
+      setPredictionEnabled(true);
+      await act(async () => root.render(<Harness agentId="agent-a" liveAgentComposer />));
+      expect(fixture.predict).not.toHaveBeenCalled();
+      const suggestion = "Please include a timeline.\nList any risks.\nShow the test command.";
+      await act(async () => {
+        fixture.complete("finished");
+        fixture.complete("finished");
+        fixture.respond(suggestion);
+      });
+      expect(fixture.predict).toHaveBeenCalledExactlyOnceWith("agent-a", "finished");
+      await expect.element(predictionGhost()).toBeVisible();
+      expect(textarea().value).toBe("");
+      expect(submissions).toHaveLength(0);
+      await act(async () => {
+        textarea().focus();
+        edit("Please");
+        textarea().setSelectionRange(6, 6);
+        textarea().dispatchEvent(new Event("selectionchange"));
+      });
+      expect(predictionGhost().element().lastElementChild?.textContent).toBe(suggestion.slice(6));
+      await act(async () => {
+        textarea().setSelectionRange(0, 1);
+        textarea().dispatchEvent(new Event("selectionchange"));
+      });
+      await expect.element(predictionGhost()).not.toBeInTheDocument();
+      await act(async () => {
+        textarea().setSelectionRange(6, 6);
+        textarea().dispatchEvent(new Event("selectionchange"));
+        textarea().dispatchEvent(
+          new KeyboardEvent("keydown", { key, shiftKey: true, bubbles: true }),
+        );
+      });
+      expect(textarea().value).toBe("Please");
+      await act(async () => userEvent.keyboard(`{${key}}`));
+      expect(textarea().value).toBe(suggestion);
+      expect(textarea().selectionStart).toBe(suggestion.length);
+      await expect.element(predictionGhost()).not.toBeInTheDocument();
+      publishAfterPaint();
+      expect(useDraftStore.getState().getDraftInput(draftKey("agent-a"))?.text).toBe(suggestion);
+      expect(submissions).toHaveLength(0);
+    },
+  );
+
+  it("does not request on mount, opt-out, history, other agents, IME, or a nonempty draft", async () => {
+    const fixture = predictionHost();
+    await act(async () => root.render(<Harness agentId="agent-a" liveAgentComposer />));
+    act(() => fixture.complete("opted-out"));
+    act(() => setPredictionEnabled(true));
+    act(() => {
+      fixture.stream({ type: "turn_completed", provider: "omp", turnId: "unmarked" });
+      fixture.stream({ type: "turn_completed", provider: "omp", composerPrediction: true });
+      fixture.stream({
+        type: "turn_completed",
+        provider: "claude",
+        turnId: "wrong",
+        composerPrediction: true,
+      });
+      fixture.stream(
+        { type: "turn_completed", provider: "omp", turnId: "other", composerPrediction: true },
+        "agent-b",
+      );
+      textarea().dispatchEvent(new CompositionEvent("compositionstart", { bubbles: true }));
+      fixture.complete("while-composing");
+      textarea().dispatchEvent(new CompositionEvent("compositionend", { bubbles: true }));
+      edit(" ");
+      fixture.complete("whitespace-draft");
+      edit("");
+      draft.setAttachments([file]);
+    });
+    act(() => fixture.complete("attachment-only"));
+    expect(fixture.predict).not.toHaveBeenCalled();
+    act(() => draft.setAttachments([]));
+    await act(async () => {
+      fixture.complete("new");
+      fixture.respond(null);
+    });
+    expect(fixture.predict).toHaveBeenCalledExactlyOnceWith("agent-a", "new");
+    await expect.element(predictionGhost()).not.toBeInTheDocument();
+  });
+
+  it("discards stale predictions across edits, new turns, reconnect, blur, and opt-out", async () => {
+    const fixture = predictionHost();
+    setPredictionEnabled(true);
+    await act(async () => root.render(<Harness agentId="agent-a" liveAgentComposer />));
+    await act(async () => {
+      fixture.complete("before-edit");
+      edit("a");
+      edit("");
+      fixture.respond("An obsolete edit");
+    });
+    await expect.element(predictionGhost()).not.toBeInTheDocument();
+    await act(async () => {
+      fixture.complete("old-turn");
+      fixture.stream({ type: "turn_started", provider: "omp", turnId: "next-turn" });
+      fixture.respond("An obsolete turn");
+    });
+    await expect.element(predictionGhost()).not.toBeInTheDocument();
+    await act(async () => {
+      fixture.complete("pre-disconnect");
+      fixture.connect(false);
+      fixture.connect(true);
+      fixture.respond("An obsolete connection");
+    });
+    await expect.element(predictionGhost()).not.toBeInTheDocument();
+    act(() => fixture.complete("pre-blur"));
+    await act(async () =>
+      root.render(<Harness agentId="agent-a" liveAgentComposer isPaneFocused={false} />),
+    );
+    await act(async () => fixture.respond("An obsolete pane"));
+    act(() => fixture.complete("while-blurred"));
+    await expect.element(predictionGhost()).not.toBeInTheDocument();
+    await act(async () => root.render(<Harness agentId="agent-a" liveAgentComposer />));
+    expect(fixture.predict).toHaveBeenCalledTimes(4);
+    await act(async () => {
+      fixture.complete("pre-disable");
+      fixture.respond("A visible suggestion");
+    });
+    await expect.element(predictionGhost()).toBeVisible();
+    act(() => setPredictionEnabled(false));
+    await expect.element(predictionGhost()).not.toBeInTheDocument();
+    expect(textarea().value).toBe("");
+    expect(submissions).toHaveLength(0);
   });
 });
