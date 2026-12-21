@@ -45,9 +45,6 @@ import { isNative } from "@/constants/platform";
 import type { ContributedThemeOption as PluginThemeOption } from "@/appearance/provider";
 import { settingsStyles } from "@/styles/settings";
 import { AppearancePreview } from "./appearance-preview";
-import { Button } from "@/components/ui/button";
-import { router } from "expo-router";
-import { buildPluginSettingsRoute } from "@/utils/host-routes";
 import { useHosts } from "@/runtime/host-runtime";
 import { useBackgroundSelection } from "@/plugins/background-selection";
 
@@ -242,7 +239,7 @@ function ThemeRow({
   );
 }
 
-function BackgroundProviderRow() {
+function BackgroundProviderSection() {
   const { t } = useTranslation();
   const { current, active, providers, clear, saving, error } = useBackgroundSelection();
   if (!current && !providers.length) return null;
@@ -250,44 +247,46 @@ function BackgroundProviderRow() {
   const label =
     active?.name ?? (current ? `${current.extensionId} · ${current.installationId}` : theme);
   return (
-    <View style={[settingsStyles.card, settingsStyles.row]} testID="appearance-background-provider">
-      <View style={settingsStyles.rowContent}>
-        <Text style={settingsStyles.rowTitle}>{t("plugins.background.title")}</Text>
-        <Text style={settingsStyles.rowHint}>
-          {current && !active ? t("plugins.background.unavailable") : t("plugins.background.hint")}
-        </Text>
-        {error ? (
-          <Text accessibilityRole="alert" style={settingsStyles.rowError}>
-            {error}
+    <SettingsSection title={t("settings.sections.plugins")}>
+      <View style={[settingsStyles.card, settingsStyles.row]} testID="appearance-background-provider">
+        <View style={settingsStyles.rowContent}>
+          <Text style={settingsStyles.rowTitle}>{t("plugins.background.title")}</Text>
+          <Text style={settingsStyles.rowHint}>
+            {current && !active ? t("plugins.background.unavailable") : t("plugins.background.hint")}
           </Text>
-        ) : null}
-      </View>
-      <View style={styles.backgroundMenu}>
-        <DropdownMenu>
-          <DropdownMenuTrigger
-            testID="appearance-background-trigger"
-            disabled={saving}
-            style={dropdownTriggerStyle}
-            accessibilityLabel={`${t("plugins.background.title")}: ${label}`}
-          >
-            <Text numberOfLines={1} style={[styles.triggerText, { flexShrink: 1 }]}>
-              {label}
+          {error ? (
+            <Text accessibilityRole="alert" style={settingsStyles.rowError}>
+              {error}
             </Text>
-            <ThemedChevronDown size={ICON_SIZE.sm} uniProps={mutedColorMapping} />
-          </DropdownMenuTrigger>
-          <DropdownMenuContent side="bottom" align="end" width={320}>
-            <DropdownMenuItem selected={!current} disabled={saving} onSelect={clear}>
-              {theme}
-            </DropdownMenuItem>
-            {providers.map(({ key, name, selected, select }) => (
-              <DropdownMenuItem key={key} selected={selected} disabled={saving} onSelect={select}>
-                {name}
+          ) : null}
+        </View>
+        <View style={styles.backgroundMenu}>
+          <DropdownMenu>
+            <DropdownMenuTrigger
+              testID="appearance-background-trigger"
+              disabled={saving}
+              style={dropdownTriggerStyle}
+              accessibilityLabel={`${t("plugins.background.title")}: ${label}`}
+            >
+              <Text numberOfLines={1} style={[styles.triggerText, { flexShrink: 1 }]}>
+                {label}
+              </Text>
+              <ThemedChevronDown size={ICON_SIZE.sm} uniProps={mutedColorMapping} />
+            </DropdownMenuTrigger>
+            <DropdownMenuContent side="bottom" align="end" width={320}>
+              <DropdownMenuItem selected={!current} disabled={saving} onSelect={clear}>
+                {theme}
               </DropdownMenuItem>
-            ))}
-          </DropdownMenuContent>
-        </DropdownMenu>
+              {providers.map(({ key, name, selected, select }) => (
+                <DropdownMenuItem key={key} selected={selected} disabled={saving} onSelect={select}>
+                  {name}
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </View>
       </View>
-    </View>
+    </SettingsSection>
   );
 }
 
@@ -685,23 +684,7 @@ export function AppearanceSection() {
           />
         </View>
       </SettingsSection>
-      <SettingsSection title={t("settings.sections.plugins")}>
-        <BackgroundProviderRow />
-        <View style={[settingsStyles.card, settingsStyles.row]}>
-          <Button
-            variant="outline"
-            onPress={() => router.push(buildPluginSettingsRoute({ pluginId: "wallpaper" }))}
-          >
-            {t("plugins.names.wallpaper")}
-          </Button>
-          <Button
-            variant="outline"
-            onPress={() => router.push(buildPluginSettingsRoute({ pluginId: "desktop-pet" }))}
-          >
-            {t("plugins.names.desktop-pet")}
-          </Button>
-        </View>
-      </SettingsSection>
+      <BackgroundProviderSection />
       <SettingsSection title={t("settings.appearance.syntax.title")}>
         <View style={settingsStyles.card}>
           <SyntaxRow value={settings.syntaxTheme} onChange={handleSyntaxThemeChange} />

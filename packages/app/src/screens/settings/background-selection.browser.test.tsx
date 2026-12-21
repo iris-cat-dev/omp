@@ -245,4 +245,5 @@ it("keeps the theme selected on an appearance write failure and hides the row wh
   };
   await act(() => reloadLocalPluginCatalog());
   expect(screen.queryByTestId("appearance-background-provider")).toBeNull();
+  expect(screen.queryByText("settings.sections.plugins")).toBeNull();
 });
