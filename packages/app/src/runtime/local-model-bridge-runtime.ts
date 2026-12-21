@@ -62,12 +62,23 @@ export function mountLocalModelBridgeRuntime(store: HostRuntimeStore): void {
           if (message.payload.cwd) return;
           const entry = message.payload.entries.find((candidate) => candidate.provider === "omp");
           if (!entry || entry.status === "loading" || entry.status === "error") return;
-          // Only selectable catalog changes should interrupt active remote turns.
-          const hash = JSON.stringify({ enabled: entry.enabled, models: entry.models });
+          // Discovery order and the first snapshot after opening the gateway
+          // must not tear down a live source with the same selectable models.
+          const ids = (entry.models ?? []).map((model) => model.id).sort();
+          const hash = JSON.stringify([entry.enabled, ids]);
           if (hash === catalogHash) return;
+          const first = catalogHash === null;
           catalogHash = hash;
-          sourceRevision += 1;
-          reconcile();
+          const refresh = () => {
+            if (watchedSource !== source || catalogHash !== hash) return;
+            sourceRevision += 1;
+            reconcile();
+          };
+          if (first && entry.enabled) {
+            void activeController.matchesSourceCatalog(ids).then((matches) => {
+              if (!matches) refresh();
+            });
+          } else refresh();
         });
       }
     }

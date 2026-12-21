@@ -14,6 +14,7 @@ import {
   type BridgeAdmission,
   type LocalModelBridgePolicyRegistry,
 } from "./local-model-bridge-policy";
+import { LocalModelStream } from "./local-model-stream";
 import type { HostProfile } from "@/types/host-connection";
 
 export type LocalModelBridgeClient = Pick<
@@ -47,6 +48,8 @@ interface Binding {
   active: boolean;
   ready: boolean;
   revision: number;
+  attachRetry?: ReturnType<typeof setTimeout>;
+  attachFailures: number;
   advertisedModels: LocalModel[];
   advertisedIds: Set<string>;
   policyError: string | null;
@@ -81,6 +84,7 @@ export class LocalModelBridgeController {
       requestId: string;
       decision: BridgeAdmission;
       started: boolean;
+      stream?: LocalModelStream;
     }
   >();
   private requestSequence = 0;
@@ -104,6 +108,16 @@ export class LocalModelBridgeController {
       this.catalogReaders--;
       this.closeUnusedSource();
     }
+  }
+
+  /** Compare the first provider notification with the already-open, unfiltered catalog. */
+  async matchesSourceCatalog(ids: readonly string[]): Promise<boolean> {
+    const catalog = this.sourceCatalog;
+    if (!catalog) return false;
+    const snapshot = await catalog.catch(() => null);
+    if (!snapshot || catalog !== this.sourceCatalog) return false;
+    const current = snapshot.models.map((model) => `${model.provider}/${model.id}`).sort();
+    return current.length === ids.length && current.every((id, index) => id === ids[index]);
   }
 
   subscribe = (listener: () => void): (() => void) => {
@@ -212,6 +226,7 @@ export class LocalModelBridgeController {
         active: true,
         ready: false,
         revision: 0,
+        attachFailures: 0,
         advertisedModels: [],
         advertisedIds: new Set(),
         policyError: null,
@@ -228,6 +243,7 @@ export class LocalModelBridgeController {
         if (binding.active && affected(serverId)) this.refreshCatalog(serverId, binding);
       });
       binding.unsubscribe = () => {
+        clearTimeout(binding.attachRetry);
         unsubscribe();
         offPolicies();
       };
@@ -249,6 +265,7 @@ export class LocalModelBridgeController {
     if (!profile) return;
     const lock = this.policies.lockMessage(serverId);
     if (lock && binding.policyError === lock) return;
+    clearTimeout(binding.attachRetry);
     const revision = ++binding.revision;
     const current = () => binding.active && binding.revision === revision;
     binding.policyError = lock ?? (revision > 1 && this.availableSource ? POLICY_CHANGED : null);
@@ -277,6 +294,7 @@ export class LocalModelBridgeController {
         try {
           await binding.connection.client.attachLocalModels(models);
           if (!current()) return;
+          binding.attachFailures = 0;
           this.publish(serverId, {
             profile: this.profiles.get(serverId) ?? profile,
             status: error ? "error" : "ready",
@@ -285,6 +303,25 @@ export class LocalModelBridgeController {
           });
         } catch (cause) {
           fail(cause);
+          // A reconnected client may race its previous physical socket's lease.
+          // Only retry the rejected attach, never an inference or a policy denial.
+          if (
+            current() &&
+            !error &&
+            models.length &&
+            binding.source &&
+            cause instanceof Error &&
+            "requestType" in cause &&
+            cause.requestType === "local_model.attach" &&
+            "code" in cause &&
+            cause.code === "handler_error"
+          ) {
+            const delay = [3000, 9000, 20000][binding.attachFailures++] ?? 30000;
+            binding.attachRetry = setTimeout(() => {
+              if (current() && !this.policies.lockMessage(serverId))
+                this.refreshCatalog(serverId, binding);
+            }, delay);
+          }
         }
       });
     };
@@ -351,7 +388,16 @@ export class LocalModelBridgeController {
           this.requests.delete(event.requestId);
           request.binding.pending.delete(request.requestId);
         }
-        this.sendFrame(request.binding, request.requestId, event.frame);
+        if (
+          event.frame.type === "headers" &&
+          /^text\/event-stream\b/i.test(event.frame.contentType)
+        ) {
+          request.stream = new LocalModelStream((frame) =>
+            this.sendFrame(request.binding, request.requestId, frame),
+          );
+        }
+        if (request.stream) request.stream.push(event.frame);
+        else this.sendFrame(request.binding, request.requestId, event.frame);
         request.decision.onFrame?.(event.frame);
         if (event.frame.type === "error") {
           request.decision.onCancel?.("request_error", { dispatched: true });
@@ -499,6 +545,7 @@ export class LocalModelBridgeController {
       const request = this.requests.get(localId);
       binding.pending.delete(requestId);
       this.requests.delete(localId);
+      request?.stream?.cancel();
       try {
         binding.source?.client.cancelLocalModel(localId);
       } catch {
