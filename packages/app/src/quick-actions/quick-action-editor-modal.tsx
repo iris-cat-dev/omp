@@ -10,7 +10,11 @@ import {
   suggestQuickActionId,
   type ActionFile,
 } from "@omp-desktop/protocol/quick-actions";
-import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
+import {
+  AdaptiveModalSheet,
+  SHEET_HORIZONTAL_PADDING_SCALE,
+  type SheetHeader,
+} from "@/components/adaptive-modal-sheet";
 import { CombinedModelSelector } from "@/components/combined-model-selector";
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
@@ -355,6 +359,14 @@ export function QuickActionEditorModal({
         return;
       }
 
+      // Untouched YAML was serialized from the current form draft (or is still loading);
+      // never trap the user on the YAML tab when there are no YAML edits to validate or lose.
+      if (!yamlDirtyRef.current) {
+        setValidationError(null);
+        setTab("form");
+        return;
+      }
+
       // YAML -> Form: parse & validate current YAML; block switching without discarding edits if invalid.
       const parsed = parseStrictQuickActionYamlDraft(yamlText, fileName);
       if (!parsed.ok) {
@@ -537,16 +549,46 @@ export function QuickActionEditorModal({
     );
   }, [draft.thinkingOptionId, isSaving, thinkingOptions, updateDraft]);
 
+  const sheetFooter = useMemo(
+    () => (
+      <View style={styles.footerActions}>
+        <Button
+          testID="quick-action-editor-cancel"
+          variant="ghost"
+          size="md"
+          disabled={isSaving}
+          onPress={onClose}
+        >
+          {t("quickActions.editor.cancel")}
+        </Button>
+        <Button
+          testID="quick-action-editor-save"
+          variant="default"
+          size="md"
+          disabled={isSaving || yamlLoading || isStaleConflict}
+          loading={isSaving}
+          onPress={() => void handleSave()}
+        >
+          {isSaving ? t("quickActions.editor.saving") : t("quickActions.editor.save")}
+        </Button>
+      </View>
+    ),
+    [handleSave, isSaving, isStaleConflict, onClose, t, yamlLoading],
+  );
+
   return (
     <AdaptiveModalSheet
       visible={visible}
       header={sheetHeader}
+      footer={sheetFooter}
       onClose={onClose}
+      scrollable={false}
+      contentStyle={styles.sheetBody}
       testID="quick-action-editor-modal"
       desktopMaxWidth={560}
     >
-      <View style={styles.topControls}>
-        {!isRepair ? (
+      {!isRepair ? (
+        <View style={styles.topControls}>
           <SegmentedControl
             testID="quick-action-editor-tab"
             options={tabOptions}
@@ -554,10 +596,15 @@ export function QuickActionEditorModal({
             onValueChange={handleTabChange}
             size="sm"
           />
-        ) : null}
-      </View>
+        </View>
+      ) : null}
 
-      <ScrollView style={styles.scroll} contentContainerStyle={styles.content}>
+      <ScrollView
+        style={styles.scroll}
+        keyboardShouldPersistTaps="handled"
+        showsVerticalScrollIndicator
+      >
+        <View style={[styles.content, isRepair && styles.contentNoTabs]}>
         {target.kind === "copy" ? (
           <Alert
             testID="quick-action-copy-notice"
@@ -907,43 +954,35 @@ export function QuickActionEditorModal({
             </View>
           </View>
         )}
+        </View>
       </ScrollView>
-
-      <View style={styles.footer}>
-        <Button
-          testID="quick-action-editor-cancel"
-          variant="ghost"
-          size="md"
-          disabled={isSaving}
-          onPress={onClose}
-        >
-          {t("quickActions.editor.cancel")}
-        </Button>
-        <Button
-          testID="quick-action-editor-save"
-          variant="default"
-          size="md"
-          disabled={isSaving || yamlLoading || isStaleConflict}
-          loading={isSaving}
-          onPress={() => void handleSave()}
-        >
-          {isSaving ? t("quickActions.editor.saving") : t("quickActions.editor.save")}
-        </Button>
-      </View>
     </AdaptiveModalSheet>
   );
 }
 
 const styles = StyleSheet.create((theme) => ({
+  sheetBody: {
+    padding: 0,
+    gap: 0,
+  },
   topControls: {
-    marginBottom: theme.spacing[2],
+    flexShrink: 0,
+    paddingHorizontal: theme.spacing[SHEET_HORIZONTAL_PADDING_SCALE],
+    paddingTop: theme.spacing[4],
+    paddingBottom: theme.spacing[2],
   },
   scroll: {
-    maxHeight: 520,
+    flexShrink: 1,
+    minHeight: 0,
   },
   content: {
     gap: theme.spacing[3],
-    paddingBottom: theme.spacing[2],
+    paddingHorizontal: theme.spacing[SHEET_HORIZONTAL_PADDING_SCALE],
+    paddingTop: theme.spacing[1.5],
+    paddingBottom: theme.spacing[4],
+  },
+  contentNoTabs: {
+    paddingTop: theme.spacing[4],
   },
   formBody: {
     gap: theme.spacing[3],
@@ -1068,10 +1107,10 @@ const styles = StyleSheet.create((theme) => ({
   placeholderColor: {
     color: theme.colors.foregroundMuted,
   },
-  footer: {
+  footerActions: {
+    flex: 1,
     flexDirection: "row",
     justifyContent: "flex-end",
     gap: theme.spacing[2],
-    paddingTop: theme.spacing[3],
   },
 }));

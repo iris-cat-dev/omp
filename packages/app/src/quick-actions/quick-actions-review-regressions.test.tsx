@@ -66,15 +66,18 @@ vi.mock("lucide-react-native", () => {
 });
 
 vi.mock("@/components/adaptive-modal-sheet", () => ({
+  SHEET_HORIZONTAL_PADDING_SCALE: 6,
   AdaptiveModalSheet: ({
     visible,
     children,
+    footer,
     testID,
   }: {
     visible: boolean;
     children: React.ReactNode;
+    footer?: React.ReactNode;
     testID?: string;
-  }) => (visible ? React.createElement("div", { "data-testid": testID }, children) : null),
+  }) => (visible ? React.createElement("div", { "data-testid": testID }, children, footer) : null),
 }));
 
 vi.mock("@/components/combined-model-selector", () => ({
@@ -516,5 +519,59 @@ describe("Quick Actions review regressions — P2-4: daemon restart interrupted 
       });
       expect(saveMock).toHaveBeenCalledTimes(2);
       expect(saveMock.mock.calls[1]![0].expectedRevision).toBe("rev-2");
+    });
+
+    it("allows switching back from YAML to Form on an untouched incomplete create draft even after a validation error", async () => {
+      const mockClient = {
+        readQuickAction: vi.fn(),
+        saveQuickAction: vi.fn(),
+        listQuickActions: vi.fn(async () => ({ files: [], watchPath: ".agent/actions" })),
+      } as unknown as DaemonClient;
+
+      await act(async () => {
+        root!.render(
+          <QuickActionEditorModal
+            visible
+            serverId="srv-1"
+            projectId="proj-1"
+            client={mockClient}
+            target={{ kind: "create" }}
+            existingIds={[]}
+            latestDiskRevision={null}
+            onClose={vi.fn()}
+            onSaved={vi.fn()}
+          />,
+        );
+      });
+
+      // Switch to AI execution mode with empty name/prompt, then open Raw YAML.
+      await act(async () => {
+        fireEvent.click(container!.querySelector('[data-testid="quick-action-mode-control-agent"]')!);
+      });
+      await act(async () => {
+        fireEvent.click(container!.querySelector('[data-testid="quick-action-editor-tab-yaml"]')!);
+      });
+      expect(
+        (container!.querySelector('[data-testid="quick-action-yaml-input"]') as HTMLTextAreaElement)
+          .value,
+      ).toContain('name: ""');
+
+      // Saving untouched empty YAML shows the validation error.
+      await act(async () => {
+        fireEvent.click(container!.querySelector('[data-testid="quick-action-editor-save"]')!);
+      });
+      expect(container!.querySelector('[data-testid="quick-action-validation-error"]')).not.toBeNull();
+
+      // Switching back to Form MUST succeed, clear the error, and keep agent mode selected.
+      await act(async () => {
+        fireEvent.click(container!.querySelector('[data-testid="quick-action-editor-tab-form"]')!);
+      });
+      expect(
+        container!.querySelector('[data-testid="quick-action-editor-tab"]')?.getAttribute("data-value"),
+      ).toBe("form");
+      expect(container!.querySelector('[data-testid="quick-action-validation-error"]')).toBeNull();
+      expect(
+        container!.querySelector('[data-testid="quick-action-mode-control"]')?.getAttribute("data-value"),
+      ).toBe("agent");
     });
   });
