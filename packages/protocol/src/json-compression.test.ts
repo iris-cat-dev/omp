@@ -26,6 +26,14 @@ test("large Unicode JSON uses standard gzip without changing any characters", as
   expect(await decompressJsonFrame(gzipFrame(new TextEncoder().encode(json)))).toBe(json);
 });
 
+test("smaller model frames can opt into gzip without changing the default threshold", async () => {
+  const message = JSON.stringify({ type: "local_model.frame", data: "hello".repeat(800) });
+  expect(await compressJsonFrame(message)).toBeNull();
+  const compressed = await compressJsonFrame(message, 2048);
+  expect(compressed).not.toBeNull();
+  expect(await decompressJsonFrame(compressed!)).toBe(message);
+});
+
 test("independent JSON chunks retain their binary headers and split UTF-8 bytes", async () => {
   const chunk = encodeJsonMessageChunk({
     messageId: 19,
