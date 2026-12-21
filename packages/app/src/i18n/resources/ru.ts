@@ -17,6 +17,7 @@ export const ru: TranslationResources = {
   providerUsage: providerUsage.ru,
   backgroundProcesses: en.backgroundProcesses,
   agentBtw: en.agentBtw,
+  quickActions: en.quickActions,
   visualFeedback: en.visualFeedback,
   runtimeRetention: en.runtimeRetention,
   runtimeResources: en.runtimeResources,

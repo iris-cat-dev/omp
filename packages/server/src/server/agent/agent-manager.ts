@@ -1774,9 +1774,9 @@ export class AgentManager {
     return parent ? parent.workspaceId !== workspaceId : false;
   }
 
-  private async listUnarchivedWorkspaceRootAgentIds(
+  async listUnarchivedWorkspaceRootAgentIds(
     workspaceId: string,
-    replacingAgentId: string | undefined,
+    replacingAgentId?: string,
   ): Promise<string[]> {
     const workspaceAgents = new Map<
       string,

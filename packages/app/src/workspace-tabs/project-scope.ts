@@ -674,7 +674,9 @@ export function prunePlaceholderTabsOwnedByMissingWorkspaces(input: {
     const deadTabIds = collectAllTabs(layout.root)
       .filter(
         (tab) =>
-          (tab.target.kind === "draft" || tab.target.kind === "workspace_overview") &&
+          (tab.target.kind === "draft" ||
+            tab.target.kind === "workspace_overview" ||
+            tab.target.kind === "quick_actions") &&
           tab.target.workspaceId !== undefined &&
           !ownsWorkspace(tab.target.workspaceId),
       )

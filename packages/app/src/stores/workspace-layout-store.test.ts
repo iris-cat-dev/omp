@@ -4579,4 +4579,54 @@ describe("workspace-layout-store actions", () => {
     expect(findPaneContainingTab(project.root, siblingTerminal!)).not.toBeNull();
     expect(findPaneContainingTab(project.root, siblingAgent!)).not.toBeNull();
   });
+
+  it("places quick_actions tabs in the bottom terminal pane, shares it with terminal tabs, and survives normalization", () => {
+    const workspaceKey = "host:project:quick-actions-bottom";
+    const store = workspaceLayoutStore.getState();
+
+    const agentTabId = store.openTab({
+      workspaceKey,
+      target: { kind: "agent", agentId: "agent-main", workspaceId: "ws-1" },
+      intent: "reveal",
+    });
+    expect(agentTabId).toBeTruthy();
+
+    const quickActionsTabId = store.openTab({
+      workspaceKey,
+      target: { kind: "quick_actions", workspaceId: "ws-1" },
+      intent: "reveal",
+    });
+    expect(quickActionsTabId).toBeTruthy();
+
+    const afterOpen = workspaceLayoutStore.getState().layoutByWorkspace[workspaceKey];
+    const bottomPaneId = findBottomTerminalPaneId({
+      layout: afterOpen,
+      tabs: collectAllTabs(afterOpen.root),
+    });
+    expect(bottomPaneId).not.toBeNull();
+    expect(findPaneContainingTab(afterOpen.root, quickActionsTabId!)?.id).toBe(bottomPaneId);
+
+    // Opening a terminal shares the same bottom pane alongside quick_actions.
+    const terminalTabId = store.openTab({
+      workspaceKey,
+      target: { kind: "terminal", terminalId: "term-1", workspaceId: "ws-1" },
+      intent: "reveal",
+    });
+    const afterTerminal = workspaceLayoutStore.getState().layoutByWorkspace[workspaceKey];
+    expect(findPaneContainingTab(afterTerminal.root, terminalTabId!)?.id).toBe(bottomPaneId);
+    expect(findPaneContainingTab(afterTerminal.root, quickActionsTabId!)?.id).toBe(bottomPaneId);
+
+    // Re-opening quick_actions for the same workspace reuses the existing tab instead of duplicating.
+    const reopenedId = store.openTab({
+      workspaceKey,
+      target: { kind: "quick_actions", workspaceId: "ws-1" },
+      intent: "reveal",
+    });
+    expect(reopenedId).toBe(quickActionsTabId);
+
+    // Persisted layout normalization retains the quick_actions tab target cleanly.
+    const normalized = normalizeLayout(afterTerminal);
+    expect(normalized).not.toBeNull();
+    expect(findPaneContainingTab(normalized!.root, quickActionsTabId!)?.id).toBe(bottomPaneId);
+  });
 });

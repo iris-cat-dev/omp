@@ -12,6 +12,7 @@ import { copyFile, rm, stat } from "fs/promises";
 import { join, basename, dirname, isAbsolute, resolve, sep } from "path";
 import net from "node:net";
 import { createHash } from "node:crypto";
+import { StringDecoder } from "node:string_decoder";
 import stripAnsi from "strip-ansi";
 import {
   buildStringCommandShellInvocation,
@@ -444,19 +445,23 @@ async function execSetupCommand(
   }
 }
 
-async function execSetupCommandStreamed(options: {
+export async function runStreamedCommand(options: {
   command: string;
   cwd: string;
   env: NodeJS.ProcessEnv;
   index: number;
   total: number;
   signal?: AbortSignal;
+  captureOutput?: boolean;
   onEvent?: (event: WorktreeSetupCommandProgressEvent) => void;
 }): Promise<WorktreeSetupCommandResult> {
   return new Promise((resolvePromise) => {
     const startedAt = Date.now();
+    const captureOutput = options.captureOutput ?? true;
     const stdoutChunks: string[] = [];
     const stderrChunks: string[] = [];
+    const stdoutDecoder = new StringDecoder("utf8");
+    const stderrDecoder = new StringDecoder("utf8");
     let settled = false;
     let termination: Promise<unknown> | null = null;
 
@@ -465,10 +470,12 @@ async function execSetupCommandStreamed(options: {
       if (!text) {
         return;
       }
-      if (stream === "stdout") {
-        stdoutChunks.push(text);
-      } else {
-        stderrChunks.push(text);
+      if (captureOutput) {
+        if (stream === "stdout") {
+          stdoutChunks.push(text);
+        } else {
+          stderrChunks.push(text);
+        }
       }
       options.onEvent?.({
         type: "output",
@@ -481,18 +488,34 @@ async function execSetupCommandStreamed(options: {
       });
     };
 
+    const flushDecoders = () => {
+      const remainingStdout = stdoutDecoder.end();
+      if (remainingStdout) {
+        emitOutput("stdout", remainingStdout);
+      }
+      const remainingStderr = stderrDecoder.end();
+      if (remainingStderr) {
+        emitOutput("stderr", remainingStderr);
+      }
+    };
+
+    let abortListener: (() => void) | null = null;
+
     const finish = async (exitCode: number | null) => {
       if (settled) {
         return;
       }
       settled = true;
-      options.signal?.removeEventListener("abort", abort);
+      if (abortListener) {
+        options.signal?.removeEventListener("abort", abortListener);
+      }
+      flushDecoders();
       await termination;
       const result: WorktreeSetupCommandResult = {
         command: options.command,
         cwd: options.cwd,
-        stdout: stdoutChunks.join(""),
-        stderr: stderrChunks.join(""),
+        stdout: captureOutput ? stdoutChunks.join("") : "",
+        stderr: captureOutput ? stderrChunks.join("") : "",
         exitCode,
         durationMs: Date.now() - startedAt,
       };
@@ -518,32 +541,46 @@ async function execSetupCommandStreamed(options: {
       cwd: options.cwd,
     });
 
-    const shellInvocation = buildStringCommandShellInvocation({ command: options.command });
-    const child = spawnProcess(shellInvocation.shell, shellInvocation.args, {
-      cwd: options.cwd,
-      env: options.env,
-      shell: false,
-      stdio: ["ignore", "pipe", "pipe"],
-    });
+    if (options.signal?.aborted) {
+      void finish(null);
+      return;
+    }
 
-    const abort = () => {
+    let child: ReturnType<typeof spawnProcess>;
+    try {
+      const shellInvocation = buildStringCommandShellInvocation({ command: options.command });
+      child = spawnProcess(shellInvocation.shell, shellInvocation.args, {
+        cwd: options.cwd,
+        env: options.env,
+        shell: false,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+    } catch (error) {
+      emitOutput("stderr", error instanceof Error ? error.message : String(error));
+      void finish(null);
+      return;
+    }
+
+    abortListener = () => {
       termination ??= terminateWithTreeKill(child, {
         gracefulTimeoutMs: 1000,
         forceTimeoutMs: 1000,
       });
     };
     if (options.signal?.aborted) {
-      abort();
+      abortListener();
     } else {
-      options.signal?.addEventListener("abort", abort, { once: true });
+      options.signal?.addEventListener("abort", abortListener, { once: true });
     }
 
     child.stdout?.on("data", (chunk: Buffer | string) => {
-      emitOutput("stdout", chunk.toString());
+      const text = typeof chunk === "string" ? chunk : stdoutDecoder.write(chunk);
+      emitOutput("stdout", text);
     });
 
     child.stderr?.on("data", (chunk: Buffer | string) => {
-      emitOutput("stderr", chunk.toString());
+      const text = typeof chunk === "string" ? chunk : stderrDecoder.write(chunk);
+      emitOutput("stderr", text);
     });
 
     child.on("error", (error) => {
@@ -659,7 +696,7 @@ export async function runWorktreeSetupCommands(options: {
   const results: WorktreeSetupCommandResult[] = [];
   for (const [index, cmd] of setupCommands.entries()) {
     const result = options.onEvent
-      ? await execSetupCommandStreamed({
+      ? await runStreamedCommand({
           command: cmd,
           cwd: options.worktreePath,
           env: setupEnv,

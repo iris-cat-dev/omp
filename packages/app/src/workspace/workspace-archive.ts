@@ -231,6 +231,7 @@ function removeUnusedWorkspaceTabs(input: { serverId: string; workspaceId: strin
         tab.target.workspaceId === workspaceId &&
         (tab.target.kind === "draft" ||
           tab.target.kind === "workspace_overview" ||
+          tab.target.kind === "quick_actions" ||
           isWorkspaceSidePanelToolTarget(tab.target))
       ) {
         useWorkspaceLayoutStore.getState().closeTab(workspaceKey, tab.tabId);

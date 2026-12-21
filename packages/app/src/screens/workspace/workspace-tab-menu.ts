@@ -170,6 +170,9 @@ function getCloseButtonTestId(tab: WorkspaceTabDescriptor): string {
   if (tab.target.kind === "workspace_overview") {
     return `workspace-overview-close-${encodeFilePathForPathSegment(tab.target.workspaceId)}`;
   }
+  if (tab.target.kind === "quick_actions") {
+    return `workspace-quick-actions-close-${encodeFilePathForPathSegment(tab.target.workspaceId)}`;
+  }
   if (tab.target.kind === "provider_subagent") {
     return `workspace-provider-subagent-close-${tab.target.subagentId}`;
   }

@@ -29,8 +29,17 @@ import {
   type TimelineDeliveryMode,
   type ViewedTimelineSync,
 } from "@/timeline/viewed-timeline-sync";
-import type { AgentAttachment, SessionOutboundMessage } from "@omp-desktop/protocol/messages";
+import type {
+  AgentAttachment,
+  QuickActionListResult,
+  SessionOutboundMessage,
+} from "@omp-desktop/protocol/messages";
 import { parseServerInfoStatusPayload } from "@omp-desktop/protocol/messages";
+import {
+  isActionFile,
+  isTerminalRunState,
+  type ActionFile,
+} from "@omp-desktop/protocol/quick-actions";
 import {
   buildAgentAttentionNotificationPayload,
   type AgentAttentionNotificationPayload,
@@ -66,6 +75,10 @@ import { derivePendingPermissionKey } from "@/utils/agent-snapshots";
 import { getSendingClientMessageIds } from "@/composer/submission/model";
 import type { AttachmentMetadata } from "@/attachments/types";
 import { patchWorkspaceScripts } from "@/contexts/session-workspace-scripts";
+import { upsertQuickActionRunSummaryInQueryClient } from "@/quick-actions/quick-action-runs-cache";
+import { quickActionsQueryKey } from "@/quick-actions/use-quick-actions";
+import { getQuickActionNotificationText } from "@/quick-actions/status-labels";
+import { isDefaultFallbackDiagnosis } from "@/quick-actions/model-resolution";
 import { useToast } from "@/contexts/toast-context";
 import { toErrorMessage } from "@/utils/error-messages";
 import { showProviderNoticeToast } from "@/utils/provider-notice-toast";
@@ -324,6 +337,7 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
   );
   const _sessionStateTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const attentionNotifiedRef = useRef<Map<string, number>>(new Map());
+  const quickActionNotifiedRef = useRef<Set<string>>(new Set());
   const appStateRef = useRef(AppState.currentState);
   const forcedTimelineTailReplacements = useRef(new Set<string>());
   const viewedTimelineSyncRef = useRef<ViewedTimelineSync | null>(null);
@@ -739,6 +753,82 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
       setWorkspaces(serverId, (prev) => patchWorkspaceScripts(prev, message.payload));
     });
 
+    const unsubQuickActionRunUpdate = client.on("quick_action.run.update", (message) => {
+      if (message.type !== "quick_action.run.update") return;
+      const { summary } = message.payload;
+      const { accepted, previousSummary } = upsertQuickActionRunSummaryInQueryClient(
+        queryClient,
+        serverId,
+        summary,
+      );
+      if (!accepted) return;
+
+      const isNotifiable =
+        isTerminalRunState(summary.state) || summary.state === "waiting_permission";
+      if (!isNotifiable) return;
+      if (previousSummary && previousSummary.state === summary.state) {
+        return;
+      }
+
+      const dedupeKey = `${serverId}:${summary.runId}:${summary.state}`;
+      if (quickActionNotifiedRef.current.has(dedupeKey)) {
+        return;
+      }
+
+      const isForeground = getIsAppActivelyVisible(appStateRef.current);
+
+      // Avoid duplicate notification when the underlying agent already emitted an attention alert.
+      if (summary.agentId) {
+        const hasAgentAttention =
+          attentionNotifiedRef.current.has(summary.agentId) ||
+          attentionNotifiedRef.current.has(`permission:${summary.agentId}`) ||
+          attentionNotifiedRef.current.has(`finished:${summary.agentId}`) ||
+          attentionNotifiedRef.current.has(`choice:${summary.agentId}`);
+        if (hasAgentAttention && (summary.state === "waiting_permission" || !isForeground)) {
+          quickActionNotifiedRef.current.add(dedupeKey);
+          return;
+        }
+      }
+
+      quickActionNotifiedRef.current.add(dedupeKey);
+      if (quickActionNotifiedRef.current.size > 500) {
+        const oldest = quickActionNotifiedRef.current.values().next().value;
+        if (oldest !== undefined) quickActionNotifiedRef.current.delete(oldest);
+      }
+
+      const cachedActions = queryClient.getQueryData<QuickActionListResult>(
+        quickActionsQueryKey(serverId, summary.projectId),
+      );
+      const matchedAction = cachedActions?.files.find(
+        (entry): entry is ActionFile => entry.id === summary.actionId && isActionFile(entry),
+      );
+      const isDefaultDiagnosis = matchedAction
+        ? isDefaultFallbackDiagnosis(matchedAction.definition)
+        : true;
+
+      const body = getQuickActionNotificationText(summary, i18n.t, { isDefaultDiagnosis });
+      if (isForeground) {
+        const variant =
+          summary.state === "succeeded"
+            ? "success"
+            : summary.state === "failed"
+              ? "error"
+              : summary.state === "waiting_permission"
+                ? "warning"
+                : "info";
+        toast.show(body, { variant });
+      } else {
+        void sendOsNotification({
+          title: i18n.t("quickActions.title"),
+          body,
+          data: {
+            serverId,
+            workspaceId: summary.workspaceId,
+          },
+        });
+      }
+    });
+
     const unsubCheckoutStatusUpdate = client.on("checkout_status_update", (message) => {
       if (message.type !== "checkout_status_update") return;
       applyCheckoutStatusUpdateFromEvent({ queryClient, serverId, message });
@@ -839,6 +929,7 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
       unsubProviderSubagentUpdate();
       unsubAgentAttention();
       unsubScriptStatusUpdate();
+      unsubQuickActionRunUpdate();
       unsubCheckoutStatusUpdate();
       unsubWorkspaceSetupProgress();
       unsubWorkspaceSetupStatusResponse();

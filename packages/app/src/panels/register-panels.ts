@@ -13,6 +13,7 @@ import { providerSubagentPanelRegistration } from "@/panels/provider-subagent-pa
 import { pullRequestPanelRegistration } from "@/panels/pull-request-panel";
 import { newTabPanelRegistration } from "@/panels/new-tab-panel";
 import { workspaceOverviewPanelRegistration } from "@/panels/workspace-overview-panel";
+import { quickActionsPanelRegistration } from "@/panels/quick-actions-panel";
 import { promptAnalysisPanelRegistration } from "@/panels/prompt-analysis-panel";
 import { pluginPanelRegistration } from "@/plugins/panel";
 
@@ -30,6 +31,7 @@ export function ensurePanelsRegistered(): void {
   registerPanel(promptAnalysisPanelRegistration);
   registerPanel(setupPanelRegistration);
   registerPanel(workspaceOverviewPanelRegistration);
+  registerPanel(quickActionsPanelRegistration);
   registerPanel(terminalPanelRegistration);
   registerPanel(backgroundProcessPanelRegistration);
   registerPanel(filePanelRegistration);

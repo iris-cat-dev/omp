@@ -59,6 +59,7 @@ export type WorkspaceTabTarget = (
   | PluginWorkspaceTabTarget
   | { kind: "setup"; workspaceId: string }
   | { kind: "workspace_overview"; workspaceId: string }
+  | { kind: "quick_actions"; workspaceId: string }
   | { kind: "commit_diff"; sha: string }
 ) & { workspaceId?: string };
 

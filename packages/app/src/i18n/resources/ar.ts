@@ -17,6 +17,7 @@ export const ar: TranslationResources = {
   providerUsage: providerUsage.ar,
   backgroundProcesses: en.backgroundProcesses,
   agentBtw: en.agentBtw,
+  quickActions: en.quickActions,
   visualFeedback: en.visualFeedback,
   runtimeRetention: en.runtimeRetention,
   runtimeResources: en.runtimeResources,

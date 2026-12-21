@@ -106,6 +106,7 @@ import {
   useHostRuntimeSnapshot,
   useHosts,
 } from "@/runtime/host-runtime";
+import { useHostFeature } from "@/runtime/host-features";
 import { prefetchProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { useBackgroundProcessTerminalTabs } from "@/background-processes/terminal-tabs";
 import { RuntimeResourceSheet } from "@/panels/runtime-resource-list";
@@ -296,6 +297,9 @@ function getFallbackTabOptionLabel(
   if (tab.target.kind === "workspace_overview") {
     return labels.workspace;
   }
+  if (tab.target.kind === "quick_actions") {
+    return i18n.t("quickActions.title");
+  }
   if (tab.target.kind === "terminal" || tab.target.kind === "background_process") {
     return labels.terminal;
   }
@@ -349,6 +353,9 @@ function getFallbackTabOptionDescription(
   }
   if (tab.target.kind === "workspace_overview") {
     return labels.workspace;
+  }
+  if (tab.target.kind === "quick_actions") {
+    return i18n.t("quickActions.title");
   }
   if (tab.target.kind === "agent") {
     return labels.agent;
@@ -1437,6 +1444,7 @@ function WorkspaceScreenContent({
   const supportsProvidersSnapshot = useSessionStore(
     (state) => state.sessions[normalizedServerId]?.serverInfo?.features?.providersSnapshot === true,
   );
+  const supportsQuickActions = useHostFeature(normalizedServerId, "quickActions");
   const { isMissing: isMissingWorkspaceDirectory } =
     resolveWorkspaceDirectoryState(workspaceDescriptor);
   const [isImportSheetVisible, setIsImportSheetVisible] = useState(false);
@@ -3692,10 +3700,14 @@ function WorkspaceScreenContent({
   );
   const desktopWorkspaceScriptsButton = useMemo(
     () =>
-      toolWorkspaceDescriptor && toolWorkspaceScripts.length > 0 ? (
+      toolWorkspaceDescriptor && (toolWorkspaceScripts.length > 0 || supportsQuickActions) ? (
         <WorkspaceScriptsButton
           serverId={normalizedServerId}
           workspaceId={toolWorkspaceId}
+          projectId={toolWorkspaceDescriptor.projectId}
+          workspaceName={toolWorkspaceDescriptor.name}
+          workspaceDirectory={toolWorkspaceDirectory ?? ""}
+          projectRootPath={toolWorkspaceDescriptor.projectRootPath}
           scripts={toolWorkspaceScripts}
           liveTerminalIds={liveTerminalIds}
           onScriptTerminalStarted={handleScriptTerminalStarted}
@@ -3708,7 +3720,9 @@ function WorkspaceScreenContent({
       handleViewScriptTerminal,
       liveTerminalIds,
       normalizedServerId,
+      supportsQuickActions,
       toolWorkspaceDescriptor,
+      toolWorkspaceDirectory,
       toolWorkspaceId,
       toolWorkspaceScripts,
     ],
@@ -3874,10 +3888,16 @@ function WorkspaceScreenContent({
             left={
               <>
                 <SidebarMenuToggle />
-                {isMobile && toolWorkspaceScripts.length > 0 ? (
+                {isMobile &&
+                toolWorkspaceDescriptor &&
+                (toolWorkspaceScripts.length > 0 || supportsQuickActions) ? (
                   <WorkspaceScriptsButton
                     serverId={normalizedServerId}
                     workspaceId={toolWorkspaceId}
+                    projectId={toolWorkspaceDescriptor.projectId}
+                    workspaceName={toolWorkspaceDescriptor.name}
+                    workspaceDirectory={toolWorkspaceDirectory ?? ""}
+                    projectRootPath={toolWorkspaceDescriptor.projectRootPath}
                     scripts={toolWorkspaceScripts}
                     liveTerminalIds={liveTerminalIds}
                     onScriptTerminalStarted={handleScriptTerminalStarted}

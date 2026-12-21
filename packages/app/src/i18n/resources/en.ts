@@ -4,6 +4,7 @@ import { ompMemorySettings } from "./omp-memory-settings";
 import { providerUsage } from "./provider-usage";
 import { backgroundProcesses } from "./background-processes";
 import { agentBtw } from "./agent-btw";
+import { quickActions } from "./quick-actions";
 import { wallpaperLibrary } from "./wallpaper-library";
 import { visualFeedback } from "./visual-feedback";
 import { unifiedPluginSettings, nativePluginDetails } from "./unified-plugin-settings";
@@ -19,6 +20,7 @@ export const en = {
   providerUsage: providerUsage.en,
   backgroundProcesses: backgroundProcesses.en,
   agentBtw: agentBtw.en,
+  quickActions: quickActions.en,
   visualFeedback: visualFeedback.en,
   promptAnalysis: {
     title: "Context analysis",

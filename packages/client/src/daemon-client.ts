@@ -1,6 +1,17 @@
 import type { ProxyPolicy } from "@omp-desktop/protocol/provider-config";
 import type { AgentBtwEvent, AgentBtwRecord } from "@omp-desktop/protocol/agent-btw";
 import type {
+  ActionFile,
+  QuickActionDefinition,
+  QuickActionDeleteResult,
+  QuickActionListResult,
+  QuickActionReadResult,
+  QuickActionStartInput,
+  RunDetail,
+  RunPage,
+  RunSummary,
+} from "@omp-desktop/protocol/quick-actions";
+import type {
   AgentBtwRequestMessage,
   AgentBtwResponseMessage,
 } from "@omp-desktop/protocol/messages";
@@ -2848,6 +2859,134 @@ export class DaemonClient {
       message: { type: "workspace.script.stop.request", workspaceId, scriptName },
       responseType: "workspace.script.stop.response",
     });
+  }
+
+  async listQuickActions(
+    input: { projectId: string },
+    requestId?: string,
+  ): Promise<QuickActionListResult> {
+    const { result } = await this.sendCorrelatedSessionRequest({
+      requestId,
+      message: { type: "quick_action.list.request", projectId: input.projectId },
+      responseType: "quick_action.list.response",
+    });
+    return result;
+  }
+
+  async readQuickAction(
+    input: { projectId: string; id: string },
+    requestId?: string,
+  ): Promise<QuickActionReadResult> {
+    const { result } = await this.sendCorrelatedSessionRequest({
+      requestId,
+      message: { type: "quick_action.read.request", projectId: input.projectId, id: input.id },
+      responseType: "quick_action.read.response",
+    });
+    return result;
+  }
+
+  async saveQuickAction(
+    input: {
+      projectId: string;
+      id: string;
+      expectedRevision: string | null;
+    } & ({ definition: QuickActionDefinition } | { yaml: string }),
+    requestId?: string,
+  ): Promise<ActionFile> {
+    const { result } = await this.sendCorrelatedSessionRequest({
+      requestId,
+      message: {
+        type: "quick_action.save.request",
+        projectId: input.projectId,
+        id: input.id,
+        expectedRevision: input.expectedRevision,
+        ...("definition" in input ? { definition: input.definition } : { yaml: input.yaml }),
+      },
+      responseType: "quick_action.save.response",
+    });
+    return result;
+  }
+
+  async deleteQuickAction(
+    input: { projectId: string; id: string; expectedRevision: string },
+    requestId?: string,
+  ): Promise<QuickActionDeleteResult> {
+    const { result } = await this.sendCorrelatedSessionRequest({
+      requestId,
+      message: {
+        type: "quick_action.delete.request",
+        projectId: input.projectId,
+        id: input.id,
+        expectedRevision: input.expectedRevision,
+      },
+      responseType: "quick_action.delete.response",
+    });
+    return result;
+  }
+
+  async startQuickAction(input: QuickActionStartInput, requestId?: string): Promise<RunSummary> {
+    const { result } = await this.sendCorrelatedSessionRequest({
+      requestId,
+      message: {
+        type: "quick_action.start.request",
+        workspaceId: input.workspaceId,
+        projectId: input.projectId,
+        id: input.id,
+        expectedRevision: input.expectedRevision,
+        selection: input.selection,
+      },
+      responseType: "quick_action.start.response",
+    });
+    return result;
+  }
+
+  async stopQuickAction(
+    input: { workspaceId: string; runId: string },
+    requestId?: string,
+  ): Promise<RunSummary> {
+    const { result } = await this.sendCorrelatedSessionRequest({
+      requestId,
+      message: {
+        type: "quick_action.stop.request",
+        workspaceId: input.workspaceId,
+        runId: input.runId,
+      },
+      responseType: "quick_action.stop.response",
+    });
+    return result;
+  }
+
+  async listQuickActionRuns(
+    input: { workspaceId: string; before?: string },
+    requestId?: string,
+  ): Promise<RunPage> {
+    const { result } = await this.sendCorrelatedSessionRequest({
+      requestId,
+      message: {
+        type: "quick_action.runs.request",
+        workspaceId: input.workspaceId,
+        ...(input.before !== undefined ? { before: input.before } : {}),
+      },
+      responseType: "quick_action.runs.response",
+    });
+    return result;
+  }
+
+  async inspectQuickActionRun(
+    input: { workspaceId: string; runId: string; afterSeq?: number },
+    requestId?: string,
+  ): Promise<RunDetail> {
+    const { result } = await this.sendCorrelatedSessionRequest({
+      requestId,
+      message: {
+        type: "quick_action.inspect.request",
+        workspaceId: input.workspaceId,
+        runId: input.runId,
+        ...(input.afterSeq !== undefined ? { afterSeq: input.afterSeq } : {}),
+      },
+      responseType: "quick_action.inspect.response",
+    });
+    return result;
   }
 
   async archiveWorkspace(

@@ -34,6 +34,7 @@ export const HOST_TOOL_ENTRY_POINTS: Readonly<Record<string, readonly string[]>>
   create_agent: ["send_agent_prompt", "get_agent_status", "cancel_agent"],
   list_agents: ["send_agent_prompt", "get_agent_status", "cancel_agent"],
   list_workspace_scripts: ["start_workspace_script", "stop_workspace_script"],
+  get_quick_action_format: [],
   create_terminal: ["send_terminal_keys", "capture_terminal", "kill_terminal"],
   list_terminals: ["send_terminal_keys", "capture_terminal", "kill_terminal"],
   list_providers: ["inspect_provider"],

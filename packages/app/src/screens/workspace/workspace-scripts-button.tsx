@@ -1,23 +1,50 @@
-import { Fragment, useCallback, useEffect, useMemo, useRef, type ReactElement } from "react";
+import {
+  Fragment,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactElement,
+} from "react";
 import type { GestureResponderEvent } from "react-native";
 import { Pressable, Text, View } from "react-native";
 import * as Clipboard from "expo-clipboard";
 import { useMutation } from "@tanstack/react-query";
 import {
+  AlertTriangle,
   ChevronDown,
   Copy,
   Eye,
   Globe,
+  History,
   Play,
   RotateCw,
+  Settings,
+  Sparkles,
   Square,
   SquareTerminal,
 } from "lucide-react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
+import {
+  isActionFile,
+  resolveQuickActionMode,
+  type ActionFile,
+  type RunSummary,
+} from "@omp-desktop/protocol/quick-actions";
 import type { WorkspaceDescriptor } from "@/stores/session-store";
 import { useSessionStore } from "@/stores/session-store";
+import { useHostFeature } from "@/runtime/host-features";
 import { useHostRuntimeSnapshot } from "@/runtime/host-runtime";
+import { openProjectSettings } from "@/navigation/settings-navigation";
+import {
+  formatQuickActionElapsed,
+  openQuickActionsTab,
+} from "@/quick-actions/status-labels";
+import { useQuickActions } from "@/quick-actions/use-quick-actions";
+import { useQuickActionRuns } from "@/quick-actions/use-quick-action-runs";
+import { useQuickActionLauncher } from "@/quick-actions/use-quick-action-launcher";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -43,6 +70,10 @@ type RowActionIcon = "copy" | "open" | "restart" | "start" | "stop" | "terminal"
 interface WorkspaceScriptsButtonProps {
   serverId: string;
   workspaceId: string;
+  projectId?: string;
+  workspaceName?: string;
+  workspaceDirectory?: string;
+  projectRootPath?: string;
   scripts: WorkspaceDescriptor["scripts"];
   liveTerminalIds?: readonly string[];
   onScriptTerminalStarted?: (terminalId: string) => void;
@@ -59,6 +90,10 @@ const ThemedEye = withUnistyles(Eye);
 const ThemedCopy = withUnistyles(Copy);
 const ThemedRotateCw = withUnistyles(RotateCw);
 const ThemedSquare = withUnistyles(Square);
+const ThemedSparkles = withUnistyles(Sparkles);
+const ThemedAlertTriangle = withUnistyles(AlertTriangle);
+const ThemedHistory = withUnistyles(History);
+const ThemedSettings = withUnistyles(Settings);
 
 const GHOST_TRIGGER_ICON_SIZE = 16;
 
@@ -531,16 +566,19 @@ function ScriptRow({
   );
 }
 
-export function WorkspaceScriptsButton({
+function useLegacyScriptControls({
   serverId,
   workspaceId,
   scripts,
-  liveTerminalIds = [],
+  liveTerminalIds,
   onScriptTerminalStarted,
-  onViewTerminal,
-  hideLabels,
-  presentation = "split",
-}: WorkspaceScriptsButtonProps): ReactElement | null {
+}: {
+  serverId: string;
+  workspaceId: string;
+  scripts: WorkspaceDescriptor["scripts"];
+  liveTerminalIds: readonly string[];
+  onScriptTerminalStarted?: (terminalId: string) => void;
+}) {
   const { t } = useTranslation();
   const toast = useToast();
   const client = useSessionStore((state) => state.sessions[serverId]?.client ?? null);
@@ -622,15 +660,6 @@ export function WorkspaceScriptsButton({
     }
   }, [scripts, startScript]);
 
-  const triggerStyle = useCallback(
-    ({ hovered, pressed, open }: { hovered: boolean; pressed: boolean; open: boolean }) => [
-      presentation === "ghost" ? styles.ghostButton : styles.splitButtonPrimary,
-      (hovered || pressed || open) &&
-        (presentation === "ghost" ? styles.ghostButtonHovered : styles.splitButtonPrimaryHovered),
-    ],
-    [presentation],
-  );
-
   const handleStartScript = useCallback(
     (scriptName: string) => startScriptMutation.mutate(scriptName),
     [startScriptMutation],
@@ -660,6 +689,48 @@ export function WorkspaceScriptsButton({
   const handleSelectRouteKind = useCallback(
     (kind: WorkspaceScriptLinkKind) => setPreferredRoute(serverId, kind),
     [serverId, setPreferredRoute],
+  );
+
+  return {
+    activeConnection,
+    liveTerminalIdSet,
+    preferredRouteKind,
+    isStartPending: startScriptMutation.isPending,
+    isStopPending: stopScriptMutation.isPending,
+    handleStartScript,
+    handleStopScript,
+    handleRestartScript,
+    handleCopyUrl,
+    handleSelectRouteKind,
+  };
+}
+
+function LegacyWorkspaceScriptsButton({
+  serverId,
+  workspaceId,
+  scripts,
+  liveTerminalIds = [],
+  onScriptTerminalStarted,
+  onViewTerminal,
+  hideLabels,
+  presentation = "split",
+}: WorkspaceScriptsButtonProps): ReactElement | null {
+  const { t } = useTranslation();
+  const controls = useLegacyScriptControls({
+    serverId,
+    workspaceId,
+    scripts,
+    liveTerminalIds,
+    onScriptTerminalStarted,
+  });
+
+  const triggerStyle = useCallback(
+    ({ hovered, pressed, open }: { hovered: boolean; pressed: boolean; open: boolean }) => [
+      presentation === "ghost" ? styles.ghostButton : styles.splitButtonPrimary,
+      (hovered || pressed || open) &&
+        (presentation === "ghost" ? styles.ghostButtonHovered : styles.splitButtonPrimaryHovered),
+    ],
+    [presentation],
   );
 
   if (scripts.length === 0) {
@@ -708,26 +779,322 @@ export function WorkspaceScriptsButton({
                   {index > 0 ? <DropdownMenuSeparator /> : null}
                   <ScriptRow
                     script={script}
-                    liveTerminalIdSet={liveTerminalIdSet}
-                    activeConnection={activeConnection}
-                    isStartPending={startScriptMutation.isPending}
-                    isStopPending={stopScriptMutation.isPending}
-                    onStartScript={handleStartScript}
-                    onStopScript={handleStopScript}
-                    onRestartScript={handleRestartScript}
-                    onCopyUrl={handleCopyUrl}
-                    preferredRouteKind={preferredRouteKind}
-                    onSelectRouteKind={handleSelectRouteKind}
+                    liveTerminalIdSet={controls.liveTerminalIdSet}
+                    activeConnection={controls.activeConnection}
+                    isStartPending={controls.isStartPending}
+                    isStopPending={controls.isStopPending}
+                    onStartScript={controls.handleStartScript}
+                    onStopScript={controls.handleStopScript}
+                    onRestartScript={controls.handleRestartScript}
+                    onCopyUrl={controls.handleCopyUrl}
+                    preferredRouteKind={controls.preferredRouteKind}
+                    onSelectRouteKind={controls.handleSelectRouteKind}
                     onViewTerminal={onViewTerminal}
                   />
                 </Fragment>
               ))}
+              <DropdownMenuSeparator />
+              <View style={styles.legacyHintRow} testID="workspace-scripts-legacy-host-hint">
+                <Text style={styles.legacyHintText}>{t("quickActions.menu.legacyHostHint")}</Text>
+              </View>
             </View>
           </DropdownMenuContent>
         </DropdownMenu>
       </View>
     </View>
   );
+}
+
+function formatActiveRunDescription(
+  run: RunSummary,
+  nowMs: number,
+  t: ReturnType<typeof useTranslation>["t"],
+): string {
+  const elapsed = formatQuickActionElapsed(run.startedAt, undefined, nowMs);
+  if (run.state === "waiting_permission") {
+    return t("quickActions.menu.waitingPermission");
+  }
+  if (run.state === "stopping") {
+    return t("quickActions.menu.stopping");
+  }
+  if (run.state === "ai_running") {
+    return t("quickActions.menu.aiRunning", { elapsed });
+  }
+  if (run.totalSteps > 1 && run.currentStep !== undefined) {
+    return t("quickActions.menu.stepProgress", {
+      current: run.currentStep,
+      total: run.totalSteps,
+      step: run.activity ?? "",
+      elapsed,
+    });
+  }
+  return `${t("quickActions.panel.status.running")} · ${elapsed}`;
+}
+
+function QuickActionsWorkspaceScriptsButton({
+  serverId,
+  workspaceId,
+  projectId,
+  workspaceName,
+  workspaceDirectory,
+  projectRootPath,
+  scripts,
+  liveTerminalIds = [],
+  onScriptTerminalStarted,
+  onViewTerminal,
+  hideLabels,
+  presentation = "split",
+}: WorkspaceScriptsButtonProps): ReactElement {
+  const { t } = useTranslation();
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const controls = useLegacyScriptControls({
+    serverId,
+    workspaceId,
+    scripts,
+    liveTerminalIds,
+    onScriptTerminalStarted,
+  });
+
+  const fallbackWorkspace = useSessionStore(
+    (state) => state.sessions[serverId]?.workspaces.get(workspaceId) ?? null,
+  );
+  const resolvedProjectId = projectId ?? fallbackWorkspace?.projectId ?? "";
+  const resolvedWorkspaceName = workspaceName ?? fallbackWorkspace?.name ?? workspaceId;
+  const resolvedCwd = workspaceDirectory ?? fallbackWorkspace?.workspaceDirectory ?? "";
+  const resolvedProjectRootPath = projectRootPath ?? fallbackWorkspace?.projectRootPath ?? "";
+
+  const { files } = useQuickActions({
+    serverId,
+    projectId: resolvedProjectId,
+    projectRootPath: resolvedProjectRootPath,
+    visible: menuOpen,
+  });
+  const { active: activeRuns } = useQuickActionRuns(serverId, workspaceId);
+  const { triggerAction, confirmModalElement } = useQuickActionLauncher(serverId);
+
+  useEffect(() => {
+    if (!menuOpen || activeRuns.length === 0) return;
+    setNowMs(Date.now());
+    const timer = setInterval(() => setNowMs(Date.now()), 1_000);
+    return () => clearInterval(timer);
+  }, [activeRuns.length, menuOpen]);
+
+  const activeRunByActionId = useMemo(() => {
+    const map = new Map<string, RunSummary>();
+    for (const run of activeRuns) {
+      if (!map.has(run.actionId)) {
+        map.set(run.actionId, run);
+      }
+    }
+    return map;
+  }, [activeRuns]);
+
+  const triggerStyle = useCallback(
+    ({ hovered, pressed, open }: { hovered: boolean; pressed: boolean; open: boolean }) => [
+      presentation === "ghost" ? styles.ghostButton : styles.splitButtonPrimary,
+      (hovered || pressed || open) &&
+        (presentation === "ghost" ? styles.ghostButtonHovered : styles.splitButtonPrimaryHovered),
+    ],
+    [presentation],
+  );
+
+  const handleSelectAction = useCallback(
+    (action: ActionFile) => {
+      const running = activeRunByActionId.get(action.id);
+      if (running) {
+        openQuickActionsTab({ serverId, workspaceId, runId: running.runId });
+        return;
+      }
+      if (!resolvedProjectId) return;
+      void triggerAction({
+        serverId,
+        projectId: resolvedProjectId,
+        workspaceId,
+        workspaceName: resolvedWorkspaceName,
+        cwd: resolvedCwd,
+        action,
+      });
+    },
+    [
+      activeRunByActionId,
+      resolvedCwd,
+      resolvedProjectId,
+      resolvedWorkspaceName,
+      serverId,
+      triggerAction,
+      workspaceId,
+    ],
+  );
+
+  const handleOpenHistory = useCallback(() => {
+    openQuickActionsTab({ serverId, workspaceId });
+  }, [serverId, workspaceId]);
+
+  const handleOpenSettings = useCallback(() => {
+    if (!resolvedProjectId) return;
+    openProjectSettings(serverId, resolvedProjectId);
+  }, [resolvedProjectId, serverId]);
+
+  const hasAnyRunning =
+    activeRuns.length > 0 || scripts.some((s) => s.lifecycle === "running");
+  const triggerPlayMapping = hasAnyRunning ? blueColorMapping : mutedColorMapping;
+  const triggerIconSize = presentation === "ghost" ? GHOST_TRIGGER_ICON_SIZE : 14;
+  const triggerPlayProps =
+    presentation === "ghost" ? { ...playFillTransparent, ...ghostPlayStroke } : playFillTransparent;
+
+  return (
+    <>
+      <View style={styles.row}>
+        <View style={presentation === "ghost" ? styles.ghostButtonFrame : styles.splitButton}>
+          <DropdownMenu onOpenChange={setMenuOpen}>
+            <DropdownMenuTrigger
+              testID="workspace-scripts-button"
+              style={triggerStyle}
+              accessibilityRole="button"
+              accessibilityLabel={t("quickActions.menu.triggerAccessibility")}
+            >
+              <View style={styles.splitButtonContent}>
+                <ThemedPlay
+                  size={triggerIconSize}
+                  uniProps={triggerPlayMapping}
+                  {...triggerPlayProps}
+                />
+                {!hideLabels && (
+                  <Text style={styles.splitButtonText}>{t("quickActions.menu.triggerTitle")}</Text>
+                )}
+                {activeRuns.length > 0 ? (
+                  <View
+                    style={styles.runningCountBadge}
+                    testID="workspace-quick-actions-running-badge"
+                  >
+                    <Text style={styles.runningCountText}>{activeRuns.length}</Text>
+                  </View>
+                ) : null}
+                {presentation === "split" ? (
+                  <ThemedChevronDown size={14} uniProps={mutedColorMapping} />
+                ) : null}
+              </View>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent
+              align="end"
+              minWidth={240}
+              maxWidth={320}
+              testID="workspace-scripts-menu"
+            >
+              <View style={styles.scriptList}>
+                {files.length === 0 ? (
+                  <View style={styles.emptyNotice} testID="workspace-quick-actions-empty">
+                    <Text style={styles.emptyNoticeText}>{t("quickActions.menu.empty")}</Text>
+                  </View>
+                ) : (
+                  files.map((entry) => {
+                    if (isActionFile(entry)) {
+                      const activeRun = activeRunByActionId.get(entry.id);
+                      const mode = resolveQuickActionMode(entry.definition);
+                      const iconColor = activeRun ? blueColorMapping : mutedColorMapping;
+                      const leadingIcon =
+                        mode === "agent" ? (
+                          <ThemedSparkles size={14} uniProps={iconColor} />
+                        ) : (
+                          <ThemedSquareTerminal size={14} uniProps={iconColor} />
+                        );
+                      const description = activeRun
+                        ? formatActiveRunDescription(activeRun, nowMs, t)
+                        : (entry.definition.description ??
+                          (mode === "agent"
+                            ? t("quickActions.modes.agent")
+                            : t("quickActions.modes.fallback")));
+                      return (
+                        <DropdownMenuItem
+                          key={entry.id}
+                          testID={`workspace-quick-action-item-${entry.id}`}
+                          leading={leadingIcon}
+                          description={description}
+                          onSelect={() => handleSelectAction(entry)}
+                        >
+                          {entry.definition.name}
+                        </DropdownMenuItem>
+                      );
+                    }
+                    return (
+                      <DropdownMenuItem
+                        key={entry.id}
+                        testID={`workspace-quick-action-invalid-${entry.id}`}
+                        leading={<ThemedAlertTriangle size={14} uniProps={redColorMapping} />}
+                        description={t("quickActions.menu.invalidItem")}
+                        onSelect={handleOpenSettings}
+                      >
+                        {`${entry.id}.yaml`}
+                      </DropdownMenuItem>
+                    );
+                  })
+                )}
+
+                {scripts.length > 0 ? (
+                  <>
+                    <DropdownMenuSeparator />
+                    <View style={styles.sectionHeader}>
+                      <Text style={styles.sectionHeaderText}>
+                        {t("quickActions.menu.legacySectionTitle")}
+                      </Text>
+                    </View>
+                    {scripts.map((script, index) => (
+                      <Fragment key={script.scriptName}>
+                        {index > 0 ? <DropdownMenuSeparator /> : null}
+                        <ScriptRow
+                          script={script}
+                          liveTerminalIdSet={controls.liveTerminalIdSet}
+                          activeConnection={controls.activeConnection}
+                          isStartPending={controls.isStartPending}
+                          isStopPending={controls.isStopPending}
+                          onStartScript={controls.handleStartScript}
+                          onStopScript={controls.handleStopScript}
+                          onRestartScript={controls.handleRestartScript}
+                          onCopyUrl={controls.handleCopyUrl}
+                          preferredRouteKind={controls.preferredRouteKind}
+                          onSelectRouteKind={controls.handleSelectRouteKind}
+                          onViewTerminal={onViewTerminal}
+                        />
+                      </Fragment>
+                    ))}
+                  </>
+                ) : null}
+
+                <DropdownMenuSeparator />
+                <DropdownMenuItem
+                  testID="workspace-quick-actions-history"
+                  leading={<ThemedHistory size={14} uniProps={mutedColorMapping} />}
+                  onSelect={handleOpenHistory}
+                >
+                  {t("quickActions.menu.runHistory")}
+                </DropdownMenuItem>
+                <DropdownMenuItem
+                  testID="workspace-quick-actions-manage"
+                  leading={<ThemedSettings size={14} uniProps={mutedColorMapping} />}
+                  disabled={!resolvedProjectId}
+                  onSelect={handleOpenSettings}
+                >
+                  {t("quickActions.menu.manageQuickActions")}
+                </DropdownMenuItem>
+              </View>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        </View>
+      </View>
+      {confirmModalElement}
+    </>
+  );
+}
+
+export function WorkspaceScriptsButton(
+  props: WorkspaceScriptsButtonProps,
+): ReactElement | null {
+  const supportsQuickActions = useHostFeature(props.serverId, "quickActions");
+  if (supportsQuickActions) {
+    return <QuickActionsWorkspaceScriptsButton {...props} />;
+  }
+  return <LegacyWorkspaceScriptsButton {...props} />;
 }
 
 const styles = StyleSheet.create((theme) => ({
@@ -878,5 +1245,47 @@ const styles = StyleSheet.create((theme) => ({
   tooltipText: {
     fontSize: theme.fontSize.base,
     color: theme.colors.popoverForeground,
+  },
+  runningCountBadge: {
+    minWidth: 16,
+    height: 16,
+    paddingHorizontal: 4,
+    borderRadius: 8,
+    backgroundColor: theme.colors.palette.blue[500],
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  runningCountText: {
+    fontSize: 10,
+    lineHeight: 12,
+    fontWeight: theme.fontWeight.semibold,
+    color: theme.colors.accentForeground,
+  },
+  emptyNotice: {
+    paddingHorizontal: theme.spacing[3],
+    paddingVertical: theme.spacing[2],
+  },
+  emptyNoticeText: {
+    fontSize: theme.fontSize.sm,
+    color: theme.colors.foregroundMuted,
+    lineHeight: 17,
+  },
+  sectionHeader: {
+    paddingHorizontal: theme.spacing[3],
+    paddingTop: theme.spacing[1.5],
+    paddingBottom: theme.spacing[1],
+  },
+  sectionHeaderText: {
+    fontSize: theme.fontSize.sm,
+    fontWeight: theme.fontWeight.medium,
+    color: theme.colors.foregroundMuted,
+  },
+  legacyHintRow: {
+    paddingHorizontal: theme.spacing[3],
+    paddingVertical: theme.spacing[1.5],
+  },
+  legacyHintText: {
+    fontSize: theme.fontSize.sm,
+    color: theme.colors.foregroundMuted,
   },
 }));

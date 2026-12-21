@@ -49,6 +49,7 @@ export interface ArchiveDependencies {
   markWorkspaceArchiving: (workspaceIds: Iterable<string>, archivingAt: string) => void;
   clearWorkspaceArchiving: (workspaceIds: Iterable<string>) => void;
   killTerminalsForWorkspace: (workspaceId: string) => Promise<void>;
+  stopQuickActions?: (workspaceId: string) => Promise<void>;
   stopWorkspaceSetup?: (workspaceId: string) => Promise<void>;
   sessionLogger?: Logger;
 }
@@ -475,7 +476,7 @@ function uniqueFilesystemPaths(paths: string[]): string[] {
 
 export type ArchiveWorkspaceContentsDependencies = Pick<
   ArchiveDependencies,
-  "agentManager" | "agentStorage" | "killTerminalsForWorkspace" | "sessionLogger"
+  "agentManager" | "agentStorage" | "killTerminalsForWorkspace" | "stopQuickActions" | "sessionLogger"
 >;
 
 // Tears down everything OWNED by a single workspace record: its live agents,
@@ -486,6 +487,10 @@ export async function archiveWorkspaceContents(
   dependencies: ArchiveWorkspaceContentsDependencies,
   workspaceId: string,
 ): Promise<Set<string>> {
+  // Stop active quick actions first; propagate errors so archive does not delete
+  // the workspace directory while a quick action process or turn is still active.
+  await dependencies.stopQuickActions?.(workspaceId);
+
   const archivedAgents = new Set<string>();
 
   const liveAgents = dependencies.agentManager

@@ -33,7 +33,12 @@ const toolsByCapability = {
     "capture_terminal",
     "send_terminal_keys",
   ],
-  scripts: ["list_workspace_scripts", "start_workspace_script", "stop_workspace_script"],
+  scripts: [
+    "list_workspace_scripts",
+    "start_workspace_script",
+    "stop_workspace_script",
+    "get_quick_action_format",
+  ],
   providers: ["list_providers", "list_models", "inspect_provider"],
   optional: ["present_image"],
 } satisfies Record<keyof OmpDesktopToolCapabilities, string[]>;

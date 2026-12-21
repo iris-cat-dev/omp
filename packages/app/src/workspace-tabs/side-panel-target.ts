@@ -9,7 +9,11 @@ export function getWorkspaceTabZone(target: WorkspaceTabTarget): WorkspaceTabZon
   if (isWorkspaceSidePanelToolTarget(target)) {
     return "side_panel";
   }
-  if (target.kind === "terminal" || target.kind === "background_process") {
+  if (
+    target.kind === "terminal" ||
+    target.kind === "background_process" ||
+    target.kind === "quick_actions"
+  ) {
     return "terminal";
   }
   return "workspace";

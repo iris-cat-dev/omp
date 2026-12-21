@@ -38,6 +38,9 @@ import {
   type WorkspaceDescriptorPayload,
   type WorkspaceFileTarget,
 } from "./messages.js";
+import { isQuickActionError } from "./quick-actions/definitions.js";
+import type { QuickActionRuntime } from "./quick-actions/runtime.js";
+import { QuickActionsSession } from "./session/quick-actions/quick-actions-session.js";
 import { searchWorkspaceText } from "./workspace-text-search.js";
 import type {
   TerminalManager,
@@ -555,6 +558,7 @@ export interface SessionOptions {
   scriptRuntimeStore?: WorkspaceScriptRuntimeStore;
   workspaceSetupSnapshots?: Map<string, WorkspaceSetupSnapshot>;
   workspaceSetupRuntime?: WorkspaceSetupRuntime;
+  quickActions?: QuickActionRuntime;
   onBranchChanged?: (
     workspaceId: string,
     oldBranch: string | null,
@@ -711,6 +715,7 @@ const WORKSPACE_CONTENT_MUTATION_TYPES: Partial<Record<SessionInboundMessage["ty
   create_terminal_request: true,
   start_workspace_script_request: true,
   "workspace.script.start.request": true,
+  "quick_action.start.request": true,
   "workspace.title.set.request": true,
   "workspace.pin.set.request": true,
   "workspace.label.assignment.set.request": true,
@@ -809,6 +814,8 @@ export class Session {
   private readonly visualFeedbackSession: VisualFeedbackSession;
   private readonly serviceProxy: ServiceProxySubsystem | null;
   private readonly scriptRuntimeStore: WorkspaceScriptRuntimeStore | null;
+  private readonly quickActions: QuickActionRuntime | null;
+  private readonly quickActionsSession: QuickActionsSession;
   private readonly getDaemonTcpPort: (() => number | null) | null;
   private readonly getDaemonTcpHost: (() => string | null) | null;
   private readonly serviceProxyPublicBaseUrl: string | null;
@@ -874,6 +881,7 @@ export class Session {
       scriptRuntimeStore,
       workspaceSetupSnapshots,
       workspaceSetupRuntime,
+      quickActions,
       onBranchChanged,
       getDaemonTcpPort,
       getDaemonTcpHost,
@@ -1164,6 +1172,7 @@ export class Session {
       clearWorkspaceArchiving: (workspaceIds) => this.clearWorkspaceArchiving(workspaceIds),
       killTerminalsForWorkspace: (workspaceId) =>
         this.terminalController.killTerminalsForWorkspace(workspaceId),
+      stopQuickActions: (workspaceId) => this.stopQuickActionsForWorkspace(workspaceId),
       logger: this.sessionLogger,
     });
     this.providerSnapshotManager = providerSnapshotManager;
@@ -1188,6 +1197,16 @@ export class Session {
     });
     this.serviceProxy = serviceProxy ?? null;
     this.scriptRuntimeStore = scriptRuntimeStore ?? null;
+    this.quickActions = quickActions ?? null;
+    this.quickActionsSession = new QuickActionsSession({
+      runtime: this.quickActions,
+      projectRegistry: this.projectRegistry,
+      workspaceRegistry: this.workspaceRegistry,
+      serviceOrigin: this.serviceOrigin,
+      isRpcAllowed: (rpcName) => isSessionRpcAllowed(this.scopes, rpcName),
+      emit: (msg, source) => this.emitForSource(msg, source),
+      logger: this.sessionLogger,
+    });
     this.workspaceSetupSnapshots = workspaceSetupSnapshots ?? new Map();
     this.workspaceSetupRuntime = resolveWorkspaceSetupRuntime(workspaceSetupRuntime);
     this.getDaemonTcpPort = getDaemonTcpPort ?? null;
@@ -1257,6 +1276,7 @@ export class Session {
     }
     this.localModelSession.disconnect(source);
     this.teamSession.disconnect(source);
+    this.quickActionsSession.disconnect(source);
     this.workspaceFilesSession.clearDirectorySubscriptions(source);
     this.clientCapabilitiesBySource.delete(source);
     this.providerSubagentSubscriptionsBySource.delete(source);
@@ -2205,22 +2225,30 @@ export class Session {
         const requestId =
           "requestId" in msg && typeof msg.requestId === "string" ? msg.requestId : undefined;
         if (typeof requestId === "string") {
+          const isQuickActionMsg = msg.type.startsWith("quick_action.");
+          const quickActionErr = isQuickActionError(error) ? error : null;
           try {
             this.emit({
               type: "rpc_error",
               payload: {
                 requestId,
                 requestType: msg.type,
-                error:
-                  msg.type === "run_agent_request" ||
-                  msg.type === "agent.configuration.request" ||
-                  msg.type === "provider.resolve_create_config.request"
-                    ? err.message
-                    : `Request failed: ${err.message}`,
-                code:
-                  msg.type === "run_agent_request" && error instanceof AgentRunCancellationError
-                    ? error.code
-                    : "handler_error",
+                error: quickActionErr
+                  ? quickActionErr.message
+                  : isQuickActionMsg
+                    ? "Quick action request failed"
+                    : msg.type === "run_agent_request" ||
+                        msg.type === "agent.configuration.request" ||
+                        msg.type === "provider.resolve_create_config.request"
+                      ? err.message
+                      : `Request failed: ${err.message}`,
+                code: quickActionErr
+                  ? quickActionErr.code
+                  : isQuickActionMsg
+                    ? "action_failed"
+                    : msg.type === "run_agent_request" && error instanceof AgentRunCancellationError
+                      ? error.code
+                      : "handler_error",
               },
             });
           } catch (emitError) {
@@ -2276,6 +2304,7 @@ export class Session {
       this.dispatchImageMessage(msg, source) ??
       this.dispatchPluginDirectoryMessage(msg) ??
       this.dispatchPluginMessage(msg) ??
+      this.quickActionsSession.dispatch(msg, source) ??
       this.dispatchTerminalMessage(msg) ??
       this.dispatchScheduleMessage(msg) ??
       this.dispatchMiscMessage(msg);
@@ -3899,6 +3928,7 @@ export class Session {
               agentStorage: this.agentStorage,
               killTerminalsForWorkspace: (id) =>
                 this.terminalController.killTerminalsForWorkspace(id),
+              stopQuickActions: (id) => this.stopQuickActionsForWorkspace(id),
               sessionLogger: this.sessionLogger,
             },
             workspaceId,
@@ -5318,6 +5348,7 @@ export class Session {
         clearWorkspaceArchiving: (workspaceIds) => this.clearWorkspaceArchiving(workspaceIds),
         killTerminalsForWorkspace: (workspaceId) =>
           this.terminalController.killTerminalsForWorkspace(workspaceId),
+        stopQuickActions: (workspaceId) => this.stopQuickActionsForWorkspace(workspaceId),
         sessionLogger: this.sessionLogger,
       },
       msg,
@@ -6085,11 +6116,19 @@ export class Session {
   }
 
   markWorkspaceArchiving(workspaceIds: Iterable<string>, archivingAt: string): void {
-    this.workspaceDirectory.markArchiving(workspaceIds, archivingAt);
+    const ids = Array.from(workspaceIds);
+    this.workspaceDirectory.markArchiving(ids, archivingAt);
+    this.quickActions?.setArchiving(ids, true);
   }
 
   clearWorkspaceArchiving(workspaceIds: Iterable<string>): void {
-    this.workspaceDirectory.clearArchiving(workspaceIds);
+    const ids = Array.from(workspaceIds);
+    this.workspaceDirectory.clearArchiving(ids);
+    this.quickActions?.setArchiving(ids, false);
+  }
+
+  private async stopQuickActionsForWorkspace(workspaceId: string): Promise<void> {
+    await this.quickActions?.stopWorkspace(workspaceId);
   }
 
   private async buildWorkspaceDescriptorMap(options: {
@@ -7850,6 +7889,7 @@ export class Session {
               (workspaceContentMutations.get(this.workspaceRegistry)?.get(undefined) ?? 0) > 0 ||
               (workspaceContentMutations.get(this.workspaceRegistry)?.get(workspaceId) ?? 0) > 0 ||
               this.workspaceSetupRuntime.isRunning(workspaceId) ||
+              (this.quickActions?.isRunning(workspaceId) ?? false) ||
               (this.scriptRuntimeStore?.listForWorkspace(workspaceId).length ?? 0) > 0 ||
               (request.hideEmptyWorktree === true &&
                 this.terminalManager?.hasWorkspaceTerminals?.(workspaceId) === true),
@@ -7896,6 +7936,7 @@ export class Session {
           clearWorkspaceArchiving: (workspaceIds) => this.clearWorkspaceArchiving(workspaceIds),
           killTerminalsForWorkspace: (workspaceId) =>
             this.terminalController.killTerminalsForWorkspace(workspaceId),
+          stopQuickActions: (workspaceId) => this.stopQuickActionsForWorkspace(workspaceId),
           stopWorkspaceSetup: (workspaceId) => this.workspaceSetupRuntime.stop(workspaceId),
           sessionLogger: this.sessionLogger,
         },
@@ -7962,6 +8003,7 @@ export class Session {
           clearWorkspaceArchiving: (workspaceIds) => this.clearWorkspaceArchiving(workspaceIds),
           killTerminalsForWorkspace: (workspaceId) =>
             this.terminalController.killTerminalsForWorkspace(workspaceId),
+          stopQuickActions: (workspaceId) => this.stopQuickActionsForWorkspace(workspaceId),
           stopWorkspaceSetup: (workspaceId) => this.workspaceSetupRuntime.stop(workspaceId),
           sessionLogger: this.sessionLogger,
         },
@@ -9723,6 +9765,7 @@ export class Session {
     this.sessionLogger.trace({}, "agent.session.lifecycle.cleanup");
     this.isCleanedUp = true;
     this.teamSession.dispose();
+    this.quickActionsSession.dispose();
     for (const request of this.imageRequests.values()) request.controller.abort();
     this.imageRequests.clear();
     this.providerSubagentSubscriptionsBySource.clear();

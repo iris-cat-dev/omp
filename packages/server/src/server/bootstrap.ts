@@ -150,6 +150,7 @@ export async function fanOutReconciledWorkspaceUpdates(input: {
 }
 
 import { PaseoWebSocketServer } from "./websocket-server.js";
+import { QuickActionRuntime } from "./quick-actions/runtime.js";
 import { WorkspaceSetupRuntime } from "./workspace-setup-runtime.js";
 import { createWorkspaceLabelService } from "./workspace-labels/index.js";
 import { createGitHubService } from "../services/github-service.js";
@@ -1151,14 +1152,17 @@ export async function createPaseoDaemon(
         mainRepoRoot: workspace.mainRepoRoot,
       }));
   };
+  let quickActions: QuickActionRuntime | null = null;
   const markWorkspaceArchivingExternal = (workspaceIds: Iterable<string>, archivingAt: string) => {
     const workspaceIdList = Array.from(workspaceIds);
+    quickActions?.setArchiving(workspaceIdList, true);
     for (const session of wsServer?.listTrustedSessions() ?? []) {
       session.markWorkspaceArchivingForExternalMutation(workspaceIdList, archivingAt);
     }
   };
   const clearWorkspaceArchivingExternal = (workspaceIds: Iterable<string>) => {
     const workspaceIdList = Array.from(workspaceIds);
+    quickActions?.setArchiving(workspaceIdList, false);
     for (const session of wsServer?.listTrustedSessions() ?? []) {
       session.clearWorkspaceArchivingForExternalMutation(workspaceIdList);
     }
@@ -1235,6 +1239,9 @@ export async function createPaseoDaemon(
     markWorkspaceArchiving: markWorkspaceArchivingExternal,
     clearWorkspaceArchiving: clearWorkspaceArchivingExternal,
     emitWorkspaceUpdatesForWorkspaceIds: emitWorkspaceUpdatesExternal,
+    stopQuickActions: async (workspaceId) => {
+      await quickActions?.stopWorkspace(workspaceId);
+    },
   });
 
   const createPaseoWorktreeForTools = async (
@@ -1299,6 +1306,15 @@ export async function createPaseoDaemon(
     createPaseoWorktree: createPaseoWorktreeForTools,
     ensureWorkspaceForCreate: ensureWorkspaceForCreateAndBroadcastExternal,
   };
+  quickActions = new QuickActionRuntime({
+    paseoHome: config.paseoHome,
+    workspaceRegistry,
+    projectRegistry,
+    workspaceGitService,
+    agentDeps: createAgentCommandDependencies,
+    providerSnapshotManager,
+    logger,
+  });
   const scheduleService = createSchedulePluginBackend(pluginService);
   logger.info({ elapsed: elapsed() }, "Loading persisted agent registry");
   const persistedRecords = await agentStorage.list();
@@ -1365,6 +1381,9 @@ export async function createPaseoDaemon(
     }),
     markWorkspaceArchiving: markWorkspaceArchivingExternal,
     clearWorkspaceArchiving: clearWorkspaceArchivingExternal,
+    stopQuickActions: async (workspaceId) => {
+      await quickActions?.stopWorkspace(workspaceId);
+    },
     ensureWorkspaceForCreate: createAgentCommandDependencies.ensureWorkspaceForCreate,
     createPaseoWorktree: createAgentCommandDependencies.createPaseoWorktree,
     paseoHome: config.paseoHome,
@@ -1655,6 +1674,7 @@ export async function createPaseoDaemon(
               workspaceLabelService,
               localModelBridge,
               visualFeedbackService,
+              quickActions ?? undefined,
             );
             pluginService.bindOmpSessionHost(wsServer);
             void pluginService
@@ -1761,6 +1781,7 @@ export async function createPaseoDaemon(
     configureGitCredentialEnvironmentProvider(null);
     // Freeze both ingress and registration before taking the agent closure snapshot.
     wsServer?.prepareForShutdown();
+    await quickActions?.shutdown();
     await pluginService.stopAllPlugins();
     agentManager.prepareForShutdown();
     teams.shutdown();

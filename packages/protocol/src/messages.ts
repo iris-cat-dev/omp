@@ -3,6 +3,19 @@ import { AgentBtwEventSchema, AgentBtwRecordSchema } from "./agent-btw.js";
 export { AgentBtwEventSchema, AgentBtwRecordSchema, AgentBtwTurnSchema } from "./agent-btw.js";
 export type { AgentBtwEvent, AgentBtwRecord, AgentBtwTurn } from "./agent-btw.js";
 import {
+  ActionFileSchema,
+  ActionModelSchema,
+  QuickActionDefinitionSchema,
+  QuickActionDeleteResultSchema,
+  QuickActionIdSchema,
+  QuickActionListResultSchema,
+  QuickActionReadResultSchema,
+  RunDetailSchema,
+  RunPageSchema,
+  RunSummarySchema,
+} from "./quick-actions.js";
+export * from "./quick-actions.js";
+import {
   DesktopPluginMetadataSchema,
   DesktopPluginApprovalSchema,
   DesktopPluginCatalogEntrySchema,
@@ -3805,6 +3818,74 @@ export const WorkspaceScriptStopRequestSchema = z.object({
   requestId: z.string(),
 });
 
+export const QuickActionListRequestSchema = z.object({
+  type: z.literal("quick_action.list.request"),
+  requestId: z.string(),
+  projectId: z.string().min(1),
+});
+
+export const QuickActionReadRequestSchema = z.object({
+  type: z.literal("quick_action.read.request"),
+  requestId: z.string(),
+  projectId: z.string().min(1),
+  id: QuickActionIdSchema,
+});
+
+export const QuickActionSaveRequestSchema = z
+  .object({
+    type: z.literal("quick_action.save.request"),
+    requestId: z.string(),
+    projectId: z.string().min(1),
+    id: QuickActionIdSchema,
+    expectedRevision: z.string().min(1).nullable(),
+    definition: QuickActionDefinitionSchema.optional(),
+    yaml: z.string().optional(),
+  })
+  .refine(
+    (value) => (value.definition !== undefined) !== (value.yaml !== undefined),
+    "Provide exactly one of definition or yaml",
+  );
+
+export const QuickActionDeleteRequestSchema = z.object({
+  type: z.literal("quick_action.delete.request"),
+  requestId: z.string(),
+  projectId: z.string().min(1),
+  id: QuickActionIdSchema,
+  expectedRevision: z.string().min(1),
+});
+
+export const QuickActionStartRequestSchema = z.object({
+  type: z.literal("quick_action.start.request"),
+  requestId: z.string(),
+  workspaceId: z.string().min(1),
+  projectId: z.string().min(1),
+  id: QuickActionIdSchema,
+  expectedRevision: z.string().min(1),
+  selection: ActionModelSchema,
+});
+
+export const QuickActionStopRequestSchema = z.object({
+  type: z.literal("quick_action.stop.request"),
+  requestId: z.string(),
+  workspaceId: z.string().min(1),
+  runId: z.string().min(1),
+});
+
+export const QuickActionRunsRequestSchema = z.object({
+  type: z.literal("quick_action.runs.request"),
+  requestId: z.string(),
+  workspaceId: z.string().min(1),
+  before: z.string().min(1).optional(),
+});
+
+export const QuickActionInspectRequestSchema = z.object({
+  type: z.literal("quick_action.inspect.request"),
+  requestId: z.string(),
+  workspaceId: z.string().min(1),
+  runId: z.string().min(1),
+  afterSeq: z.number().int().nonnegative().optional(),
+});
+
 export const SubscribeTerminalRequestSchema = z.object({
   type: z.literal("subscribe_terminal_request"),
   terminalId: z.string(),
@@ -4233,6 +4314,14 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   WorkspaceScriptListRequestSchema,
   WorkspaceScriptStartRequestSchema,
   WorkspaceScriptStopRequestSchema,
+  QuickActionListRequestSchema,
+  QuickActionReadRequestSchema,
+  QuickActionSaveRequestSchema,
+  QuickActionDeleteRequestSchema,
+  QuickActionStartRequestSchema,
+  QuickActionStopRequestSchema,
+  QuickActionRunsRequestSchema,
+  QuickActionInspectRequestSchema,
   SubscribeTerminalRequestSchema,
   UnsubscribeTerminalRequestSchema,
   TerminalInputSchema,
@@ -4510,6 +4599,7 @@ export const ServerInfoStatusPayloadSchema = z
         agentConfigApply: z.boolean().optional(),
         // COMPAT(filesystemRoots): added 2026-12-15, remove gate after older daemons expire.
         filesystemRoots: z.boolean().optional(),
+        quickActions: z.boolean().optional(),
       })
       .optional(),
   })
@@ -5294,6 +5384,77 @@ export const WorkspaceScriptStartResponseMessageSchema = z.object({
 export const WorkspaceScriptStopResponseMessageSchema = z.object({
   type: z.literal("workspace.script.stop.response"),
   payload: WorkspaceScriptOperationPayloadSchema,
+});
+
+export const QuickActionListResponseMessageSchema = z.object({
+  type: z.literal("quick_action.list.response"),
+  payload: z.object({
+    requestId: z.string(),
+    result: QuickActionListResultSchema,
+  }),
+});
+
+export const QuickActionReadResponseMessageSchema = z.object({
+  type: z.literal("quick_action.read.response"),
+  payload: z.object({
+    requestId: z.string(),
+    result: QuickActionReadResultSchema,
+  }),
+});
+
+export const QuickActionSaveResponseMessageSchema = z.object({
+  type: z.literal("quick_action.save.response"),
+  payload: z.object({
+    requestId: z.string(),
+    result: ActionFileSchema,
+  }),
+});
+
+export const QuickActionDeleteResponseMessageSchema = z.object({
+  type: z.literal("quick_action.delete.response"),
+  payload: z.object({
+    requestId: z.string(),
+    result: QuickActionDeleteResultSchema,
+  }),
+});
+
+export const QuickActionStartResponseMessageSchema = z.object({
+  type: z.literal("quick_action.start.response"),
+  payload: z.object({
+    requestId: z.string(),
+    result: RunSummarySchema,
+  }),
+});
+
+export const QuickActionStopResponseMessageSchema = z.object({
+  type: z.literal("quick_action.stop.response"),
+  payload: z.object({
+    requestId: z.string(),
+    result: RunSummarySchema,
+  }),
+});
+
+export const QuickActionRunsResponseMessageSchema = z.object({
+  type: z.literal("quick_action.runs.response"),
+  payload: z.object({
+    requestId: z.string(),
+    result: RunPageSchema,
+  }),
+});
+
+export const QuickActionInspectResponseMessageSchema = z.object({
+  type: z.literal("quick_action.inspect.response"),
+  payload: z.object({
+    requestId: z.string(),
+    result: RunDetailSchema,
+  }),
+});
+
+export const QuickActionRunUpdateMessageSchema = z.object({
+  type: z.literal("quick_action.run.update"),
+  payload: z.object({
+    summary: RunSummarySchema,
+  }),
 });
 
 // COMPAT(desktopEditorBridge): added in v0.1.88, remove after 2026-12-03 once old clients no longer parse daemon editor RPC responses.
@@ -8233,6 +8394,15 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   WorkspaceScriptListResponseMessageSchema,
   WorkspaceScriptStartResponseMessageSchema,
   WorkspaceScriptStopResponseMessageSchema,
+  QuickActionListResponseMessageSchema,
+  QuickActionReadResponseMessageSchema,
+  QuickActionSaveResponseMessageSchema,
+  QuickActionDeleteResponseMessageSchema,
+  QuickActionStartResponseMessageSchema,
+  QuickActionStopResponseMessageSchema,
+  QuickActionRunsResponseMessageSchema,
+  QuickActionInspectResponseMessageSchema,
+  QuickActionRunUpdateMessageSchema,
   LegacyListAvailableEditorsResponseMessageSchema,
   LegacyOpenInEditorResponseMessageSchema,
   ArchiveWorkspaceResponseMessageSchema,
@@ -8508,6 +8678,27 @@ export type WorkspaceScriptStartResponseMessage = z.infer<
 export type WorkspaceScriptStopResponseMessage = z.infer<
   typeof WorkspaceScriptStopResponseMessageSchema
 >;
+export type QuickActionListRequest = z.infer<typeof QuickActionListRequestSchema>;
+export type QuickActionReadRequest = z.infer<typeof QuickActionReadRequestSchema>;
+export type QuickActionSaveRequest = z.infer<typeof QuickActionSaveRequestSchema>;
+export type QuickActionDeleteRequest = z.infer<typeof QuickActionDeleteRequestSchema>;
+export type QuickActionStartRequest = z.infer<typeof QuickActionStartRequestSchema>;
+export type QuickActionStopRequest = z.infer<typeof QuickActionStopRequestSchema>;
+export type QuickActionRunsRequest = z.infer<typeof QuickActionRunsRequestSchema>;
+export type QuickActionInspectRequest = z.infer<typeof QuickActionInspectRequestSchema>;
+export type QuickActionListResponseMessage = z.infer<typeof QuickActionListResponseMessageSchema>;
+export type QuickActionReadResponseMessage = z.infer<typeof QuickActionReadResponseMessageSchema>;
+export type QuickActionSaveResponseMessage = z.infer<typeof QuickActionSaveResponseMessageSchema>;
+export type QuickActionDeleteResponseMessage = z.infer<
+  typeof QuickActionDeleteResponseMessageSchema
+>;
+export type QuickActionStartResponseMessage = z.infer<typeof QuickActionStartResponseMessageSchema>;
+export type QuickActionStopResponseMessage = z.infer<typeof QuickActionStopResponseMessageSchema>;
+export type QuickActionRunsResponseMessage = z.infer<typeof QuickActionRunsResponseMessageSchema>;
+export type QuickActionInspectResponseMessage = z.infer<
+  typeof QuickActionInspectResponseMessageSchema
+>;
+export type QuickActionRunUpdateMessage = z.infer<typeof QuickActionRunUpdateMessageSchema>;
 export type LegacyListAvailableEditorsResponseMessage = z.infer<
   typeof LegacyListAvailableEditorsResponseMessageSchema
 >;

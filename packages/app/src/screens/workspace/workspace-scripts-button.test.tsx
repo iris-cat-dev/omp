@@ -6,6 +6,7 @@ import React, { type ReactElement } from "react";
 import { act, fireEvent } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import type { WorkspaceScriptPayload } from "@omp-desktop/protocol/messages";
+import type { ActionFile, InvalidFile, RunSummary } from "@omp-desktop/protocol/quick-actions";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createRoot } from "react-dom/client";
 import { WorkspaceScriptsButton } from "@/screens/workspace/workspace-scripts-button";
@@ -21,16 +22,24 @@ const {
   routePreferenceByServerIdMock,
   routePreferenceListenersMock,
   setPreferredRouteMock,
+  quickActionsFeatureMock,
+  quickActionFilesMock,
+  quickActionActiveRunsMock,
+  triggerQuickActionMock,
+  openQuickActionsTabMock,
+  openProjectSettingsMock,
 } = vi.hoisted(() => {
   const hoistedTheme = {
-    spacing: { 1: 4, 1.5: 6, 2: 8, 3: 12 },
+    spacing: { 1: 4, 1.5: 6, 2: 8, 3: 12, 8: 32 },
     borderWidth: { 1: 1 },
     borderRadius: { md: 6, lg: 8 },
-    fontSize: { xs: 11, sm: 13 },
-    fontWeight: { normal: "400", medium: "500" },
+    fontSize: { xs: 11, sm: 13, base: 14 },
+    fontWeight: { normal: "400", medium: "500", semibold: "600" },
     colors: {
       foreground: "#fff",
       foregroundMuted: "#aaa",
+      accentForeground: "#fff",
+      popoverForeground: "#fff",
       surface2: "#222",
       borderAccent: "#444",
       palette: {
@@ -61,6 +70,12 @@ const {
     routePreferenceByServerIdMock: routePreferenceByServerId,
     routePreferenceListenersMock: routePreferenceListeners,
     setPreferredRouteMock: setPreferredRoute,
+    quickActionsFeatureMock: { enabled: false },
+    quickActionFilesMock: { files: [] as Array<ActionFile | InvalidFile> },
+    quickActionActiveRunsMock: { active: [] as RunSummary[] },
+    triggerQuickActionMock: vi.fn(async () => undefined),
+    openQuickActionsTabMock: vi.fn(),
+    openProjectSettingsMock: vi.fn(),
   };
 });
 
@@ -118,6 +133,23 @@ vi.mock("@/stores/session-store", () => ({
     selector({
       sessions: {
         "test-server": {
+          serverInfo: {
+            features: {
+              quickActions: quickActionsFeatureMock.enabled,
+            },
+          },
+          workspaces: new Map([
+            [
+              "workspace-1",
+              {
+                id: "workspace-1",
+                projectId: "project-1",
+                name: "Main Workspace",
+                workspaceDirectory: "/repo/ws-1",
+                projectRootPath: "/repo",
+              },
+            ],
+          ]),
           client: {
             startWorkspaceScript: startWorkspaceScriptMock,
             killTerminal: killTerminalMock,
@@ -125,6 +157,30 @@ vi.mock("@/stores/session-store", () => ({
         },
       },
     }),
+}));
+
+vi.mock("@/navigation/settings-navigation", () => ({
+  openProjectSettings: openProjectSettingsMock,
+}));
+
+vi.mock("@/quick-actions/status-labels", () => ({
+  formatQuickActionElapsed: () => "5s",
+  openQuickActionsTab: openQuickActionsTabMock,
+}));
+
+vi.mock("@/quick-actions/use-quick-actions", () => ({
+  useQuickActions: () => ({ files: quickActionFilesMock.files }),
+}));
+
+vi.mock("@/quick-actions/use-quick-action-runs", () => ({
+  useQuickActionRuns: () => ({ active: quickActionActiveRunsMock.active }),
+}));
+
+vi.mock("@/quick-actions/use-quick-action-launcher", () => ({
+  useQuickActionLauncher: () => ({
+    triggerAction: triggerQuickActionMock,
+    confirmModalElement: null,
+  }),
 }));
 
 vi.mock("@/contexts/toast-context", () => ({
@@ -196,13 +252,17 @@ vi.mock("lucide-react-native", () => {
       "data-testid": props.testID,
     });
   return {
+    AlertTriangle: createIcon("AlertTriangle"),
     ChevronDown: createIcon("ChevronDown"),
     Copy: createIcon("Copy"),
     Eye: createIcon("Eye"),
     ExternalLink: createIcon("ExternalLink"),
     Globe: createIcon("Globe"),
+    History: createIcon("History"),
     Play: createIcon("Play"),
     RotateCw: createIcon("RotateCw"),
+    Settings: createIcon("Settings"),
+    Sparkles: createIcon("Sparkles"),
     Square: createIcon("Square"),
     SquareTerminal: createIcon("SquareTerminal"),
   };
@@ -325,6 +385,12 @@ describe("WorkspaceScriptsButton", () => {
     setStringAsyncMock.mockClear();
     copiedToastMock.mockClear();
     setPreferredRouteMock.mockClear();
+    quickActionsFeatureMock.enabled = false;
+    quickActionFilesMock.files = [];
+    quickActionActiveRunsMock.active = [];
+    triggerQuickActionMock.mockClear();
+    openQuickActionsTabMock.mockClear();
+    openProjectSettingsMock.mockClear();
     for (const serverId of Object.keys(routePreferenceByServerIdMock)) {
       delete routePreferenceByServerIdMock[serverId];
     }
@@ -616,5 +682,105 @@ describe("WorkspaceScriptsButton", () => {
     await act(async () => {});
 
     expect(startWorkspaceScriptMock).toHaveBeenCalledWith("workspace-1", "dev");
+  });
+
+  it("renders Quick actions menu on upgraded hosts even when legacy scripts are empty", () => {
+    quickActionsFeatureMock.enabled = true;
+    current = renderScripts([]);
+
+    expect(document.querySelector('[data-testid="workspace-scripts-button"]')).not.toBeNull();
+    expect(document.querySelector('[data-testid="workspace-quick-actions-empty"]')).not.toBeNull();
+
+    const historyBtn = document.querySelector(
+      '[data-testid="workspace-quick-actions-history"]',
+    ) as HTMLElement;
+    const manageBtn = document.querySelector(
+      '[data-testid="workspace-quick-actions-manage"]',
+    ) as HTMLElement;
+    expect(historyBtn).not.toBeNull();
+    expect(manageBtn).not.toBeNull();
+
+    fireEvent.click(historyBtn);
+    expect(openQuickActionsTabMock).toHaveBeenCalledWith({
+      serverId: "test-server",
+      workspaceId: "workspace-1",
+    });
+
+    fireEvent.click(manageBtn);
+    expect(openProjectSettingsMock).toHaveBeenCalledWith("test-server", "project-1");
+  });
+
+  it("shows running badge, routes active action clicks to detail tab, triggers idle actions, and opens settings for invalid files", () => {
+    quickActionsFeatureMock.enabled = true;
+    const idleAction: ActionFile = {
+      id: "review",
+      revision: "rev-review",
+      definition: { name: "Review changes", prompt: "Review git diff" },
+    };
+    const runningAction: ActionFile = {
+      id: "checks",
+      revision: "rev-checks",
+      definition: { name: "Project checks", command: "npm run typecheck" },
+    };
+    const brokenAction: InvalidFile = {
+      id: "broken",
+      revision: "rev-broken",
+      error: "YAML syntax error",
+    };
+    quickActionFilesMock.files = [idleAction, runningAction, brokenAction];
+    quickActionActiveRunsMock.active = [
+      {
+        runId: "run-active-1",
+        workspaceId: "workspace-1",
+        projectId: "project-1",
+        actionId: "checks",
+        name: "Project checks",
+        mode: "fallback",
+        version: 2,
+        state: "running",
+        startedAt: new Date().toISOString(),
+        currentStep: 1,
+        totalSteps: 1,
+        activity: "Project checks",
+      },
+    ];
+
+    current = renderScripts([script({ scriptName: "dev", lifecycle: "stopped" })]);
+
+    const badge = document.querySelector('[data-testid="workspace-quick-actions-running-badge"]');
+    expect(badge?.textContent).toBe("1");
+
+    // Clicking active quick action opens detail tab instead of launching duplicate run.
+    fireEvent.click(
+      document.querySelector('[data-testid="workspace-quick-action-item-checks"]') as HTMLElement,
+    );
+    expect(openQuickActionsTabMock).toHaveBeenCalledWith({
+      serverId: "test-server",
+      workspaceId: "workspace-1",
+      runId: "run-active-1",
+    });
+    expect(triggerQuickActionMock).not.toHaveBeenCalled();
+
+    // Clicking idle quick action invokes launcher with workspace context.
+    fireEvent.click(
+      document.querySelector('[data-testid="workspace-quick-action-item-review"]') as HTMLElement,
+    );
+    expect(triggerQuickActionMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        serverId: "test-server",
+        projectId: "project-1",
+        workspaceId: "workspace-1",
+        action: idleAction,
+      }),
+    );
+
+    // Clicking invalid quick action opens project settings.
+    fireEvent.click(
+      document.querySelector('[data-testid="workspace-quick-action-invalid-broken"]') as HTMLElement,
+    );
+    expect(openProjectSettingsMock).toHaveBeenCalledWith("test-server", "project-1");
+
+    // Legacy script row still renders and works in the middle section.
+    expect(requireRow("dev").textContent).toContain("dev");
   });
 });

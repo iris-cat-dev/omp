@@ -1120,7 +1120,7 @@ export function findBottomTerminalPaneId(input: {
     if (node.kind === "pane") {
       return node.pane.tabIds.some((tabId) => {
         const kind = tabsById.get(tabId)?.target.kind;
-        return kind === "terminal" || kind === "background_process";
+        return kind === "terminal" || kind === "background_process" || kind === "quick_actions";
       })
         ? node.pane.id
         : null;

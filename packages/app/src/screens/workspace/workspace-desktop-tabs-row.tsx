@@ -43,6 +43,7 @@ import Animated, {
 } from "react-native-reanimated";
 import Svg, { Defs, LinearGradient as SvgLinearGradient, Rect, Stop } from "react-native-svg";
 import { useTranslation } from "react-i18next";
+import { i18n } from "@/i18n/i18next";
 import { PluginMenuIcon, usePluginTabMenuEntries } from "@/plugins/menus";
 import { SortableInlineList } from "@/components/sortable-inline-list";
 import type {
@@ -578,6 +579,9 @@ function getFallbackTabLabel(
   }
   if (tab.target.kind === "workspace_overview") {
     return labels.workspace;
+  }
+  if (tab.target.kind === "quick_actions") {
+    return i18n.t("quickActions.title");
   }
   if (tab.target.kind === "terminal" || tab.target.kind === "background_process") {
     return labels.terminal;

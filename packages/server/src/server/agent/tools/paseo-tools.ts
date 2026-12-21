@@ -1,5 +1,12 @@
+import path from "node:path";
 import { z } from "zod";
+import {
+  QUICK_ACTIONS_DIR_RELATIVE_PATH,
+  QUICK_ACTION_DEFAULT_DIAGNOSTIC_PROMPT,
+  QUICK_ACTION_FILE_MAX_BYTES,
+} from "@omp-desktop/protocol/quick-actions";
 import { registerAgentTerminal } from "../../../terminal/background-processes.js";
+import { listActionFiles } from "../../quick-actions/definitions.js";
 import { ensureValidJson } from "../../json-utils.js";
 import type { Logger } from "pino";
 import type { PluginAgentPromptSelection } from "@omp-desktop/plugin/server";
@@ -121,6 +128,7 @@ export interface PaseoToolHostDependencies {
   workspaceScripts?: Pick<WorkspaceScriptsService, "list" | "launch" | "stop">;
   markWorkspaceArchiving?: ArchiveDependencies["markWorkspaceArchiving"];
   clearWorkspaceArchiving?: ArchiveDependencies["clearWorkspaceArchiving"];
+  stopQuickActions?: ArchiveDependencies["stopQuickActions"];
   createPaseoWorktree?: CreatePaseoWorktreeWorkflowFn;
   // Mints a fresh directory workspace for a cwd and returns its id.
   ensureWorkspaceForCreate?: (
@@ -440,6 +448,7 @@ const TOOL_CAPABILITY_BY_NAME: Readonly<Record<string, OmpDesktopToolCapability>
   list_workspace_scripts: "scripts",
   start_workspace_script: "scripts",
   stop_workspace_script: "scripts",
+  get_quick_action_format: "scripts",
   list_providers: "providers",
   list_models: "providers",
   inspect_provider: "providers",
@@ -2377,6 +2386,98 @@ export function createPaseoToolCatalog(options: PaseoToolHostDependencies): Pase
   );
 
   registerTool(
+    "get_quick_action_format",
+    {
+      title: "Get quick action format",
+      description:
+        "Read-only reference for OMP Desktop project Quick Actions (.agent/actions/*.yaml). Returns the current project's actions directory, YAML field rules, valid examples, and existing action IDs. Quick Actions are OMP Desktop project actions—not slash commands (.agent/commands/*.md) and not legacy paseo.json scripts/services.",
+      inputSchema: {},
+      outputSchema: {
+        kind: z.literal("omp_desktop_quick_action"),
+        projectRoot: z.string(),
+        actionsDirectory: z.string(),
+        relativeDirectory: z.string(),
+        filePattern: z.string(),
+        existingActionIds: z.array(z.string()),
+        rules: z.array(z.string()),
+        examples: z.object({
+          agent: z.string(),
+          fallbackSingleCommand: z.string(),
+          fallbackMultiStep: z.string(),
+        }),
+      },
+    },
+    async () => {
+      const callerAgent = resolveCallerAgent();
+      if (!callerAgent?.workspaceId) {
+        throw new Error(
+          "get_quick_action_format requires an agent-scoped session in an active workspace",
+        );
+      }
+      if (!options.workspaceRegistry || !options.projectRegistry) {
+        throw new Error("Workspace and project registries are not configured");
+      }
+      const workspace = await options.workspaceRegistry.get(callerAgent.workspaceId);
+      if (!workspace || workspace.archivedAt) {
+        throw new Error("Caller workspace is not active");
+      }
+      const project = await options.projectRegistry.get(workspace.projectId);
+      if (!project || project.archivedAt) {
+        throw new Error("Caller project is not active");
+      }
+
+      const entries = await listActionFiles(project.rootPath);
+      const existingActionIds = entries.map((entry) => entry.id);
+
+      return {
+        content: [],
+        structuredContent: ensureValidJson({
+          kind: "omp_desktop_quick_action" as const,
+          projectRoot: project.rootPath,
+          actionsDirectory: path.join(project.rootPath, ".agent", "actions"),
+          relativeDirectory: QUICK_ACTIONS_DIR_RELATIVE_PATH,
+          filePattern: `${QUICK_ACTIONS_DIR_RELATIVE_PATH}/<id>.yaml`,
+          existingActionIds,
+          rules: [
+            "OMP Desktop Quick Actions live strictly in <projectRoot>/.agent/actions/<id>.yaml (never .agent/commands/*.md slash commands and never paseo.json).",
+            "Filename stem <id> is the stable action ID: Unicode letters, numbers, underscores, or hyphens only; no subdirectories, symlinks, or reserved system names.",
+            `Max file size is ${QUICK_ACTION_FILE_MAX_BYTES / 1024} KiB. Strict single-document YAML only: no aliases, anchors, merge keys (<<), or duplicate keys.`,
+            "Allowed fields only: name (required), description (optional), order (optional integer, default 0), command (optional string) OR steps (optional non-empty array of { name, command }), prompt (optional string), provider (optional), model (optional), thinkingOptionId (optional).",
+            "Two modes only: (1) AI execution: omit command/steps and provide prompt; (2) Script + AI fallback: provide command OR steps (mutually exclusive). When prompt is omitted on a script action, failure uses the read-only default diagnostic prompt.",
+            `Default diagnostic prompt when prompt is omitted on fallback actions: "${QUICK_ACTION_DEFAULT_DIAGNOSTIC_PROMPT}"`,
+            "Forbidden fields: mode, service, credentials, permission overrides, custom cwd. Do not invent template syntax.",
+            "Inspect actual project commands (e.g. package.json, Makefile, Cargo.toml) before writing commands. Omit provider/model/thinkingOptionId unless the user explicitly requested a specific model.",
+            "Use normal file tools respecting workspace/worktree permissions. If you lack write permission, output the paste-ready YAML and target path without claiming the file was saved.",
+            "Saving a file never runs the action automatically; tell the user the file path and that they can trigger it manually from the workspace top-right Quick Actions menu.",
+          ],
+          examples: {
+            agent: [
+              "name: Review uncommitted changes",
+              "description: Review working tree diff by severity",
+              "prompt: |",
+              "  Review the uncommitted changes in the current workspace and list issues by severity.",
+            ].join("\n"),
+            fallbackSingleCommand: [
+              "name: Typecheck",
+              "command: npm run typecheck",
+            ].join("\n"),
+            fallbackMultiStep: [
+              "name: Project checks",
+              "steps:",
+              "  - name: Lint",
+              "    command: npm run lint",
+              "  - name: Typecheck",
+              "    command: npm run typecheck",
+              "  - name: Build",
+              "    command: npm run build",
+            ].join("\n"),
+          },
+        }),
+      };
+    },
+  );
+
+  registerTool(
     "list_terminals",
     {
       title: "List terminals",
@@ -2910,6 +3011,7 @@ function archiveWorktreeDependencies(
         },
         workspaceId,
       ),
+    stopQuickActions: options.stopQuickActions,
     sessionLogger: context.logger,
   };
 }

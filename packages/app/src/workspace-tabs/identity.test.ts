@@ -323,3 +323,28 @@ describe("plugin panel tab identity", () => {
     expect(agent).toBe("plugin_agent_6_review_7_details_7_agent-1");
   });
 });
+
+describe("quick actions tab identity", () => {
+  it("normalizes, compares, and deterministically keys quick_actions by workspaceId", () => {
+    const normalized = normalizeWorkspaceTabTarget({
+      kind: "quick_actions",
+      workspaceId: " ws-1 ",
+    });
+    expect(normalized).toEqual({
+      kind: "quick_actions",
+      workspaceId: "ws-1",
+    });
+    expect(normalizeWorkspaceTabTarget({ kind: "quick_actions", workspaceId: "   " })).toBeNull();
+
+    const first = { kind: "quick_actions", workspaceId: "ws-1" } as const;
+    const second = { kind: "quick_actions", workspaceId: "ws-2" } as const;
+    expect(workspaceTabTargetsEqual(first, { kind: "quick_actions", workspaceId: "ws-1" })).toBe(
+      true,
+    );
+    expect(workspaceTabTargetsEqual(first, second)).toBe(false);
+    expect(buildDeterministicWorkspaceTabId(first)).toBe("quick_actions_ws-1");
+    expect(buildDeterministicWorkspaceTabId(first)).not.toBe(
+      buildDeterministicWorkspaceTabId(second),
+    );
+  });
+});

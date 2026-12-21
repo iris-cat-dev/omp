@@ -46,6 +46,7 @@ import type { HubExecutionAgents } from "./hub/daemon-executions.js";
 import { ProviderSnapshotManager } from "./agent/provider-snapshot-manager.js";
 import type { LocalModelBridge } from "./local-model-bridge.js";
 import type { VisualFeedbackService } from "./visual-feedback-service.js";
+import type { QuickActionRuntime } from "./quick-actions/runtime.js";
 import { attachMutableProviderConfigOwner } from "./agent/mutable-provider-config-owner.js";
 import type {
   WorkspaceGitRuntimeSnapshot,
@@ -540,6 +541,7 @@ export class PaseoWebSocketServer {
   private readonly providerSnapshotManager: ProviderSnapshotManager;
   private readonly localModelBridge: LocalModelBridge | undefined;
   private readonly visualFeedbackService: VisualFeedbackService | undefined;
+  private readonly quickActions: QuickActionRuntime | undefined;
   private onLifecycleIntent!: ((intent: SessionLifecycleIntent) => void) | null;
   private onBranchChanged!:
     | ((workspaceId: string, oldBranch: string | null, newBranch: string | null) => void)
@@ -604,11 +606,13 @@ export class PaseoWebSocketServer {
     workspaceLabelService?: WorkspaceLabelService,
     localModelBridge?: LocalModelBridge,
     visualFeedbackService?: VisualFeedbackService,
+    quickActions?: QuickActionRuntime,
   ) {
     this.logger = logger.child({ module: "websocket-server" });
     this.workspaceSetupRuntime = workspaceSetupRuntime;
     this.localModelBridge = localModelBridge;
     this.visualFeedbackService = visualFeedbackService;
+    this.quickActions = quickActions;
     this.advertiseDaemonStatusRpc = wsConfig.daemonStatusRpc !== false;
     this.advertiseRelayConfig = wsConfig.relayConfig !== false;
     this.connectionLifecycle = wsConfig.startPaused === true ? "starting" : "accepting";
@@ -1602,6 +1606,7 @@ export class PaseoWebSocketServer {
       scriptRuntimeStore: this.scriptRuntimeStore ?? undefined,
       workspaceSetupSnapshots: this.workspaceSetupSnapshots,
       workspaceSetupRuntime: this.workspaceSetupRuntime,
+      quickActions: this.quickActions,
       onBranchChanged: this.onBranchChanged ?? undefined,
       getDaemonTcpPort: this.getDaemonTcpPort ?? undefined,
       getDaemonTcpHost: this.getDaemonTcpHost ?? undefined,
@@ -1980,6 +1985,7 @@ export class PaseoWebSocketServer {
         agentConfigApply: true,
         // COMPAT(filesystemRoots): added 2026-12-15, remove gate after older daemons expire.
         filesystemRoots: true,
+        ...(this.quickActions ? { quickActions: true } : {}),
       },
     };
   }

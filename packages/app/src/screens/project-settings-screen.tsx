@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { Pressable, Text, View } from "react-native";
@@ -53,6 +53,10 @@ import {
   type ProjectHostEntry,
   type ProjectSummary,
 } from "@/utils/projects";
+import {
+  QuickActionsSection,
+  type LegacyScriptCopySeed,
+} from "@/quick-actions/quick-actions-section";
 
 const SCRIPT_SERVICE_TYPE = "service";
 
@@ -227,6 +231,26 @@ function ProjectSettingsBody({
 
   const data = readQuery.data;
   const supportsCustomIcon = useHostFeature(selectedHost.serverId, "projectCustomIcon");
+  const supportsQuickActions = useHostFeature(selectedHost.serverId, "quickActions");
+  const copySeedCounterRef = useRef(0);
+  const [copySeed, setCopySeed] = useState<LegacyScriptCopySeed | null>(null);
+  useEffect(() => {
+    setCopySeed(null);
+  }, [selectedHost.projectId, selectedHost.serverId]);
+  const handleCopyScriptAsQuickAction = useCallback(
+    (input: { name: string; command: string }) => {
+      copySeedCounterRef.current += 1;
+      setCopySeed({
+        requestKey: copySeedCounterRef.current,
+        name: input.name,
+        command: input.command,
+      });
+    },
+    [],
+  );
+  const handleConsumeCopySeed = useCallback(() => {
+    setCopySeed(null);
+  }, []);
   const customIconRevision = selectedHost.customIconRevision ?? null;
   const projectIconTargets = useMemo(() => {
     const target = createProjectIconTarget({
@@ -299,6 +323,16 @@ function ProjectSettingsBody({
         snapshot={editSnapshot}
       />
 
+      <QuickActionsSection
+        key={`quick-actions:${selectedHost.serverId}:${selectedHost.projectId}`}
+        serverId={selectedHost.serverId}
+        projectId={selectedHost.projectId}
+        repoRoot={selectedHost.repoRoot}
+        client={client}
+        copySeed={copySeed}
+        onCopySeedConsumed={handleConsumeCopySeed}
+      />
+
       {renderContent({
         readQuery,
         loadedConfig,
@@ -311,6 +345,8 @@ function ProjectSettingsBody({
         isHostGone,
         onBackToProjects,
         showBackToProjects,
+        supportsQuickActions,
+        onCopyScriptAsQuickAction: handleCopyScriptAsQuickAction,
       })}
     </View>
   );
@@ -328,6 +364,8 @@ interface RenderContentInput {
   isHostGone: boolean;
   onBackToProjects: () => void;
   showBackToProjects: boolean;
+  supportsQuickActions: boolean;
+  onCopyScriptAsQuickAction: (input: { name: string; command: string }) => void;
 }
 
 function renderContent({
@@ -342,6 +380,8 @@ function renderContent({
   isHostGone,
   onBackToProjects,
   showBackToProjects,
+  supportsQuickActions,
+  onCopyScriptAsQuickAction,
 }: RenderContentInput) {
   if (readQuery.isLoading) {
     return (
@@ -386,6 +426,8 @@ function renderContent({
       queryKey={queryKey}
       client={client}
       onReload={onReload}
+      supportsQuickActions={supportsQuickActions}
+      onCopyScriptAsQuickAction={onCopyScriptAsQuickAction}
     />
   );
 }
@@ -466,6 +508,8 @@ interface ProjectConfigFormProps {
   queryKey: readonly [string, string, string];
   client: DaemonClient;
   onReload: () => void;
+  supportsQuickActions: boolean;
+  onCopyScriptAsQuickAction: (input: { name: string; command: string }) => void;
 }
 
 function ProjectConfigForm({
@@ -475,6 +519,8 @@ function ProjectConfigForm({
   queryKey,
   client,
   onReload,
+  supportsQuickActions,
+  onCopyScriptAsQuickAction,
 }: ProjectConfigFormProps) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
@@ -646,18 +692,68 @@ function ProjectConfigForm({
   const isWriteFailed = writeError?.code === "write_failed";
   const saveDisabled = saveMutation.isPending || isStale || hasInvalidScripts;
 
+  const resolveCopyableSavedCommand = useCallback(
+    (script: ProjectScriptDraft): string | null => {
+      if (!supportsQuickActions) return null;
+      if (script.type === SCRIPT_SERVICE_TYPE) return null;
+      const savedScripts = baseConfig.scripts;
+      if (!savedScripts || !Object.prototype.hasOwnProperty.call(savedScripts, script.name)) {
+        return null;
+      }
+      const savedEntry = savedScripts[script.name];
+      if (!savedEntry || savedEntry.type === SCRIPT_SERVICE_TYPE) {
+        return null;
+      }
+      if (typeof savedEntry.command !== "string") {
+        return null;
+      }
+      const trimmedSaved = savedEntry.command.trim();
+      if (trimmedSaved.length === 0) {
+        return null;
+      }
+      if (script.commandText.trim() !== trimmedSaved) {
+        return null;
+      }
+      return savedEntry.command;
+    },
+    [baseConfig.scripts, supportsQuickActions],
+  );
+
+  const handleCopyScript = useCallback(
+    (script: ProjectScriptDraft) => {
+      const savedCommand = resolveCopyableSavedCommand(script);
+      if (savedCommand === null) return;
+      onCopyScriptAsQuickAction({ name: script.name, command: savedCommand });
+    },
+    [onCopyScriptAsQuickAction, resolveCopyableSavedCommand],
+  );
+
   return (
     <View>
       <SettingsGroup
-        title={t("settings.project.scripts.title")}
-        info={t("settings.project.scripts.info")}
-        trailing={scriptsTrailing}
+        title={t(
+          supportsQuickActions
+            ? "quickActions.settings.legacyScriptsTitle"
+            : "settings.project.scripts.title",
+        )}
+        info={t(
+          supportsQuickActions
+            ? "quickActions.settings.legacyScriptsInfo"
+            : "settings.project.scripts.info",
+        )}
+        trailing={supportsQuickActions ? undefined : scriptsTrailing}
         testID="scripts-group"
       >
         <View style={settingsStyles.card} testID="scripts-list">
           {draft.scripts.length === 0 ? (
             <View style={settingsStyles.row}>
-              <Text style={styles.emptyScripts}>{t("settings.project.scripts.empty")}</Text>
+              <Text style={styles.emptyScripts}>
+                {t(
+                  supportsQuickActions
+                    ? "quickActions.settings.legacyScriptsEmpty"
+                    : "settings.project.scripts.empty",
+                )}
+              </Text>
             </View>
           ) : (
             draft.scripts.map((script, index) => (
@@ -667,6 +763,9 @@ function ProjectConfigForm({
                 isFirst={index === 0}
                 onEdit={handleEditScript}
                 onRemove={handleRemoveScript}
+                onCopyAsQuickAction={
+                  resolveCopyableSavedCommand(script) !== null ? handleCopyScript : undefined
+                }
               />
             ))
           )}
@@ -823,12 +922,23 @@ interface ScriptRowProps {
   isFirst: boolean;
   onEdit: (script: ProjectScriptDraft) => void;
   onRemove: (script: ProjectScriptDraft) => void;
+  onCopyAsQuickAction?: (script: ProjectScriptDraft) => void;
 }
 
-function ScriptRow({ script, isFirst, onEdit, onRemove }: ScriptRowProps) {
+function ScriptRow({
+  script,
+  isFirst,
+  onEdit,
+  onRemove,
+  onCopyAsQuickAction,
+}: ScriptRowProps) {
   const { t } = useTranslation();
   const handleEdit = useCallback(() => onEdit(script), [onEdit, script]);
   const handleRemove = useCallback(() => onRemove(script), [onRemove, script]);
+  const handleCopyAsQuickAction = useCallback(
+    () => onCopyAsQuickAction?.(script),
+    [onCopyAsQuickAction, script],
+  );
   const rowStyle = isFirst ? styles.scriptRow : styles.scriptRowWithBorder;
 
   return (
@@ -853,6 +963,14 @@ function ScriptRow({ script, isFirst, onEdit, onRemove }: ScriptRowProps) {
           <DropdownMenuItem testID={`script-action-${script.id}-edit`} onSelect={handleEdit}>
             {t("settings.project.scripts.actions.edit")}
           </DropdownMenuItem>
+          {onCopyAsQuickAction ? (
+            <DropdownMenuItem
+              testID={`script-action-${script.id}-copy-quick-action`}
+              onSelect={handleCopyAsQuickAction}
+            >
+              {t("quickActions.settings.actions.copyAsQuickAction")}
+            </DropdownMenuItem>
+          ) : null}
           <DropdownMenuItem
             testID={`script-action-${script.id}-remove`}
             destructive

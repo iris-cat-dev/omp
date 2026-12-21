@@ -95,6 +95,10 @@ function normalizeSimpleWorkspaceTabTarget(value: WorkspaceTabTarget): Workspace
       const workspaceId = trimNonEmpty(value.workspaceId);
       return workspaceId ? { kind: "workspace_overview", workspaceId } : null;
     }
+    case "quick_actions": {
+      const workspaceId = trimNonEmpty(value.workspaceId);
+      return workspaceId ? { kind: "quick_actions", workspaceId } : null;
+    }
     case "commit_diff": {
       const sha = trimNonEmpty(value.sha);
       return sha ? { kind: "commit_diff", sha } : null;
@@ -210,6 +214,9 @@ function tertiaryWorkspaceTabTargetsEqual(
   if (left.kind === "workspace_overview" && right.kind === "workspace_overview") {
     return left.workspaceId === right.workspaceId;
   }
+  if (left.kind === "quick_actions" && right.kind === "quick_actions") {
+    return left.workspaceId === right.workspaceId;
+  }
   if (left.kind === "commit_diff" && right.kind === "commit_diff") {
     return left.sha === right.sha;
   }
@@ -307,6 +314,9 @@ function buildSecondaryUnboundWorkspaceTabId(
   }
   if (target.kind === "workspace_overview") {
     return `workspace_overview_${target.workspaceId}`;
+  }
+  if (target.kind === "quick_actions") {
+    return `quick_actions_${target.workspaceId}`;
   }
   if (target.kind === "commit_diff") {
     return `commit_diff_${target.sha}`;

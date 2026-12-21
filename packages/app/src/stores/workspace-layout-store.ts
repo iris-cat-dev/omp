@@ -257,6 +257,7 @@ const WorkspaceTabTargetStorageSchema = z.discriminatedUnion("kind", [
   }),
   z.strictObject({ kind: z.literal("setup"), workspaceId: z.string() }),
   z.strictObject({ kind: z.literal("workspace_overview"), workspaceId: z.string() }),
+  z.strictObject({ kind: z.literal("quick_actions"), workspaceId: z.string() }),
   z.strictObject({
     kind: z.literal("commit_diff"),
     sha: z.string(),
