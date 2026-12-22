@@ -379,9 +379,12 @@ export const fr: TranslationResources = {
       question: "Comment souhaitez-vous procéder?",
     },
     turnMetadata: {
+      statistics: "Statistiques de la réponse",
+      completionTime: "Heure de fin",
+      elapsedTime: "Durée",
+      totalTokens: "Jetons d’entrée et de sortie",
+      outputSpeed: "Vitesse de sortie",
       tokens: "jetons",
-      workedFor: "Durée : {{duration}}",
-      completedAt: "Terminé : {{time}}",
       tokensPerSecond: "{{speed}} jetons/s",
       duration: {
         hour: "{{count}} h",
@@ -393,14 +396,11 @@ export const fr: TranslationResources = {
       added: "Ajouté {{name}}",
       modified: "Modifié {{name}}",
       deleted: "Supprimé {{name}}",
-      showMore: "Afficher {{count}} fichiers de plus",
-      moreCount: "+{{count}}",
-      collapse: "Afficher moins",
-      restoreTitle: "Restaurer le fichier supprimé",
-      restoreMessage: "Restaurer « {{name}} » ? Il reviendra à son état avant cette modification.",
-      restoreConfirm: "Restaurer",
-      restoreSuccess: "{{name}} restauré",
-      restoreFailed: "Impossible de restaurer {{name}}",
+      changed: "{{name}} a changé",
+      title: "Fichiers modifiés par la réponse",
+      count_one: "{{count}} fichier",
+      count_other: "{{count}} fichiers",
+      status: { added: "Ajouté", modified: "Modifié", deleted: "Supprimé", changed: "Changé" },
     },
   },
   agentPanel: {
@@ -2379,9 +2379,8 @@ export const fr: TranslationResources = {
         accessibilityLabel: "Lignes de défilementTerminal",
       },
       showTurnFileChanges: {
-        label: "Afficher les fichiers après chaque réponse",
-        description:
-          "Afficher les fichiers modifiés au-dessus des statistiques de la réponse terminée",
+        label: "Afficher les changements de fichiers de la réponse",
+        description: "Afficher un bouton de changements de fichiers au pied de la réponse terminée",
       },
       autoExpandReasoning: {
         label: "Toujours afficher le raisonnement",

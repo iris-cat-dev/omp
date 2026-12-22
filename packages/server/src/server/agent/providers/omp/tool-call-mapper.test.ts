@@ -3,7 +3,9 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, test } from "vitest";
+import { AgentTimelineItemPayloadSchema } from "@omp-desktop/protocol/messages";
 
+import { OmpHistoryMapper } from "./message-history.js";
 import { parseToolArgs, parseToolResult } from "./tool-call-detail.js";
 import { mapOmpToolDetail, mapOmpGeneratedImages } from "./tool-call-mapper.js";
 
@@ -67,28 +69,35 @@ describe("OMP tool call mapper", () => {
       offset: undefined,
       limit: undefined,
     });
-    expect(
-      mapOmpToolDetail(
-        parseToolArgs("edit", {
-          input: "*** Begin Patch\n[fixture.txt#0063]\nSWAP 2.=2:\n+gamma\n*** End Patch\n",
-        }),
-        parseToolResult({
-          content: [],
-          details: {
-            path: "fixture.txt",
-            oldText: "alpha\nbeta\n",
-            newText: "alpha\ngamma\n",
-            diff: " 1|alpha\n-2|beta\n+2|gamma",
-          },
-        }),
-      ),
-    ).toEqual({
+    const edit = mapOmpToolDetail(
+      parseToolArgs("edit", {
+        input: "*** Begin Patch\n[fixture.txt#0063]\nSWAP 2.=2:\n+gamma\n*** End Patch\n",
+      }),
+      parseToolResult({
+        content: [],
+        details: {
+          path: "fixture.txt",
+          oldText: "alpha\nbeta\n",
+          newText: "alpha\ngamma\n",
+          diff: " 1|alpha\n-2|beta\n+2|gamma",
+        },
+      }),
+    );
+    expect(edit).toMatchObject({
       type: "edit",
       filePath: "fixture.txt",
       oldString: "alpha\nbeta\n",
       newString: "alpha\ngamma\n",
       unifiedDiff: " 1|alpha\n-2|beta\n+2|gamma",
     });
+    expect(edit?.type === "edit" && edit.fileChanges).toEqual([
+      {
+        path: "fixture.txt",
+        kind: "modified",
+        oldText: "alpha\nbeta\n",
+        newText: "alpha\ngamma\n",
+      },
+    ]);
     expect(
       mapOmpToolDetail(
         parseToolArgs("write", { path: "created.txt", content: "hello write" }),
@@ -99,6 +108,136 @@ describe("OMP tool call mapper", () => {
       filePath: "created.txt",
       content: "hello write",
     });
+  });
+
+  test("takes applied OMP batch outcomes from tool results, not patch inputs or previews", () => {
+    const tool = parseToolArgs("edit", { input: "[wrong.txt#0000]\nREM" });
+    const data = {
+      content: [],
+      details: {
+        path: "/repo/aggregate-not-a-file-result",
+        op: "delete",
+        perFileResults: [
+          { path: "/repo/in.txt", op: "create", newText: "" },
+          { path: "/repo/kept.txt", op: "update", snapshotsPruned: true },
+          { path: "/repo/out.txt", op: "delete", oldText: "previous" },
+          {
+            path: "/repo/after.txt",
+            sourcePath: "/repo/before.txt",
+            op: "update",
+            oldText: "",
+            newText: "",
+          },
+          { path: "/repo/failed.txt", op: "delete", isError: true },
+          { path: "/repo/no-fields.txt" },
+          { path: "/repo/noop.txt", diff: "", oldText: "kept", newText: "kept" },
+          null,
+        ],
+      },
+    };
+    const result = parseToolResult(data);
+    expect(
+      mapOmpToolDetail(tool, result, { toolCallId: "batch", toolCallStatus: "running" }),
+    ).not.toHaveProperty("fileChanges");
+    const expected = [
+      { path: "/repo/in.txt", kind: "added", newText: "" },
+      { path: "/repo/kept.txt", kind: "modified" },
+      { path: "/repo/out.txt", kind: "deleted", oldText: "previous" },
+      {
+        path: "/repo/after.txt",
+        sourcePath: "/repo/before.txt",
+        kind: "renamed",
+        oldText: "",
+        newText: "",
+      },
+    ];
+    expect(
+      mapOmpToolDetail(tool, result, { toolCallId: "batch", toolCallStatus: "completed" }),
+    ).toMatchObject({ type: "edit", fileChanges: expected });
+    expect(
+      mapOmpToolDetail(tool, parseToolResult({ ...data, isError: true }), {
+        toolCallId: "batch",
+        toolCallStatus: "failed",
+      }),
+    ).toMatchObject({ type: "edit", fileChanges: expected });
+  });
+
+  test("reprojects native scalar edit results from history and preserves them over the wire", () => {
+    const args = { input: "[presentation.txt#0000]\nREM" };
+    const result = { content: [], details: { path: "actual.txt", op: "delete", oldText: "" } };
+    const live = mapOmpToolDetail(parseToolArgs("edit", args), parseToolResult(result), {
+      toolCallId: "scalar",
+      toolCallStatus: "completed",
+    });
+    expect(live).toMatchObject({
+      type: "edit",
+      filePath: "actual.txt",
+      oldString: "",
+      fileChanges: [{ path: "actual.txt", kind: "deleted", oldText: "" }],
+    });
+    const history = new OmpHistoryMapper("omp")
+      .mapMessages([
+        {
+          role: "assistant",
+          content: [{ type: "toolCall", id: "scalar", name: "edit", arguments: args }],
+        },
+        { role: "toolResult", toolName: "edit", toolCallId: "scalar", ...result },
+      ])
+      .at(-1);
+    if (history?.type !== "timeline") throw new Error("Expected reconstructed tool result");
+    expect(AgentTimelineItemPayloadSchema.parse(history.item)).toMatchObject({
+      type: "tool_call",
+      status: "completed",
+      detail: live,
+    });
+    expect(
+      mapOmpToolDetail(parseToolArgs("edit", args), parseToolResult({ content: [] }), {
+        toolCallId: "scalar",
+        toolCallStatus: "completed",
+      }),
+    ).toMatchObject({ type: "edit", fileChanges: [] });
+    expect(
+      mapOmpToolDetail(parseToolArgs("edit", args), parseToolResult({ ...result, isError: true }), {
+        toolCallId: "scalar",
+        toolCallStatus: "failed",
+      }),
+    ).toMatchObject({ type: "edit", fileChanges: [] });
+  });
+
+  test("only reports confirmed filesystem writes without guessing creation or xdev effects", () => {
+    const tool = parseToolArgs("write", { path: "./some-alias", content: "requested content" });
+    const context = { toolCallId: "write", toolCallStatus: "completed" as const };
+    const data = { content: [], details: { resolvedPath: "/repo/actual.txt" } };
+    expect(mapOmpToolDetail(tool, parseToolResult(data), context)).toMatchObject({
+      type: "write",
+      fileChanges: [{ path: "/repo/actual.txt", kind: "changed" }],
+    });
+    expect(
+      mapOmpToolDetail(tool, parseToolResult(data), { ...context, toolCallStatus: "running" }),
+    ).not.toHaveProperty("fileChanges");
+    expect(
+      mapOmpToolDetail(tool, parseToolResult({ ...data, isError: true }), context),
+    ).toMatchObject({ fileChanges: [] });
+    expect(mapOmpToolDetail(tool, parseToolResult({ content: [] }), context)).toMatchObject({
+      fileChanges: [],
+    });
+    const help = parseToolArgs("write", { path: "xd://browser", content: "help" });
+    expect(mapOmpToolDetail(help, parseToolResult(data), context)).toMatchObject({
+      fileChanges: [],
+    });
+    const device = parseToolArgs("write", { path: "xd://write", content: "{}" });
+    const deviceResult = parseToolResult({
+      content: [],
+      details: {
+        xdev: {
+          tool: "write",
+          mode: "execute",
+          args: { path: "not-native.txt", content: "" },
+          inner: data.details,
+        },
+      },
+    });
+    expect(mapOmpToolDetail(device, deviceResult, context)).toMatchObject({ fileChanges: [] });
   });
 
   test("maps task to sub-agent detail and suppresses todo raw cards", () => {

@@ -376,9 +376,12 @@ export const es: TranslationResources = {
       question: "¿Cómo le gustaría proceder?",
     },
     turnMetadata: {
+      statistics: "Estadísticas de la respuesta",
+      completionTime: "Hora de finalización",
+      elapsedTime: "Duración",
+      totalTokens: "Tokens de entrada y salida",
+      outputSpeed: "Velocidad de salida",
       tokens: "tokens",
-      workedFor: "Duración: {{duration}}",
-      completedAt: "Completado: {{time}}",
       tokensPerSecond: "{{speed}} tokens/s",
       duration: {
         hour: "{{count}} h",
@@ -390,14 +393,11 @@ export const es: TranslationResources = {
       added: "Añadido {{name}}",
       modified: "Modificado {{name}}",
       deleted: "Eliminado {{name}}",
-      showMore: "Mostrar {{count}} archivos más",
-      moreCount: "+{{count}}",
-      collapse: "Mostrar menos",
-      restoreTitle: "Restaurar archivo eliminado",
-      restoreMessage: '¿Restaurar "{{name}}"? Volverá a su estado antes de este cambio.',
-      restoreConfirm: "Restaurar",
-      restoreSuccess: "Se restauró {{name}}",
-      restoreFailed: "No se pudo restaurar {{name}}",
+      changed: "{{name}} ha cambiado",
+      title: "Cambios de archivos de la respuesta",
+      count_one: "{{count}} archivo",
+      count_other: "{{count}} archivos",
+      status: { added: "Añadido", modified: "Modificado", deleted: "Eliminado", changed: "Cambiado" },
     },
   },
   agentPanel: {
@@ -2385,9 +2385,8 @@ export const es: TranslationResources = {
         accessibilityLabel: "Líneas del historial de terminal",
       },
       showTurnFileChanges: {
-        label: "Mostrar archivos después de cada respuesta",
-        description:
-          "Mostrar los archivos modificados sobre las estadísticas de la respuesta completada",
+        label: "Mostrar cambios de archivos de la respuesta",
+        description: "Mostrar un botón de cambios de archivos al pie de la respuesta completada",
       },
       autoExpandReasoning: {
         label: "Siempre expandir razonamiento",

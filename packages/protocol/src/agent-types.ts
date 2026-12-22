@@ -262,6 +262,17 @@ export interface ShellExecution {
   progress?: ShellBuildProgress;
 }
 
+/** A committed tool result, not planned edits, command text, or a streaming preview. */
+export type ToolFileChange = {
+  path: string;
+  /** Whole-file text snapshots, when available (including an empty file). */
+  oldText?: string;
+  newText?: string;
+} & (
+  | { kind: "added" | "modified" | "deleted" | "changed" }
+  | { kind: "renamed"; sourcePath: string }
+);
+
 export type ToolCallDetail =
   | {
       type: "shell";
@@ -284,11 +295,14 @@ export type ToolCallDetail =
       oldString?: string;
       newString?: string;
       unifiedDiff?: string;
+      /** Confirmed results only; may be an empty array even when display details are present. */
+      fileChanges?: ToolFileChange[];
     }
   | {
       type: "write";
       filePath: string;
       content?: string;
+      fileChanges?: ToolFileChange[];
     }
   | {
       type: "search";

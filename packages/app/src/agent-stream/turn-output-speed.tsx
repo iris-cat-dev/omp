@@ -51,44 +51,61 @@ function describeOutputSpeed(
   return { source, tooltip };
 }
 
+export function getCompletedTurnOutputRate(props: PluginTurnMetricProps): number | null {
+  return props.visible && !props.active && !props.cancelling
+    ? calculateCompletedOutputRate(props.recordedUsage, props.replayedUsage)
+    : null;
+}
+
 export const TurnOutputSpeed = memo(function TurnOutputSpeed(props: PluginTurnMetricProps) {
-  const { t, i18n } = useTranslation();
+  const live = props.visible && props.active && !props.cancelling;
   const rate = useNativeOutputRate(
     JSON.stringify([props.hostId, props.agentId, props.turnId]),
-    props.visible && props.active && !props.cancelling,
+    live,
     props.recordedUsage?.scope === "session" ? null : props.recordedUsage?.nativeMetrics,
   );
   if (!props.visible || props.cancelling) return null;
-  const value = props.active
-    ? (rate?.output ?? null)
-    : calculateCompletedOutputRate(props.recordedUsage, props.replayedUsage);
+  const value = props.active ? (rate?.output ?? null) : getCompletedTurnOutputRate(props);
   if (value === null) return null;
+  return <TurnOutputSpeedValue value={value} rate={rate} active={props.active} />;
+});
+
+export function TurnOutputSpeedValue({
+  value,
+  rate = null,
+  active = false,
+}: {
+  value: number;
+  rate?: NativeOutputRate | null;
+  active?: boolean;
+}) {
+  const { t, i18n } = useTranslation();
   const speed = formatOutputTokenSpeed(value);
   const label = t("agentStream.turnMetadata.tokensPerSecond", { speed });
-  const { source, tooltip } = describeOutputSpeed(label, rate, props.active, i18n.language);
+  const { source, tooltip } = describeOutputSpeed(label, rate, active, i18n.language);
   const text = (
     <Text
       style={styles.text}
       accessibilityLabel={`${label}, ${source}`}
       accessibilityHint={tooltip}
-      testID={props.active ? "turn-token-output-speed" : "turn-avg-speed"}
+      testID={active ? "turn-token-output-speed" : "turn-avg-speed"}
     >
-      {props.active ? `${speed} t/s` : label}
+      {active ? `${speed} t/s` : label}
     </Text>
   );
   return (
-    <View style={props.active ? styles.live : undefined}>
-      {props.active ? <ThemedZap size={13} uniProps={mutedIconColorMapping} aria-hidden /> : null}
+    <View style={active ? styles.live : undefined}>
+      {active ? <ThemedZap size={13} uniProps={mutedIconColorMapping} aria-hidden /> : null}
       {Platform.OS === "web"
         ? React.createElement(
             "div",
-            { title: tooltip, style: props.active ? webLiveLabelStyle : undefined },
+            { title: tooltip, style: active ? webLiveLabelStyle : undefined },
             text,
           )
         : text}
     </View>
   );
-});
+}
 
 const styles = StyleSheet.create((theme) => ({
   live: {

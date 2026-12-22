@@ -1,5 +1,6 @@
 import { z } from "zod";
 
+import type { ToolFileChange } from "@omp-desktop/protocol/agent-types";
 import type { ToolCallDetail } from "../../agent-sdk-types.js";
 import { projectShellExecution, type ShellToolStatus } from "./shell-execution.js";
 
@@ -59,7 +60,7 @@ interface OmpToolResultObject {
   isError?: boolean;
 }
 
-interface OmpToolResultDetails {
+interface OmpToolResultDetails extends Record<string, unknown> {
   diff?: string;
   mode?: string;
   xdev?: unknown;
@@ -166,6 +167,16 @@ const OmpToolResultDetailsSchema = z
     diff: z.string().optional(),
   })
   .passthrough();
+
+const OmpEditFileResultSchema = z.object({
+  path: z.string().min(1),
+  op: z.enum(["create", "update", "delete"]).optional(),
+  sourcePath: z.string().min(1).optional(),
+  oldText: z.string().optional(),
+  newText: z.string().optional(),
+  snapshotsPruned: z.boolean().optional(),
+  isError: z.boolean().optional(),
+});
 
 const XdevExecuteDetailsSchema = z.object({
   tool: z.string().trim().min(1),
@@ -420,6 +431,8 @@ export function mapToolDetail(
     if (detail) return detail;
   }
 
+  if (toolCall.toolName === "edit") return mapEditToolDetail(toolCall, parsedResult, status);
+
   switch (toolCall.kind) {
     case "read":
       return {
@@ -429,21 +442,8 @@ export function mapToolDetail(
         offset: toolCall.args.offset,
         limit: toolCall.args.limit,
       };
-    case "edit": {
-      const firstEdit = toolCall.args.edits[0];
-      const unifiedDiff =
-        parsedResult && typeof parsedResult !== "string" ? parsedResult.details?.diff : undefined;
-
-      return {
-        type: "edit",
-        filePath: toolCall.args.path,
-        oldString: firstEdit?.oldText,
-        newString: firstEdit?.newText,
-        unifiedDiff,
-      };
-    }
     case "write":
-      return mapWriteToolDetail(toolCall.args, parsedResult);
+      return mapWriteToolDetail(toolCall.args, parsedResult, status);
     case "find":
       return mapFindToolDetail(toolCall.args, parsedResult);
     case "grep":
@@ -459,7 +459,108 @@ export function mapToolDetail(
   }
 }
 
-function mapWriteToolDetail(args: WriteToolInput, result: OmpToolResult): ToolCallDetail {
+const EMPTY_EDIT_DETAILS: Readonly<Record<string, unknown> & { diff?: string }> = {};
+
+function mapEditToolDetail(
+  toolCall: OmpTrackedToolCall,
+  result: OmpToolResult,
+  status: ShellToolStatus | undefined,
+): ToolCallDetail {
+  const resultObject = typeof result === "object" ? result : null;
+  const details = resultObject?.details ?? EMPTY_EDIT_DETAILS;
+  const args = toolCall.kind === "edit" ? toolCall.args : undefined;
+  const fileChanges = collectOmpEditFileChanges(resultObject, status, result !== null);
+  const filePath = resolveEditResultPath(
+    details,
+    fileChanges?.[0]?.path,
+    args?.path,
+    toolCall.args,
+  );
+  if (!filePath) return { type: "unknown", input: toolCall.args, output: result };
+  const firstEdit = args?.edits[0];
+  return {
+    type: "edit",
+    filePath,
+    oldString:
+      textSnapshot(details.oldText) ?? textSnapshot(details.old_string) ?? firstEdit?.oldText,
+    newString:
+      textSnapshot(details.newText) ?? textSnapshot(details.new_string) ?? firstEdit?.newText,
+    unifiedDiff: details.diff,
+    ...(fileChanges ? { fileChanges } : {}),
+  };
+}
+
+function resolveEditResultPath(
+  details: Readonly<Record<string, unknown>>,
+  changedPath: string | undefined,
+  structuredPath: string | undefined,
+  rawArgs: unknown,
+): string | undefined {
+  const mapped =
+    resultPath(details.path) ?? resultPath(details.filePath) ?? changedPath ?? structuredPath;
+  if (mapped) return mapped;
+  // The patch header is a display label for previews/older results, never a mutation fact.
+  if (!rawArgs || typeof rawArgs !== "object" || !("input" in rawArgs)) return undefined;
+  if (typeof rawArgs.input !== "string") return undefined;
+  return /^\[(?<path>.+?)#[^\]\n]+]/m.exec(rawArgs.input)?.groups?.path;
+}
+
+function collectOmpEditFileChanges(
+  result: Exclude<OmpToolResult, string>,
+  status: ShellToolStatus | undefined,
+  hasResult: boolean,
+): ToolFileChange[] | undefined {
+  if (status !== "completed" && status !== "failed" && !(status === undefined && hasResult)) {
+    return undefined;
+  }
+  const fileChanges: ToolFileChange[] = [];
+  const details = result?.details;
+  if (!details) return fileChanges;
+  if (Array.isArray(details.perFileResults)) {
+    // The SDK returns applied outcomes here, including successful entries in a partial result.
+    for (const entry of details.perFileResults) {
+      const change = mapOmpEditFileResult(entry);
+      if (change) fileChanges.push(change);
+    }
+  } else if (status !== "failed" && !result.isError) {
+    const change = mapOmpEditFileResult(details);
+    if (change) fileChanges.push(change);
+  }
+  return fileChanges;
+}
+
+function mapOmpEditFileResult(value: unknown): ToolFileChange | undefined {
+  const parsed = OmpEditFileResultSchema.safeParse(value);
+  if (!parsed.success || parsed.data.isError) return undefined;
+  const { path, sourcePath, op, snapshotsPruned } = parsed.data;
+  const oldText = snapshotsPruned ? undefined : parsed.data.oldText;
+  const newText = snapshotsPruned ? undefined : parsed.data.newText;
+  const snapshots = {
+    ...(oldText !== undefined ? { oldText } : {}),
+    ...(newText !== undefined ? { newText } : {}),
+  };
+  if (sourcePath) return { path, sourcePath, kind: "renamed", ...snapshots };
+  if (op === "create") return { path, kind: "added", ...snapshots };
+  if (op === "delete") return { path, kind: "deleted", ...snapshots };
+  if (op === "update" || (oldText !== undefined && newText !== undefined && oldText !== newText)) {
+    return { path, kind: "modified", ...snapshots };
+  }
+  return undefined;
+}
+
+function textSnapshot(value: unknown): string | undefined {
+  return typeof value === "string" ? value : undefined;
+}
+
+function resultPath(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim() ? value : undefined;
+}
+
+function mapWriteToolDetail(
+  args: WriteToolInput,
+  result: OmpToolResult,
+  status: ShellToolStatus | undefined,
+): ToolCallDetail {
   if (result && typeof result !== "string" && result.details && "xdev" in result.details) {
     const xdev = XdevExecuteDetailsSchema.safeParse(result.details.xdev);
     if (xdev.success) {
@@ -480,10 +581,24 @@ function mapWriteToolDetail(args: WriteToolInput, result: OmpToolResult): ToolCa
     };
   }
 
+  const completed = status === "completed" || (status === undefined && result !== null);
+  const resolvedPath =
+    completed &&
+    result &&
+    typeof result === "object" &&
+    !result.isError &&
+    // Handler-owned URLs do not identify a filesystem write, even if they return a path.
+    !/^[a-z][a-z0-9+.-]+:\//i.test(args.path.trimStart())
+      ? resultPath(result.details?.resolvedPath)
+      : undefined;
+
   return {
     type: "write",
     filePath: args.path,
     content: args.content,
+    ...(completed
+      ? { fileChanges: resolvedPath ? [{ path: resolvedPath, kind: "changed" }] : [] }
+      : {}),
   };
 }
 

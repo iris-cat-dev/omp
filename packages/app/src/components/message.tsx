@@ -647,12 +647,8 @@ export const UserMessage = memo(function UserMessage({
 
 interface AssistantTurnFooterProps {
   getContent: () => string;
-  completedAt?: Date;
-  durationMs?: number;
-  /** Compact total tokens for this turn, e.g. "4.6k". Hidden when absent. */
-  tokenTotalLabel?: string | null;
-  /** Contributions from the active plugin registry. */
-  metrics?: React.ReactNode;
+  fileChanges?: React.ReactNode;
+  statistics?: React.ReactNode;
   onFork?: () => Promise<void> | void;
 }
 
@@ -662,8 +658,16 @@ const assistantTurnFooterStylesheet = StyleSheet.create((theme) => ({
     flexWrap: "wrap",
     flexShrink: 1,
     maxWidth: "100%",
+    minWidth: 0,
     alignItems: "center",
     gap: theme.spacing[2],
+  },
+  actions: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[2],
+    flexShrink: 1,
+    minWidth: 0,
   },
   copyButton: {
     alignSelf: "center",
@@ -672,73 +676,28 @@ const assistantTurnFooterStylesheet = StyleSheet.create((theme) => ({
     marginTop: 0,
     marginLeft: -theme.spacing[1],
   },
-  metadataLabel: {
-    color: theme.colors.foregroundMuted,
-    fontSize: STREAM_METADATA_FONT_SIZE,
-    maxWidth: "100%",
-    fontVariant: ["tabular-nums"],
-  },
 }));
 
-/**
- * Footer rendered next to the copy button at the end of an assistant turn.
- * Shows localized duration, completion time, and token statistics without interaction.
- */
+/** Actions and secondary statistics at the end of an assistant turn. */
 export const AssistantTurnFooter = memo(function AssistantTurnFooter({
   getContent,
-  completedAt,
-  durationMs,
-  tokenTotalLabel,
-  metrics,
+  fileChanges,
+  statistics,
   onFork,
 }: AssistantTurnFooterProps) {
-  const { t, i18n } = useTranslation();
-  const durationLabel = useMemo(
-    () =>
-      durationMs !== undefined
-        ? t("agentStream.turnMetadata.workedFor", {
-            duration: formatDuration(durationMs, (count, unit) =>
-              t(`agentStream.turnMetadata.duration.${unit}`, { count }),
-            ),
-          })
-        : "",
-    [durationMs, t],
-  );
-  const timestampLabel = useMemo(
-    () =>
-      completedAt
-        ? t("agentStream.turnMetadata.completedAt", {
-            time: formatMessageTimestamp(completedAt, undefined, i18n.language),
-          })
-        : "",
-    [completedAt, i18n.language, t],
-  );
   const handleFork = useCallback(() => onFork?.(), [onFork]);
-  const canFork = Boolean(onFork);
 
   return (
     <View style={assistantTurnFooterStylesheet.container}>
-      <TurnCopyButton
-        getContent={getContent}
-        containerStyle={assistantTurnFooterStylesheet.copyButton}
-      />
-      {canFork ? <AssistantForkButton onFork={handleFork} /> : null}
-      {durationLabel ? (
-        <Text style={assistantTurnFooterStylesheet.metadataLabel} testID="turn-duration">
-          {durationLabel}
-        </Text>
-      ) : null}
-      {timestampLabel ? (
-        <Text style={assistantTurnFooterStylesheet.metadataLabel} testID="turn-completed-at">
-          {timestampLabel}
-        </Text>
-      ) : null}
-      {tokenTotalLabel ? (
-        <Text style={assistantTurnFooterStylesheet.metadataLabel} testID="turn-token-total">
-          {tokenTotalLabel} {t("agentStream.turnMetadata.tokens")}
-        </Text>
-      ) : null}
-      {metrics}
+      <View style={assistantTurnFooterStylesheet.actions}>
+        <TurnCopyButton
+          getContent={getContent}
+          containerStyle={assistantTurnFooterStylesheet.copyButton}
+        />
+        {onFork ? <AssistantForkButton onFork={handleFork} /> : null}
+        {fileChanges}
+      </View>
+      {statistics}
     </View>
   );
 });

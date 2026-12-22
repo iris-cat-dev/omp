@@ -62,7 +62,6 @@ import { getCurrentInterfaceLocale } from "@/i18n/i18next";
 import { useLoadOlderAgentHistory } from "@/hooks/use-load-older-agent-history";
 import { useSettings } from "@/hooks/use-settings";
 import type { ToastApi } from "@/components/toast-host";
-import type { TFunction } from "i18next";
 import { returnToTimelineTail } from "./timeline-tail-navigation";
 import type { DaemonClient } from "@omp-desktop/client/internal/daemon-client";
 import { ToolCallDetailsContent } from "@/components/tool-call-details";
@@ -100,7 +99,6 @@ import {
 } from "./turn-footer";
 import type { PluginTurnMetricProps } from "@omp-desktop/plugin";
 import { deriveTurnTokenStats, type TurnTokenStats } from "./turn-token-stats";
-import { toGitPathspec } from "./turn-file-changes";
 import { resolveBottomOverlayTailInset } from "./bottom-overlay-inset";
 import { layoutStream, type StreamLayoutItem, type TurnFooterHost } from "./layout";
 import {
@@ -210,6 +208,9 @@ function renderStreamItemWithTurnFooter(input: {
   resolveTurnTokenStats?: (host: TurnFooterHost) => TurnTokenStats | null;
   resolveTurnMetricProps?: (host: TurnFooterHost) => PluginTurnMetricProps;
   onForkAssistantTurn?: AssistantTurnForkHandler;
+  onOpenFile: (path: string) => void;
+  workspaceRoot: string;
+  localDaemon: boolean;
 }): ReactNode {
   if (!input.content) {
     return null;
@@ -220,12 +221,16 @@ function renderStreamItemWithTurnFooter(input: {
     <CompletedTurnFooterRow
       strategy={input.strategy}
       items={footerHost.items}
+      rawItems={footerHost.rawItems}
       timing={footerHost.timing}
       startIndex={footerHost.startIndex}
       supportsTimelineCursor={input.supportsTimelineCursor}
       turnTokenStats={input.resolveTurnTokenStats?.(footerHost) ?? null}
       metricProps={input.resolveTurnMetricProps?.(footerHost)}
       onForkAssistantTurn={input.onForkAssistantTurn}
+      onOpenFile={input.onOpenFile}
+      workspaceRoot={input.workspaceRoot}
+      localDaemon={input.localDaemon}
     />
   ) : null;
   const content = (
@@ -595,26 +600,6 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     const handleFilePreviewOpen = useStableEvent((input: string | InlinePathTarget) => {
       const target = typeof input === "string" ? { raw: input, path: input } : input;
       handleInlinePathPress(target, "side");
-    });
-
-    // Restores a file the turn deleted: git-discard the deletion via the
-    // daemon checkout session (git checkout -- <path>). Availability is gated
-    // on the same server feature the diff pane uses.
-    const canRestoreDeletedFiles = useSessionStore(
-      (state) =>
-        state.sessions[resolvedServerId]?.serverInfo?.features?.checkoutDiscardChanges === true,
-    );
-    const handleRestoreDeletedFile = useStableEvent(async (filePath: string) => {
-      if (!client || !canRestoreDeletedFiles) {
-        return;
-      }
-      await restoreDeletedFile({
-        client,
-        cwd: context.cwd,
-        filePath,
-        toast,
-        t,
-      });
     });
 
     const handleForkAssistantTurn: AssistantTurnForkHandler = useStableEvent(
@@ -1364,10 +1349,16 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
           resolveTurnTokenStats: resolveTurnTokenStats,
           resolveTurnMetricProps,
           onForkAssistantTurn: readOnly ? undefined : handleForkAssistantTurn,
+          onOpenFile: handleFilePreviewOpen,
+          workspaceRoot,
+          localDaemon,
         });
       },
       [
         handleForkAssistantTurn,
+        handleFilePreviewOpen,
+        workspaceRoot,
+        localDaemon,
         readOnly,
         renderStreamItemContent,
         resolveTurnTokenStats,
@@ -1411,7 +1402,6 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
             onOpenFile={handleFilePreviewOpen}
             workspaceRoot={workspaceRoot}
             localDaemon={localDaemon}
-            onRestoreFile={readOnly ? undefined : handleRestoreDeletedFile}
             onForkAssistantTurn={readOnly ? undefined : handleForkAssistantTurn}
           />
         ) : null,
@@ -1420,7 +1410,6 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
         handleFilePreviewOpen,
         workspaceRoot,
         localDaemon,
-        handleRestoreDeletedFile,
         readOnly,
         isTurnActive,
         baseRenderModel.turnTiming.runningStartedAt,
@@ -2087,38 +2076,6 @@ function PermissionRequestCard({
       {footer}
     </View>
   );
-}
-
-// Restores a file the turn deleted via the daemon checkout session. Extracted
-// from AgentStreamView to keep its complexity bounded.
-async function restoreDeletedFile(input: {
-  client: DaemonClient;
-  cwd: string;
-  filePath: string;
-  toast: ToastApi | null | undefined;
-  t: TFunction;
-}): Promise<void> {
-  const fileName =
-    input.filePath.replace(/\\/g, "/").split("/").findLast(Boolean) ?? input.filePath;
-  const failed = () =>
-    input.toast?.error(input.t("agentStream.turnFileChanges.restoreFailed", { name: fileName }));
-  try {
-    const payload = await input.client.checkoutDiscardChanges(input.cwd, {
-      paths: [toGitPathspec(input.filePath, input.cwd)],
-    });
-    if (payload.success) {
-      input.toast?.show(input.t("agentStream.turnFileChanges.restoreSuccess", { name: fileName }), {
-        variant: "success",
-      });
-    } else {
-      input.toast?.error(
-        payload.error?.message ??
-          input.t("agentStream.turnFileChanges.restoreFailed", { name: fileName }),
-      );
-    }
-  } catch {
-    failed?.();
-  }
 }
 
 // Replayed assistant metadata is cumulative for its own prompt slice. It lets a

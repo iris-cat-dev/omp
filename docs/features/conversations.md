@@ -90,6 +90,10 @@ Inspection requires a resident OMP runtime with `get_prompt_context` support. An
 
 ## Turn usage and speed
 
+A completed response puts its file-change button beside Copy and Fork. A single available file opens directly; multiple files open a scrollable list with paths and change types. A deleted file opens its recorded diff when available. This list does not restore files or discard working-tree edits. Turn changes are based on confirmed tool results, not the workspace's current Git diff or guesses from shell commands. Known create-then-delete and edit-then-revert sequences are omitted; a write with no recorded previous state is labeled **Changed**. Turn activity without recorded file outcomes is not included.
+
+The completed footer shows elapsed time and input-plus-output tokens. Narrow panes show only elapsed time when available. Open **Turn statistics** for the full completion time, token total, output speed when measured, and any plugin metrics. Hover previews the details on desktop; click or tap keeps the panel open. Neither the file list nor the statistics panel changes the transcript height.
+
 Native token usage, duration, context, quota facts, and live/completed output speed remain available without plugins. The default application owns its native speed calculation and footer UI; the optional [Agent Speed plugin](https://github.com/iris-cat-dev/omp-plugins/blob/main/agent-speed/README.md) supplies the separate local monitor. Historical assistant messages retain their native per-turn facts for replay and footer restoration, including Plan messages. After reconnecting, completed replayed facts take precedence over retained in-flight samples.
 
 Desktop instructs OMP to write tool-call intent labels, including the live working label, in the interface language resolved when the prompt is sent. This also applies to `/skill:<name>` requests, with or without arguments. The hidden directive stays out of displayed prompts and reopened history; response language and other tool arguments are unchanged.

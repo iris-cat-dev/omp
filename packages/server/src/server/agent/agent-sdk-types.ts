@@ -10,6 +10,7 @@ import type {
   AgentUsage,
   ProviderOptions,
   ShellExecution,
+  ToolFileChange,
   ToolPolicy,
 } from "@omp-desktop/protocol/agent-types";
 import type {
@@ -314,11 +315,13 @@ export type ToolCallDetail =
       oldString?: string;
       newString?: string;
       unifiedDiff?: string;
+      fileChanges?: ToolFileChange[];
     }
   | {
       type: "write";
       filePath: string;
       content?: string;
+      fileChanges?: ToolFileChange[];
     }
   | {
       type: "search";

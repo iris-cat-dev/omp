@@ -569,11 +569,14 @@ export function MenuOverlay({
   visible,
   onClose,
   restoreFocusRef,
+  passThrough = false,
   children,
 }: {
   visible: boolean;
   onClose: () => void;
   restoreFocusRef?: RefObject<View | null>;
+  /** A hover preview stays pointer-transparent outside its surface and never takes focus. */
+  passThrough?: boolean;
   children: ReactElement | null;
 }): ReactElement | null {
   const floatingLayer = useOverlayLayer("floating");
@@ -622,13 +625,14 @@ export function MenuOverlay({
     [onClose],
   );
   const setWebOverlayScope = useWebOverlayRegistration({
-    active: isWeb && visible,
+    active: isWeb && visible && !passThrough,
     layer: floatingLayer,
     onKeyDown: handleWebOverlayKeyDown,
     restoreFocusRef,
   });
 
   if (!visible) return null;
+  const pointerEvents = passThrough ? "box-none" : "auto";
 
   const overlay = (
     <OverlayLayerProvider layer={floatingLayer}>
@@ -638,6 +642,7 @@ export function MenuOverlay({
         }}
         ref={setWebOverlayScope}
         collapsable={false}
+        pointerEvents={isWeb ? pointerEvents : undefined}
         style={[
           styles.overlay,
           isWeb ? styles.overlayWeb : null,
@@ -672,7 +677,6 @@ const styles = StyleSheet.create((theme) => ({
   },
   overlayWeb: {
     ...RNStyleSheet.absoluteFillObject,
-    pointerEvents: "auto" as const,
   },
   backdrop: {
     position: "absolute",

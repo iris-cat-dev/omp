@@ -5,7 +5,8 @@ import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { MAX_CONTENT_WIDTH } from "@/constants/layout";
 import { SPACING, type Theme } from "@/styles/theme";
 import type { TurnTiming } from "@/timeline/turn-time";
-import { TurnFileChangesBar } from "./turn-file-changes-bar";
+import { TurnFileChanges } from "./turn-file-changes-bar";
+import { TurnStatsSummary } from "./turn-stats-summary";
 import type { TurnTokenStats } from "./turn-token-stats";
 import { formatTokenCount } from "./turn-token-stats";
 import type { PluginTurnMetricProps } from "@omp-desktop/plugin";
@@ -26,12 +27,14 @@ import type { TurnFooterHost } from "./layout";
 import { SyncedLoader } from "@/components/synced-loader";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { useSettings } from "@/hooks/use-settings";
+import { useContainerWidthBelow } from "@/hooks/use-container-width";
 
 const ThemedClock = withUnistyles(Clock3);
 const mutedIconColorMapping = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 const ThemedSyncedLoader = withUnistyles(SyncedLoader);
 const workingIndicatorColorMapping = (theme: Theme) => ({ color: theme.colors.foreground });
 export const TURN_FOOTER_BOTTOM_SPACING = SPACING[8];
+const COMPACT_COMPLETED_FOOTER_WIDTH = 360;
 
 export type TurnContentStrategy = StreamStrategy;
 export type AssistantTurnForkHandler = (input: {
@@ -50,7 +53,6 @@ export const TurnFooter = memo(function TurnFooter({
   onOpenFile,
   workspaceRoot,
   localDaemon,
-  onRestoreFile,
   onForkAssistantTurn,
 }: {
   isRunning: boolean;
@@ -64,7 +66,6 @@ export const TurnFooter = memo(function TurnFooter({
   onOpenFile?: (path: string) => void;
   workspaceRoot?: string;
   localDaemon?: boolean;
-  onRestoreFile?: (path: string) => void;
   onForkAssistantTurn?: AssistantTurnForkHandler;
 }) {
   if (isRunning) {
@@ -94,7 +95,6 @@ export const TurnFooter = memo(function TurnFooter({
       onOpenFile={onOpenFile}
       workspaceRoot={workspaceRoot}
       localDaemon={localDaemon}
-      onRestoreFile={onRestoreFile}
       onForkAssistantTurn={onForkAssistantTurn}
     />
   );
@@ -112,7 +112,6 @@ export const CompletedTurnFooterRow = memo(function CompletedTurnFooterRow({
   onOpenFile,
   workspaceRoot,
   localDaemon,
-  onRestoreFile,
   onForkAssistantTurn,
 }: {
   strategy: TurnContentStrategy;
@@ -126,33 +125,72 @@ export const CompletedTurnFooterRow = memo(function CompletedTurnFooterRow({
   onOpenFile?: (path: string) => void;
   workspaceRoot?: string;
   localDaemon?: boolean;
-  onRestoreFile?: (path: string) => void;
   onForkAssistantTurn?: AssistantTurnForkHandler;
 }) {
   const showTurnFileChanges = useSettings((settings) => settings.showTurnFileChanges);
+  const { onLayout, isBelow: compact } = useContainerWidthBelow(COMPACT_COMPLETED_FOOTER_WIDTH, {
+    initialIsBelow: false,
+  });
+  const getContent = useCallback(
+    () => collectAssistantResponseContentForStreamRenderStrategy({ strategy, items, startIndex }),
+    [strategy, items, startIndex],
+  );
+  const boundary = useMemo(
+    () => resolveAssistantTurnForkBoundary({ items, startIndex, supportsTimelineCursor }),
+    [items, startIndex, supportsTimelineCursor],
+  );
+  const handleFork = useCallback(() => {
+    if (boundary) return onForkAssistantTurn?.({ boundary });
+  }, [boundary, onForkAssistantTurn]);
+  const fileChanges = useMemo(
+    () =>
+      showTurnFileChanges ? (
+        <TurnFileChanges
+          items={items}
+          rawItems={rawItems}
+          startIndex={startIndex}
+          onOpenFile={onOpenFile}
+          workspaceRoot={workspaceRoot}
+          localDaemon={localDaemon}
+          compact={compact}
+        />
+      ) : null,
+    [
+      showTurnFileChanges,
+      items,
+      rawItems,
+      startIndex,
+      onOpenFile,
+      workspaceRoot,
+      localDaemon,
+      compact,
+    ],
+  );
+  const statistics = useMemo(
+    () => (
+      <TurnStatsSummary
+        durationMs={timing?.durationMs}
+        completedAt={timing?.completedAt}
+        tokenTotalLabel={turnTokenStats ? formatTokenCount(turnTokenStats.totalTokens) : null}
+        metricProps={metricProps}
+        compact={compact}
+      />
+    ),
+    [timing, turnTokenStats, metricProps, compact],
+  );
+
   return (
     <TurnFooterRow>
-      <View style={stylesheet.completedTurnFooterSlot}>
-        {showTurnFileChanges ? (
-          <TurnFileChangesBar
-            items={items}
-            rawItems={rawItems}
-            startIndex={startIndex}
-            onOpenFile={onOpenFile}
-            workspaceRoot={workspaceRoot}
-            localDaemon={localDaemon}
-            onRestoreFile={onRestoreFile}
-          />
-        ) : null}
-        <CompletedTurnFooter
-          strategy={strategy}
-          items={items}
-          timing={timing}
-          startIndex={startIndex}
-          supportsTimelineCursor={supportsTimelineCursor}
-          turnTokenStats={turnTokenStats}
-          metricProps={metricProps}
-          onForkAssistantTurn={onForkAssistantTurn}
+      <View
+        style={stylesheet.completedTurnFooterSlot}
+        onLayout={onLayout}
+        testID="completed-turn-footer"
+      >
+        <AssistantTurnFooter
+          getContent={getContent}
+          onFork={boundary && onForkAssistantTurn ? handleFork : undefined}
+          fileChanges={fileChanges}
+          statistics={statistics}
         />
       </View>
     </TurnFooterRow>
@@ -217,63 +255,6 @@ function RunningTurnFooter({
   );
 }
 
-function CompletedTurnFooter({
-  strategy,
-  items,
-  timing,
-  startIndex,
-  supportsTimelineCursor,
-  turnTokenStats,
-  metricProps,
-  onForkAssistantTurn,
-}: {
-  strategy: TurnContentStrategy;
-  items: StreamItem[];
-  timing?: TurnTiming;
-  startIndex: number;
-  supportsTimelineCursor: boolean;
-  turnTokenStats?: TurnTokenStats | null;
-  metricProps?: PluginTurnMetricProps;
-  onForkAssistantTurn?: AssistantTurnForkHandler;
-}) {
-  const getContent = useCallback(
-    () =>
-      collectAssistantResponseContentForStreamRenderStrategy({
-        strategy,
-        items,
-        startIndex,
-      }),
-    [strategy, items, startIndex],
-  );
-  const boundary = resolveAssistantTurnForkBoundary({
-    items,
-    startIndex,
-    supportsTimelineCursor,
-  });
-  const handleFork = useCallback(() => {
-    if (!boundary) {
-      return;
-    }
-    return onForkAssistantTurn?.({ boundary });
-  }, [boundary, onForkAssistantTurn]);
-  const metrics = useMemo(
-    () => (metricProps ? <TurnMetrics {...metricProps} /> : null),
-    [metricProps],
-  );
-  return (
-    <View style={stylesheet.turnFooterSlot}>
-      <AssistantTurnFooter
-        getContent={getContent}
-        completedAt={timing?.completedAt}
-        durationMs={timing?.durationMs}
-        tokenTotalLabel={turnTokenStats ? formatTokenCount(turnTokenStats.totalTokens) : null}
-        metrics={metrics}
-        onFork={boundary && onForkAssistantTurn ? handleFork : undefined}
-      />
-    </View>
-  );
-}
-
 function TurnFooterRow({ children }: { children: ReactNode }) {
   const rowStyle = useMemo(() => [stylesheet.streamItemWrapper, stylesheet.turnFooterRow], []);
   return <View style={rowStyle}>{children}</View>;
@@ -291,6 +272,8 @@ const stylesheet = StyleSheet.create((theme) => ({
   },
   completedTurnFooterSlot: {
     width: "100%",
+    minHeight: 24,
+    paddingBottom: TURN_FOOTER_BOTTOM_SPACING,
   },
   turnFooterSlot: {
     flexDirection: "row",

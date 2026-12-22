@@ -1,451 +1,294 @@
 import { describe, expect, it } from "vitest";
-import type { ToolCallDetail } from "@omp-desktop/protocol/agent-types";
+import type { ToolCallDetail, ToolFileChange } from "@omp-desktop/protocol/agent-types";
 import type { AgentToolCallItem, StreamItem } from "@/types/stream";
+import { collectTurnFileChanges, collectTurnFileChangesForBar } from "./turn-file-changes";
 
-import {
-  collectTurnFileChanges,
-  collectTurnFileChangesForBar,
-  normalizeChangePath,
-  toGitPathspec,
-} from "./turn-file-changes";
+const timestamp = new Date("2026-01-01T00:00:00Z");
+let nextId = 0;
 
-function toolCallItem(input: {
-  name: string;
-  detail: ToolCallDetail;
-  status?: "running" | "completed" | "failed" | "canceled";
-  turnId?: string;
-}): AgentToolCallItem {
+function toolCallItem(
+  detail: ToolCallDetail,
+  options?: {
+    provider?: string;
+    name?: string;
+    status?: "running" | "completed" | "failed" | "canceled";
+    turnId?: string;
+  },
+): AgentToolCallItem {
+  const id = `tool-${nextId++}`;
   return {
     kind: "tool_call",
-    id: input.name + "-id",
-    turnId: input.turnId ?? "turn-1",
-    timestamp: new Date("2026-01-01T00:00:00Z"),
+    id,
+    turnId: options?.turnId ?? "turn-1",
+    timestamp,
     payload: {
       source: "agent",
       data: {
-        provider: "codex",
-        callId: input.name + "-call",
-        name: input.name,
-        status: input.status ?? "completed",
+        provider: options?.provider ?? "omp",
+        callId: id,
+        name: options?.name ?? detail.type,
+        status: options?.status ?? "completed",
         error: null,
-        detail: input.detail,
+        detail,
       },
     },
   } as AgentToolCallItem;
+}
+
+function edit(...fileChanges: ToolFileChange[]): AgentToolCallItem {
+  return toolCallItem({ type: "edit", filePath: fileChanges[0]!.path, fileChanges });
 }
 
 const messageItem = {
   kind: "assistant_message",
   id: "assistant-1",
   turnId: "turn-1",
-  timestamp: new Date("2026-01-01T00:00:01Z"),
+  timestamp,
 } as unknown as StreamItem;
 
+const workspace = "/repo";
+
 describe("collectTurnFileChanges", () => {
-  it("maps write tool calls to added files", () => {
+  it("uses completed file results and explicitly confirmed entries from a partially failed tool", () => {
+    const detail = {
+      type: "edit",
+      filePath: "preview.txt",
+      fileChanges: [{ path: "applied.txt", kind: "added" }],
+    } satisfies ToolCallDetail;
     const items = [
-      toolCallItem({ name: "write", detail: { type: "write", filePath: "src/new.ts" } }),
+      toolCallItem(detail, { status: "running" }),
+      toolCallItem(detail, { status: "canceled" }),
+      toolCallItem(detail, { status: "failed" }),
+      toolCallItem({ type: "edit", filePath: "failed.ts", oldString: "a" }, { status: "failed" }),
+      toolCallItem(
+        { type: "write", filePath: "pending.ts" },
+        { provider: "codex", status: "running" },
+      ),
     ];
-    expect(collectTurnFileChanges(items, 0)).toEqual([{ path: "src/new.ts", kind: "added" }]);
+    expect(collectTurnFileChanges(items, 0)).toEqual([{ path: "applied.txt", kind: "added" }]);
+    expect(collectTurnFileChanges(items.slice(0, 2), 0)).toEqual([]);
   });
 
-  it("maps edit tool calls to modified files", () => {
+  it("uses neutral changed for verified writes with no existence fact", () => {
     const items = [
       toolCallItem({
-        name: "edit",
-        detail: { type: "edit", filePath: "src/app.ts", oldString: "a", newString: "b" },
+        type: "write",
+        filePath: "./alias.ts",
+        content: "not a verified after-snapshot",
+        fileChanges: [{ path: "/repo/alias.ts", kind: "changed" }],
       }),
+      toolCallItem({ type: "write", filePath: "legacy.ts" }, { provider: "codex" }),
+      toolCallItem({ type: "write", filePath: "device://target", fileChanges: [] }),
+      toolCallItem({ type: "write", filePath: "unverified.ts" }),
     ];
-    expect(collectTurnFileChanges(items, 0)).toEqual([{ path: "src/app.ts", kind: "modified" }]);
-  });
-
-  it("detects shell deletions", () => {
-    const items = [
-      toolCallItem({ name: "shell", detail: { type: "shell", command: "rm -rf build/cache" } }),
-      toolCallItem({ name: "shell", detail: { type: "shell", command: "rm src/old.ts" } }),
-    ];
-    expect(collectTurnFileChanges(items, 0)).toEqual([
-      { path: "build/cache", kind: "deleted" },
-      { path: "src/old.ts", kind: "deleted" },
+    expect(collectTurnFileChanges(items, 0, workspace)).toEqual([
+      { path: "alias.ts", kind: "changed" },
+      { path: "legacy.ts", kind: "changed" },
     ]);
   });
 
-  it("detects quoted absolute-path deletions with trailing echo", () => {
-    // Real-world shape: rm "D:/abs/path/i.md" && echo deleted — the rm
-    // segment still deletes even though the command continues after &&.
+  it("keeps compatible provider edit details without treating snippets as snapshots or deletions", () => {
     const items = [
-      toolCallItem({
-        name: "bash",
-        detail: { type: "shell", command: 'rm "D:/ai_projects/bar-test/i.md" && echo deleted' },
-      }),
+      toolCallItem(
+        { type: "edit", filePath: "one.ts", oldString: "snippet" },
+        { provider: "codex" },
+      ),
+      toolCallItem(
+        { type: "edit", filePath: "two.ts", unifiedDiff: "a diff" },
+        { provider: "antigravity" },
+      ),
+      toolCallItem({ type: "edit", filePath: "preview.ts", oldString: "snippet", fileChanges: [] }),
     ];
     expect(collectTurnFileChanges(items, 0)).toEqual([
-      { path: "D:/ai_projects/bar-test/i.md", kind: "deleted" },
+      { path: "one.ts", kind: "modified" },
+      { path: "two.ts", kind: "modified" },
     ]);
   });
 
-  it("still rejects redirection and substitution segments", () => {
+  it("does not infer changes from shell commands, unknown names, or input-only patch DSL", () => {
     const items = [
-      toolCallItem({ name: "bash", detail: { type: "shell", command: "rm out.txt > log" } }),
-      toolCallItem({ name: "bash", detail: { type: "shell", command: "rm $(cat list)" } }),
-      toolCallItem({ name: "bash", detail: { type: "shell", command: 'rm "unterminated' } }),
+      toolCallItem({ type: "shell", command: "rm -rf cache && touch *.ts", exitCode: 0 }),
+      toolCallItem({ type: "shell", command: "touch one different; Remove-Item -Recurse dir" }),
+      toolCallItem(
+        { type: "unknown", input: { path: "maybe-a-dir" }, output: null },
+        { name: "delete" },
+      ),
+      toolCallItem(
+        { type: "unknown", input: { input: "[a.ts#0000]\nREM" }, output: null },
+        { name: "edit" },
+      ),
+      toolCallItem({ type: "write", filePath: "xd://browser" }, { provider: "codex" }),
+      edit({ path: "xd:/tool", kind: "changed" }),
     ];
-    expect(collectTurnFileChanges(items, 0)).toEqual([]);
+    expect(collectTurnFileChanges(items, 0, workspace)).toEqual([]);
   });
 
-  it("detects quoted path deletions without operators", () => {
+  it("folds path aliases in order and removes files created then deleted in the turn", () => {
     const items = [
-      toolCallItem({ name: "bash", detail: { type: "shell", command: 'rm "D:/bar/i.md"' } }),
-      toolCallItem({ name: "bash", detail: { type: "shell", command: "rm -f 'j.md'" } }),
+      edit({ path: "./temporary.ts", kind: "added", newText: "new" }),
+      edit({ path: "src/../temporary.ts", kind: "modified", oldText: "new", newText: "updated" }),
+      edit({ path: "/repo/temporary.ts", kind: "deleted", oldText: "updated" }),
+    ];
+    expect(collectTurnFileChanges(items, 0, workspace)).toEqual([]);
+  });
+
+  it("summarizes delete and recreate as a modification unless unchanged is proven", () => {
+    const items = [
+      edit(
+        { path: "same.ts", kind: "deleted", oldText: "" },
+        { path: "different.ts", kind: "deleted", oldText: "before" },
+        { path: "unknown.ts", kind: "deleted", oldText: "before" },
+      ),
+      edit(
+        { path: "same.ts", kind: "added", newText: "" },
+        { path: "different.ts", kind: "added", newText: "after" },
+        { path: "unknown.ts", kind: "added" },
+      ),
     ];
     expect(collectTurnFileChanges(items, 0)).toEqual([
-      { path: "D:/bar/i.md", kind: "deleted" },
-      { path: "j.md", kind: "deleted" },
+      { path: "different.ts", kind: "modified", oldText: "before" },
+      { path: "unknown.ts", kind: "modified", oldText: "before" },
     ]);
   });
 
-  it("detects PowerShell Remove-Item deletions", () => {
+  it("uses the first and last whole-file snapshots and does not carry a stale after-snapshot", () => {
     const items = [
-      toolCallItem({
-        name: "shell",
-        detail: { type: "shell", command: "Remove-Item src/old.ts" },
-      }),
-      toolCallItem({
-        name: "shell",
-        detail: { type: "shell", command: "remove-item -Recurse build/cache" },
-      }),
+      edit(
+        { path: "same.ts", kind: "modified", oldText: "original", newText: "original" },
+        { path: "reverted.ts", kind: "modified", oldText: "original", newText: "intermediate" },
+        { path: "unknown.ts", kind: "modified", oldText: "original", newText: "original" },
+        { path: "deleted.ts", kind: "modified", oldText: "", newText: "modified" },
+      ),
+      edit(
+        { path: "reverted.ts", kind: "modified", oldText: "intermediate", newText: "original" },
+        { path: "unknown.ts", kind: "changed" },
+        { path: "deleted.ts", kind: "deleted", oldText: "modified" },
+      ),
     ];
     expect(collectTurnFileChanges(items, 0)).toEqual([
-      { path: "src/old.ts", kind: "deleted" },
-      { path: "build/cache", kind: "deleted" },
+      { path: "unknown.ts", kind: "modified", oldText: "original" },
+      { path: "deleted.ts", kind: "deleted", oldText: "" },
     ]);
   });
 
-  it("ignores shell commands with operators and flag-only tails", () => {
+  it("folds explicit rename chains without counting transient paths or dropping snapshots", () => {
     const items = [
-      toolCallItem({ name: "shell", detail: { type: "shell", command: "rm -rf && echo hi" } }),
-      toolCallItem({ name: "shell", detail: { type: "shell", command: "rm -rf" } }),
+      edit({
+        path: "/repo/middle.ts",
+        sourcePath: "before.ts",
+        kind: "renamed",
+        oldText: "a",
+        newText: "a",
+      }),
+      edit({
+        path: "after.ts",
+        sourcePath: "middle.ts",
+        kind: "renamed",
+        oldText: "a",
+        newText: "a",
+      }),
     ];
-    expect(collectTurnFileChanges(items, 0)).toEqual([]);
-  });
-  it("maps every target of a multi-file rm to its own chip", () => {
-    const items = [
-      toolCallItem({ name: "shell", detail: { type: "shell", command: "rm a.txt b.txt c.txt" } }),
-    ];
-    expect(collectTurnFileChanges(items, 0)).toEqual([
-      { path: "a.txt", kind: "deleted" },
-      { path: "b.txt", kind: "deleted" },
-      { path: "c.txt", kind: "deleted" },
+    expect(collectTurnFileChanges(items, 0, workspace)).toEqual([
+      { path: "before.ts", kind: "deleted", oldText: "a" },
+      { path: "after.ts", kind: "added" },
     ]);
   });
 
-  it("detects touch-created files", () => {
+  it("uses POSIX case and path boundaries and keeps external paths absolute", () => {
     const items = [
-      toolCallItem({
-        name: "bash",
-        detail: { type: "shell", command: "touch a.txt b.txt c.txt" },
-      }),
+      edit(
+        { path: "/repo/src/a.ts", kind: "modified" },
+        { path: "src/./a.ts", kind: "modified" },
+        { path: "/Repo/src/a.ts", kind: "deleted" },
+        { path: "/repo-sibling/a.ts", kind: "modified" },
+        { path: "../repo-sibling/a.ts", kind: "modified" },
+      ),
     ];
-    expect(collectTurnFileChanges(items, 0)).toEqual([
-      { path: "a.txt", kind: "added" },
-      { path: "b.txt", kind: "added" },
-      { path: "c.txt", kind: "added" },
+    expect(collectTurnFileChanges(items, 0, workspace)).toEqual([
+      { path: "src/a.ts", kind: "modified" },
+      { path: "/Repo/src/a.ts", kind: "deleted" },
+      { path: "/repo-sibling/a.ts", kind: "modified" },
     ]);
   });
 
-  it("detects files created by a for-in touch loop (real a.txt~f.txt shape)", () => {
-    const items = [
-      toolCallItem({
-        name: "bash",
-        detail: {
-          type: "shell",
-          command: 'for f in a b c d e f; do touch "$f.txt"; done',
-        },
-      }),
-    ];
-    expect(collectTurnFileChanges(items, 0)).toEqual([
-      { path: "a.txt", kind: "added" },
-      { path: "b.txt", kind: "added" },
-      { path: "c.txt", kind: "added" },
-      { path: "d.txt", kind: "added" },
-      { path: "e.txt", kind: "added" },
-      { path: "f.txt", kind: "added" },
+  it("normalizes Windows drive and UNC paths, retaining relative paths with no workspace root", () => {
+    expect(
+      collectTurnFileChanges(
+        [
+          edit(
+            { path: "SRC\\win.ts", kind: "modified" },
+            { path: "d:/repo/src/win.ts", kind: "modified" },
+          ),
+          edit({ path: "D:\\other\\out.ts", kind: "modified" }),
+        ],
+        0,
+        "D:\\Repo",
+      ),
+    ).toEqual([
+      { path: "SRC/win.ts", kind: "modified" },
+      { path: "D:/other/out.ts", kind: "modified" },
     ]);
-  });
-  it("detects the loop after a cd prefix (real bar-test shape)", () => {
-    const items = [
-      toolCallItem({
-        name: "shell",
-        detail: {
-          type: "shell",
-          command:
-            'cd /d/ai_projects/bar-test && for f in a b c d e f; do touch "$f.txt"; done && ls',
-        },
-      }),
-    ];
-    expect(collectTurnFileChanges(items, 0)).toEqual([
-      { path: "a.txt", kind: "added" },
-      { path: "b.txt", kind: "added" },
-      { path: "c.txt", kind: "added" },
-      { path: "d.txt", kind: "added" },
-      { path: "e.txt", kind: "added" },
-      { path: "f.txt", kind: "added" },
-    ]);
-  });
-
-  it("expands the loop variable only where bash would", () => {
-    const items = [
-      // Single quotes stay literal; unknown $vars reject the segment.
-      toolCallItem({
-        name: "bash",
-        detail: { type: "shell", command: "for f in a b; do touch '$f.txt'; done" },
-      }),
-      toolCallItem({
-        name: "bash",
-        detail: { type: "shell", command: 'for f in a b; do touch "$f$g.txt"; done' },
-      }),
-      // Glob word lists select existing files; touching them adds nothing.
-      toolCallItem({
-        name: "bash",
-        detail: { type: "shell", command: 'for f in *.txt; do touch "$f"; done' },
-      }),
-      toolCallItem({
-        name: "bash",
-        detail: { type: "shell", command: 'for f in a b; do touch "$(mktemp)"; done' },
-      }),
-    ];
-    expect(collectTurnFileChanges(items, 0)).toEqual([]);
-  });
-  it("prefers added over modified when a path is touched then edited", () => {
-    const items = [
-      toolCallItem({ name: "bash", detail: { type: "shell", command: "touch notes.md" } }),
-      toolCallItem({
-        name: "edit",
-        detail: { type: "edit", filePath: "notes.md", oldString: "a", newString: "b" },
-      }),
-    ];
-    expect(collectTurnFileChanges(items, 0)).toEqual([{ path: "notes.md", kind: "added" }]);
-  });
-
-  it("detects delete-named tools with unknown detail input", () => {
-    const items = [
-      toolCallItem({
-        name: "delete_file",
-        detail: { type: "unknown", input: { file_path: "src/gone.ts" }, output: null },
-      }),
-    ];
-    expect(collectTurnFileChanges(items, 0)).toEqual([{ path: "src/gone.ts", kind: "deleted" }]);
-  });
-
-  it("ignores unknown-detail tools without a delete-shaped name", () => {
-    const items = [
-      toolCallItem({
-        name: "search",
-        detail: { type: "unknown", input: { path: "src/app.ts" }, output: null },
-      }),
-    ];
-    expect(collectTurnFileChanges(items, 0)).toEqual([]);
-  });
-
-  it("ignores failed and canceled tool calls", () => {
-    const items = [
-      toolCallItem({
-        name: "edit",
-        status: "failed",
-        detail: { type: "edit", filePath: "src/app.ts" },
-      }),
-    ];
-    expect(collectTurnFileChanges(items, 0)).toEqual([]);
-  });
-
-  it("prefers the strongest kind when a path receives several changes", () => {
-    const items = [
-      toolCallItem({ name: "edit", detail: { type: "edit", filePath: "src/app.ts" } }),
-      toolCallItem({ name: "shell", detail: { type: "shell", command: "rm src/app.ts" } }),
-      toolCallItem({ name: "write", detail: { type: "write", filePath: "src/app.ts" } }),
-    ];
-    expect(collectTurnFileChanges(items, 0)).toEqual([{ path: "src/app.ts", kind: "deleted" }]);
-  });
-
-  it("includes tool calls that precede the footer's assistant message", () => {
-    // The footer anchors on the assistant message, but the turn's tool calls
-    // usually stream BEFORE it — they must still be collected.
-    const items = [
-      toolCallItem({ name: "write", detail: { type: "write", filePath: "src/new.ts" } }),
-      messageItem,
-    ];
-    expect(collectTurnFileChanges(items, 1)).toEqual([{ path: "src/new.ts", kind: "added" }]);
-  });
-
-  it("collects writes when tool calls carry no turnId (real app shape)", () => {
-    // appendAgentToolCall never persists event.turnId onto tool_call items;
-    // only user/assistant messages get one. The walk-back must still reach
-    // the turn's tool calls via the legacy user_message boundary rule.
-    const noTurnId = { turnId: undefined };
-    const user = {
-      kind: "user_message",
-      id: "user-1",
-      turnId: "turn-real",
-      timestamp: new Date("2026-01-01T00:00:00Z"),
-    } as unknown as StreamItem;
-    const globCall = {
-      ...toolCallItem({ name: "glob", detail: { type: "search", query: "*" } }),
-      ...noTurnId,
-    } as AgentToolCallItem;
-    const writeCall = {
-      ...toolCallItem({ name: "write", detail: { type: "write", filePath: "test_doc.md" } }),
-      ...noTurnId,
-    } as AgentToolCallItem;
-    const assistant = {
-      kind: "assistant_message",
-      id: "assistant-real",
-      turnId: "turn-real",
-      timestamp: new Date("2026-01-01T00:00:03Z"),
-    } as unknown as StreamItem;
-    expect(collectTurnFileChanges([user, globCall, writeCall, assistant], 3)).toEqual([
-      { path: "test_doc.md", kind: "added" },
-    ]);
-  });
-
-  it("excludes tool-device and MCP resource writes from file changes", () => {
-    const items = [
-      toolCallItem({ name: "write", detail: { type: "write", filePath: "xd://lsp" } }),
-      toolCallItem({
-        name: "write",
-        detail: { type: "write", filePath: "mcp://automation/workflow" },
-      }),
-      toolCallItem({ name: "write", detail: { type: "write", filePath: "src/real-file.ts" } }),
-    ];
-    expect(collectTurnFileChanges(items, 0)).toEqual([{ path: "src/real-file.ts", kind: "added" }]);
-  });
-
-  it("classifies live OMP REM deletions (edit with oldText but no newText)", () => {
-    // Live REM patches map to edit detail carrying the removed text but no
-    // replacement; PUT-style edits carry neither side.
-    const items = [
-      toolCallItem({
-        name: "edit",
-        detail: { type: "edit", filePath: "todo.txt", oldString: "hello world" },
-      }),
-      toolCallItem({
-        name: "edit",
-        detail: { type: "edit", filePath: "new-file.md" },
-      }),
-    ];
-    expect(collectTurnFileChanges(items, 0)).toEqual([
-      { path: "todo.txt", kind: "deleted" },
-      { path: "new-file.md", kind: "modified" },
-    ]);
-  });
-
-  it("classifies hydrated OMP patch-DSL edits (unknown detail)", () => {
-    // Live edits arrive as {path, edits}; hydrated replays keep the raw patch
-    // text inside an unknown detail. REM-only bodies delete, PUT bodies modify.
-    const patchEdit = (input: string) =>
-      toolCallItem({
-        name: "edit",
-        detail: { type: "unknown", input: { input }, output: null },
-      });
-    const items = [
-      patchEdit("[new-file.md#BB28]\nPUT <1:\n+# updated\n"),
-      patchEdit("[todo.txt#8DB0]\nREM\n"),
-      patchEdit("[mixed.txt#1234]\nPUT <1:\n+x\nREM\n"),
-    ];
-    expect(collectTurnFileChanges(items, 0)).toEqual([
-      { path: "new-file.md", kind: "modified" },
-      { path: "todo.txt", kind: "deleted" },
-      { path: "mixed.txt", kind: "modified" },
-    ]);
-  });
-
-  it("does not cross turn boundaries in either direction", () => {
-    const userMessage = {
-      kind: "user_message",
-      id: "user-2",
-      turnId: "turn-2",
-      timestamp: new Date("2026-01-01T00:00:02Z"),
-    } as unknown as StreamItem;
-    const nextTurnToolCall = toolCallItem({
-      name: "write",
-      detail: { type: "write", filePath: "src/other-turn.ts" },
-      turnId: "turn-2",
-    });
-    const items = [
-      toolCallItem({ name: "write", detail: { type: "write", filePath: "src/new.ts" } }),
-      messageItem,
-      userMessage,
-      nextTurnToolCall,
-    ];
-    expect(collectTurnFileChanges(items, 1)).toEqual([{ path: "src/new.ts", kind: "added" }]);
-  });
-
-  it("normalizes windows separators and relative prefixes", () => {
-    const items = [
-      toolCallItem({ name: "write", detail: { type: "write", filePath: "src\\win.ts" } }),
-      toolCallItem({ name: "write", detail: { type: "write", filePath: "./src/rel.ts" } }),
-    ];
-    expect(collectTurnFileChanges(items, 0)).toEqual([
-      { path: "src/win.ts", kind: "added" },
+    expect(
+      collectTurnFileChanges(
+        [
+          edit(
+            { path: "a.ts", kind: "added" },
+            { path: "//SERVER/SHARE/repo/a.ts", kind: "deleted" },
+          ),
+        ],
+        0,
+        "\\\\server\\share\\repo",
+      ),
+    ).toEqual([]);
+    expect(collectTurnFileChanges([edit({ path: "./src\\rel.ts", kind: "added" })], 0)).toEqual([
       { path: "src/rel.ts", kind: "added" },
+    ]);
+  });
+
+  it("includes tools on either side of the anchor without crossing canonical turn boundaries", () => {
+    const oldTurn = toolCallItem(
+      { type: "write", filePath: "old.ts" },
+      { provider: "codex", turnId: "turn-0" },
+    );
+    const nextTurn = toolCallItem(
+      { type: "write", filePath: "other.ts" },
+      { provider: "codex", turnId: "turn-2" },
+    );
+    expect(
+      collectTurnFileChanges(
+        [
+          oldTurn,
+          edit({ path: "before.ts", kind: "modified" }),
+          messageItem,
+          edit({ path: "after.ts", kind: "modified" }),
+          nextTurn,
+        ],
+        2,
+      ),
+    ).toEqual([
+      { path: "before.ts", kind: "modified" },
+      { path: "after.ts", kind: "modified" },
     ]);
   });
 });
 
 describe("collectTurnFileChangesForBar", () => {
-  it("scans un-grouped rawItems so consecutive same-name tool calls all produce chips", () => {
-    // Regression: render projections collapse consecutive same-name agent tool
-    // calls into one host entry, so scanning the collapsed array hid all but
-    // the first write's chip. The bar must scan the raw (un-grouped) items.
-    const rawItems = [
-      toolCallItem({ name: "write", detail: { type: "write", filePath: "a.ts" } }),
-      toolCallItem({ name: "write", detail: { type: "write", filePath: "b.ts" } }),
-      toolCallItem({ name: "write", detail: { type: "write", filePath: "c.ts" } }),
-      messageItem,
-    ];
-    // Collapsed view: three tool calls become one host entry carrying only the
-    // first call's data, followed by the anchor assistant message.
-    const collapsed = [
-      toolCallItem({ name: "write", detail: { type: "write", filePath: "a.ts" } }),
-      messageItem,
-    ];
-    expect(collectTurnFileChangesForBar(collapsed, 1, rawItems)).toEqual([
+  it("scans all ungrouped tool calls and anchors by the visible message ID", () => {
+    const first = edit({ path: "/repo/a.ts", kind: "added" });
+    const collapsed = [first, messageItem];
+    const rawItems = [first, edit({ path: "./b.ts", kind: "added" }), messageItem];
+    expect(collectTurnFileChangesForBar(collapsed, 1, rawItems, workspace)).toEqual([
       { path: "a.ts", kind: "added" },
       { path: "b.ts", kind: "added" },
-      { path: "c.ts", kind: "added" },
     ]);
   });
 
-  it("falls back to the collapsed scan when rawItems are absent", () => {
-    const items = [
-      toolCallItem({ name: "write", detail: { type: "write", filePath: "a.ts" } }),
-      messageItem,
-    ];
-    expect(collectTurnFileChangesForBar(items, 1)).toEqual([{ path: "a.ts", kind: "added" }]);
-  });
-
-  it("falls back to the collapsed scan when the anchor is missing from rawItems", () => {
-    const collapsed = [messageItem];
-    const rawItems = [messageItem];
-    expect(collectTurnFileChangesForBar(collapsed, 0, rawItems)).toEqual([]);
-  });
-});
-
-describe("normalizeChangePath", () => {
-  it("converts separators and strips ./", () => {
-    expect(normalizeChangePath("a\\b.ts")).toBe("a/b.ts");
-    expect(normalizeChangePath("./a/b.ts")).toBe("a/b.ts");
-    expect(normalizeChangePath("")).toBeNull();
-  });
-});
-
-describe("toGitPathspec", () => {
-  it("relativizes absolute paths under the cwd", () => {
-    expect(toGitPathspec("D:/repo/src/a.ts", "D:\\repo")).toBe("src/a.ts");
-    expect(toGitPathspec("/home/u/repo/src/a.ts", "/home/u/repo")).toBe("src/a.ts");
-  });
-
-  it("keeps relative paths and outside-cwd paths as-is", () => {
-    expect(toGitPathspec("src/a.ts", "D:/repo")).toBe("src/a.ts");
-    expect(toGitPathspec("/elsewhere/a.ts", "/home/u/repo")).toBe("/elsewhere/a.ts");
+  it("falls back to the visible scan when raw items are absent or missing the anchor", () => {
+    const visible = [edit({ path: "/repo/a.ts", kind: "added" }), messageItem];
+    const expected = [{ path: "a.ts", kind: "added" }];
+    expect(collectTurnFileChangesForBar(visible, 1, undefined, workspace)).toEqual(expected);
+    expect(collectTurnFileChangesForBar(visible, 1, visible.slice(0, 1), workspace)).toEqual(
+      expected,
+    );
   });
 });

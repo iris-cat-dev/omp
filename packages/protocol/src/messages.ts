@@ -759,6 +759,18 @@ const ShellExecutionSchema = z.object({
     .optional(),
 });
 
+const ToolFileChangeBaseSchema = z.object({
+  path: z.string(),
+  oldText: z.string().optional(),
+  newText: z.string().optional(),
+});
+const ToolFileChangeSchema = z.discriminatedUnion("kind", [
+  ToolFileChangeBaseSchema.extend({
+    kind: z.enum(["added", "modified", "deleted", "changed"]),
+  }),
+  ToolFileChangeBaseSchema.extend({ kind: z.literal("renamed"), sourcePath: z.string() }),
+]);
+
 const ToolCallDetailPayloadSchema: z.ZodType<ToolCallDetail, unknown> = z.discriminatedUnion(
   "type",
   [
@@ -784,11 +796,13 @@ const ToolCallDetailPayloadSchema: z.ZodType<ToolCallDetail, unknown> = z.discri
       oldString: z.string().optional(),
       newString: z.string().optional(),
       unifiedDiff: z.string().optional(),
+      fileChanges: z.array(ToolFileChangeSchema).optional(),
     }),
     z.object({
       type: z.literal("write"),
       filePath: z.string(),
       content: z.string().optional(),
+      fileChanges: z.array(ToolFileChangeSchema).optional(),
     }),
     z.object({
       type: z.literal("search"),

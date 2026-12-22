@@ -37,13 +37,14 @@ export function mapOmpToolDetail(
   if (toolCall.toolName === "present_image") {
     return mapOmpPresentImageDetail(toolCall.args, result, context);
   }
-  if (toolCall.toolName === "edit") {
-    return mapOmpEditDetail(toolCall, result);
-  }
   if (toolCall.toolName === "read") {
     return mapOmpReadDetail(toolCall, result);
   }
-  return mapOmpCoreToolDetail(toolCall, result, context?.toolCallStatus);
+  const detail = mapOmpCoreToolDetail(toolCall, result, context?.toolCallStatus);
+  // Device dispatches are not native filesystem-tool results.
+  return dispatch && (detail.type === "edit" || detail.type === "write")
+    ? { ...detail, fileChanges: [] }
+    : detail;
 }
 
 export function mapOmpPresentedFiles(
@@ -278,26 +279,6 @@ function mapOmpTaskDetail(args: unknown, result: OmpToolResult): ToolCallDetail 
   };
 }
 
-function mapOmpEditDetail(
-  toolCall: OmpTrackedToolCall,
-  result: OmpToolResult,
-): ToolCallDetail | null {
-  const fallback = mapOmpCoreToolDetail(toolCall, result);
-  const details = resultDetails(result);
-  const filePath =
-    firstString(details?.path, details?.filePath) ?? readPatchInputPath(toolCall.args);
-  if (!filePath) {
-    return fallback;
-  }
-  return {
-    type: "edit",
-    filePath,
-    oldString: firstString(details?.oldText, details?.old_string),
-    newString: firstString(details?.newText, details?.new_string),
-    unifiedDiff: firstString(details?.diff),
-  };
-}
-
 function mapOmpReadDetail(
   toolCall: OmpTrackedToolCall,
   result: OmpToolResult,
@@ -333,18 +314,6 @@ function readChildSessionId(result: OmpToolResult): string | undefined {
   }
   const text = extractTextFromToolResult(result);
   return text?.match(/(?:session|transcript)(?: file)?:\s*(?<path>\/\S+\.jsonl)/i)?.groups?.path;
-}
-
-function readPatchInputPath(args: unknown): string | undefined {
-  if (!isRecord(args)) {
-    return undefined;
-  }
-  const input = args.input;
-  if (typeof input !== "string") {
-    return undefined;
-  }
-  const match = /^\[(?<path>.+?)#[^\]\n]+]/m.exec(input);
-  return match?.groups?.path;
 }
 
 function firstString(...values: unknown[]): string | undefined {
