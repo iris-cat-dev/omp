@@ -154,16 +154,18 @@ punctuation. To select the released runtime explicitly, run
 the development app or rebuild the desktop package.
 
 For reproducible Windows x64 builds, select
-[runtime `0.1.51`](https://github.com/iris-cat-dev/mini-electron/releases/tag/v0.1.51)
-or a newer qualified/local distribution. This version carries the required
-capability markers and fixes the crash after confirming **Save Image As…**.
+[runtime `0.1.53`](https://github.com/iris-cat-dev/mini-electron/releases/tag/v0.1.53)
+or a newer qualified/local distribution. Desktop 0.7.14 uses 0.1.53 to fix a
+Windows crash when formatting elapsed time with `Intl.NumberFormat`. Before
+shipping, run the runtime's `test/intl-unit-smoke.js` in GUI mode to check
+English and Simplified Chinese duration units in both main and renderer processes.
 An existing installation can select the immutable release with:
 
 ```bash
-npx mini-electron --update-runtime 0.1.51
+npx mini-electron --update-runtime 0.1.53
 ```
 
-For fresh reproducible installs, set `MINI_ELECTRON_RUNTIME_VERSION=0.1.51`.
+For fresh reproducible installs, set `MINI_ELECTRON_RUNTIME_VERSION=0.1.53`.
 Runtime `0.1.41` includes the native Windows HTTPS/WSS trust repair but lacks
 `compositorDiagnostics`. Updating only the npm installer or rebuilding the
 frontend cannot qualify that runtime. The macOS runtime channel is independent.
