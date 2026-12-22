@@ -32,6 +32,7 @@ import { QuotedSelectionContextMenu } from "@/components/quoted-selection-contex
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { Composer } from "@/composer";
 import type { ComposerSendStatus } from "@/composer/types";
+import { resolveLiveAntigravityModels } from "@/composer/agent-controls/utils";
 import { useWorkspaceHasBranch } from "@/composer/workspace-branch";
 import { useWorkspaceHasDiffStat } from "@/composer/workspace-diff-stat";
 import {
@@ -70,6 +71,7 @@ import { useArchiveAgent } from "@/hooks/use-archive-agent";
 import { useKeyboardShiftStyle } from "@/hooks/use-keyboard-shift-style";
 import { useContainerWidthBelow } from "@/hooks/use-container-width";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
+import { filterSelectableModels } from "@/provider-selection/model-catalog";
 import { buildSelectableProviderSelectorProviders } from "@/provider-selection/provider-selection";
 import { reconcileMissingAgentStateWithPresentAgent } from "@/panels/agent-panel-load-state";
 import {
@@ -1433,10 +1435,14 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
     () => providerSnapshotEntries?.find((entry) => entry.provider === "antigravity"),
     [providerSnapshotEntries],
   );
+  const antigravityModels = useMemo(
+    () => filterSelectableModels(antigravitySnapshotEntry?.models ?? null),
+    [antigravitySnapshotEntry?.models],
+  );
   const antigravityAvailable = Boolean(
     antigravitySnapshotEntry?.enabled &&
     antigravitySnapshotEntry.status === "ready" &&
-    (antigravitySnapshotEntry.models?.length ?? 0) > 0,
+    antigravityModels?.length,
   );
   const teamMembers = useStoreWithEqualityFn(
     useSessionStore,
@@ -1470,47 +1476,26 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
   const leadModelId = effectiveAgent.runtimeInfo?.model ?? effectiveAgent.model ?? null;
   const leadThinkingOptionId =
     effectiveAgent.runtimeInfo?.thinkingOptionId ?? effectiveAgent.thinkingOptionId ?? null;
-  const liveAntigravityModelOptions = useMemo(() => {
-    const feature =
+  const liveAntigravityModels = useMemo(
+    () =>
       leadProvider === "antigravity"
-        ? effectiveAgent.features?.find((item) => item.type === "select" && item.id === "model")
-        : undefined;
-    if (feature?.type === "select" && feature.options.length > 0) {
-      return feature.options.map((opt) => ({ id: opt.id, label: opt.label }));
-    }
-    const models = antigravitySnapshotEntry?.models;
-    if (!models?.length) return undefined;
-    return models
-      .filter((model) => model.isSelectable !== false)
-      .map((model) => ({ id: model.id, label: model.label }));
-  }, [antigravitySnapshotEntry?.models, effectiveAgent.features, leadProvider]);
-  const liveAntigravityThinkingOptions = useMemo(() => {
-    const feature =
-      leadProvider === "antigravity"
-        ? effectiveAgent.features?.find((item) => item.type === "select" && item.id === "thinking")
-        : undefined;
-    if (feature?.type === "select" && feature.options.length > 0) {
-      return feature.options.map((opt) => ({ id: opt.id, label: opt.label }));
-    }
-    const models = antigravitySnapshotEntry?.models;
-    if (!models?.length) return undefined;
-    const seen = new Map<string, string>();
-    for (const model of models) {
-      for (const opt of model.thinkingOptions ?? []) {
-        if (!seen.has(opt.id)) seen.set(opt.id, opt.label);
-      }
-    }
-    return seen.size > 0 ? [...seen.entries()].map(([id, label]) => ({ id, label })) : undefined;
-  }, [antigravitySnapshotEntry?.models, effectiveAgent.features, leadProvider]);
+        ? resolveLiveAntigravityModels(antigravityModels, effectiveAgent.features)
+        : null,
+    [antigravityModels, effectiveAgent.features, leadProvider],
+  );
   const handleSelectLeadModel = useCallback(
     async (selection: TeamModelSelectionValue) => {
       if (!client) return;
       try {
         if (leadProvider === "antigravity") {
-          if (selection.modelId && selection.modelId !== leadModelId) {
+          const modelChanged = selection.modelId !== leadModelId;
+          if (selection.modelId && modelChanged) {
             await client.setAgentModel(agentId, selection.modelId);
           }
-          if (selection.thinkingOptionId && selection.thinkingOptionId !== leadThinkingOptionId) {
+          if (
+            selection.thinkingOptionId !== undefined &&
+            (modelChanged || selection.thinkingOptionId !== leadThinkingOptionId)
+          ) {
             await client.setAgentThinkingOption(agentId, selection.thinkingOptionId);
           }
           return;
@@ -1549,8 +1534,8 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
             leadName: leadTitle,
             onSelectLeadModel: handleSelectLeadModel,
             onRenameLead: handleRenameLead,
-            liveAntigravityModelOptions,
-            liveAntigravityThinkingOptions,
+            antigravityModels,
+            liveAntigravityModels,
             antigravityAvailable,
             externalWorkersSupported: teamExternalWorkersSupported,
             quotaProviders: teamModelSelectorProviders,
@@ -1558,6 +1543,7 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
         : undefined,
     [
       antigravityAvailable,
+      antigravityModels,
       canBeTeamLead,
       client,
       leadTitle,
@@ -1567,8 +1553,7 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
       leadModelId,
       leadProvider,
       leadThinkingOptionId,
-      liveAntigravityModelOptions,
-      liveAntigravityThinkingOptions,
+      liveAntigravityModels,
       serverId,
       team.onRetry,
       team.view,

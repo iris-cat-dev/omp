@@ -33,6 +33,7 @@ import {
   type TeamView,
   type TeamWorkerProvider,
 } from "@omp-desktop/protocol/agent-team";
+import type { AgentModelDefinition } from "@omp-desktop/protocol/agent-types";
 import { AgentControlTrigger } from "@/composer/agent-controls/control";
 import { useComposerKeyboardScope } from "@/composer/keyboard-scope";
 import { AdaptiveModalSheet } from "@/components/adaptive-modal-sheet";
@@ -79,8 +80,8 @@ export interface LiveTeamSetup {
   leadName?: string | null;
   onSelectLeadModel?: (selection: TeamModelSelectionValue) => void | Promise<void>;
   onRenameLead?: (name: string) => void | Promise<void>;
-  liveAntigravityModelOptions?: readonly { id: string; label: string }[];
-  liveAntigravityThinkingOptions?: readonly { id: string; label: string }[];
+  liveAntigravityModels?: AgentModelDefinition[] | null;
+  antigravityModels?: AgentModelDefinition[] | null;
   antigravityAvailable?: boolean;
   externalWorkersSupported?: boolean;
   quotaProviders?: readonly ProviderSelectorProvider[];
@@ -98,8 +99,7 @@ export interface DraftTeamSetup {
   leadThinkingOptionId?: string | null;
   leadName?: string | null;
   onSelectLeadModel?: (selection: TeamModelSelectionValue) => void | Promise<void>;
-  antigravityModelOptions?: readonly { id: string; label: string }[];
-  antigravityThinkingOptions?: readonly { id: string; label: string }[];
+  antigravityModels?: AgentModelDefinition[] | null;
   antigravityAvailable?: boolean;
   externalWorkersSupported?: boolean;
   quotaProviders?: readonly ProviderSelectorProvider[];
@@ -267,8 +267,7 @@ function TeamWorkerRow({
   modelCatalogReady,
   externalWorkersSupported,
   antigravityAvailable,
-  agyModelOptions,
-  agyThinkingOptions,
+  agyModels,
   disabled,
   nameResetKey,
   canRemove,
@@ -284,8 +283,7 @@ function TeamWorkerRow({
   modelCatalogReady: boolean;
   externalWorkersSupported: boolean;
   antigravityAvailable: boolean;
-  agyModelOptions?: readonly { id: string; label: string }[];
-  agyThinkingOptions?: readonly { id: string; label: string }[];
+  agyModels?: AgentModelDefinition[] | null;
   disabled: boolean;
   nameResetKey: string;
   canRemove: boolean;
@@ -362,8 +360,7 @@ function TeamWorkerRow({
             allowOmpThinking
             allowAntigravity={externalWorkersSupported || provider === "antigravity"}
             antigravityAvailable={antigravityAvailable}
-            agyModelOptions={agyModelOptions}
-            agyThinkingOptions={agyThinkingOptions}
+            agyModels={agyModels}
             disabled={disabled}
             accessibilityLabel={`${worker.name} ${t("teamSetup.selectModelPlaceholder")}`}
             testID={`team-setup-worker-model-${index}`}
@@ -466,13 +463,8 @@ export function TeamSetupEditor({
   const canEdit = visible && !unavailable && !disabled && !locked;
   const selectedPreset = library?.presets.find(({ id }) => id === selection) ?? null;
 
-  const antigravityEntry = providers.find(({ id }) => id === "antigravity");
-  const antigravityAvailable =
-    source.antigravityAvailable ??
-    Boolean(
-      antigravityEntry?.modelSelection.kind === "models" &&
-      antigravityEntry.modelSelection.rows.length > 0,
-    );
+  const agyModels = source.antigravityModels;
+  const antigravityAvailable = source.antigravityAvailable ?? Boolean(agyModels?.length);
   const externalWorkersSupported =
     source.externalWorkersSupported ??
     (client?.getLastServerInfoMessage?.()?.features?.ompTeamExternalWorkers === true ||
@@ -529,17 +521,6 @@ export function TeamSetupEditor({
       })
     : undefined;
 
-  const fallbackAgyModelOptions = useMemo(() => {
-    if (antigravityEntry?.modelSelection.kind !== "models") return undefined;
-    const rows = antigravityEntry.modelSelection.rows.filter((row) => Boolean(row.modelId));
-    return rows.length > 0
-      ? rows.map((row) => ({ id: row.modelId, label: row.modelLabel }))
-      : undefined;
-  }, [antigravityEntry]);
-  const agyModelOptions =
-    live?.liveAntigravityModelOptions ?? draft?.antigravityModelOptions ?? fallbackAgyModelOptions;
-  const agyThinkingOptions =
-    live?.liveAntigravityThinkingOptions ?? draft?.antigravityThinkingOptions;
   const catalog = providers.find(({ id }) => id === "omp");
   const { ompRows, modelRows } = useMemo(() => {
     const rows = catalog
@@ -987,8 +968,7 @@ export function TeamSetupEditor({
                 : leadProvider === "antigravity"
             }
             antigravityAvailable={antigravityAvailable}
-            agyModelOptions={agyModelOptions}
-            agyThinkingOptions={agyThinkingOptions}
+            agyModels={live?.liveAntigravityModels ?? agyModels}
             disabled={!source.onSelectLeadModel || Boolean(disabled) || Boolean(running)}
             accessibilityLabel={`${setup.leadName || t("teamTrack.lead")} ${t("teamSetup.selectModelPlaceholder")}`}
             testID="team-setup-lead-model"
@@ -1033,8 +1013,7 @@ export function TeamSetupEditor({
               allowOmpThinking
               allowAntigravity={externalWorkersSupported || reviewerProvider === "antigravity"}
               antigravityAvailable={antigravityAvailable}
-              agyModelOptions={agyModelOptions}
-              agyThinkingOptions={agyThinkingOptions}
+              agyModels={agyModels}
               antigravityHint={t("teamSetup.antigravityReviewerHint")}
               disabled={!canEdit || busy}
               accessibilityLabel={`${setup.reviewerName || t("teamSetup.reviewerLabel")} ${t("teamSetup.selectModelPlaceholder")}`}
@@ -1090,8 +1069,7 @@ export function TeamSetupEditor({
             modelCatalogReady={modelCatalogReady}
             externalWorkersSupported={externalWorkersSupported}
             antigravityAvailable={antigravityAvailable}
-            agyModelOptions={agyModelOptions}
-            agyThinkingOptions={agyThinkingOptions}
+            agyModels={agyModels}
             disabled={!canEdit || busy}
             canRemove={setup.workers.length > 1}
             onChange={changeWorker}

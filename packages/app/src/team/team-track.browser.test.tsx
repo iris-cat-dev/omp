@@ -337,7 +337,14 @@ it("toggles the parallel Team Workbench, inspects OMP and agy worker details, co
               });
             },
             antigravityAvailable: true,
-            antigravityModelOptions: [{ id: "gemini-2.5-pro", label: "Gemini 2.5 Pro" }],
+            antigravityModels: [
+              {
+                provider: "antigravity",
+                id: "gemini-2.5-pro",
+                label: "Gemini 2.5 Pro",
+                thinkingOptions: [{ id: "high", label: "High" }],
+              },
+            ],
             externalWorkersSupported: true,
           }}
           providers={[

@@ -7,6 +7,7 @@ import {
 } from "@omp-desktop/protocol/agent-team";
 import type { AgentInputDraft } from "@/composer/draft/input-draft";
 import { WORKFLOW_MODE_FEATURE_ID } from "@/hooks/feature-preferences";
+import { filterSelectableModels } from "@/provider-selection/model-catalog";
 import { buildSelectableProviderSelectorProviders } from "@/provider-selection/provider-selection";
 import { resolveTeamQuotaTargets } from "@/provider-usage/team-targets";
 import { useHostFeature } from "@/runtime/host-features";
@@ -46,12 +47,13 @@ export function useDraftTeamSetup({
   const setThinkingOption = composer?.setThinkingOptionFromUser;
   const onSelectLeadModel = useCallback(
     (selection: TeamModelSelectionValue) => {
-      setProviderAndModel?.(selection.provider, selection.modelId ?? "");
-      if (selection.provider === "antigravity" && selection.thinkingOptionId) {
+      if (selection.provider !== leadProvider || selection.modelId !== leadModelId) {
+        setProviderAndModel?.(selection.provider, selection.modelId ?? "");
+      } else if (selection.provider === "antigravity" && selection.thinkingOptionId) {
         setThinkingOption?.(selection.thinkingOptionId);
       }
     },
-    [setProviderAndModel, setThinkingOption],
+    [leadModelId, leadProvider, setProviderAndModel, setThinkingOption],
   );
   const source = useMemo<DraftTeamSetup | undefined>(() => {
     if (!enabled || !onSetFeature || (leadProvider !== "omp" && leadProvider !== "antigravity")) {
@@ -59,15 +61,7 @@ export function useDraftTeamSetup({
     }
     const setup = TeamSetupSchema.safeParse(setupValue).data;
     const antigravity = entries?.find((entry) => entry.provider === "antigravity");
-    const models = antigravity?.models;
-    const antigravityThinkingOptions = new Map<string, string>();
-    for (const model of models ?? []) {
-      for (const option of model.thinkingOptions ?? []) {
-        if (!antigravityThinkingOptions.has(option.id)) {
-          antigravityThinkingOptions.set(option.id, option.label);
-        }
-      }
-    }
+    const models = filterSelectableModels(antigravity?.models ?? null);
     return {
       client,
       serverId,
@@ -80,13 +74,7 @@ export function useDraftTeamSetup({
       leadThinkingOptionId,
       leadName: setup?.leadName ?? null,
       onSelectLeadModel,
-      antigravityModelOptions: models
-        ?.filter((model) => model.isSelectable !== false)
-        .map(({ id, label }) => ({ id, label })),
-      antigravityThinkingOptions:
-        antigravityThinkingOptions.size > 0
-          ? Array.from(antigravityThinkingOptions, ([id, label]) => ({ id, label }))
-          : undefined,
+      antigravityModels: models,
       antigravityAvailable: Boolean(
         antigravity?.enabled && antigravity.status === "ready" && models?.length,
       ),

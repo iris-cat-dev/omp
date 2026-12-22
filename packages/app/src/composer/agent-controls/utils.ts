@@ -252,7 +252,7 @@ export function resolveAgentModelSelection(input: {
 type SelectAgentFeature = Extract<AgentFeature, { type: "select" }>;
 
 function findSelectFeature(
-  features: AgentFeature[] | undefined,
+  features: readonly AgentFeature[] | undefined,
   id: string,
 ): SelectAgentFeature | undefined {
   return features?.find(
@@ -338,7 +338,7 @@ function buildLiveAntigravityModelDefinition(input: {
 
 export function resolveLiveAntigravityModels(
   snapshotModels: AgentModelDefinition[] | null,
-  features: AgentFeature[] | undefined,
+  features: readonly AgentFeature[] | undefined,
 ): AgentModelDefinition[] | null {
   const modelFeature = findSelectFeature(features, "model");
   if (!modelFeature || modelFeature.options.length === 0) {

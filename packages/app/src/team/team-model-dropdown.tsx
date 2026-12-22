@@ -4,6 +4,7 @@ import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import { ChevronDown } from "lucide-react-native";
 import { isTeamCodexModel, type TeamWorkerProvider } from "@omp-desktop/protocol/agent-team";
+import type { AgentModelDefinition } from "@omp-desktop/protocol/agent-types";
 import { formatThinkingOptionLabel } from "@/agent-controls/labels";
 import {
   MenuHint,
@@ -15,18 +16,20 @@ import {
   MenuTrigger,
   useMenuContext,
 } from "@/components/ui/menu";
+import { findModelByReference } from "@/provider-selection/model-catalog";
 import { resolveOmpModelProviderNamespace } from "@/provider-selection/omp-model-provider";
 import type { ProviderSelectionModelRow } from "@/provider-selection/provider-selection";
+import { resolveDefaultModel } from "@/provider-selection/resolve-agent-form";
 import type { Theme } from "@/styles/theme";
 
 const ThemedChevronDown = withUnistyles(ChevronDown);
 const mutedIconProps = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 
-const AGY_THINKING_CHOICES = [
-  { id: null, labelKey: "teamSetup.antigravityDefault" },
-  { id: "low", label: "CLI · Low" },
-  { id: "medium", label: "CLI · Medium" },
-  { id: "high", label: "CLI · High" },
+const AGY_FALLBACK_THINKING_OPTIONS = [
+  { id: "low", label: "Low" },
+  { id: "medium", label: "Medium" },
+  { id: "high", label: "High" },
+  { id: "xhigh", label: "XHigh" },
 ] as const;
 
 export interface TeamModelSelectionValue {
@@ -156,59 +159,56 @@ function AgyModelOptionRow({
 }
 
 function AgyMenuItems({
-  agyModelOptions,
-  agyThinkingOptions,
-  isAgyActive,
+  agyModels,
   selectedModelId,
   selectedThinkingOptionId,
   onPickModel,
   onPickThinking,
 }: {
-  agyModelOptions?: readonly { id: string; label: string }[];
-  agyThinkingOptions?: readonly { id: string; label: string }[];
-  isAgyActive: boolean;
+  agyModels: AgentModelDefinition[] | null;
   selectedModelId: string | null;
   selectedThinkingOptionId: string | null;
   onPickModel: (modelId: string) => void;
   onPickThinking: (thinkingOptionId: string | null) => void;
 }) {
   const { t } = useTranslation();
+  const hasModels = Boolean(agyModels?.length);
+  const selectedModel = selectedModelId
+    ? findModelByReference(agyModels, selectedModelId)
+    : resolveDefaultModel(agyModels);
+  const thinkingOptions = hasModels
+    ? selectedModel?.thinkingOptions
+    : AGY_FALLBACK_THINKING_OPTIONS;
   return (
     <>
-      {agyModelOptions && agyModelOptions.length > 0 ? (
-        <>
-          {agyModelOptions.map((option) => (
-            <AgyModelOptionRow
-              key={`agy-model-${option.id}`}
-              option={option}
-              selected={isAgyActive && selectedModelId === option.id}
-              onPick={onPickModel}
-            />
-          ))}
-          <MenuSeparator />
-        </>
+      {agyModels?.map((option) => (
+        <AgyModelOptionRow
+          key={option.id}
+          option={option}
+          selected={selectedModelId !== null && selectedModel?.id === option.id}
+          onPick={onPickModel}
+        />
+      ))}
+      {hasModels && thinkingOptions?.length ? <MenuSeparator /> : null}
+      {!hasModels ? (
+        <ThinkingChoiceRow
+          thinkingOptionId={null}
+          label={t("teamSetup.antigravityThinkingDefault")}
+          selected={selectedThinkingOptionId === null}
+          testID="team-model-agy-choice-default"
+          onPick={onPickThinking}
+        />
       ) : null}
-      {agyThinkingOptions && agyThinkingOptions.length > 0
-        ? agyThinkingOptions.map((option) => (
-            <ThinkingChoiceRow
-              key={`agy-thinking-${option.id}`}
-              thinkingOptionId={option.id}
-              label={`CLI · ${option.label}`}
-              selected={isAgyActive && selectedThinkingOptionId === option.id}
-              testID={`team-model-agy-choice-${option.id}`}
-              onPick={onPickThinking}
-            />
-          ))
-        : AGY_THINKING_CHOICES.map((choice) => (
-            <ThinkingChoiceRow
-              key={choice.id ?? "default"}
-              thinkingOptionId={choice.id}
-              label={"labelKey" in choice ? t(choice.labelKey) : choice.label}
-              selected={isAgyActive && selectedThinkingOptionId === choice.id}
-              testID={`team-model-agy-choice-${choice.id ?? "default"}`}
-              onPick={onPickThinking}
-            />
-          ))}
+      {thinkingOptions?.map(({ id, label }) => (
+        <ThinkingChoiceRow
+          key={id}
+          thinkingOptionId={id}
+          label={`CLI · ${label}`}
+          selected={selectedThinkingOptionId === id}
+          testID={`team-model-agy-choice-${id}`}
+          onPick={onPickThinking}
+        />
+      ))}
     </>
   );
 }
@@ -326,8 +326,7 @@ export function TeamModelDropdown({
   allowAntigravity,
   antigravityHint,
   antigravityAvailable,
-  agyModelOptions,
-  agyThinkingOptions,
+  agyModels = null,
   disabled,
   accessibilityLabel,
   testID,
@@ -346,8 +345,7 @@ export function TeamModelDropdown({
   allowAntigravity: boolean;
   antigravityHint?: string;
   antigravityAvailable: boolean;
-  agyModelOptions?: readonly { id: string; label: string }[];
-  agyThinkingOptions?: readonly { id: string; label: string }[];
+  agyModels?: AgentModelDefinition[] | null;
   disabled: boolean;
   accessibilityLabel: string;
   testID?: string;
@@ -451,16 +449,20 @@ export function TeamModelDropdown({
     [onSelect, value.modelId, value.provider],
   );
 
-  const handleCommitAgyCustom = useCallback(
+  const handleSelectAgyModel = useCallback(
     (modelId: string) => {
+      const currentThinking = isAgyActive ? (value.thinkingOptionId ?? null) : null;
+      const nextModel = findModelByReference(agyModels, modelId);
+      const keepThinking = nextModel
+        ? nextModel.thinkingOptions?.some(({ id }) => id === currentThinking)
+        : modelId === value.modelId;
       onSelect({
         provider: "antigravity",
         modelId,
-        thinkingOptionId:
-          value.provider === "antigravity" ? (value.thinkingOptionId ?? null) : null,
+        thinkingOptionId: keepThinking ? currentThinking : null,
       });
     },
-    [onSelect, value.provider, value.thinkingOptionId],
+    [agyModels, isAgyActive, onSelect, value.modelId, value.thinkingOptionId],
   );
 
   const triggerStyle = useCallback(
@@ -574,20 +576,18 @@ export function TeamModelDropdown({
           {isAgyActive && !pendingGroup ? (
             <>
               <AgyMenuItems
-                agyModelOptions={agyModelOptions}
-                agyThinkingOptions={agyThinkingOptions}
-                isAgyActive={isAgyActive}
+                agyModels={agyModels}
                 selectedModelId={value.modelId}
                 selectedThinkingOptionId={value.thinkingOptionId ?? null}
-                onPickModel={handleCommitAgyCustom}
+                onPickModel={handleSelectAgyModel}
                 onPickThinking={handleSelectAgyThinking}
               />
-              {!agyModelOptions?.length ? (
+              {!agyModels?.length ? (
                 <>
                   <MenuSeparator />
                   <AgyCustomModelEntry
                     initialModelId={isAgyActive ? (value.modelId ?? "") : ""}
-                    onCommit={handleCommitAgyCustom}
+                    onCommit={handleSelectAgyModel}
                   />
                 </>
               ) : null}
