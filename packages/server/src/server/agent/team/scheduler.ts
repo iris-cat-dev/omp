@@ -232,10 +232,7 @@ function writeRangesOverlap(left: string[], right: string[]): boolean {
   );
 }
 
-export function planWorkerLaunches(
-  cycle: TeamCycle,
-  maxParallel: number,
-): {
+export function planWorkerLaunches(cycle: TeamCycle): {
   launches: string[];
   waiting: Map<string, string>;
   blocked: Map<string, string>;
@@ -253,11 +250,9 @@ export function planWorkerLaunches(
     (worker) => worker.role !== "reviewer" && isPendingWorker(worker),
   );
   const writers: { id: string; scopes: string[] }[] = [];
-  let occupied = 0;
 
   for (const worker of cycle.workers) {
     const executing = worker.phase === "starting" || worker.phase === "running";
-    if (executing) occupied += 1;
     if (!worker.readOnly && (executing || worker.phase === "waiting_children"))
       writers.push({ id: worker.id, scopes: worker.files.map((file) => file.toUpperCase()) });
   }
@@ -340,11 +335,6 @@ export function planWorkerLaunches(
       waiting.set(worker.id, `Waiting for overlapping write scope: ${conflict.id}`);
       continue;
     }
-    if (occupied >= maxParallel) {
-      waiting.set(worker.id, "Waiting for a Worker slot");
-      continue;
-    }
-    occupied += 1;
     launches.push(worker.id);
     if (scopes && worker.phase !== "waiting_children") writers.push({ id: worker.id, scopes });
   }

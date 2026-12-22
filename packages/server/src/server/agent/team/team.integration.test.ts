@@ -43,7 +43,6 @@ const models: OmpModel[] = [standard, routineSecond, complex, routineFirst, unsc
 const manualProfile = { id: randomUUID(), name: "Verifier", modelId: modelId(unscored) };
 const manualSetup: TeamSetup = {
   workers: [{ id: manualProfile.id, name: "Worker", modelId: modelId(standard) }],
-  maxParallel: 2,
   modelRouting: "manual",
 };
 
@@ -455,12 +454,15 @@ describe("OMP Team over the Desktop daemon", () => {
     const { client, runtime } = fixture;
     try {
       expect(client.getLastServerInfoMessage()?.features?.ompTeamTaskAssignments).toBe(true);
-      const leadId = await fixture.createLead({ ...manualSetup, maxParallel: 1 });
+      const leadId = await fixture.createLead(manualSetup);
       const lead = await runtime.turn(leadId);
       const initial = assignment("active", {
         assignment: "Read <notes>.\nLeave `markup` literal.",
       });
-      const queued = assignment("queued", { assignment: "Verify the sample.\nReport gaps." });
+      const queued = assignment("queued", {
+        assignment: "Verify the sample.\nReport gaps.",
+        files: initial.files,
+      });
       const [active, waiting] = await dispatch(lead, initial, queued);
       const activeId = active!.workerId;
       const waitingId = waiting!.workerId;
@@ -1010,6 +1012,30 @@ describe("OMP Team over the Desktop daemon", () => {
     }
   });
 
+  test("starts more than eight eligible Workers before any of them finish", async () => {
+    const fixture = await createTeamFixture(models);
+    const { runtime } = fixture;
+    try {
+      const leadId = await fixture.createLead(defaultTeamSetup());
+      const lead = await runtime.turn(leadId);
+      const firstBatch = await dispatch(
+        lead,
+        ...Array.from({ length: 8 }, (_, index) =>
+          assignment(`writer-${index}`, { profileId: undefined }),
+        ),
+      );
+      const secondBatch = await dispatch(
+        lead,
+        assignment("reader", { profileId: undefined, files: [], readOnly: true }),
+      );
+      const workers = [...firstBatch, ...secondBatch];
+      expect(workers).toHaveLength(9);
+      for (const { workerId } of workers) await runtime.turn(workerId);
+    } finally {
+      await fixture.close();
+    }
+  });
+
   test("dispatches once, schedules disjoint writes and dependencies, and pins the routed native model", async () => {
     const fixture = await createTeamFixture(models);
     const { client, runtime } = fixture;
@@ -1023,7 +1049,6 @@ describe("OMP Team over the Desktop daemon", () => {
             modelId: modelId(model),
           })),
         ],
-        maxParallel: 2,
         modelRouting: "score",
       } satisfies TeamSetup;
       const library = await client.requestAgentTeam({ op: "presets" });
@@ -1888,10 +1913,10 @@ describe("OMP Team over the Desktop daemon", () => {
     }
   });
 
-  test("delegates one layer within scope with one slot and resumes both original sessions after restart", async () => {
+  test("delegates one layer within scope and resumes both original sessions after restart", async () => {
     const fixture = await createTeamFixture(models);
     try {
-      const leadId = await fixture.createLead({ ...manualSetup, maxParallel: 1 });
+      const leadId = await fixture.createLead(manualSetup);
       const lead = await fixture.runtime.turn(leadId);
       const [owner, unrelated] = await dispatch(
         lead,
@@ -1991,7 +2016,7 @@ describe("OMP Team over the Desktop daemon", () => {
   test("stops a running delegated Worker after restart even when its waiting parent has no loaded runtime", async () => {
     const fixture = await createTeamFixture(models);
     try {
-      const leadId = await fixture.createLead({ ...manualSetup, maxParallel: 1 });
+      const leadId = await fixture.createLead(manualSetup);
       const lead = await fixture.runtime.turn(leadId);
       const [owner] = await dispatch(lead, assignment("owner", { files: ["src"] }));
       const parent = await fixture.runtime.turn(owner!.workerId);
@@ -2083,7 +2108,6 @@ describe("OMP Team over the Desktop daemon", () => {
     try {
       const leadId = await fixture.createLead({
         workers: [{ id: profileId, name: "Antigravity", provider: "antigravity", modelId: null }],
-        maxParallel: 1,
         modelRouting: "manual",
       });
       const lead = await runtime.turn(leadId);
@@ -2142,7 +2166,6 @@ describe("OMP Team over the Desktop daemon", () => {
             thinkingOptionId: "high",
           },
         ],
-        maxParallel: 3,
         modelRouting: "manual",
       };
       const leadId = await fixture.createLead(mixedSetup);
@@ -2457,7 +2480,6 @@ describe("OMP Team over the Desktop daemon", () => {
           { id: agyProfileId, name: "Agy 1", provider: "antigravity", modelId: null },
           { id: agyProfile2Id, name: "Agy 2", provider: "antigravity", modelId: null },
         ],
-        maxParallel: 3,
         modelRouting: "manual",
       });
 
@@ -2472,7 +2494,6 @@ describe("OMP Team over the Desktop daemon", () => {
             reviewerModelId: "fixture/missing-reviewer",
             reviewGate: true,
             workers: [{ id: agyProfileId, name: "Agy 1", provider: "antigravity", modelId: null }],
-            maxParallel: 2,
             modelRouting: "manual",
           },
         }),
@@ -2494,7 +2515,6 @@ describe("OMP Team over the Desktop daemon", () => {
           { id: agyProfileId, name: "Agy 1", provider: "antigravity", modelId: null },
           { id: agyProfile2Id, name: "Agy 2", provider: "antigravity", modelId: null },
         ],
-        maxParallel: 3,
         modelRouting: "manual",
       });
       const lead = await fixture2.runtime.turn(leadId);

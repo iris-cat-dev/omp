@@ -412,6 +412,7 @@ it("toggles the parallel Team Workbench, inspects OMP and agy worker details, co
     // Toggle docked workbench open from bottom Team pill.
     await page.getByTestId("team-track").click();
     await expect.element(page.getByTestId("team-workbench-column")).toBeInTheDocument();
+    await expect.element(page.getByText("Worker profiles: 1", { exact: true })).toBeVisible();
 
     // Verify both OMP and agy CLI workers are visible with write scope.
     await expect.element(page.getByText("GPT Worker")).toBeInTheDocument();
@@ -552,8 +553,6 @@ it("toggles the parallel Team Workbench, inspects OMP and agy worker details, co
       .toHaveTextContent("assigned model");
     await page.getByTestId("team-setup-worker-count-inc").click();
     await expect.element(page.getByTestId("team-setup-worker-count-value")).toHaveTextContent("2");
-    await page.getByTestId("team-setup-max-parallel-inc").click();
-    await expect.element(page.getByTestId("team-setup-max-parallel-value")).toHaveTextContent("4");
 
     // Pick OpenAI -> GPT-5.4 from Worker 1's 2-level dropdown.
     await page.getByTestId("team-setup-worker-model-0-provider").click();
@@ -593,7 +592,6 @@ it("toggles the parallel Team Workbench, inspects OMP and agy worker details, co
       reviewerThinkingOptionId: "low",
       reviewerAccountId: "22",
       reviewGate: true,
-      maxParallel: 4,
       workers: [
         expect.objectContaining({ modelId: "openai-codex/gpt-5.4", accountId: "44" }),
         expect.objectContaining({
