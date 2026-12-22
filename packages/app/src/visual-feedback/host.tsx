@@ -6,15 +6,26 @@ import type {
 } from "@omp-desktop/protocol/visual-feedback";
 import { useHostRuntimeClient, useHostRuntimeIsConnected, useHosts } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
+import { getDesktopHost } from "@/desktop/host";
+import { useLocalDaemonServerId } from "@/hooks/use-is-local-daemon";
 import { useToast } from "@/contexts/toast-context";
 import { VisualFeedbackEditor } from "./editor";
+import { BrowserScriptApproval } from "./browser-script-approval";
 import { captureScreenshot } from "./capture";
 import { useManualVisualFeedbackStore } from "./manual-store";
 import { VisualFeedbackSubmitError } from "./submit-diagnostics";
 
 type UpdateRequests = (serverId: string, requests: VisualFeedbackRequest[]) => void;
 
-function HostRequests({ serverId, update }: { serverId: string; update: UpdateRequests }) {
+function HostRequests({
+  serverId,
+  local,
+  update,
+}: {
+  serverId: string;
+  local: boolean;
+  update: UpdateRequests;
+}) {
   const client = useHostRuntimeClient(serverId);
   const connected = useHostRuntimeIsConnected(serverId);
   const supported = useSessionStore(
@@ -28,15 +39,17 @@ function HostRequests({ serverId, update }: { serverId: string; update: UpdateRe
     if (!client || !connected || !supported) return;
     let live = true;
     let receivedSnapshot = false;
+    const applySnapshot = (requests: VisualFeedbackRequest[]) =>
+      update(serverId, local ? requests : requests.filter((request) => !request.browserScript));
     const unsubscribe = client.subscribe((event) => {
       if (!live || event.type !== "visual_feedback_requests") return;
       receivedSnapshot = true;
-      update(serverId, event.requests);
+      applySnapshot(event.requests);
     });
     void client
       .listVisualFeedbackRequests()
       .then((requests) => {
-        if (live && !receivedSnapshot) update(serverId, requests);
+        if (live && !receivedSnapshot) applySnapshot(requests);
         return undefined;
       })
       .catch((error: unknown) => {
@@ -46,7 +59,7 @@ function HostRequests({ serverId, update }: { serverId: string; update: UpdateRe
       live = false;
       unsubscribe();
     };
-  }, [client, connected, serverId, supported, update, showError]);
+  }, [client, connected, local, serverId, supported, update, showError]);
   return null;
 }
 
@@ -65,10 +78,18 @@ function RemoteEditor({
     async (response: VisualFeedbackResponse) => {
       if (!client)
         throw new Error("The host is disconnected. Reconnect before submitting feedback.");
-      await client.respondToVisualFeedback(request.id, response);
+      let desktopProof: string | undefined;
+      if (request.browserScript) {
+        const sign = getDesktopHost()?.signBrowserScriptDecision;
+        if (!sign || response.status === "submitted") {
+          throw new Error("Browser scripts require approval from the local Desktop app");
+        }
+        desktopProof = await sign(request.id, response.status);
+      }
+      await client.respondToVisualFeedback(request.id, response, desktopProof);
       remove(serverId, request.id);
     },
-    [client, remove, request.id, serverId],
+    [client, remove, request.browserScript, request.id, serverId],
   );
   const submit = useCallback(
     async (submission: VisualFeedbackSubmission) => {
@@ -86,6 +107,17 @@ function RemoteEditor({
       showError(error instanceof Error ? error.message : String(error));
     });
   }, [respond, showError]);
+  const approve = useCallback(() => respond({ status: "approved" }), [respond]);
+  if (request.browserScript) {
+    return (
+      <BrowserScriptApproval
+        script={request.text}
+        tab={request.browserScript}
+        onCancel={cancel}
+        onApprove={approve}
+      />
+    );
+  }
   return (
     <VisualFeedbackEditor
       request={request}
@@ -98,6 +130,8 @@ function RemoteEditor({
 
 export function VisualFeedbackHost() {
   const hosts = useHosts();
+  const localServerId = useLocalDaemonServerId();
+  const canSign = Boolean(getDesktopHost()?.signBrowserScriptDecision);
   const [requests, setRequests] = useState<Map<string, VisualFeedbackRequest[]>>(() => new Map());
   const manual = useManualVisualFeedbackStore((state) => state.pending);
   const closeManual = useManualVisualFeedbackStore((state) => state.close);
@@ -155,7 +189,12 @@ export function VisualFeedbackHost() {
   return (
     <>
       {hosts.map((host) => (
-        <HostRequests key={host.serverId} serverId={host.serverId} update={update} />
+        <HostRequests
+          key={host.serverId}
+          serverId={host.serverId}
+          local={canSign && host.serverId === localServerId}
+          update={update}
+        />
       ))}
       {editor}
     </>

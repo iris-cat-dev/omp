@@ -1192,6 +1192,7 @@ export class Session {
     });
     this.visualFeedbackSession = new VisualFeedbackSession({
       service: options.visualFeedbackService,
+      serviceOrigin: this.serviceOrigin,
       emit: (message) => this.emit(message),
       emitForSource: (message, source) => this.emitForSource(message, source),
     });
@@ -2920,6 +2921,9 @@ export class Session {
       case "daemon.update.request":
         return this.daemonSession.handleUpdateRequest(msg);
       case "set_daemon_config_request": {
+        if (msg.config.ompCreateModelPreference !== undefined && this.serviceOrigin) {
+          throw new Error("OMP create model preference requires an interactive session");
+        }
         const config = this.daemonConfigStore.patch(msg.config);
         // Keep the response in this dispatch so relay rotation drains the encrypted send.
         return this.providerSnapshotManager.waitForProxyPolicyUpdates().then(() => {

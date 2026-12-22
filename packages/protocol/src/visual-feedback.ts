@@ -66,11 +66,14 @@ export const VisualFeedbackRequestSchema = z.object({
   instructions: z.string().max(10000),
   text: z.string().max(200000),
   image: VisualFeedbackImageSchema.optional(),
+  /** Only the daemon can issue an approval for a fixed script and selected tab. */
+  browserScript: z.object({ url: z.string(), tabTitle: z.string() }).optional(),
 });
 
 export const VisualFeedbackResponseSchema = z.discriminatedUnion("status", [
   z.object({ status: z.literal("submitted"), submission: VisualFeedbackSubmissionSchema }),
   z.object({ status: z.literal("cancelled") }),
+  z.object({ status: z.literal("approved") }),
 ]);
 
 export type VisualFeedbackImage = z.infer<typeof VisualFeedbackImageSchema>;

@@ -572,6 +572,7 @@ function resolveStaticLoadConfigSettings(
     autoArchiveAfterMerge: persisted.daemon?.autoArchiveAfterMerge ?? false,
     appendSystemPrompt: resolveAppendSystemPrompt(persisted),
     ompProviderAccountNotes: persisted.daemon?.ompProviderAccountNotes,
+    ompCreateModelPreference: persisted.daemon?.ompCreateModelPreference,
     hostnames: mergeHostnames([
       persisted.daemon?.hostnames,
       parseHostnamesEnv(env.PASEO_HOSTNAMES ?? env.PASEO_ALLOWED_HOSTS),
@@ -606,6 +607,7 @@ export function resolveConfigFromPersisted(
     autoArchiveAfterMerge,
     appendSystemPrompt,
     ompProviderAccountNotes,
+    ompCreateModelPreference,
     hostnames,
     trustedProxies,
     appBaseUrl,
@@ -665,6 +667,7 @@ export function resolveConfigFromPersisted(
     enableTerminalAgentHooks: persisted.daemon?.enableTerminalAgentHooks ?? false,
     appendSystemPrompt,
     ompProviderAccountNotes,
+    ompCreateModelPreference,
     skillSelection: persisted.agents?.skills?.selection,
     pluginsEnabled: persisted.pluginsEnabled ?? false,
     plugins: persisted.plugins,

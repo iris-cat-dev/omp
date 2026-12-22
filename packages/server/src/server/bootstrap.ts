@@ -207,6 +207,9 @@ import type { PushNotificationSender } from "./push/index.js";
 import { getOrCreateServerId } from "./server-id.js";
 import { resolveDaemonVersion } from "./daemon-version.js";
 import type { AgentClient, AgentProvider } from "./agent/agent-sdk-types.js";
+import { BrowserRelayService } from "./agent/tools/browser-relay.js";
+import { createAntigravityBrowserTools } from "./agent/tools/antigravity-browser-tools.js";
+import { BrowserScriptApprovalKey } from "./browser-script-approval-key.js";
 import { DEFAULT_OMP_DESKTOP_TOOL_CAPABILITIES } from "@omp-desktop/protocol/messages";
 import type {
   AgentSkillSelection,
@@ -422,6 +425,7 @@ export interface PaseoDaemonConfig {
   enableTerminalAgentHooks?: boolean;
   appendSystemPrompt?: string;
   ompProviderAccountNotes?: Record<string, string>;
+  ompCreateModelPreference?: MutableDaemonConfig["ompCreateModelPreference"];
   skillSelection?: AgentSkillSelection;
   pluginsEnabled?: boolean;
   plugins?: Record<string, PluginSource>;
@@ -640,6 +644,9 @@ function createInitialMutableDaemonConfig(config: PaseoDaemonConfig): MutableDae
 
   if (config.ompProviderAccountNotes !== undefined) {
     initialConfig.ompProviderAccountNotes = config.ompProviderAccountNotes;
+  }
+  if (config.ompCreateModelPreference !== undefined) {
+    initialConfig.ompCreateModelPreference = config.ompCreateModelPreference;
   }
 
   return initialConfig;
@@ -1006,7 +1013,11 @@ export async function createPaseoDaemon(
   });
   const providerSnapshotLogger = logger.child({ module: "provider-snapshot-manager" });
   const localModelBridge = new LocalModelBridge();
-  const visualFeedbackService = new VisualFeedbackService();
+  const browserApprovalKey = new BrowserScriptApprovalKey(config.paseoHome);
+  const visualFeedbackService = new VisualFeedbackService({
+    prepareBrowserApproval: () => browserApprovalKey.prepare(),
+    verifyBrowserApproval: (id, decision, proof) => browserApprovalKey.verify(id, decision, proof),
+  });
   const providerSnapshotManager = new ProviderSnapshotManager({
     localModelBridge,
     logger: providerSnapshotLogger,
@@ -1030,6 +1041,19 @@ export async function createPaseoDaemon(
     const git = daemonConfigStore.get().git;
     if (git) configureGitProcessPolicy(git);
   });
+  const browserAccessEnabled = () => {
+    const { mcp } = daemonConfigStore.get();
+    return mcp.enabled !== false && mcp.injectIntoAgents && mcp.toolCapabilities?.browser === true;
+  };
+  const browser = new BrowserRelayService({
+    getRuntimeSettings: () => ({
+      browserAccess: browserAccessEnabled(),
+      omp: providerSnapshotManager.getOmpRuntimeSettings(),
+    }),
+  });
+  daemonConfigStore.onChange(() => {
+    if (!browserAccessEnabled()) browser.revokeAccess();
+  });
   const initialAgentManagerState = providerSnapshotManager.getAgentManagerProviderState();
   const agentManager = new AgentManager({
     clients: initialAgentManagerState.clients,
@@ -1037,6 +1061,10 @@ export async function createPaseoDaemon(
     registry: agentStorage,
     appendSystemPrompt: config.appendSystemPrompt,
     getImageGenerationConfig: () => daemonConfigStore.getImageGenerationRuntimeConfig(),
+    createAntigravityBrowserTools: (agentId) =>
+      browserAccessEnabled()
+        ? createAntigravityBrowserTools({ agentId, browser, visualFeedback: visualFeedbackService })
+        : undefined,
     onWorkspaceStateMayHaveChanged: ({ cwd }) => {
       workspaceGitService.onWorkspaceStateMayHaveChanged(cwd);
     },
@@ -1396,7 +1424,9 @@ export async function createPaseoDaemon(
     return createPaseoToolCatalog(createAgentToolHostDependencies(runtime));
   };
   agentManager.setPaseoToolCatalogFactory(createAgentToolCatalog);
-  agentManager.setPaseoToolsEnabled(config.mcpInjectIntoAgents !== false);
+  agentManager.setPaseoToolsEnabled(
+    config.mcpEnabled !== false && config.mcpInjectIntoAgents !== false,
+  );
 
   let mcpEnabled = config.mcpEnabled ?? true;
   let agentMcpBaseUrl: string | null = null;
@@ -1785,6 +1815,7 @@ export async function createPaseoDaemon(
     await pluginService.stopAllPlugins();
     agentManager.prepareForShutdown();
     teams.shutdown();
+    browser.revokeAccess();
     visualFeedbackService.close();
     const relayStopped = (relayRuntimeInitPromise ?? Promise.resolve())
       .then(() => relayRuntime?.stop())

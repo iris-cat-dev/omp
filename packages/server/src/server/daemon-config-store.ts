@@ -45,6 +45,7 @@ interface SupportedMutableConfigPatch {
   enableTerminalAgentHooks?: boolean;
   appendSystemPrompt?: string;
   ompProviderAccountNotes?: MutableDaemonConfig["ompProviderAccountNotes"];
+  ompCreateModelPreference?: MutableDaemonConfig["ompCreateModelPreference"];
   skills?: MutableDaemonConfig["skills"];
   pluginsEnabled?: boolean;
   plugins?: MutableDaemonConfig["plugins"];
@@ -101,6 +102,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function deepMerge<T extends Record<string, unknown>>(
   current: T,
   patch: Record<string, unknown>,
+  replaceField?: keyof T,
 ): T {
   const next: Record<string, unknown> = { ...current };
 
@@ -109,7 +111,7 @@ function deepMerge<T extends Record<string, unknown>>(
       continue;
     }
     const currentValue = next[key];
-    if (isRecord(currentValue) && isRecord(patchValue)) {
+    if (key !== replaceField && isRecord(currentValue) && isRecord(patchValue)) {
       next[key] = deepMerge(currentValue, patchValue);
       continue;
     }
@@ -332,6 +334,7 @@ const RELOADABLE_PATHS = [
   "daemon.enableTerminalAgentHooks",
   "daemon.appendSystemPrompt",
   "daemon.ompProviderAccountNotes",
+  "daemon.ompCreateModelPreference",
   "app.baseUrl",
   "agents.providers",
   "agents.catalogRefreshTimeoutMs",
@@ -360,6 +363,7 @@ const PERSISTED_TO_MUTABLE_PATH: Record<string, string> = {
   "daemon.enableTerminalAgentHooks": "enableTerminalAgentHooks",
   "daemon.appendSystemPrompt": "appendSystemPrompt",
   "daemon.ompProviderAccountNotes": "ompProviderAccountNotes",
+  "daemon.ompCreateModelPreference": "ompCreateModelPreference",
   "app.baseUrl": "app.baseUrl",
   "agents.providers": "providers",
   "agents.catalogRefreshTimeoutMs": "catalogRefreshTimeoutMs",
@@ -465,6 +469,9 @@ function pickSupportedPatchFields(patch: MutableDaemonConfigPatch): SupportedMut
       : {}),
     ...(patch.ompProviderAccountNotes !== undefined
       ? { ompProviderAccountNotes: patch.ompProviderAccountNotes }
+      : {}),
+    ...(patch.ompCreateModelPreference !== undefined
+      ? { ompCreateModelPreference: patch.ompCreateModelPreference }
       : {}),
     ...(patch.pluginsEnabled !== undefined ? { pluginsEnabled: patch.pluginsEnabled } : {}),
     ...(patch.plugins !== undefined ? { plugins: patch.plugins } : {}),
@@ -632,7 +639,8 @@ export class DaemonConfigStore {
     }
     const { removeProviders = [], imageGeneration, ...configPatch } = parsedPatch;
     const removedProviders = Array.from(new Set(removeProviders));
-    const merged = deepMerge(this.current, configPatch);
+    // A new model preference also clears any previous model's thinking choice.
+    const merged = deepMerge(this.current, configPatch, "ompCreateModelPreference");
     // Policies are complete values: deep-merging routes would retain removed overrides.
     for (const [providerId, providerPatch] of Object.entries(parsedPatch.providers ?? {})) {
       if (providerPatch.proxyPolicy !== undefined) {
@@ -1073,6 +1081,9 @@ function mergeMutableDaemonPatch(
   if (patch.appendSystemPrompt !== undefined) next.appendSystemPrompt = patch.appendSystemPrompt;
   if (patch.ompProviderAccountNotes !== undefined) {
     next.ompProviderAccountNotes = patch.ompProviderAccountNotes;
+  }
+  if (patch.ompCreateModelPreference !== undefined) {
+    next.ompCreateModelPreference = patch.ompCreateModelPreference;
   }
   return Object.keys(next).length > 0 ? next : undefined;
 }

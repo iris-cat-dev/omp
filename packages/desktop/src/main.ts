@@ -65,6 +65,7 @@ import { registerEditorTargetHandlers } from "./features/editor-targets/ipc.js";
 import { resolveAppIconPath } from "./features/stamped-icon.js";
 import { registerRemoteSshHandlers } from "./features/remote-ssh/ipc.js";
 import { registerScreenshotHandler } from "./features/screenshot.js";
+import { registerBrowserScriptApprovalIpc } from "./features/browser-script-approval.js";
 import { setupApplicationMenu } from "./features/menu.js";
 import {
   getDesktopContextMenuLabels,
@@ -927,6 +928,7 @@ async function bootstrap(): Promise<void> {
   registerRemoteSshHandlers();
   registerScreenshotHandler();
   registerPluginClientTrustIpc(getInitialWindowUrl());
+  registerBrowserScriptApprovalIpc(getInitialWindowUrl());
 
   // In-app "Open in new window": opens a window that lands on the given project
   // via the same open-project flow as a CLI launch (no move, no ownership).

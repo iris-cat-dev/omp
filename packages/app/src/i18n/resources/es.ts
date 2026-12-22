@@ -2756,6 +2756,15 @@ export const es: TranslationResources = {
               title: "Scripts del workspace",
               body: "Consulta los scripts configurados en paseo.json; inícialos o detenlos; revisa su ciclo de vida, puerto, URL de proxy, estado y terminal asociado.",
             },
+            browser: {
+              title: "Usar pestañas de Chrome abiertas",
+              body: "Permite a Antigravity en modo estándar y a los líderes de equipo listar y leer pestañas abiertas mediante Browser Relay. Cada script requiere aprobación en la aplicación de escritorio local. Se aplica a sesiones nuevas o reabiertas.",
+              approvalTitle: "¿Ejecutar un script en Chrome?",
+              approvalBody:
+                "Revisa la pestaña y el script exactos. El script puede modificar esta página o actuar con tu sesión iniciada.",
+              approve: "Ejecutar una vez",
+              deny: "Cancelar",
+            },
             providers: {
               title: "Proveedores y modelos",
               body: "Consulta proveedores configurados y disponibilidad; enumera modelos, modos y funciones; lee los perfiles de agente para elegir una configuración adecuada.",

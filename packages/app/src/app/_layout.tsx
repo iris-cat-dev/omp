@@ -112,10 +112,14 @@ import {
   hasConfiguredLocalDaemonOverride,
   useHostRegistryLoaded,
   useHostRuntimeClient,
+  useHostRuntimeIsConnected,
   useHostRuntimeSnapshot,
   useHosts,
 } from "@/runtime/host-runtime";
 import { getDaemonStartService } from "@/runtime/daemon-start-service";
+import { useDaemonConfig } from "@/hooks/use-daemon-config";
+import { useFormPreferences } from "@/hooks/use-form-preferences";
+import { useLocalDaemonServerId } from "@/hooks/use-is-local-daemon";
 import { selectIsAgentListOpen, usePanelStore } from "@/stores/panel-store";
 import { flushDraftPersistStorage } from "@/stores/draft-store";
 import { getNextThemePreference } from "@/styles/theme";
@@ -248,6 +252,46 @@ function ManagedDaemonSession({ daemon }: { daemon: HostProfile }) {
       {null}
     </SessionProvider>
   );
+}
+
+function DesktopOmpCreateModelSync() {
+  const serverId = useLocalDaemonServerId();
+  const isConnected = useHostRuntimeIsConnected(serverId ?? "");
+  const { config, patchConfig } = useDaemonConfig(serverId);
+  const { preferences, isLoading } = useFormPreferences();
+  const omp = preferences.providerPreferences?.omp;
+  const modelId = omp?.model?.trim() || undefined;
+  const thinkingOptionId = modelId
+    ? omp?.thinkingByModel?.[modelId]?.trim() || undefined
+    : undefined;
+  const syncedModelId = config?.ompCreateModelPreference?.modelId;
+  const syncedThinkingOptionId = config?.ompCreateModelPreference?.thinkingOptionId;
+  const ready = isConnected && config !== null && !isLoading;
+
+  useEffect(() => {
+    if (
+      !ready ||
+      !serverId ||
+      (modelId === syncedModelId && thinkingOptionId === syncedThinkingOptionId)
+    ) {
+      return;
+    }
+    void patchConfig({
+      ompCreateModelPreference: modelId ? { modelId, thinkingOptionId } : null,
+    }).catch((error: unknown) => {
+      console.warn("[Desktop] Failed to sync the remembered OMP create model", error);
+    });
+  }, [
+    ready,
+    serverId,
+    modelId,
+    thinkingOptionId,
+    syncedModelId,
+    syncedThinkingOptionId,
+    patchConfig,
+  ]);
+
+  return null;
 }
 
 function HostSessionManager() {
@@ -1002,6 +1046,7 @@ function RuntimeProviders({ children }: { children: ReactNode }) {
   return (
     <HostRuntimeBootstrapProvider>
       <PluginRuntime />
+      <DesktopOmpCreateModelSync />
       <PushNotificationRouter />
       <DesktopStartupReadySignal />
       <SidebarCalloutProvider>

@@ -2701,6 +2701,15 @@ export const ko: TranslationResources = {
               title: "Workspace scripts",
               body: "paseo.json에 설정된 스크립트를 조회하고 시작 또는 중지하며 수명 주기, 포트, 프록시 URL, 상태 및 연결된 터미널을 봅니다.",
             },
+            browser: {
+              title: "열려 있는 Chrome 탭 사용",
+              body: "표준 모드의 Antigravity와 Team 리드가 Browser Relay를 통해 기존 Chrome 탭을 나열하고 읽을 수 있습니다. 스크립트를 실행할 때마다 로컬 데스크톱 앱에서 승인해야 합니다. 새로 만들거나 다시 연 세션에 적용됩니다.",
+              approvalTitle: "Chrome에서 스크립트를 실행할까요?",
+              approvalBody:
+                "대상 탭과 스크립트 원문을 확인하세요. 스크립트는 페이지를 변경하거나 로그인된 세션에서 작업할 수 있습니다.",
+              approve: "한 번 실행",
+              deny: "취소",
+            },
             providers: {
               title: "Provider / 모델",
               body: "설정된 provider와 사용 가능 상태, 모델, 지원 모드와 기능을 조회하고 Agent Profiles에서 작업에 맞는 모델 구성을 선택합니다.",

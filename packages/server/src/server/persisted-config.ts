@@ -14,6 +14,7 @@ import {
   PluginIdSchema,
   ImageGenerationBackendSchema,
   OmpProviderAccountNotesSchema,
+  OmpCreateModelPreferenceSchema,
   OmpDesktopToolCapabilitiesSchema,
   PluginSourceSchema,
 } from "@omp-desktop/protocol/messages";
@@ -226,6 +227,7 @@ export const PersistedConfigSchema = z
         enableTerminalAgentHooks: z.boolean().optional(),
         appendSystemPrompt: z.string().optional(),
         ompProviderAccountNotes: OmpProviderAccountNotesSchema.optional(),
+        ompCreateModelPreference: OmpCreateModelPreferenceSchema.nullable().optional(),
         cors: z
           .object({
             allowedOrigins: z.array(z.string()).optional(),

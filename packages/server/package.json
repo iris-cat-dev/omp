@@ -23,6 +23,11 @@
       "source": "./src/server/paseo-home.ts",
       "default": "./dist/server/server/paseo-home.js"
     },
+    "./browser-script-approval-key": {
+      "types": "./dist/server/server/browser-script-approval-key.d.ts",
+      "source": "./src/server/browser-script-approval-key.ts",
+      "default": "./dist/server/server/browser-script-approval-key.js"
+    },
     "./persisted-config": {
       "types": "./dist/server/server/persisted-config.d.ts",
       "source": "./src/server/persisted-config.ts",

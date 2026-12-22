@@ -40,6 +40,7 @@ function reloadableConfig(
     enableTerminalAgentHooks: daemon.enableTerminalAgentHooks ?? false,
     appendSystemPrompt: daemon.appendSystemPrompt ?? "",
     ompProviderAccountNotes: daemon.ompProviderAccountNotes,
+    ompCreateModelPreference: daemon.ompCreateModelPreference,
     cors: { allowedOrigins: [] },
     trustedProxies: ["loopback"],
     git: {
@@ -556,6 +557,27 @@ describe("DaemonConfigStore", () => {
     const persisted = loadPersistedConfig(paseoHome);
     expect(persisted.daemon?.ompProviderAccountNotes).toEqual({ "4": "个人订阅" });
     expect(reloadableConfig(persisted).ompProviderAccountNotes).toEqual({ "4": "个人订阅" });
+  });
+
+  test("replaces the remembered OMP model and thinking together", () => {
+    const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-daemon-config-store-"));
+    tempDirs.push(paseoHome);
+    const store = new DaemonConfigStore(paseoHome, reloadableConfig({ version: 1 }));
+
+    store.patch({
+      ompCreateModelPreference: { modelId: "openai-codex/one", thinkingOptionId: "high" },
+    });
+    const selection = { modelId: "anthropic/two" };
+    expect(store.patch({ ompCreateModelPreference: selection }).ompCreateModelPreference).toEqual(
+      selection,
+    );
+    const persisted = loadPersistedConfig(paseoHome);
+    expect(
+      resolveConfigFromPersisted(paseoHome, persisted, { env: {} }).ompCreateModelPreference,
+    ).toEqual(selection);
+
+    expect(store.patch({ ompCreateModelPreference: null }).ompCreateModelPreference).toBeNull();
+    expect(loadPersistedConfig(paseoHome).daemon?.ompCreateModelPreference).toBeNull();
   });
 
   test("rolls back config when a field transition fails", () => {

@@ -467,6 +467,165 @@ test("same-workspace subagents remain valid and an archived root can be replaced
   }
 });
 
+test.each([
+  {
+    placement: "scoped",
+    provider: undefined,
+    remembered: "openai-codex/remembered",
+    thinking: undefined,
+    expectedModel: "remembered",
+    expectedThinking: "high",
+  },
+  {
+    placement: "scoped legacy",
+    provider: "omp",
+    remembered: "openai-codex/stale",
+    thinking: undefined,
+    expectedModel: "configured",
+    expectedThinking: undefined,
+  },
+  {
+    placement: "top level",
+    provider: "omp/openai-codex/explicit",
+    remembered: "openai-codex/remembered",
+    thinking: "low",
+    expectedModel: "explicit",
+    expectedThinking: "low",
+  },
+  {
+    placement: "top level legacy",
+    provider: undefined,
+    remembered: "openai-codex/remembered",
+    thinking: "low",
+    expectedModel: "remembered",
+    expectedThinking: "low",
+  },
+  {
+    placement: "top level legacy",
+    provider: "omp",
+    remembered: undefined,
+    thinking: undefined,
+    expectedModel: "configured",
+    expectedThinking: undefined,
+  },
+] as const)(
+  "starts $placement create_agent's first prompt on $expectedModel",
+  async ({ placement, provider, remembered, thinking, expectedModel, expectedThinking }) => {
+    const workdir = mkdtempSync(join(tmpdir(), "create-agent-model-test-"));
+    const storage = new AgentStorage(join(workdir, "agents"), logger);
+    const runtime = new FakeOmp();
+    const sessionFile = join(workdir, "initial.jsonl");
+    const header = { type: "session", id: "omp-session-1", parentId: null, cwd: workdir };
+    writeFileSync(sessionFile, `${JSON.stringify(header)}\n`);
+    runtime.setInitialSessionFile(sessionFile);
+    const omp = new OmpAgentClient({
+      logger,
+      runtime,
+      runtimeSettings: {
+        ompSdkPath: process.env.OMP_DESKTOP_TEST_SDK_ROOT,
+        ompBackend: "cli",
+        env: { PI_CODING_AGENT_DIR: workdir },
+      },
+      oauthAccounts: [],
+    });
+    const catalog = vi.spyOn(omp, "fetchCatalog").mockResolvedValue({
+      modes: [],
+      models: [
+        {
+          provider: "omp",
+          id: "openai-codex/remembered",
+          label: "Remembered",
+          thinkingOptions: [{ id: "high", label: "High" }],
+        },
+        { provider: "omp", id: "openai-codex/configured", label: "Configured", isDefault: true },
+      ],
+    });
+    // Observe the choice at first prompt admission, not after a model or thinking update.
+    const firstPrompt = vi.fn();
+    const start = runtime.startSession.bind(runtime);
+    vi.spyOn(runtime, "startSession").mockImplementation(async (input) => {
+      const session = await start(input);
+      const prompt = session.prompt.bind(session);
+      vi.spyOn(session, "prompt").mockImplementation((...args) => {
+        firstPrompt(args[0], input.model, input.thinkingOptionId);
+        return prompt(...args);
+      });
+      return session;
+    });
+    const agentManager = new AgentManager({ clients: { omp }, registry: storage, logger });
+    const { manager: providerSnapshotManager } = createProviderSnapshotManagerStub();
+
+    try {
+      const scoped = placement.startsWith("scoped");
+      const parent = scoped
+        ? await agentManager.createAgent(
+            { provider: "omp", cwd: workdir, model: "openai-codex/parent" },
+            undefined,
+            { workspaceId: "ws-parent" },
+          )
+        : undefined;
+      const tools = createPaseoToolCatalog({
+        agentManager,
+        agentStorage: storage,
+        logger,
+        providerSnapshotManager,
+        callerAgentId: parent?.id,
+        ensureWorkspaceForCreate: async () => "ws-root",
+        daemonConfigStore: {
+          get: () => ({
+            mcp: { injectIntoAgents: true },
+            providers: {},
+            metadataGeneration: { providers: [] },
+            autoArchiveAfterMerge: false,
+            enableTerminalAgentHooks: false,
+            appendSystemPrompt: "",
+            ompCreateModelPreference: remembered
+              ? { modelId: remembered, thinkingOptionId: "high" }
+              : undefined,
+          }),
+        },
+      });
+      const schema = tools.getTool("create_agent")?.inputJsonSchema;
+      expect(schema).toMatchObject({ properties: { provider: { type: "string" } } });
+      expect(schema?.required).not.toContain("provider");
+      let placementArgs: Record<string, unknown> = {};
+      if (placement === "scoped legacy") {
+        placementArgs = { relationship: { kind: "subagent" }, workspace: { kind: "current" } };
+      } else if (placement === "top level legacy") {
+        placementArgs = { cwd: workdir };
+      }
+      const result = await tools.executeTool("create_agent", {
+        ...placementArgs,
+        ...(provider ? { provider } : {}),
+        ...(!scoped ? { background: true } : {}),
+        ...(thinking ? { settings: { thinkingOptionId: thinking } } : {}),
+        title: "Implementation",
+        initialPrompt: "Inspect the repository",
+        notifyOnFinish: false,
+      });
+      expect(result.structuredContent).toMatchObject({
+        type: "omp",
+        workspaceId: scoped ? "ws-parent" : "ws-root",
+      });
+      const child = agentManager.listAgents().find((agent) => agent.id !== parent?.id);
+      expect(child).toMatchObject({ config: { model: `openai-codex/${expectedModel}` } });
+      expect(child?.labels?.[PARENT_AGENT_ID_LABEL]).toBe(parent?.id);
+      expect(firstPrompt).toHaveBeenCalledExactlyOnceWith(
+        "Inspect the repository",
+        `openai-codex/${expectedModel}`,
+        expectedThinking,
+      );
+      if (provider?.includes("/")) {
+        expect(catalog).not.toHaveBeenCalled();
+      } else {
+        expect(catalog).toHaveBeenCalledWith({ scope: "workspace", cwd: child?.cwd, force: false });
+      }
+    } finally {
+      await removeRealAgentManagerWorkdir({ agentManager, storage, workdir });
+    }
+  },
+);
+
 test.each(["at creation", "after creation"])(
   "maps a parent agent's legacy workflow settings to Standard %s",
   async (when) => {

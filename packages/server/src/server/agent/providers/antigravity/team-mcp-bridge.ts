@@ -22,7 +22,7 @@ type McpToolContext = RequestHandlerExtra<ServerRequest, ServerNotification>;
 
 export const ANTIGRAVITY_TEAM_MCP_SERVER_NAME = "omp_team";
 
-
+export const ANTIGRAVITY_DESKTOP_MCP_SERVER_NAME = "omp_desktop";
 export const ANTIGRAVITY_TEAM_REVIEWER_SYSTEM_PROMPT = `You are an independent read-only Desktop Team Reviewer running via Antigravity CLI (agy).
 Your Team review tools (team_submit_review, team_list, team_notes, team_read_mailbox, team_send_message, team_checkpoint) are exposed through the "${ANTIGRAVITY_TEAM_MCP_SERVER_NAME}" MCP server.
 Follow the <desktop_team_brief> provided in each turn. Audit the current delivery without modifying files or running destructive commands, and submit exactly one pass or block verdict with concrete evidence using team_submit_review.`;
@@ -66,8 +66,12 @@ function toMcpToolResult(result: PaseoToolResult): CallToolResult {
 
 function resolveBridgeScriptPath(): string {
   const candidates = [
-    fileURLToPath(new URL("../../../../../scripts/mcp-stdio-socket-bridge-cli.mjs", import.meta.url)),
-    fileURLToPath(new URL("../../../../../../scripts/mcp-stdio-socket-bridge-cli.mjs", import.meta.url)),
+    fileURLToPath(
+      new URL("../../../../../scripts/mcp-stdio-socket-bridge-cli.mjs", import.meta.url),
+    ),
+    fileURLToPath(
+      new URL("../../../../../../scripts/mcp-stdio-socket-bridge-cli.mjs", import.meta.url),
+    ),
   ];
   for (const candidate of candidates) {
     if (existsSync(candidate)) return candidate;
@@ -75,37 +79,53 @@ function resolveBridgeScriptPath(): string {
   return candidates[0]!;
 }
 
-export interface AntigravityTeamMcpBridge {
+export interface AntigravityMcpBridge {
   readonly acpServer: Extract<AcpMcpServer, { command: string }>;
-  readonly socketPath: string;
   close(): Promise<void>;
 }
 
-export async function openAntigravityTeamMcpBridge(
-  catalog: PaseoToolCatalog,
-): Promise<AntigravityTeamMcpBridge> {
+export async function openAntigravityMcpBridge({
+  name: bridgeName,
+  catalogs,
+}: {
+  name: string;
+  catalogs: PaseoToolCatalog[];
+}): Promise<AntigravityMcpBridge> {
   const [{ McpServer: McpServerCtor }, { StdioServerTransport }] = await Promise.all([
     import("@modelcontextprotocol/sdk/server/mcp.js"),
     import("@modelcontextprotocol/sdk/server/stdio.js"),
   ]);
 
   const isWindows = process.platform === "win32";
-  const socketDir = isWindows ? null : await mkdtemp(join(tmpdir(), "omp-team-mcp-"));
+  const socketDir = isWindows ? null : await mkdtemp(join(tmpdir(), "omp-acp-mcp-"));
   const socketPath = isWindows
-    ? `\\\\.\\pipe\\omp-team-mcp-${randomUUID()}`
+    ? `\\\\.\\pipe\\omp-acp-mcp-${randomUUID()}`
     : join(socketDir!, "s.sock");
 
   const activeSockets = new Set<net.Socket>();
   const activeServers = new Set<McpServer>();
+  const lifetime = new AbortController();
+  const tools = new Map<string, PaseoToolCatalog>();
+  // The first catalog owns a name (built-in Browser Relay takes precedence over plugins).
+  for (const catalog of catalogs) {
+    for (const name of catalog.tools.keys()) {
+      if (!tools.has(name)) tools.set(name, catalog);
+    }
+  }
 
   const server = net.createServer((socket) => {
+    if (lifetime.signal.aborted) {
+      socket.destroy();
+      return;
+    }
     activeSockets.add(socket);
     const mcp = new McpServerCtor({
-      name: ANTIGRAVITY_TEAM_MCP_SERVER_NAME,
+      name: bridgeName,
       version: "0.7.12",
     });
     activeServers.add(mcp);
-    for (const tool of catalog.tools.values()) {
+    for (const [name, catalog] of tools) {
+      const tool = catalog.tools.get(name)!;
       mcp.registerTool(
         tool.name,
         {
@@ -113,8 +133,13 @@ export async function openAntigravityTeamMcpBridge(
           description: tool.description,
           inputSchema: tool.inputSchema,
         },
-        async (args: unknown, context?: McpToolContext) =>
-          toMcpToolResult(await catalog.executeTool(tool.name, args, { signal: context?.signal })),
+        async (args: unknown, context?: McpToolContext) => {
+          const signal = context
+            ? AbortSignal.any([lifetime.signal, context.signal])
+            : lifetime.signal;
+          signal.throwIfAborted();
+          return toMcpToolResult(await catalog.executeTool(tool.name, args, { signal }));
+        },
       );
     }
     const transport = new StdioServerTransport(socket, socket);
@@ -142,6 +167,7 @@ export async function openAntigravityTeamMcpBridge(
       await chmod(socketPath, 0o600);
     }
   } catch (error) {
+    server.close();
     if (socketDir) {
       await rm(socketDir, { recursive: true, force: true }).catch(() => {});
     }
@@ -150,6 +176,7 @@ export async function openAntigravityTeamMcpBridge(
 
   let closing: Promise<void> | null = null;
   const close = (): Promise<void> => {
+    lifetime.abort();
     closing ??= (async () => {
       for (const mcp of activeServers) {
         await mcp.close().catch(() => {});
@@ -168,9 +195,8 @@ export async function openAntigravityTeamMcpBridge(
   };
 
   return {
-    socketPath,
     acpServer: {
-      name: ANTIGRAVITY_TEAM_MCP_SERVER_NAME,
+      name: bridgeName,
       command: process.execPath,
       args: [resolveBridgeScriptPath(), "--socket", socketPath],
       env: [{ name: "ELECTRON_RUN_AS_NODE", value: "1" }],

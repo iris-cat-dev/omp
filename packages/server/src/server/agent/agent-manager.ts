@@ -55,6 +55,7 @@ import {
   type AgentLaunchContext,
   type AgentSlashCommand,
   type AgentMode,
+  type AgentModelDefinition,
   type AgentPermissionRequest,
   type AgentPermissionResponse,
   type AgentPermissionResult,
@@ -108,7 +109,7 @@ import { stripInternalPaseoMcpServer, withRuntimePaseoMcpServer } from "./runtim
 import { resolveCreateAgentTitles } from "./create-agent-title.js";
 import { ensureAgentLoaded } from "./agent-loading.js";
 import { startAgentRun } from "./agent-prompt.js";
-import type { PaseoToolCatalogFactory } from "./tools/types.js";
+import type { PaseoToolCatalog, PaseoToolCatalogFactory } from "./tools/types.js";
 import { OMP_FAST_MODE_FEATURE_ID } from "./providers/omp/agent.js";
 import { isOmpRpcUiToolApproval } from "./providers/omp/rpc-ui-permission-mapper.js";
 import { inspectOmpSessionHistoryAvailability } from "./providers/omp/session-descriptor.js";
@@ -391,6 +392,7 @@ export interface AgentManagerOptions {
   mcpAuthToken?: string;
   paseoToolsEnabled?: boolean;
   paseoToolCatalogFactory?: PaseoToolCatalogFactory;
+  createAntigravityBrowserTools?: (agentId: string) => PaseoToolCatalog | undefined;
   getImageGenerationConfig?: () => ImageGenerationRuntimeConfig | null;
   appendSystemPrompt?: string;
   agentStreamCoalesceWindowMs?: number;
@@ -891,6 +893,7 @@ export class AgentManager {
   private paseoToolsEnabled = true;
   private teamService: TeamService | undefined;
   private paseoToolCatalogFactory: PaseoToolCatalogFactory | null = null;
+  private readonly createAntigravityBrowserTools?: AgentManagerOptions["createAntigravityBrowserTools"];
   private readonly getImageGenerationConfig?: AgentManagerOptions["getImageGenerationConfig"];
   private appendSystemPrompt: string;
   private onAgentAttention?: AgentAttentionCallback;
@@ -912,6 +915,7 @@ export class AgentManager {
     this.mcpBaseUrl = options?.mcpBaseUrl ?? null;
     this.mcpAuthToken = options?.mcpAuthToken ?? null;
     this.configurePaseoTools(options);
+    this.createAntigravityBrowserTools = options.createAntigravityBrowserTools;
     this.getImageGenerationConfig = options.getImageGenerationConfig;
     this.appendSystemPrompt = options.appendSystemPrompt ?? "";
     this.logger = options.logger.child({ module: "agent", component: "agent-manager" });
@@ -7646,22 +7650,24 @@ export class AgentManager {
     }
   }
 
-  private async resolveDefaultModelId(config: AgentSessionConfig): Promise<string | undefined> {
-    const client = this.clients.get(config.provider);
-    if (!client) {
-      return undefined;
-    }
+  async listWorkspaceAgentModels(
+    provider: AgentProvider,
+    cwd: string,
+  ): Promise<AgentModelDefinition[]> {
+    const client = this.clients.get(provider);
+    if (!client) return [];
     try {
-      const catalog = await client.fetchCatalog({
-        scope: "workspace",
-        cwd: config.cwd,
-        force: false,
-      });
-      return (catalog.models.find((model) => model.isDefault) ?? catalog.models[0])?.id;
+      const catalog = await client.fetchCatalog({ scope: "workspace", cwd, force: false });
+      return catalog.models;
     } catch {
-      // Provider may not support model listing — leave model undefined.
-      return undefined;
+      // Providers without model discovery can still select a default at launch.
+      return [];
     }
+  }
+
+  private async resolveDefaultModelId(config: AgentSessionConfig): Promise<string | undefined> {
+    const models = await this.listWorkspaceAgentModels(config.provider, config.cwd);
+    return (models.find((model) => model.isDefault) ?? models[0])?.id;
   }
 
   private applyDaemonAppendSystemPrompt(config: AgentSessionConfig): AgentSessionConfig {
@@ -7705,6 +7711,12 @@ export class AgentManager {
     }
     const workerLead =
       labels?.[TEAM_WORKER_LABEL] ?? this.agents.get(agentId)?.labels?.[TEAM_WORKER_LABEL];
+    context.getAntigravityHostTools = this.resolveAntigravityHostTools(
+      client.provider,
+      agentId,
+      workerLead,
+      config.internal,
+    );
     const teamSelected = config.featureValues?.[OMP_WORKFLOW_FEATURE_ID] === "team";
     if (
       (teamSelected && !this.supportsTeamWorkflowForProvider(client.provider)) ||
@@ -7784,6 +7796,32 @@ export class AgentManager {
       };
     }
     return context;
+  }
+
+  private resolveAntigravityHostTools(
+    provider: AgentProvider,
+    agentId: string,
+    workerLead: string | undefined,
+    internal: boolean | undefined,
+  ): AgentLaunchContext["getAntigravityHostTools"] {
+    if (provider !== "antigravity" || workerLead || internal) return;
+    return async (workflow) => {
+      if (!this.paseoToolsEnabled) return [];
+      const catalogs: PaseoToolCatalog[] = [];
+      const browser = this.createAntigravityBrowserTools?.(agentId);
+      if (browser) catalogs.push(browser);
+      if (workflow === "standard" && this.paseoToolCatalogFactory) {
+        const catalog = await this.paseoToolCatalogFactory({ callerAgentId: agentId });
+        catalogs.push({
+          ...catalog,
+          executeTool: (name, input, execution) => {
+            if (!this.paseoToolsEnabled) throw new Error("Desktop tool injection is disabled");
+            return catalog.executeTool(name, input, execution);
+          },
+        });
+      }
+      return catalogs;
+    };
   }
 
   private resolveProviderLaunchConfig(

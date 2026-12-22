@@ -296,6 +296,7 @@ export const OmpDesktopToolCapabilitiesSchema = z
     terminals: z.boolean(),
     scripts: z.boolean(),
     providers: z.boolean(),
+    browser: z.boolean(),
     optional: z.boolean(),
   })
   .strip();
@@ -308,6 +309,7 @@ export const DEFAULT_OMP_DESKTOP_TOOL_CAPABILITIES: OmpDesktopToolCapabilities =
   terminals: true,
   scripts: true,
   providers: true,
+  browser: false,
   optional: true,
 };
 
@@ -315,6 +317,12 @@ export const OmpProviderAccountNotesSchema = z.record(
   z.string().regex(/^\d+$/),
   z.string().trim().min(1).max(200),
 );
+
+export const OmpCreateModelPreferenceSchema = z.strictObject({
+  modelId: z.string().trim().min(1),
+  thinkingOptionId: z.string().trim().min(1).optional(),
+});
+export type OmpCreateModelPreference = z.infer<typeof OmpCreateModelPreferenceSchema>;
 
 export const MutableDaemonConfigSchema = z
   .object({
@@ -351,6 +359,7 @@ export const MutableDaemonConfigSchema = z
     enableTerminalAgentHooks: z.boolean().default(false),
     appendSystemPrompt: z.string().default(""),
     ompProviderAccountNotes: OmpProviderAccountNotesSchema.optional(),
+    ompCreateModelPreference: OmpCreateModelPreferenceSchema.nullable().optional(),
     skills: z.object({ selection: AgentSkillSelectionSchema.optional() }).strict().optional(),
     pluginsEnabled: z.boolean().optional(),
     plugins: z.record(PluginIdSchema, PluginSourceSchema).optional(),
@@ -378,6 +387,7 @@ export const MutableDaemonConfigPatchSchema = z
     enableTerminalAgentHooks: z.boolean().optional(),
     appendSystemPrompt: z.string().optional(),
     ompProviderAccountNotes: OmpProviderAccountNotesSchema.optional(),
+    ompCreateModelPreference: OmpCreateModelPreferenceSchema.nullable().optional(),
     pluginsEnabled: z.boolean().optional(),
     plugins: z.record(PluginIdSchema, PluginSourceSchema).optional(),
   })
@@ -4077,6 +4087,10 @@ export const VisualFeedbackRespondRequestSchema = z.object({
   requestId: z.string().min(1).max(255),
   feedbackRequestId: z.string().min(1).max(255),
   response: VisualFeedbackResponseSchema,
+  desktopProof: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/u)
+    .optional(),
 });
 
 export const SessionInboundMessageSchema = z.discriminatedUnion("type", [

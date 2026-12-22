@@ -1,5 +1,6 @@
 import type { Logger } from "pino";
 import { TEAM_SETUP_FEATURE_ID, TEAM_WORKER_LABEL } from "@omp-desktop/protocol/agent-team";
+import type { OmpCreateModelPreference } from "@omp-desktop/protocol/messages";
 
 import type { TerminalManager } from "../../../terminal/terminal-manager.js";
 import type { CreatePaseoWorktreeInput } from "../../paseo-worktree-service.js";
@@ -45,6 +46,7 @@ export interface CreateAgentCommandDependencies {
   worktreesRoot?: string;
   terminalManager?: TerminalManager | null;
   providerSnapshotManager: Pick<ProviderSnapshotManager, "resolveCreateConfig">;
+  ompCreateModelPreference?: OmpCreateModelPreference | null;
   createPaseoWorktree?: CreatePaseoWorktreeWorkflowFn;
   // Mints a fresh directory workspace for a cwd and returns its id.
   ensureWorkspaceForCreate?: EnsureWorkspaceForCreate;
@@ -86,7 +88,7 @@ export interface CreateAgentFromSessionInput {
 
 export interface CreateAgentFromMcpInput {
   kind: "mcp";
-  provider: string;
+  provider?: string;
   title: string;
   initialPrompt?: string;
   config?: Partial<AgentSessionConfig>;
@@ -357,7 +359,7 @@ async function resolveMcpCreateAgent(
   if (input.labels && Object.hasOwn(input.labels, TEAM_WORKER_LABEL)) {
     throw new Error("Team Worker membership is managed by the daemon");
   }
-  const resolvedProviderModel = resolveProviderModel(input.provider);
+  const resolvedProviderModel = resolveProviderModel(input.provider ?? "omp");
   const provider = resolvedProviderModel.provider;
   const parentAgent = input.callerAgentId
     ? requireParentAgent(dependencies.agentManager, input.callerAgentId)
@@ -396,16 +398,17 @@ async function resolveMcpCreateAgent(
   });
 
   const trimmedPrompt = input.initialPrompt?.trim() ?? "";
+  const config = buildMcpSessionConfig({
+    input,
+    resolvedProviderModel,
+    provider,
+    resolvedCwd: intent.cwd,
+    trimmedPrompt,
+    resolvedMode: resolvedCreateConfig.modeId,
+    resolvedFeatures: resolvedCreateConfig.featureValues,
+  });
   return {
-    config: buildMcpSessionConfig({
-      input,
-      resolvedProviderModel,
-      provider,
-      resolvedCwd: intent.cwd,
-      trimmedPrompt,
-      resolvedMode: resolvedCreateConfig.modeId,
-      resolvedFeatures: resolvedCreateConfig.featureValues,
-    }),
+    config: await applyRememberedOmpModel(dependencies, config),
     createOptions: {
       ...(Object.keys(intent.labels).length > 0 ? { labels: intent.labels } : {}),
       workspaceId: intent.workspaceId,
@@ -417,6 +420,36 @@ async function resolveMcpCreateAgent(
     createdWorktree,
     background: input.background,
     promptFailure: input.promptFailure ?? "log",
+  };
+}
+
+async function applyRememberedOmpModel(
+  dependencies: CreateAgentCommandDependencies,
+  config: AgentSessionConfig,
+): Promise<AgentSessionConfig> {
+  const remembered = dependencies.ompCreateModelPreference;
+  if (config.provider !== "omp" || config.model || !remembered) return config;
+
+  const models = await dependencies.agentManager.listWorkspaceAgentModels("omp", config.cwd);
+  const model =
+    models.find((entry) => entry.isSelectable !== false && entry.id === remembered.modelId) ??
+    models.find(
+      (entry) => entry.isSelectable !== false && entry.aliases?.includes(remembered.modelId),
+    );
+  if (!model) {
+    // Use the configured default without carrying over another model's thinking.
+    const fallback = models.find((entry) => entry.isDefault) ?? models[0];
+    return fallback ? { ...config, model: fallback.id } : config;
+  }
+  const thinkingOptionId = remembered.thinkingOptionId;
+  return {
+    ...config,
+    model: model.id,
+    thinkingOptionId:
+      config.thinkingOptionId ??
+      (model.thinkingOptions?.some((option) => option.id === thinkingOptionId)
+        ? thinkingOptionId
+        : undefined),
   };
 }
 

@@ -33,6 +33,8 @@ contextBridge.exposeInMainWorld("paseoDesktop", {
   }),
   invoke: (command: string, args?: Record<string, unknown>) =>
     ipcRenderer.invoke("paseo:invoke", command, args),
+  signBrowserScriptDecision: (id: string, decision: "approved" | "cancelled") =>
+    ipcRenderer.invoke("omp:browser-script-decision", id, decision) as Promise<string>,
   getPendingOpenProject: () =>
     ipcRenderer.invoke("paseo:get-pending-open-project") as Promise<string | null>,
   agentNavigation: {

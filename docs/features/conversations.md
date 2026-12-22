@@ -44,7 +44,9 @@ After a daemon restart, opening a saved Antigravity conversation loads its histo
 
 Opening an archived Antigravity conversation starts `agy acp` only if its history needs to be loaded. Desktop closes that process after reading the history and uses the cached transcript for subsequent pages. Sending a message after reopening the conversation starts an interactive session with the same native conversation ID.
 
-Antigravity runs its own tools and context. OMP account selection, Persistent thinking, model fallback, and OMP rewind do not apply. Leave `daemon.mcp.injectIntoAgents` enabled for OMP's desktop tools and Team; Desktop skips its general internal MCP server for ordinary Antigravity sessions, and attaches only the local `omp_team` stdio MCP bridge when an Antigravity conversation is running as a **Team** leader. To add external MCP servers or manage fine-grained permission rules, configure `agy` on the conversation host. Antigravity rejects user-supplied MCP servers passed through Desktop session settings.
+Antigravity runs its own tools and context. OMP account selection, Persistent thinking, OMP model fallback, and OMP rewind do not apply to the Antigravity conversation itself. With `daemon.mcp.enabled` and `daemon.mcp.injectIntoAgents` on, interactive **Standard** conversations receive the enabled Desktop host tools (such as `create_agent` and `send_agent_prompt`) through the private `omp_desktop` stdio bridge. **Team** leads receive `omp_team` coordination tools, not bare `create_agent` or `send_agent_prompt`. Ordinary Antigravity Team Workers and history-only sessions receive neither bridge; the Team Reviewer keeps its limited review tools.
+
+Standard conversations and Team leads can also [borrow existing Chrome tabs](tools-and-plugins.md#borrow-chrome-tabs-from-antigravity) when the separate browser capability is enabled. **Auto approval** does not approve scripts in those tabs. To add external MCP servers or manage fine-grained permission rules, configure `agy` on the conversation host. Antigravity still rejects user-supplied MCP servers passed through Desktop session settings.
 
 ## Completion and failures
 
@@ -351,7 +353,11 @@ Agent-scoped `create_agent` creates a child in the caller's workspace by default
 
 In the workspace tab bar, **+ → Agent** (Windows/Linux: **Ctrl+Shift+A**; macOS: **Cmd+Shift+A**) opens a blank Agent tab. Sending from that tab starts the workspace's main conversation if it has none. Otherwise it starts a child of the existing main conversation, leaving the main tab and its history intact. The new tab does not switch to Chat mode; **Team** remains available only for top-level conversations. Use a new workspace for a separate main conversation.
 
+Omit `provider` or pass `provider: "omp"` to use the local Desktop host's remembered OMP model and its remembered Thinking option. If there is no remembered model available in the target workspace, the tool uses the configured OMP default instead. An explicit `settings.thinkingOptionId` takes precedence; remembered thinking does not carry to a different model.
+
 To use a specific model for one new child, look up the model with `list_models` and pass `provider: "omp/<model-id>"` to `create_agent`, for example `omp/cursor/gemini-4-hydrogen`. This leaves the [configured built-in worker models](models-and-providers.md#subagent-model-overrides) unchanged. Native `task` uses those settings for ordinary workers; its `model` argument is reserved for `seance` history consults.
+
+Model selection is optional; the permission policy is unchanged. When creating an OMP child from another provider such as Antigravity, pass an explicit OMP permission mode, for example `settings: { modeId: "ask" }`.
 
 For a new or existing OMP conversation with a model that supports Persistent, pass `settings.thinkingOptionId: "persistent"` to `create_agent` or `update_agent`. `create_agent` still needs an `initialPrompt`; `update_agent` changes the thinking selection without starting a turn.
 

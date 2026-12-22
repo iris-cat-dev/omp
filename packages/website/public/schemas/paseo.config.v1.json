@@ -87,6 +87,9 @@
                 "providers": {
                   "type": "boolean"
                 },
+                "browser": {
+                  "type": "boolean"
+                },
                 "optional": {
                   "type": "boolean"
                 }
@@ -133,6 +136,28 @@
             "minLength": 1,
             "maxLength": 200
           }
+        },
+        "ompCreateModelPreference": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "modelId": {
+                  "type": "string",
+                  "minLength": 1
+                },
+                "thinkingOptionId": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "required": ["modelId"],
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "cors": {
           "type": "object",

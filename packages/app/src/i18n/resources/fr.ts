@@ -2753,6 +2753,15 @@ export const fr: TranslationResources = {
               title: "Scripts du workspace",
               body: "Consulter les scripts configurés dans paseo.json ; les démarrer ou arrêter ; voir leur cycle de vie, port, URL de proxy, état de santé et terminal associé.",
             },
+            browser: {
+              title: "Utiliser les onglets Chrome ouverts",
+              body: "Autorise Antigravity en mode standard et les responsables d’équipe à lister et lire les onglets ouverts via Browser Relay. Chaque script nécessite une autorisation dans l’application locale. S’applique aux sessions nouvelles ou rouvertes.",
+              approvalTitle: "Exécuter un script dans Chrome ?",
+              approvalBody:
+                "Vérifiez l’onglet et le script exacts. Le script peut modifier la page ou agir avec votre session ouverte.",
+              approve: "Exécuter une fois",
+              deny: "Annuler",
+            },
             providers: {
               title: "Fournisseurs et modèles",
               body: "Consulter les fournisseurs configurés et leur disponibilité ; lister les modèles, modes et fonctions ; lire les profils d’agent pour choisir une configuration adaptée.",

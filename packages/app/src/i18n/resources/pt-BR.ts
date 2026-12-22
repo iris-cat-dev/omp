@@ -2745,6 +2745,15 @@ export const ptBR: TranslationResources = {
               title: "Scripts do workspace",
               body: "Consulte scripts configurados no paseo.json; inicie ou pare; veja ciclo de vida, porta, URL de proxy, integridade e terminal associado.",
             },
+            browser: {
+              title: "Usar abas abertas do Chrome",
+              body: "Permite que o Antigravity em modo padrão e os líderes de equipe listem e leiam abas abertas pelo Browser Relay. Cada script exige aprovação no aplicativo local. Aplica-se a sessões novas ou reabertas.",
+              approvalTitle: "Executar um script no Chrome?",
+              approvalBody:
+                "Confira a aba e o script exatos. O script pode alterar a página ou realizar ações usando sua sessão autenticada.",
+              approve: "Executar uma vez",
+              deny: "Cancelar",
+            },
             providers: {
               title: "Provedores e modelos",
               body: "Consulte provedores configurados e disponibilidade; liste modelos, modos e recursos; leia Agent Profiles para escolher uma configuração adequada.",

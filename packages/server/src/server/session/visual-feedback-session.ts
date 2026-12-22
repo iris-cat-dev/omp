@@ -8,12 +8,18 @@ export class VisualFeedbackSession {
   constructor(
     private readonly options: {
       service?: VisualFeedbackService;
+      serviceOrigin?: boolean;
       emit(message: SessionOutboundMessage): void;
       emitForSource(message: SessionOutboundMessage, source?: object): void;
     },
   ) {
     this.unsubscribe = options.service?.subscribe((requests) => {
-      options.emit({ type: "visual_feedback.requests", payload: { requests } });
+      options.emit({
+        type: "visual_feedback.requests",
+        payload: {
+          requests: options.serviceOrigin ? requests.filter((r) => !r.browserScript) : requests,
+        },
+      });
     });
   }
 
@@ -56,13 +62,18 @@ export class VisualFeedbackSession {
       this.options.emitForSource(
         {
           type: "visual_feedback.list.response",
-          payload: { requestId: message.requestId, requests: service.list() },
+          payload: {
+            requestId: message.requestId,
+            requests: service.list(!this.options.serviceOrigin),
+          },
         },
         source,
       );
       return;
     }
-    await service.respond(message.feedbackRequestId, message.response);
+    await service.respond(message.feedbackRequestId, message.response, {
+      desktopProof: this.options.serviceOrigin ? undefined : message.desktopProof,
+    });
     if (this.disposed) return;
     this.options.emitForSource(
       {

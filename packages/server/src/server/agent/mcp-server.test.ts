@@ -1082,7 +1082,7 @@ describe("create_agent MCP tool", () => {
     );
   });
 
-  it("requires provider as provider/model and rejects the old model field", async () => {
+  it("defaults to OMP and still rejects malformed pairs and the old model field", async () => {
     const { agentManager, agentStorage } = createTestDeps();
     const server = await createAgentMcpServer({
       agentManager,
@@ -1099,12 +1099,17 @@ describe("create_agent MCP tool", () => {
       title: "Short title",
       initialPrompt: "test",
     });
-    expect(missingProvider.success).toBe(false);
-    expect(
-      missingProvider.error.issues.some(
-        (issue: { path: Array<string | number> }) => issue.path[0] === "provider",
-      ),
-    ).toBe(true);
+    expect(missingProvider.success).toBe(true);
+    for (const provider of ["omp", "omp/anthropic/claude-sonnet-4-6"]) {
+      await expect(
+        tool.inputSchema.safeParseAsync({
+          ...detachedDirectoryWorkspace(existingCwd),
+          title: "Short title",
+          initialPrompt: "test",
+          provider,
+        }),
+      ).resolves.toMatchObject({ success: true });
+    }
 
     const providerWithoutModel = await tool.inputSchema.safeParseAsync({
       ...detachedDirectoryWorkspace(existingCwd),

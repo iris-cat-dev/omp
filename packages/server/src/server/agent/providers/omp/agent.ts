@@ -7376,12 +7376,10 @@ export class OmpAgentClient implements AgentClient {
         const name = optionalString(provider.name)?.trim();
         if (name) providerNames.set(id, name);
       }
+      const { model: configuredModel, fastModeEnabled } = await catalogSession.getState();
       const tierCapabilities = catalogSession.getServiceTierCapabilities
         ? await catalogSession.getServiceTierCapabilities()
-        : {
-            fastMode: typeof (await catalogSession.getState()).fastModeEnabled === "boolean",
-            ultrafast: false,
-          };
+        : { fastMode: typeof fastModeEnabled === "boolean", ultrafast: false };
       const models = (
         await runProviderRefreshActivity(context, "get_available_models", () =>
           catalogSession.getAvailableModels(null, options.force),
@@ -7389,6 +7387,9 @@ export class OmpAgentClient implements AgentClient {
       )
         .map((model): AgentModelDefinition => {
           const mapped = mapOmpModel(model, this.provider, providerNames.get(model.provider));
+          if (configuredModel?.provider === model.provider && configuredModel.id === model.id) {
+            mapped.isDefault = true;
+          }
           mapped.metadata ??= {};
           mapped.metadata.draftFeatures = createOmpDraftFeatures({
             model,

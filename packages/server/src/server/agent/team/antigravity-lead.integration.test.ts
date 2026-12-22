@@ -4,6 +4,7 @@ import {
   type LoadSessionRequest,
   type NewSessionRequest,
   type PromptRequest,
+  type ResumeSessionRequest,
   type SessionConfigOption,
 } from "@agentclientprotocol/sdk";
 import { Client as McpClient } from "@modelcontextprotocol/sdk/client/index.js";
@@ -30,6 +31,11 @@ import { ScriptedOmp } from "./team.integration.fixture.js";
 import { OmpAgentClient } from "../providers/omp/agent.js";
 import type { OmpModel } from "../providers/omp/rpc-types.js";
 import { ompHistoryRuntimeSettings } from "../providers/omp/test-utils/history-sdk.js";
+import { createPaseoToolCatalog } from "../tools/paseo-tools.js";
+import { createProviderSnapshotManagerStub } from "../../test-utils/session-stubs.js";
+import { createAntigravityBrowserTools } from "../tools/antigravity-browser-tools.js";
+import { BrowserRelayService } from "../tools/browser-relay.js";
+import { VisualFeedbackService } from "../../visual-feedback-service.js";
 
 vi.mock("../providers/antigravity/acp-process.js", () => ({
   listAgyModels: vi.fn(),
@@ -41,6 +47,7 @@ const WORKSPACE_ID = "ws-agy-lead";
 const LEAD_ID = "00000000-0000-4000-8000-000000000401";
 const INHERIT_PROFILE_ID = "00000000-0000-4000-8000-000000000411";
 const OMP_PROFILE_ID = "00000000-0000-4000-8000-000000000412";
+const BROWSER_TOOLS = ["browser_list_tabs", "browser_read_tab", "browser_run_script"];
 const logger = createTestLogger();
 
 const OMP_MODEL: OmpModel = {
@@ -71,11 +78,15 @@ describe("Antigravity CLI (agy) as Team Leader via real stdio MCP bridge", () =>
   let ompRuntime: ScriptedOmp;
   let agyClient: AntigravityAgentClient;
   let acpSessions: RecordedAcpSession[];
+  let reopened: LoadSessionRequest[];
+  let resumed: ResumeSessionRequest[];
   let sessionSeq = 0;
 
-  beforeEach(async () => {
+  async function setUpTeam() {
     vi.clearAllMocks();
     acpSessions = [];
+    reopened = [];
+    resumed = [];
     sessionSeq = 0;
     root = await mkdtemp(join(tmpdir(), "agy-team-lead-"));
     vi.mocked(resolveAgyExecutable).mockResolvedValue(join(root, "fake-agy"));
@@ -123,6 +134,7 @@ describe("Antigravity CLI (agy) as Team Leader via real stdio MCP bridge", () =>
           protocolVersion: PROTOCOL_VERSION,
           agentCapabilities: {
             loadSession: true,
+            sessionCapabilities: { resume: {} },
             _meta: { antigravity: { systemPrompt: { append: true } } },
           },
         }))
@@ -137,9 +149,14 @@ describe("Antigravity CLI (agy) as Team Leader via real stdio MCP bridge", () =>
           if (params.configId === "thought_level") thinking = String(params.value);
           return { configOptions: configOptions() };
         })
-        .onRequest("session/load", ({ params }: { params: LoadSessionRequest }) => ({
-          sessionId: params.sessionId,
-        }))
+        .onRequest("session/load", ({ params }: { params: LoadSessionRequest }) => {
+          reopened.push(params);
+          return { configOptions: configOptions() };
+        })
+        .onRequest("session/resume", ({ params }) => {
+          resumed.push(params);
+          return { configOptions: configOptions() };
+        })
         .onRequest("session/prompt", async ({ params, client }) => {
           const rec = acpSessions.find((item) => item.sessionId === params.sessionId);
           if (!rec) throw new Error(`Unknown ACP session: ${params.sessionId}`);
@@ -188,15 +205,23 @@ describe("Antigravity CLI (agy) as Team Leader via real stdio MCP bridge", () =>
       logger,
     );
 
+    const browser = new BrowserRelayService({
+      getRuntimeSettings: () => ({ browserAccess: true }),
+    });
+    const visualFeedback = new VisualFeedbackService();
     agentManager = new AgentManager({
       clients: { omp: ompClient, antigravity: agyClient },
       registry: agentStorage,
       logger,
       paseoToolsEnabled: true,
       paseoToolCatalogFactory: async () => createTeamToolCatalog(teamService, LEAD_ID, LEAD_ID),
+      createAntigravityBrowserTools: (agentId) =>
+        createAntigravityBrowserTools({ agentId, browser, visualFeedback }),
     });
     agentManager.bindTeamService(teamService);
-  });
+  }
+
+  beforeEach(setUpTeam);
 
   afterEach(async () => {
     teamService?.shutdown();
@@ -208,6 +233,126 @@ describe("Antigravity CLI (agy) as Team Leader via real stdio MCP bridge", () =>
     }
     await agentStorage?.flush();
     await rm(root, { recursive: true, force: true });
+  });
+
+  test("replaces the scoped stdio catalog on workflow switches without exposing it to history", async () => {
+    const { manager: providerSnapshotManager } = createProviderSnapshotManagerStub();
+    agentManager.setPaseoToolCatalogFactory(({ callerAgentId }) =>
+      createPaseoToolCatalog({
+        agentManager,
+        agentStorage,
+        providerSnapshotManager,
+        callerAgentId,
+        daemonConfigStore: {
+          get: () => ({
+            mcp: { enabled: true, injectIntoAgents: true, toolCapabilities: { terminals: false } },
+            providers: {},
+            metadataGeneration: { providers: [] },
+            autoArchiveAfterMerge: false,
+            enableTerminalAgentHooks: false,
+            appendSystemPrompt: "",
+          }),
+        },
+        logger,
+      }),
+    );
+    await agentManager.createAgent({ provider: "antigravity", cwd: root }, LEAD_ID, {
+      workspaceId: WORKSPACE_ID,
+      persistSession: true,
+      sourceKind: "user",
+    });
+    async function connectBridge(
+      { mcpServers }: NewSessionRequest | ResumeSessionRequest,
+      bridgeName: string,
+    ) {
+      expect(mcpServers.map((spec) => spec.name)).toEqual([bridgeName]);
+      const [spec] = mcpServers;
+      if (!spec || !("command" in spec)) throw new Error("Expected stdio MCP server");
+      const mcp = new McpClient({ name: "workflow-host-test", version: "1.0.0" });
+      await mcp.connect(
+        new StdioClientTransport({
+          command: spec.command,
+          args: spec.args,
+          env: Object.fromEntries(spec.env.map(({ name, value }) => [name, value])),
+        }),
+      );
+      return mcp;
+    }
+    async function replyAfterReopen(prompt: string, count: number) {
+      const turn = agentManager.runAgent(LEAD_ID, prompt, { sourceKind: "user" });
+      const prompts = acpSessions[0]!.prompts;
+      await Promise.race([turn, vi.waitFor(() => expect(prompts).toHaveLength(count))]);
+      return async () => {
+        prompts[count - 1]!.finish("Done.");
+        await turn;
+      };
+    }
+    const mcp = await connectBridge(acpSessions[0]!.newRequest, "omp_desktop");
+    try {
+      const listed = (await mcp.listTools()).tools;
+      const tools = listed.map(({ name }) => name);
+      expect(tools).toEqual(
+        expect.arrayContaining(["create_agent", "send_agent_prompt", ...BROWSER_TOOLS]),
+      );
+      expect(
+        listed.find(({ name }) => name === "create_agent")!.inputSchema.required,
+      ).not.toContain("provider");
+      expect(tools).not.toContain("create_terminal");
+      expect(tools).not.toContain("team_dispatch");
+      const list = await mcp.callTool({ name: "list_agents", arguments: {} });
+      expect(list.structuredContent).toMatchObject({
+        agents: [expect.objectContaining({ id: LEAD_ID })],
+      });
+
+      await agentManager.trySetOmpWorkflow(LEAD_ID, { workflow_mode: "team" }, { allowTeam: true });
+      await expect(
+        mcp.callTool({ name: "list_agents", arguments: {} }, undefined, { timeout: 1_000 }),
+      ).rejects.toThrow();
+      const finishTeam = await replyAfterReopen("Use Team coordination.", 1);
+      const team = await connectBridge(resumed.at(-1)!, "omp_team");
+      try {
+        const teamTools = (await team.listTools()).tools.map(({ name }) => name);
+        expect(teamTools).toEqual(expect.arrayContaining(["team_dispatch", ...BROWSER_TOOLS]));
+        expect(teamTools).not.toContain("create_agent");
+        expect(teamTools).not.toContain("send_agent_prompt");
+        await finishTeam();
+        await agentManager.trySetOmpWorkflow(
+          LEAD_ID,
+          { workflow_mode: "standard" },
+          { allowTeam: true },
+        );
+        await expect(team.listTools(undefined, { timeout: 1_000 })).rejects.toThrow();
+      } finally {
+        await team.close();
+      }
+      const finishStandard = await replyAfterReopen("Continue without Team coordination.", 2);
+      const standard = await connectBridge(resumed.at(-1)!, "omp_desktop");
+      try {
+        const standardTools = (await standard.listTools()).tools.map(({ name }) => name);
+        expect(standardTools).toEqual(
+          expect.arrayContaining(["create_agent", "send_agent_prompt", ...BROWSER_TOOLS]),
+        );
+        expect(standardTools).not.toContain("team_dispatch");
+        await finishStandard();
+      } finally {
+        await standard.close();
+      }
+    } finally {
+      await mcp.close();
+    }
+
+    const handle = { provider: "antigravity", sessionId: acpSessions[0]!.sessionId };
+    const history = await agyClient.resumeSession(handle, { cwd: root }, undefined, {
+      purpose: "history",
+    });
+    try {
+      expect(reopened.at(-1)?.mcpServers).toEqual([]);
+    } finally {
+      await history.close();
+    }
+    agentManager.setPaseoToolsEnabled(false);
+    await agentManager.createAgent({ provider: "antigravity", cwd: root }, undefined, {});
+    expect(acpSessions.at(-1)?.newRequest.mcpServers).toEqual([]);
   });
 
   test("dispatches mixed Workers over the Antigravity Lead MCP bridge and completes the cycle", async () => {

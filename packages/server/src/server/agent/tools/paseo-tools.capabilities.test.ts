@@ -41,7 +41,7 @@ const toolsByCapability = {
   ],
   providers: ["list_providers", "list_models", "inspect_provider"],
   optional: ["present_image"],
-} satisfies Record<keyof OmpDesktopToolCapabilities, string[]>;
+} satisfies Record<Exclude<keyof OmpDesktopToolCapabilities, "browser">, string[]>;
 
 const allEnabled: OmpDesktopToolCapabilities = {
   workspace: true,
@@ -50,6 +50,7 @@ const allEnabled: OmpDesktopToolCapabilities = {
   terminals: true,
   scripts: true,
   providers: true,
+  browser: true,
   optional: true,
 };
 
@@ -77,7 +78,7 @@ function createCatalog(
 }
 
 describe("OMP Desktop tool capability switches", () => {
-  it.each(Object.keys(toolsByCapability) as (keyof OmpDesktopToolCapabilities)[])(
+  it.each(Object.keys(toolsByCapability) as (keyof typeof toolsByCapability)[])(
     "removes only the %s capability from agent-scoped catalogs",
     (disabledCapability) => {
       const catalog = createCatalog({ ...allEnabled, [disabledCapability]: false });
@@ -95,6 +96,30 @@ describe("OMP Desktop tool capability switches", () => {
     },
   );
 
+  it.each(["agent-1", ""])(
+    "keeps Browser Relay out of the general tool catalog (%s)",
+    async (caller) => {
+      const catalog = createCatalog(allEnabled, caller);
+      for (const name of ["browser_list_tabs", "browser_read_tab", "browser_run_script"]) {
+        expect(catalog.getTool(name)).toBeUndefined();
+        await expect(catalog.executeTool(name, {})).rejects.toThrow();
+      }
+    },
+  );
+
+  it("rejects a previously advertised scoped tool after its capability is disabled", async () => {
+    const capabilities = { ...allEnabled };
+    const catalog = createCatalog(capabilities);
+    expect(catalog.getTool("create_agent")).toBeDefined();
+    capabilities.agents = false;
+    await expect(
+      catalog.executeTool("create_agent", {
+        title: "Verify dynamic tools",
+        initialPrompt: "Inspect the tool catalog",
+      }),
+    ).rejects.toThrow("capability is disabled: agents");
+  });
+
   it("does not apply agent injection preferences to the top-level catalog", () => {
     const allDisabled: OmpDesktopToolCapabilities = {
       workspace: false,
@@ -103,6 +128,7 @@ describe("OMP Desktop tool capability switches", () => {
       terminals: false,
       scripts: false,
       providers: false,
+      browser: false,
       optional: false,
     };
     const catalog = createCatalog(allDisabled, "");

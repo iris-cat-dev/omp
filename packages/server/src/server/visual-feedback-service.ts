@@ -118,8 +118,24 @@ export class VisualFeedbackService {
   private readonly listeners = new Set<(requests: VisualFeedbackRequest[]) => void>();
   private closed = false;
 
-  list(): VisualFeedbackRequest[] {
-    return [...this.pending.values()].map(({ request }) => structuredClone(request));
+  constructor(
+    private readonly options: {
+      prepareBrowserApproval?: () => void;
+      verifyBrowserApproval?: (
+        id: string,
+        decision: "approved" | "cancelled",
+        proof?: string,
+      ) => boolean;
+    } = {},
+  ) {}
+
+  list(includeBrowserScriptApprovals = true): VisualFeedbackRequest[] {
+    const requests: VisualFeedbackRequest[] = [];
+    for (const { request } of this.pending.values()) {
+      if (!includeBrowserScriptApprovals && request.browserScript) continue;
+      requests.push(structuredClone(request));
+    }
+    return requests;
   }
 
   subscribe(listener: (requests: VisualFeedbackRequest[]) => void): () => void {
@@ -139,6 +155,11 @@ export class VisualFeedbackService {
     if (this.closed) throw new Error("Visual feedback service is closed");
     if (options.signal?.aborted)
       throw new Error("Visual feedback request was interrupted before a user response");
+    if (request.browserScript) {
+      if (!this.options.prepareBrowserApproval || !this.options.verifyBrowserApproval)
+        throw new Error("Browser script approval is unavailable on this daemon");
+      this.options.prepareBrowserApproval();
+    }
     const timeoutMs = Math.min(MAX_TIMEOUT_MS, Math.max(1, options.timeoutMs ?? MAX_TIMEOUT_MS));
     if (!Number.isFinite(timeoutMs)) throw new Error("Invalid visual feedback timeout");
     const { promise, resolve, reject } = Promise.withResolvers<VisualFeedbackResponse>();
@@ -163,10 +184,19 @@ export class VisualFeedbackService {
     return promise;
   }
 
-  async respond(id: string, input: VisualFeedbackResponse): Promise<void> {
+  async respond(
+    id: string,
+    input: VisualFeedbackResponse,
+    { desktopProof }: { desktopProof?: string } = {},
+  ): Promise<void> {
     const pending = this.pending.get(id);
     if (!pending) throw new Error("Visual feedback request is no longer pending");
     const response = VisualFeedbackResponseSchema.parse(input);
+    if (pending.request.browserScript) {
+      this.requireBrowserDecision(id, response.status, desktopProof);
+    } else if (response.status === "approved") {
+      throw new Error("This request is not a browser script approval");
+    }
     if (response.status === "submitted") {
       const submission = response.submission;
       const image = submission.image;
@@ -209,6 +239,17 @@ export class VisualFeedbackService {
     for (const pending of this.pending.values())
       pending.finish(new Error("Visual feedback service closed before a user response"));
     this.listeners.clear();
+  }
+
+  private requireBrowserDecision(
+    id: string,
+    status: VisualFeedbackResponse["status"],
+    proof?: string,
+  ): void {
+    if (status === "submitted") throw new Error("Approve or deny this browser script explicitly");
+    if (!this.options.verifyBrowserApproval?.(id, status, proof)) {
+      throw new Error("Browser scripts require approval from the local Desktop app");
+    }
   }
 
   private broadcast(): void {

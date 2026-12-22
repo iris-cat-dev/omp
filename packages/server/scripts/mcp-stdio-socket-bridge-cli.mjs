@@ -54,6 +54,8 @@ async function main() {
       resolve();
     });
   });
+  process.stdin.unpipe(socket);
+  process.stdin.pause();
 }
 
 main().catch((error) => {

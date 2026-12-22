@@ -345,6 +345,7 @@ export interface DesktopHostBridge {
   platform?: string;
   loginShell?: string;
   invoke?: DesktopInvokeBridge["invoke"];
+  signBrowserScriptDecision?: (id: string, decision: "approved" | "cancelled") => Promise<string>;
   recordRenderingIssue?: () => Promise<boolean>;
   getPendingOpenProject?: () => Promise<string | null>;
   agentNavigation?: DesktopAgentNavigationBridge;

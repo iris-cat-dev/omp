@@ -1,3 +1,6 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import sharp from "sharp";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
@@ -5,6 +8,10 @@ import type {
   VisualFeedbackSubmission,
 } from "@omp-desktop/protocol/visual-feedback";
 import { VISUAL_FEEDBACK_MAX_IMAGE_BYTES } from "@omp-desktop/protocol/visual-feedback";
+import {
+  BrowserScriptApprovalKey,
+  signDesktopBrowserApproval,
+} from "./browser-script-approval-key.js";
 import type { SessionOutboundMessage } from "./messages.js";
 import { VisualFeedbackService, inspectVisualFeedbackImage } from "./visual-feedback-service.js";
 import { VisualFeedbackSession } from "./session/visual-feedback-session.js";
@@ -22,8 +29,8 @@ const submitted: VisualFeedbackSubmission = {
   annotations: [],
 };
 
-function service() {
-  const value = new VisualFeedbackService();
+function service(options?: ConstructorParameters<typeof VisualFeedbackService>[0]) {
+  const value = new VisualFeedbackService(options);
   services.push(value);
   return value;
 }
@@ -76,6 +83,79 @@ describe("visual feedback lifecycle", () => {
     const input = { status: "cancelled" as const, submission: submitted };
     await value.respond(value.list()[0].id, input);
     expect(await result).toEqual({ status: "cancelled" });
+  });
+
+  it("accepts local browser decisions only for the signed request and action, once", async () => {
+    const home = await mkdtemp(join(tmpdir(), "omp-browser-approval-"));
+    const key = new BrowserScriptApprovalKey(home);
+    const value = service({
+      prepareBrowserApproval: () => key.prepare(),
+      verifyBrowserApproval: (id, decision, proof) => key.verify(id, decision, proof),
+    });
+    const events: SessionOutboundMessage[] = [];
+    const plugin = new VisualFeedbackSession({
+      service: value,
+      serviceOrigin: true,
+      emit: (event) => events.push(event),
+      emitForSource: (event) => events.push(event),
+    });
+    try {
+      const ordinary = value.request(request);
+      const input = {
+        ...request,
+        text: "  return document.title;\n",
+        browserScript: { url: "https://example.test/app", tabTitle: "Example" },
+      };
+      const approved = value.request(input);
+      const denied = value.request(input);
+      const [editor, first, second] = value.list();
+      expect(events.at(-1)).toMatchObject({ payload: { requests: [editor] } });
+      await plugin.handle({ type: "visual_feedback.list", requestId: "list" });
+      expect(events.at(-1)).toMatchObject({ payload: { requests: [editor] } });
+
+      const approval = { status: "approved" as const };
+      const cancellation = { status: "cancelled" as const };
+      const desktopProof = await signDesktopBrowserApproval(home, first.id, "approved");
+      await plugin.handle({
+        type: "visual_feedback.respond",
+        requestId: "plugin-approval",
+        feedbackRequestId: first.id,
+        response: approval,
+        desktopProof,
+      });
+      expect(events.at(-1)).toMatchObject({
+        type: "rpc_error",
+        payload: { requestId: "plugin-approval" },
+      });
+      await expect(value.respond(first.id, approval)).rejects.toThrow("local Desktop");
+      await expect(value.respond(first.id, cancellation, { desktopProof })).rejects.toThrow(
+        "local Desktop",
+      );
+      await expect(value.respond(second.id, approval, { desktopProof })).rejects.toThrow(
+        "local Desktop",
+      );
+      await expect(
+        value.respond(first.id, { status: "submitted", submission: submitted }),
+      ).rejects.toThrow("explicitly");
+      await expect(value.respond(editor.id, approval)).rejects.toThrow(
+        "not a browser script approval",
+      );
+
+      await value.respond(first.id, approval, { desktopProof });
+      await expect(approved).resolves.toEqual(approval);
+      await expect(value.respond(first.id, approval, { desktopProof })).rejects.toThrow(
+        "no longer pending",
+      );
+      await value.respond(second.id, cancellation, {
+        desktopProof: await signDesktopBrowserApproval(home, second.id, "cancelled"),
+      });
+      await expect(denied).resolves.toEqual(cancellation);
+      await value.respond(editor.id, cancellation);
+      await expect(ordinary).resolves.toEqual(cancellation);
+    } finally {
+      plugin.dispose();
+      await rm(home, { recursive: true, force: true });
+    }
   });
 
   it("never reports an abort, timeout, or shutdown as an explicit user cancellation", async () => {

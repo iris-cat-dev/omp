@@ -74,7 +74,8 @@ function resolveInstalledSdkRoot(): string | undefined {
       !error ||
       typeof error !== "object" ||
       !("code" in error) ||
-      error.code !== "MODULE_NOT_FOUND"
+      // The stock CLI does not export package.json; the built Node SDK does.
+      (error.code !== "MODULE_NOT_FOUND" && error.code !== "ERR_PACKAGE_PATH_NOT_EXPORTED")
     )
       throw error;
     return undefined;

@@ -2713,6 +2713,15 @@ export const ja: TranslationResources = {
               title: "Workspace scripts",
               body: "paseo.jsonに設定されたスクリプトの確認、開始、停止、ライフサイクル、ポート、プロキシURL、ヘルス、関連ターミナルの表示ができます。",
             },
+            browser: {
+              title: "開いている Chrome タブを使う",
+              body: "Standard モードの Antigravity と Team リードが、Browser Relay 経由で既存の Chrome タブを一覧表示・読み取りできます。スクリプトの実行にはローカルのデスクトップアプリで毎回承認が必要です。新規または再開したセッションに適用されます。",
+              approvalTitle: "Chrome でスクリプトを実行しますか？",
+              approvalBody:
+                "対象のタブとスクリプトを確認してください。スクリプトはページを変更したり、ログイン済みのセッションで操作したりできます。",
+              approve: "一度だけ実行",
+              deny: "キャンセル",
+            },
             providers: {
               title: "Provider / モデル",
               body: "設定済みproviderと利用状況、モデル、対応モードや機能を確認し、Agent Profilesからタスクに適したモデル構成を選べます。",

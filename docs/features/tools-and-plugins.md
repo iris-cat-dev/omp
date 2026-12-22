@@ -70,6 +70,16 @@ Foreground computer control is task-scoped: finishing or interrupting a turn rev
 
 The external-link browser preference is separate from assistant browser relay/CDP configuration; see [Messages and media](messages-and-media.md#external-browser-selection).
 
+### Borrow Chrome tabs from Antigravity
+
+On the conversation host, run `omp-desktop browser-relay install` and follow the instructions to load and enable the extension in the Chrome profile whose tabs you want to share. In **Host Settings → Agents → Enable OMP Desktop tools**, expand capabilities and turn on **Borrow Chrome tabs**. It is off by default and requires both `daemon.mcp.enabled` and `daemon.mcp.injectIntoAgents`. Open or reopen a Standard Antigravity conversation or Team lead to register the tools. Tool access is revoked immediately when the capability is disabled, including for sessions that already advertised the tools. The tools are not available through the general HTTP MCP endpoint.
+
+- `browser_list_tabs` shows the attachable HTTP(S) tabs with only origin and pathname, title, and active state. It does not return tab IDs, URL credentials, queries, or fragments.
+- `browser_read_tab` takes an exact canonical `origin` (no trailing slash), a segment-bounded `pathPrefix`, and an optional exact `title`. Exactly one existing tab must match. It returns a bounded excerpt of visible text. Narrow the selector when more than one tab matches.
+- `browser_run_script` uses the same selector. Review the target and exact JavaScript in the local Desktop app, then choose **Run once** or **Cancel**. Every script needs this approval, even under Antigravity **Auto approval**. Scripts can change the selected page or act in its signed-in session. Desktop rechecks the target before execution, including navigation that changed only a query or fragment.
+
+Desktop carries out the Relay calls without another model or Team Worker. Borrowing does not create, navigate, activate, group, or close a tab as a fallback. Desktop detaches from the borrowed tab when the call ends. It reuses a compatible Relay if one is listening on `127.0.0.1:9224`; otherwise it can start the bundled Relay and stop it after its last call. It leaves an existing Relay or unrelated listener alone.
+
 ## Screenshot annotation and text feedback
 
 Choose **+ → Screenshot annotation** (**截图批注**) in the conversation composer to open the visual feedback editor. Import, paste, or drop a PNG, JPEG, or WebP image, take a screenshot, or submit text without an image. **Requested changes** (**修改要求**) is always shown. **Message body** (**消息正文**) appears only when an AI request supplies non-whitespace text; once shown, it remains editable for the session even if you clear it.

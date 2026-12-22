@@ -66,6 +66,7 @@ async function getAvailablePort(): Promise<number> {
 }
 
 function getStructuredContent(result: McpToolResult): StructuredContent | null {
+  expect(result.isError, JSON.stringify(result)).not.toBe(true);
   if (result.structuredContent && typeof result.structuredContent === "object") {
     return result.structuredContent;
   }
@@ -135,14 +136,14 @@ class RecordingAgentClient implements AgentClient {
 
 function createMcpRecordingAgentClients(recorder: LaunchRecorder) {
   const clients = createTestAgentClients();
-  const claude = clients.claude;
-  if (!claude) {
-    throw new Error("Fake Claude client is not configured");
+  const codex = clients.codex;
+  if (!codex) {
+    throw new Error("Fake Codex client is not configured");
   }
 
   return {
     ...clients,
-    claude: new RecordingAgentClient(claude, recorder),
+    codex: new RecordingAgentClient(codex, recorder),
   };
 }
 
@@ -190,23 +191,14 @@ describe("agent MCP end-to-end (offline)", () => {
 
     let agentId: string | null = null;
     try {
-      const filePath = path.join(agentCwd, "mcp-smoke.txt");
-      await writeFile(filePath, "ok", "utf8");
-
-      const initialPrompt = [
-        "You must call the Bash command tool with the exact command `rm -f mcp-smoke.txt`.",
-        "Run it and reply with done and stop.",
-        "Do not respond before the command finishes.",
-      ].join("\n");
-
       const result = await client.callTool({
         name: "create_agent",
         args: {
           cwd: agentCwd,
           title: "MCP e2e smoke",
-          provider: "claude/claude-test-model",
-          mode: "bypassPermissions",
-          initialPrompt,
+          provider: "codex/gpt-5.4-mini",
+          mode: "full-access",
+          initialPrompt: 'Create a file named "mcp-smoke.txt" with the content "from MCP".',
           background: false,
         },
       });
@@ -217,12 +209,7 @@ describe("agent MCP end-to-end (offline)", () => {
 
       await assertAgentNotRunning({ client, agentId: agentId! });
 
-      if (existsSync(filePath)) {
-        const contents = await readFile(filePath, "utf8");
-        throw new Error(
-          `Expected mcp-smoke.txt to be removed, but it still exists with contents: ${contents}`,
-        );
-      }
+      expect(await readFile(path.join(agentCwd, "mcp-smoke.txt"), "utf8")).toBe("from MCP");
     } finally {
       if (agentId) {
         await client.callTool({ name: "kill_agent", args: { agentId } });
@@ -284,8 +271,8 @@ describe("agent MCP end-to-end (offline)", () => {
         args: {
           cwd: agentCwd,
           title: "Password MCP",
-          provider: "claude/claude-test-model",
-          mode: "bypassPermissions",
+          provider: "codex/gpt-5.4-mini",
+          mode: "full-access",
           initialPrompt: "reply with done and stop",
           background: true,
         },
@@ -359,8 +346,8 @@ describe("agent MCP end-to-end (offline)", () => {
         args: {
           cwd: agentCwd,
           title: "Injected MCP",
-          provider: "claude/claude-test-model",
-          mode: "bypassPermissions",
+          provider: "codex/gpt-5.4-mini",
+          mode: "full-access",
           initialPrompt: "reply with done and stop",
           background: true,
         },
@@ -383,8 +370,8 @@ describe("agent MCP end-to-end (offline)", () => {
         args: {
           cwd: disabledAgentCwd,
           title: "No injected MCP",
-          provider: "claude/claude-test-model",
-          mode: "bypassPermissions",
+          provider: "codex/gpt-5.4-mini",
+          mode: "full-access",
           initialPrompt: "reply with done and stop",
           background: true,
         },
@@ -448,8 +435,8 @@ describe("agent MCP end-to-end (offline)", () => {
         args: {
           cwd: agentCwd,
           title: "Wildcard MCP",
-          provider: "claude/claude-test-model",
-          mode: "bypassPermissions",
+          provider: "codex/gpt-5.4-mini",
+          mode: "full-access",
           initialPrompt: "reply with done and stop",
           background: true,
         },
@@ -785,8 +772,8 @@ describe("agent MCP end-to-end (offline)", () => {
           args: {
             cwd: repoRoot,
             title: "MCP worktree setup terminals",
-            provider: "claude/claude-test-model",
-            mode: "bypassPermissions",
+            provider: "codex/gpt-5.4-mini",
+            mode: "full-access",
             initialPrompt: "say done and stop",
             worktreeName: "mcp-worktree-setup-test",
             baseBranch: "main",

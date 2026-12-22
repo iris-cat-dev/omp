@@ -3001,6 +3001,15 @@ export const en = {
               title: "Workspace scripts",
               body: "Inspect scripts configured in paseo.json; start and stop them; view lifecycle, port, proxy URL, health, and linked terminal.",
             },
+            browser: {
+              title: "Borrow Chrome tabs",
+              body: "Let Standard Antigravity and Team leads list and read existing Chrome tabs through Browser Relay. Scripts require one-time approval in the local Desktop app. Enabled for new or reopened sessions.",
+              approvalTitle: "Run a script in Chrome?",
+              approvalBody:
+                "Review the exact tab and script. The script can change this page or act using your signed-in session.",
+              approve: "Run once",
+              deny: "Cancel",
+            },
             providers: {
               title: "Providers and models",
               body: "Inspect configured providers and availability; list models and supported modes or features; read Agent Profiles to choose an appropriate model configuration.",

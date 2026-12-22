@@ -6164,11 +6164,17 @@ export class DaemonClient {
   async respondToVisualFeedback(
     requestId: string,
     response: VisualFeedbackResponse,
+    desktopProof?: string,
   ): Promise<void> {
     if (!this.supportsVisualFeedback())
       throw new Error("This daemon does not support visual feedback");
     await this.sendCorrelatedSessionRequest({
-      message: { type: "visual_feedback.respond", feedbackRequestId: requestId, response },
+      message: {
+        type: "visual_feedback.respond",
+        feedbackRequestId: requestId,
+        response,
+        desktopProof,
+      },
       responseType: "visual_feedback.respond.response",
     });
   }

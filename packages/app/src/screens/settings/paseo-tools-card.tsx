@@ -3,7 +3,10 @@ import { useCallback, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Pressable, Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import type { OmpDesktopToolCapabilities } from "@omp-desktop/protocol/messages";
+import {
+  DEFAULT_OMP_DESKTOP_TOOL_CAPABILITIES,
+  type OmpDesktopToolCapabilities,
+} from "@omp-desktop/protocol/messages";
 import { Switch } from "@/components/ui/switch";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
@@ -24,6 +27,7 @@ const capabilityKeys = [
   "terminals",
   "scripts",
   "providers",
+  "browser",
   "optional",
 ] as const satisfies readonly CapabilityKey[];
 
@@ -148,8 +152,10 @@ export function PaseoToolsCard({ serverId }: { serverId: string }) {
             <CapabilityRow
               key={key}
               capabilityKey={key}
-              enabled={config?.mcp.toolCapabilities?.[key] !== false}
-              toolsEnabled={toolsEnabled}
+              enabled={
+                config?.mcp.toolCapabilities?.[key] ?? DEFAULT_OMP_DESKTOP_TOOL_CAPABILITIES[key]
+              }
+              toolsEnabled={toolsEnabled && (key !== "browser" || config?.mcp.enabled !== false)}
               onValueChange={handleCapabilityValueChange}
             />
           ))}

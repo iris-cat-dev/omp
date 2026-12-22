@@ -2890,6 +2890,15 @@ export const zhCN: TranslationResources = {
               title: "Workspace scripts",
               body: "查询 paseo.json 中配置的脚本并启动或停止；查看生命周期、端口、代理地址、健康状态和关联终端。",
             },
+            browser: {
+              title: "借用 Chrome 标签页",
+              body: "允许 Standard 模式下的 Antigravity 和 Team 主控通过 Browser Relay 列出并读取现有 Chrome 标签页。脚本须在本机桌面应用中逐次批准。新建或重新打开会话后生效。",
+              approvalTitle: "在 Chrome 中运行脚本？",
+              approvalBody:
+                "请核对目标标签页和完整脚本。脚本可以修改页面，或使用你的登录状态执行操作。",
+              approve: "运行一次",
+              deny: "取消",
+            },
             providers: {
               title: "Provider / 模型",
               body: "查询已配置的模型提供方及可用状态；列出模型和 provider 支持的模式或功能；读取 Agent Profiles，为任务选择合适的模型组合。",

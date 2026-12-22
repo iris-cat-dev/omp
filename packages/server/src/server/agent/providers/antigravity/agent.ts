@@ -102,11 +102,13 @@ import { isAgyConversationId } from "./subagent-transcript.js";
 import { AntigravitySubagents } from "./subagents.js";
 import { OMP_WORKFLOW_FEATURE_ID } from "../omp/workflow-config.js";
 import {
+  ANTIGRAVITY_DESKTOP_MCP_SERVER_NAME,
+  ANTIGRAVITY_TEAM_MCP_SERVER_NAME,
   ANTIGRAVITY_TEAM_LEAD_SYSTEM_PROMPT,
   ANTIGRAVITY_TEAM_REVIEWER_SYSTEM_PROMPT,
   createAntigravityWorkflowFeature,
-  openAntigravityTeamMcpBridge,
-  type AntigravityTeamMcpBridge,
+  openAntigravityMcpBridge,
+  type AntigravityMcpBridge,
 } from "./team-mcp-bridge.js";
 const PROVIDER = "antigravity";
 const CONTROL_TIMEOUT_MS = 25_000;
@@ -166,6 +168,10 @@ function safeAcpError(error: unknown, action: string): Error {
   // Peer error messages and data may contain credentials or local configuration.
   const code = isAcpRequestError(error) ? ` (ACP ${error.code})` : "";
   return new Error(`Antigravity could not ${action}${code}.`);
+}
+
+function readRequestedOption(value: unknown): string | undefined {
+  return typeof value === "string" ? value.trim() || undefined : undefined;
 }
 
 export class AntigravityAgentClient implements AgentClient {
@@ -328,7 +334,7 @@ export class AntigravityAgentClient implements AgentClient {
       null,
       () => this.proxyPolicy,
       false,
-      launchContext?.desktopTeam,
+      launchContext,
       () => this.#sessions.delete(session),
       launchContext?.suppressProviderCatalogUpdates
         ? undefined
@@ -359,7 +365,7 @@ export class AntigravityAgentClient implements AgentClient {
       handle.sessionId,
       () => this.proxyPolicy,
       options?.purpose === "history",
-      launchContext?.desktopTeam,
+      launchContext,
       () => this.#sessions.delete(session),
       options?.purpose === "history" || launchContext?.suppressProviderCatalogUpdates
         ? undefined
@@ -390,7 +396,7 @@ class AntigravitySession implements AgentSession {
   #selectionPending = false;
   #modeId: typeof ANTIGRAVITY_DEFAULT_MODE | typeof ANTIGRAVITY_AUTO_APPROVAL_MODE;
   #workflowMode: "standard" | "team";
-  #teamMcpBridge: AntigravityTeamMcpBridge | undefined;
+  #mcpBridge: AntigravityMcpBridge | undefined;
   #id: string | null;
   #process: AcpProcess | undefined;
   #subagents?: AntigravitySubagents;
@@ -410,7 +416,7 @@ class AntigravitySession implements AgentSession {
     id: string | null,
     private readonly getProxyPolicy: () => ProxyPolicy | undefined,
     historyOnly = false,
-    desktopTeam?: AgentLaunchContext["desktopTeam"],
+    private readonly launchContext?: AgentLaunchContext,
     private readonly onClose?: () => void,
     private readonly onOptionsObserved?: (options: readonly SessionConfigOption[]) => void,
   ) {
@@ -422,14 +428,13 @@ class AntigravitySession implements AgentSession {
       );
     }
     this.#config = config;
-    const model = config.model ?? config.featureValues?.model;
-    const thinking = config.thinkingOptionId ?? config.featureValues?.thinking;
-    this.#requestedModel = typeof model === "string" ? model.trim() || undefined : undefined;
-    this.#requestedThinking =
-      typeof thinking === "string" ? thinking.trim() || undefined : undefined;
+    this.#requestedModel = readRequestedOption(config.model ?? config.featureValues?.model);
+    this.#requestedThinking = readRequestedOption(
+      config.thinkingOptionId ?? config.featureValues?.thinking,
+    );
     this.#id = id;
     this.#historyOnly = historyOnly;
-    this.#desktopTeam = desktopTeam;
+    const desktopTeam = (this.#desktopTeam = launchContext?.desktopTeam);
     this.#modeId =
       config.modeId === ANTIGRAVITY_AUTO_APPROVAL_MODE
         ? ANTIGRAVITY_AUTO_APPROVAL_MODE
@@ -494,6 +499,7 @@ class AntigravitySession implements AgentSession {
 
   async #openProcess(initial: boolean): Promise<AcpProcess> {
     await this.#process?.close();
+    await this.#closeMcpBridge();
     await this.#subagentProcessClosed;
     const executable = await resolveAgyExecutable();
     if (!executable) throw new Error(MISSING_CLI);
@@ -565,7 +571,7 @@ class AntigravitySession implements AgentSession {
       this.#publishOptions(previousRuntime);
       return process;
     } catch (error) {
-      await process.close();
+      await Promise.allSettled([this.#closeMcpBridge(), process.close()]);
       throw safeAcpError(error, existingId ? "reopen the session" : "start a session");
     }
   }
@@ -623,14 +629,29 @@ class AntigravitySession implements AgentSession {
     await this.#setOption(process, "model", variant);
     return configSelect(this.#options, "model")?.currentValue === variant;
   }
-  async #resolveSessionMcpServers(): Promise<NewSessionRequest["mcpServers"]> {
-    const attachTeamMcp =
-      this.#isTeamReviewerWorker || (this.#workflowMode === "team" && this.#teamAvailableForLead);
-    if (!attachTeamMcp || !this.#desktopTeam) {
-      return [];
-    }
-    this.#teamMcpBridge ??= await openAntigravityTeamMcpBridge(this.#desktopTeam.tools);
-    return [this.#teamMcpBridge.acpServer];
+  async #resolveSessionMcpServers(process: AcpProcess): Promise<NewSessionRequest["mcpServers"]> {
+    if (this.#historyOnly) return [];
+    const attachTeamMcp = this.#isTeamReviewerWorker || this.#workflowMode === "team";
+    const hostTools = this.#isTeamReviewerWorker
+      ? []
+      : ((await this.launchContext?.getAntigravityHostTools?.(this.#workflowMode)) ?? []);
+    const catalogs =
+      attachTeamMcp && this.#desktopTeam ? [this.#desktopTeam.tools, ...hostTools] : hostTools;
+    if (!catalogs.some((catalog) => catalog.tools.size > 0)) return [];
+    this.#lifetime.signal.throwIfAborted();
+    const bridge = await openAntigravityMcpBridge({
+      name: attachTeamMcp ? ANTIGRAVITY_TEAM_MCP_SERVER_NAME : ANTIGRAVITY_DESKTOP_MCP_SERVER_NAME,
+      catalogs,
+    });
+    this.#mcpBridge = bridge;
+    void process.connection.closed.then(() => bridge.close()).catch(() => {});
+    return [bridge.acpServer];
+  }
+
+  async #closeMcpBridge(): Promise<void> {
+    const bridge = this.#mcpBridge;
+    this.#mcpBridge = undefined;
+    await bridge?.close();
   }
 
   #resolveSessionMeta(process: AcpProcess): Record<string, unknown> | undefined {
@@ -660,7 +681,7 @@ class AntigravitySession implements AgentSession {
   ): Promise<void> {
     const caps = process.initialization.agentCapabilities;
     const canResume = caps?.sessionCapabilities?.resume != null;
-    const mcpServers = await this.#resolveSessionMcpServers();
+    const mcpServers = await this.#resolveSessionMcpServers(process);
     const _meta = this.#resolveSessionMeta(process);
     const request = {
       cwd: this.#config.cwd,
@@ -696,7 +717,7 @@ class AntigravitySession implements AgentSession {
   }
 
   async #create(process: AcpProcess): Promise<boolean> {
-    const mcpServers = await this.#resolveSessionMcpServers();
+    const mcpServers = await this.#resolveSessionMcpServers(process);
     const _meta = this.#resolveSessionMeta(process);
     const result = await process.connection.agent.request<NewSessionResponse, NewSessionRequest>(
       "session/new",
@@ -1281,20 +1302,15 @@ class AntigravitySession implements AgentSession {
       if (value !== "standard" && value !== "team") {
         throw new Error(`Invalid Antigravity workflow '${String(value)}'`);
       }
-      if (this.#turn) {
+      if (this.#turn || this.#opening) {
         throw new Error("Wait for the current Antigravity turn to finish before changing options.");
       }
       if (this.#workflowMode === value) return;
       this.#workflowMode = value;
-      // Reconnect on the next turn so ACP session/load or session/resume mounts or unmounts omp_team MCP.
       const process = this.#process;
       this.#process = undefined;
-      await process?.close();
-      if (value === "standard") {
-        const bridge = this.#teamMcpBridge;
-        this.#teamMcpBridge = undefined;
-        await bridge?.close();
-      }
+      // Reopen with only the new role's tools. Abort calls from the old role before waiting for ACP.
+      await Promise.all([this.#closeMcpBridge(), process?.close()]);
       this.#emit({ type: "features_changed", provider: PROVIDER });
       return;
     }
@@ -1434,10 +1450,9 @@ class AntigravitySession implements AgentSession {
     }
     this.#lifetime.abort(new Error("Antigravity session closed"));
     await this.#opening?.catch(() => {});
+    await this.#closeMcpBridge();
     await this.#process?.close();
     await this.#subagentProcessClosed;
-    await this.#teamMcpBridge?.close();
-    this.#teamMcpBridge = undefined;
     await turn?.done.promise;
     this.#events.clear();
     this.onClose?.();

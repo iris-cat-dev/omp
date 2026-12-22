@@ -528,7 +528,15 @@ export function createPaseoToolCatalog(options: PaseoToolHostDependencies): Pase
       inputSchema: config.inputSchema,
       inputJsonSchema: config.inputJsonSchema,
       outputSchema: config.outputSchema,
-      handler: handler as PaseoToolDefinition["handler"],
+      handler: async (input, context) => {
+        if (
+          callerAgentId &&
+          daemonConfigStore?.get().mcp.toolCapabilities?.[capability] === false
+        ) {
+          throw new Error(`Paseo tool capability is disabled: ${capability}`);
+        }
+        return handler(input, context);
+      },
     });
   };
   const toCatalog = (): PaseoToolCatalog => ({
@@ -641,21 +649,6 @@ export function createPaseoToolCatalog(options: PaseoToolHostDependencies): Pase
     );
   }
 
-  const ProviderModelInputSchema = AgentProviderEnum.trim()
-    .refine((value) => value.includes("/"), {
-      message: "provider must be omp/model, for example omp/anthropic/claude-sonnet-4-6",
-    })
-    .refine(
-      (value) => {
-        try {
-          resolveRequiredProviderModel(value);
-          return true;
-        } catch {
-          return false;
-        }
-      },
-      { message: "provider must be omp/model, for example omp/anthropic/claude-sonnet-4-6" },
-    );
   const ProviderOrProviderModelInputSchema = AgentProviderEnum.trim()
     .min(1, "provider is required")
     .refine(
@@ -812,9 +805,14 @@ export function createPaseoToolCatalog(options: PaseoToolHostDependencies): Pase
       .min(1, "Title is required")
       .max(60, "Title must be 60 characters or fewer")
       .describe("Short descriptive title (<= 60 chars) summarizing the agent's focus."),
-    provider: ProviderModelInputSchema.describe(
-      "Required OMP model pair, for example omp/anthropic/claude-sonnet-4-6.",
-    ),
+    provider: ProviderOrProviderModelInputSchema.refine(
+      (value) => value === "omp" || value.includes("/"),
+      { message: "Use omp or an explicit provider/model pair" },
+    )
+      .optional()
+      .describe(
+        "Omit or use omp to use Desktop's remembered OMP model (otherwise the configured default). To select a specific model, use an exact pair such as omp/anthropic/claude-sonnet-4-6.",
+      ),
     labels: z.record(z.string(), z.string()).optional().describe("Labels to set on the agent"),
     settings: CreateAgentSettingsInputSchema.optional().describe(
       "Initial runtime settings for the new agent.",
@@ -1103,7 +1101,7 @@ export function createPaseoToolCatalog(options: PaseoToolHostDependencies): Pase
           },
           { signal: context.signal },
         );
-        if (response.status === "cancelled") {
+        if (response.status !== "submitted") {
           return {
             content: [{ type: "text", text: "Visual feedback cancelled. No draft was submitted." }],
             structuredContent: { status: "cancelled" },
@@ -1397,7 +1395,7 @@ export function createPaseoToolCatalog(options: PaseoToolHostDependencies): Pase
     {
       title: "Create agent",
       description:
-        'Create an OMP agent. To assign a specific model to a new subagent, call list_models and pass the exact ID as provider: "omp/<model-id>" here. The native task tool uses the configured worker model; task.model is reserved for seance history consults. ' +
+        'Create an OMP agent using Desktop\'s remembered OMP model or the configured default. To assign a specific model to a new subagent, call list_models and pass the exact ID as provider: "omp/<model-id>" here. The native task tool uses the configured worker model; task.model is reserved for seance history consults. ' +
         "Agent-scoped creation defaults to a caller-owned subagent in the caller's workspace; pass a workspaceId from create_workspace to run it in that workspace as its conversation. Independent roots require a workspace with no unarchived root; call create_workspace first for another conversation. Top-level creation without workspaceId creates a new local workspace. An initial prompt is required.",
       inputSchema: createAgentInputSchema,
       // Publish the canonical contract to OMP. An open catchall is interpreted
@@ -1431,7 +1429,11 @@ export function createPaseoToolCatalog(options: PaseoToolHostDependencies): Pase
         requestedBackground = resolvedArgs.parsedArgs.background;
         notifyOnFinish = resolvedArgs.parsedArgs.notifyOnFinish ?? false;
       }
-      const selectedProvider = resolveRequiredProviderModel(parsedArgs.provider).provider;
+      const provider = parsedArgs.provider ?? "omp";
+      const selectedProvider = resolveProviderAndModel({
+        provider,
+        defaultProvider: "omp",
+      }).provider;
       const inheritedConfig = resolveInheritedProviderConfig(selectedProvider);
       const {
         snapshot,
@@ -1446,6 +1448,7 @@ export function createPaseoToolCatalog(options: PaseoToolHostDependencies): Pase
           worktreesRoot: options.worktreesRoot,
           terminalManager,
           providerSnapshotManager,
+          ompCreateModelPreference: daemonConfigStore?.get().ompCreateModelPreference,
           createPaseoWorktree: options.createPaseoWorktree,
           ...(options.ensureWorkspaceForCreate
             ? { ensureWorkspaceForCreate: options.ensureWorkspaceForCreate }
@@ -1453,7 +1456,7 @@ export function createPaseoToolCatalog(options: PaseoToolHostDependencies): Pase
         },
         {
           kind: "mcp",
-          provider: parsedArgs.provider,
+          provider,
           title: parsedArgs.title,
           initialPrompt: parsedArgs.initialPrompt,
           config: inheritedConfig,
