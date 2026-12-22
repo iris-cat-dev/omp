@@ -1,11 +1,14 @@
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Pressable, ScrollView, Text, View } from "react-native";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Pressable, ScrollView, Text, View, useWindowDimensions } from "react-native";
 import { Gesture } from "react-native-gesture-handler";
 import Animated, { runOnJS, useAnimatedStyle, useSharedValue } from "react-native-reanimated";
 import { scheduleOnRN } from "react-native-worklets";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import {
+  ChevronDown,
+  ChevronRight,
+  Crown,
   CircleAlert,
   History,
   PanelRightClose,
@@ -42,26 +45,26 @@ import { toErrorMessage } from "@/utils/error-messages";
 import { TeamInlineApprovalCard } from "./team-approval-inline";
 import { TeamChannelPanel } from "./team-channel-panel";
 import { TeamSetupEditor, type TeamSetupSource } from "./team-setup-form";
-import {
-  shortModelLabel,
-  TeamWorkerCard,
-  TeamWorkerDetailView,
-  type TeamMemberPresentation,
-} from "./team-worker-views";
+import { TeamWorkerCard, type TeamMemberPresentation } from "./team-worker-views";
+import { useTeamActivity, type TeamActivityState } from "./use-team-activity";
 import type { TeamConnection, TeamControl } from "./use-agent-team";
 
 export type { TeamMemberPresentation };
-export type TeamWorkbenchTab = "tasks" | "channel" | "setup";
+export type TeamWorkbenchTab = "live" | "setup";
 
 export const TEAM_WORKBENCH_DEFAULT_WIDTH = 420;
 export const TEAM_WORKBENCH_MIN_WIDTH = 340;
 export const TEAM_WORKBENCH_MAX_WIDTH = 620;
 export const TEAM_WORKBENCH_MIN_PANE_WIDTH = 780;
 const TEAM_MIN_CHAT_WIDTH = 360;
+const SHEET_SNAP_POINTS = ["88%"];
 const NO_WORKERS: readonly TeamWorkerView[] = [];
 const EMPTY_PERMISSIONS: readonly PendingPermission[] = [];
 
 const ThemedUsers = withUnistyles(Users);
+const ThemedCrown = withUnistyles(Crown);
+const ThemedChevronDown = withUnistyles(ChevronDown);
+const ThemedChevronRight = withUnistyles(ChevronRight);
 const ThemedShieldCheck = withUnistyles(ShieldCheck);
 const ThemedCircleAlert = withUnistyles(CircleAlert);
 const primaryIconProps = (theme: Theme) => ({ color: theme.colors.primary });
@@ -97,7 +100,12 @@ function groupWorkers(workers: readonly TeamWorkerView[]) {
       roots.push(worker);
     }
   }
-  return { roots, children };
+  return roots.flatMap((root) =>
+    [root, ...(children.get(root.id) ?? [])].map((worker) => ({
+      worker,
+      nested: worker !== root,
+    })),
+  );
 }
 
 function clampWorkbenchWidth(requested: number, containerWidth: number): number {
@@ -118,13 +126,19 @@ function resolvePhaseTone(phase: TeamPhase) {
 }
 
 function resolveLeadStatusLabel(input: {
-  leadWaiting: boolean;
+  cycle: TeamView["cycle"];
   liveLeadActive: boolean;
   cyclePhase: TeamPhase;
   t: (key: string) => string;
 }): string {
   if (input.cyclePhase === "awaiting_user") return input.t("teamTrack.state.awaiting_user");
-  if (input.leadWaiting) return input.t("teamTrack.leadWaiting");
+  if (
+    input.cyclePhase === "running" &&
+    !input.liveLeadActive &&
+    input.cycle?.workers.some(({ phase }) => isWorkerStoppable(phase) || phase === "interrupted")
+  ) {
+    return input.t("teamTrack.leadWaiting");
+  }
   if (input.liveLeadActive) return input.t("teamTrack.state.running");
   return input.t(`teamTrack.state.${input.cyclePhase}`);
 }
@@ -170,157 +184,158 @@ function HistoryCycleChip({
   );
 }
 
-function TeamTasksOverview({
-  serverId,
-  client,
+function TeamLeadRow({
   cycle,
-  roots,
-  childrenMap,
-  pendingApprovals,
-  workerNameById,
   lead,
   leadDisplayName,
   liveLead,
-  liveLeadActive,
-  leadWaiting,
+  isHistorical,
+}: {
+  cycle: TeamView["cycle"];
+  lead?: TeamMemberPresentation;
+  leadDisplayName: string;
+  liveLead?: TeamMemberPresentation;
+  isHistorical: boolean;
+}) {
+  const { t } = useTranslation();
+  const liveLeadActive = Boolean(liveLead?.startedAt || liveLead?.workingIntent);
+  const cyclePhase = cycle?.phase ?? "ready";
+  const leadStatusText = resolveLeadStatusLabel({ cycle, liveLeadActive, cyclePhase, t });
+  const waitingForReply = !isHistorical && cyclePhase === "awaiting_user";
+  const [expanded, setExpanded] = useState(false);
+  const toggleLead = useCallback(() => setExpanded((open) => !open), []);
+  const Chevron = expanded ? ThemedChevronDown : ThemedChevronRight;
+  const disclosureState = useMemo(() => ({ expanded }), [expanded]);
+  return (
+    <>
+      <Pressable
+        accessibilityRole="button"
+        accessibilityState={disclosureState}
+        onPress={toggleLead}
+        style={styles.leadCard}
+        testID="team-workbench-lead"
+      >
+        <View style={styles.workerHeaderRow}>
+          <ThemedCrown size={15} uniProps={primaryIconProps} />
+          <Text style={styles.leadCardTitle} numberOfLines={1}>
+            {leadDisplayName}
+          </Text>
+          {leadDisplayName !== t("teamTrack.lead") ? (
+            <Text style={styles.mutedText}>{t("teamTrack.lead")}</Text>
+          ) : null}
+          {liveLeadActive ? <StatusRing backdrop="surface0" /> : null}
+          <Text style={styles.workerPhaseText} numberOfLines={1}>
+            {leadStatusText}
+          </Text>
+          <Chevron size={14} uniProps={mutedIconProps} />
+        </View>
+        {liveLead?.workingIntent ? (
+          <Text style={styles.leadHint} numberOfLines={expanded ? undefined : 1}>
+            {liveLead.workingIntent}
+          </Text>
+        ) : null}
+        {expanded && lead ? (
+          <Text style={styles.leadHint}>
+            {t(
+              lead.provider === "antigravity"
+                ? "teamTrack.engineAntigravity"
+                : "teamTrack.engineOmp",
+            )}
+            {lead.modelId ? ` · ${lead.modelId}` : ""}
+          </Text>
+        ) : null}
+      </Pressable>
+      {waitingForReply ? (
+        <Text style={styles.leadHint}>{t("teamTrack.awaitingReplyHint")}</Text>
+      ) : null}
+    </>
+  );
+}
+
+function TeamRoster({
+  cycle,
+  lead,
+  leadDisplayName,
+  liveLead,
   liveWorkers,
-  cyclePhase,
   isHistorical,
   canControl,
   canCollaborate,
   pendingAction,
   hasSetupSource,
   openIsSplit,
-  onSelectWorker,
   onOpenTranscript,
   onStopWorker,
   onOpenSetup,
+  onFeedbackToLead,
+  hasFeed,
+  hasApprovals,
 }: {
-  serverId: string;
-  client: DaemonClient | null;
   cycle: TeamView["cycle"];
-  roots: readonly TeamWorkerView[];
-  childrenMap: ReadonlyMap<string, TeamWorkerView[]>;
-  pendingApprovals: readonly PendingPermission[];
-  workerNameById: ReadonlyMap<string, string>;
   lead?: TeamMemberPresentation;
   leadDisplayName: string;
-  liveLead: TeamMemberPresentation | null;
-  liveLeadActive: boolean;
-  leadWaiting: boolean;
+  liveLead?: TeamMemberPresentation;
   liveWorkers?: ReadonlyMap<string, TeamMemberPresentation>;
-  cyclePhase: TeamPhase;
   isHistorical: boolean;
   canControl: boolean;
   canCollaborate: boolean;
   pendingAction: string | null;
   hasSetupSource: boolean;
   openIsSplit: boolean;
-  onSelectWorker: (id: string) => void;
   onOpenTranscript?: (id: string) => void;
   onStopWorker?: (id: string) => void;
   onOpenSetup: () => void;
+  onFeedbackToLead: (name: string) => void;
+  hasFeed: boolean;
+  hasApprovals: boolean;
 }) {
   const { t } = useTranslation();
-  const leadStatusText = resolveLeadStatusLabel({ leadWaiting, liveLeadActive, cyclePhase, t });
-  const waitingForReply = !isHistorical && cyclePhase === "awaiting_user";
+  const workers = cycle?.workers ?? NO_WORKERS;
+  const rows = useMemo(() => groupWorkers(workers), [workers]);
+  const cyclePhase = cycle?.phase ?? "ready";
 
   return (
     <ScrollView
-      style={styles.bodyScroll}
-      contentContainerStyle={styles.bodyContent}
-      testID="team-workbench-tasks-view"
+      style={hasFeed ? [styles.roster, hasApprovals && styles.shortRoster] : styles.body}
+      keyboardShouldPersistTaps="handled"
+      testID="team-workbench-roster"
     >
-      {pendingApprovals.length > 0 ? (
-        <View style={styles.detailSection} testID="team-workbench-approvals">
-          <Text style={styles.approvalSectionTitle}>
-            {t("teamTrack.approvals.sectionTitle", { count: pendingApprovals.length })}
-          </Text>
-          {pendingApprovals.map((permission) => (
-            <TeamInlineApprovalCard
-              key={permission.request.id}
-              serverId={serverId}
-              permission={permission}
-              workerName={workerNameById.get(permission.agentId) ?? t("teamTrack.role.worker")}
-              client={client}
-            />
-          ))}
-        </View>
-      ) : null}
+      <View style={styles.rosterContent}>
+        <TeamLeadRow
+          cycle={cycle}
+          lead={lead}
+          leadDisplayName={leadDisplayName}
+          liveLead={liveLead}
+          isHistorical={isHistorical}
+        />
+        {isHistorical && cycle?.objective ? (
+          <View style={styles.detailTextBox}>
+            <Text style={styles.detailTextBody} selectable>
+              {cycle.objective}
+            </Text>
+          </View>
+        ) : null}
 
-      <View style={styles.leadCard} testID="team-workbench-lead">
-        <View style={styles.workerHeaderRow}>
-          <View style={styles.workerTitleGroup}>
-            {liveLeadActive ? (
-              <StatusRing backdrop="surface0" />
-            ) : (
-              <ThemedUsers size={14} uniProps={mutedIconProps} />
-            )}
-            <Text style={styles.leadCardTitle}>{leadDisplayName}</Text>
-            <View
-              style={[
-                styles.engineBadge,
-                lead?.provider === "antigravity" ? styles.engineBadgeAgy : null,
-              ]}
-            >
-              <Text
-                style={[
-                  styles.engineBadgeText,
-                  lead?.provider === "antigravity" ? styles.engineBadgeTextAgy : null,
-                ]}
-              >
-                {lead?.provider === "antigravity"
-                  ? t("teamTrack.engineAntigravity")
-                  : t("teamTrack.engineOmp")}
+        {cycle?.summary ? (
+          <View style={styles.detailSection}>
+            <Text style={styles.detailSectionTitle}>{t("teamTrack.outcomeTitle")}</Text>
+            <View style={styles.detailTextBox}>
+              <Text style={styles.detailTextBody} selectable>
+                {cycle.summary}
               </Text>
             </View>
           </View>
-          <Text style={styles.workerPhaseText}>{leadStatusText}</Text>
-        </View>
-        <Text style={styles.modelLabel} numberOfLines={1}>
-          {shortModelLabel(
-            lead?.modelId ?? null,
-            lead?.provider === "antigravity" ? "agy CLI" : "OMP",
-          )}
-          {liveLead?.workingIntent ? ` · ${liveLead.workingIntent}` : ""}
-        </Text>
-        {waitingForReply || canCollaborate ? (
-          <Text style={styles.leadHint}>
-            {t(waitingForReply ? "teamTrack.awaitingReplyHint" : "teamTrack.leadHint")}
-          </Text>
         ) : null}
-      </View>
 
-      {isHistorical && cycle?.objective ? (
-        <View style={styles.detailTextBox}>
-          <Text style={styles.detailTextBody} selectable>
-            {cycle.objective}
-          </Text>
-        </View>
-      ) : null}
-
-      {cycle?.summary ? (
-        <View style={styles.detailSection}>
-          <Text style={styles.detailSectionTitle}>{t("teamTrack.outcomeTitle")}</Text>
-          <View style={styles.detailTextBox}>
-            <Text style={styles.detailTextBody} selectable>
-              {cycle.summary}
+        {cycle?.error ? (
+          <View style={[styles.detailTextBox, styles.detailErrorBox]}>
+            <Text style={styles.errorText} selectable>
+              {cycle.error}
             </Text>
           </View>
-        </View>
-      ) : null}
+        ) : null}
 
-      {cycle?.error ? (
-        <View style={[styles.detailTextBox, styles.detailErrorBox]}>
-          <Text style={styles.errorText} selectable>
-            {cycle.error}
-          </Text>
-        </View>
-      ) : null}
-
-      <View style={styles.detailSection}>
-        <Text style={styles.detailSectionTitle}>{t("teamTrack.tasks.title")}</Text>
-        {roots.length === 0 ? (
+        {rows.length === 0 ? (
           <View style={styles.emptyCard}>
             <Text style={styles.mutedText}>{t("teamTrack.tasks.empty")}</Text>
             {hasSetupSource && !isHistorical ? (
@@ -336,38 +351,21 @@ function TeamTasksOverview({
           </View>
         ) : (
           <View style={styles.workerList}>
-            {roots.map((root) => (
-              <Fragment key={root.id}>
-                <TeamWorkerCard
-                  worker={root}
-                  live={liveWorkers?.get(root.id)}
-                  nested={false}
-                  canStop={canControl && cyclePhase === "running" && isWorkerStoppable(root.phase)}
-                  stopping={pendingAction === `cancel:${root.id}`}
-                  pendingBusy={pendingAction !== null}
-                  onSelect={onSelectWorker}
-                  onOpenTranscript={onOpenTranscript}
-                  openIsSplit={openIsSplit}
-                  onStop={onStopWorker}
-                />
-                {(childrenMap.get(root.id) ?? []).map((child) => (
-                  <TeamWorkerCard
-                    key={child.id}
-                    worker={child}
-                    live={liveWorkers?.get(child.id)}
-                    nested
-                    canStop={
-                      canControl && cyclePhase === "running" && isWorkerStoppable(child.phase)
-                    }
-                    stopping={pendingAction === `cancel:${child.id}`}
-                    pendingBusy={pendingAction !== null}
-                    onSelect={onSelectWorker}
-                    onOpenTranscript={onOpenTranscript}
-                    openIsSplit={openIsSplit}
-                    onStop={onStopWorker}
-                  />
-                ))}
-              </Fragment>
+            {rows.map(({ worker, nested }) => (
+              <TeamWorkerCard
+                key={worker.id}
+                worker={worker}
+                live={liveWorkers?.get(worker.id)}
+                nested={nested}
+                canStop={canControl && cyclePhase === "running" && isWorkerStoppable(worker.phase)}
+                stopping={pendingAction === `cancel:${worker.id}`}
+                pendingBusy={pendingAction !== null}
+                canCollaborate={canCollaborate}
+                onFeedbackToLead={onFeedbackToLead}
+                onOpenTranscript={onOpenTranscript}
+                openIsSplit={openIsSplit}
+                onStop={onStopWorker}
+              />
             ))}
           </View>
         )}
@@ -408,6 +406,7 @@ export interface TeamWorkbenchProps {
   onControl?: (action: TeamControl) => Promise<void>;
   onCancelWorker?: (id: string) => Promise<void>;
   onReadCycle?: (cycle: number | null) => Promise<TeamView>;
+  liveActivity?: TeamActivityState;
   onReadActivity?: (cycle: number, after?: number) => Promise<TeamActivity>;
   onSendMessage?: (input: {
     to: TeamMessage["to"];
@@ -424,196 +423,10 @@ export interface TeamWorkbenchProps {
   onRetry?: () => void;
 }
 
-function TeamWorkbenchBody({
-  effectiveTab,
-  setupSource,
-  providers,
-  leadRunning,
-  onOpenModels,
-  confirmedSetupView,
-  onConfirmedSetup,
-  shown,
-  cycle,
-  workers,
-  roots,
-  childrenMap,
-  online,
-  canCollaborate,
-  channelPrefill,
-  onClearChannelPrefill,
-  onReadActivity,
-  onSendMessage,
-  onSetNote,
-  onDeleteNote,
-  selectedWorker,
-  serverId,
-  client,
-  pendingApprovals,
-  workerNameById,
-  lead,
-  liveLead,
-  liveLeadActive,
-  leadWaiting,
-  liveWorkers,
-  cyclePhase,
-  isHistorical,
-  canControl,
-  pendingAction,
-  openIsSplit,
-  onSelectWorker,
-  onBackFromWorker,
-  onOpenTranscript,
-  onStopWorker,
-  onFeedbackToLead,
-  onOpenSetup,
-}: {
-  effectiveTab: TeamWorkbenchTab;
-  setupSource?: TeamSetupSource;
-  providers: ProviderSelectorProvider[];
-  leadRunning: boolean;
-  onOpenModels?: () => void;
-  confirmedSetupView: TeamView | null;
-  onConfirmedSetup: (next: TeamView) => void;
-  shown: TeamView | null;
-  cycle: TeamView["cycle"];
-  workers: readonly TeamWorkerView[];
-  roots: readonly TeamWorkerView[];
-  childrenMap: ReadonlyMap<string, TeamWorkerView[]>;
-  online: boolean;
-  canCollaborate: boolean;
-  channelPrefill: string | null;
-  onClearChannelPrefill: () => void;
-  onReadActivity?: TeamWorkbenchProps["onReadActivity"];
-  onSendMessage?: TeamWorkbenchProps["onSendMessage"];
-  onSetNote?: TeamWorkbenchProps["onSetNote"];
-  onDeleteNote?: TeamWorkbenchProps["onDeleteNote"];
-  selectedWorker: TeamWorkerView | null;
-  serverId: string;
-  client: DaemonClient | null;
-  pendingApprovals: readonly PendingPermission[];
-  workerNameById: ReadonlyMap<string, string>;
-  lead?: TeamMemberPresentation;
-  liveLead: TeamMemberPresentation | null;
-  liveLeadActive: boolean;
-  leadWaiting: boolean;
-  liveWorkers?: ReadonlyMap<string, TeamMemberPresentation>;
-  cyclePhase: TeamPhase;
-  isHistorical: boolean;
-  canControl: boolean;
-  pendingAction: string | null;
-  openIsSplit: boolean;
-  onSelectWorker: (id: string) => void;
-  onBackFromWorker: () => void;
-  onOpenTranscript?: (id: string) => void;
-  onStopWorker?: (id: string) => void;
-  onFeedbackToLead: (workerName: string) => void;
-  onOpenSetup: () => void;
-}) {
-  const { t } = useTranslation();
-
-  if (effectiveTab === "setup") {
-    if (!setupSource) {
-      return (
-        <View style={styles.emptyState}>
-          <Text style={styles.mutedText}>{t("teamSetup.unavailable")}</Text>
-        </View>
-      );
-    }
-    return (
-      <TeamSetupEditor
-        source={setupSource}
-        providers={providers}
-        running={leadRunning}
-        onOpenModels={onOpenModels}
-        embedded
-        visible
-        confirmed={confirmedSetupView}
-        onConfirmed={onConfirmedSetup}
-      />
-    );
-  }
-
-  if (effectiveTab === "channel") {
-    if (!shown?.leadId || !onReadActivity || !onSendMessage || !onSetNote || !onDeleteNote) {
-      return (
-        <View style={styles.emptyState}>
-          <Text style={styles.mutedText}>{t("teamTrack.unavailable")}</Text>
-        </View>
-      );
-    }
-    return (
-      <TeamChannelPanel
-        leadId={shown.leadId}
-        leadName={shown.setup.leadName || lead?.name || null}
-        cycleNumber={cycle?.number ?? null}
-        revision={shown.revision}
-        workers={workers}
-        online={online}
-        canCollaborate={canCollaborate}
-        draftPrefill={channelPrefill}
-        onDraftPrefillConsumed={onClearChannelPrefill}
-        onReadActivity={onReadActivity}
-        onSendMessage={onSendMessage}
-        onSetNote={onSetNote}
-        onDeleteNote={onDeleteNote}
-      />
-    );
-  }
-
-  if (selectedWorker) {
-    const workerPermissions = pendingApprovals.filter((item) => item.agentId === selectedWorker.id);
-    return (
-      <TeamWorkerDetailView
-        worker={selectedWorker}
-        live={liveWorkers?.get(selectedWorker.id)}
-        serverId={serverId}
-        client={client}
-        permissions={workerPermissions}
-        canStop={canControl && cyclePhase === "running" && isWorkerStoppable(selectedWorker.phase)}
-        stopping={pendingAction === `cancel:${selectedWorker.id}`}
-        pendingBusy={pendingAction !== null}
-        canCollaborate={canCollaborate}
-        openIsSplit={openIsSplit}
-        onBack={onBackFromWorker}
-        onOpenTranscript={onOpenTranscript}
-        onStop={onStopWorker}
-        onFeedbackToLead={onFeedbackToLead}
-      />
-    );
-  }
-
-  return (
-    <TeamTasksOverview
-      serverId={serverId}
-      client={client}
-      cycle={cycle}
-      roots={roots}
-      childrenMap={childrenMap}
-      pendingApprovals={pendingApprovals}
-      workerNameById={workerNameById}
-      lead={lead}
-      leadDisplayName={shown?.setup.leadName || lead?.name || t("teamTrack.lead")}
-      liveLead={liveLead}
-      liveLeadActive={liveLeadActive}
-      leadWaiting={leadWaiting}
-      liveWorkers={liveWorkers}
-      cyclePhase={cyclePhase}
-      isHistorical={isHistorical}
-      canControl={canControl}
-      canCollaborate={canCollaborate}
-      pendingAction={pendingAction}
-      hasSetupSource={Boolean(setupSource)}
-      openIsSplit={openIsSplit}
-      onSelectWorker={onSelectWorker}
-      onOpenTranscript={onOpenTranscript}
-      onStopWorker={onStopWorker}
-      onOpenSetup={onOpenSetup}
-    />
-  );
-}
-
 function TeamWorkbenchHeader({
   mode,
+  inSheet,
+  compact,
   cycle,
   cyclePhase,
   availableCycles,
@@ -631,6 +444,8 @@ function TeamWorkbenchHeader({
   onClose,
 }: {
   mode: "live" | "draft";
+  inSheet: boolean;
+  compact: boolean;
   cycle: TeamView["cycle"];
   cyclePhase: TeamPhase;
   availableCycles: readonly number[];
@@ -653,10 +468,16 @@ function TeamWorkbenchHeader({
   return (
     <View style={styles.header}>
       <View style={styles.headerTitleRow}>
-        <ThemedUsers size={16} uniProps={primaryIconProps} />
-        <Text style={styles.headerTitle} numberOfLines={1}>
-          {t("teamTrack.workbenchTitle")}
-        </Text>
+        {!inSheet ? (
+          <>
+            <ThemedUsers size={16} uniProps={primaryIconProps} />
+            {!compact || mode === "draft" ? (
+              <Text style={styles.headerTitle} numberOfLines={1}>
+                {t("teamTrack.workbenchTitle")}
+              </Text>
+            ) : null}
+          </>
+        ) : null}
         {mode === "live" && cycle ? (
           <View style={[styles.phaseBadge, phaseTone]}>
             <Text style={styles.phaseBadgeText}>{t(`teamTrack.state.${cyclePhase}`)}</Text>
@@ -671,6 +492,7 @@ function TeamWorkbenchHeader({
             variant={showHistoryPicker ? "secondary" : "ghost"}
             leftIcon={History}
             onPress={onToggleHistory}
+            accessibilityLabel={t("teamTrack.history")}
             testID="team-workbench-history-toggle"
           >
             {cycle ? t("teamTrack.cycle", { cycle: cycle.number }) : t("teamTrack.history")}
@@ -698,9 +520,7 @@ function TeamWorkbenchHeader({
             accessibilityLabel={t("teamTrack.resume")}
             onPress={onResume}
             testID="team-workbench-resume"
-          >
-            {t("teamTrack.resume")}
-          </Button>
+          />
         ) : null}
         {canStop && hasControl ? (
           <Button
@@ -714,96 +534,39 @@ function TeamWorkbenchHeader({
             testID="team-workbench-stop"
           />
         ) : null}
-        <Button
-          size="xs"
-          variant="ghost"
-          leftIcon={PanelRightClose}
-          accessibilityLabel={t("teamTrack.closeWorkbench")}
-          onPress={onClose}
-          testID="team-workbench-close"
-        />
+        {!inSheet ? (
+          <Button
+            size="xs"
+            variant="ghost"
+            leftIcon={PanelRightClose}
+            accessibilityLabel={t("teamTrack.closeWorkbench")}
+            onPress={onClose}
+            testID="team-workbench-close"
+          />
+        ) : null}
       </View>
     </View>
   );
 }
 
-function TeamWorkbenchContent(
-  props: Omit<
-    TeamWorkbenchProps,
-    "open" | "presentation" | "containerWidth" | "width" | "onWidthChange"
-  >,
+type WorkbenchContentProps = Omit<
+  TeamWorkbenchProps,
+  "open" | "containerWidth" | "width" | "onWidthChange"
+> & { compact: boolean };
+
+function usePendingApprovals(
+  workers: readonly TeamWorkerView[],
+  enabled: boolean,
+  serverId?: string,
 ) {
-  const {
-    mode,
-    activeTab,
-    onTabChange,
-    onClose,
-    setupSource,
-    providers,
-    leadRunning = false,
-    onOpenModels,
-    serverId,
-    client = null,
-    view = null,
-    selected = false,
-    runtimeAvailable = true,
-    archived = false,
-    collaborationSupported = true,
-    connection = "ready",
-    error = null,
-    lead,
-    liveWorkers,
-    onOpenWorker,
-    onOpenWorkerSplit,
-    onControl,
-    onCancelWorker,
-    onReadCycle,
-    onReadActivity,
-    onSendMessage,
-    onSetNote,
-    onDeleteNote,
-    onLoadTranscripts,
-    onRetry,
-  } = props;
-  const { t } = useTranslation();
-
-  const [historical, setHistorical] = useState<TeamView | null>(null);
-  const [showHistoryPicker, setShowHistoryPicker] = useState(false);
-  const [selectedWorkerId, setSelectedWorkerId] = useState<string | null>(null);
-  const [channelPrefill, setChannelPrefill] = useState<string | null>(null);
-  const [pendingAction, setPendingAction] = useState<string | null>(null);
-  const [actionError, setActionError] = useState<string | null>(null);
-  const [confirmedSetupView, setConfirmedSetupView] = useState<TeamView | null>(null);
-  const inAction = useRef(false);
-
-  const online = connection === "ready";
-  const shown = historical ?? view;
-  const cycle = shown?.cycle ?? null;
-  const workers = cycle?.workers ?? NO_WORKERS;
-  const { roots, children: childrenMap } = useMemo(() => groupWorkers(workers), [workers]);
-  const { phases, awaitingUser, completed } = useMemo(() => countTeamWorkers(workers), [workers]);
-  const cyclePhase = cycle?.phase ?? "ready";
-  const gate = cycle?.reviewGate;
-  const isHistorical = historical !== null;
-  const liveLead = isHistorical || !selected || !runtimeAvailable ? null : (lead ?? null);
-  const liveLeadActive = Boolean(liveLead?.startedAt || liveLead?.workingIntent);
-  const leadWaiting =
-    cyclePhase === "running" &&
-    !liveLeadActive &&
-    (phases.has("queued") ||
-      phases.has("starting") ||
-      phases.has("running") ||
-      phases.has("waiting_children") ||
-      phases.has("interrupted"));
-
   const waitingWorkerIds = useMemo(() => {
-    if (isHistorical || !selected || archived || !online) return null;
+    if (!enabled) return null;
     const ids = new Set<string>();
     for (const worker of workers) {
       if (worker.approvalStage === "human") ids.add(worker.id);
     }
     return ids.size > 0 ? ids : null;
-  }, [archived, isHistorical, online, selected, workers]);
+  }, [enabled, workers]);
 
   const sessionPendingPermissions = useSessionStore((state) =>
     serverId && waitingWorkerIds ? state.sessions[serverId]?.pendingPermissions : undefined,
@@ -816,12 +579,316 @@ function TeamWorkbenchContent(
     }
     return matched.length > 0 ? matched : EMPTY_PERMISSIONS;
   }, [sessionPendingPermissions, waitingWorkerIds]);
+  return pendingApprovals;
+}
 
-  useEffect(() => {
-    if (selectedWorkerId && !workers.some((worker) => worker.id === selectedWorkerId)) {
-      setSelectedWorkerId(null);
-    }
-  }, [selectedWorkerId, workers]);
+function ReviewGateProgress({ gate }: { gate: NonNullable<TeamView["cycle"]>["reviewGate"] }) {
+  const { t } = useTranslation();
+  if (!gate) return null;
+  return (
+    <View style={styles.gateRow}>
+      <ThemedShieldCheck
+        size={13}
+        uniProps={gate.state === "blocked" ? warningIconProps : primaryIconProps}
+      />
+      <Text style={[styles.gateText, gate.state === "blocked" && styles.resumeWarning]}>
+        {t("teamTrack.gate.title")}: {t(`teamTrack.gate.state.${gate.state}`)} ·{" "}
+        {t("teamTrack.gate.progress", gate)}
+      </Text>
+    </View>
+  );
+}
+
+function TeamProgress({
+  cycle,
+  canResume,
+  error,
+  actionError,
+  onRetry,
+  effectiveTab,
+  onTabChange,
+}: {
+  cycle: TeamView["cycle"];
+  canResume: boolean;
+  error?: string | null;
+  actionError: string | null;
+  onRetry?: () => void;
+  effectiveTab: TeamWorkbenchTab;
+  onTabChange: TeamWorkbenchProps["onTabChange"];
+}) {
+  const { t } = useTranslation();
+  const workers = cycle?.workers ?? NO_WORKERS;
+  const { awaitingUser, completed } = useMemo(() => countTeamWorkers(workers), [workers]);
+  const gate = cycle?.reviewGate;
+  const handleJumpToApprovals = useCallback(() => {
+    onTabChange("live");
+  }, [onTabChange]);
+  const progressRatio = workers.length > 0 ? Math.min(1, completed / workers.length) : 0;
+  const progressFillStyle = useMemo(
+    () => ({ width: `${progressRatio * 100}%` as const }),
+    [progressRatio],
+  );
+  if (!workers.length && !gate && !canResume && !error && !actionError) return null;
+  return (
+    <View style={styles.statusStrip}>
+      {workers.length > 0 ? (
+        <View style={styles.progressSection}>
+          <View style={styles.progressLabels}>
+            <Text style={styles.progressText}>
+              {t("teamTrack.progress", { completed, total: workers.length })}
+            </Text>
+            <View style={styles.progressTrack}>
+              <View style={[styles.progressFill, progressFillStyle]} />
+            </View>
+          </View>
+        </View>
+      ) : null}
+
+      <ReviewGateProgress gate={gate} />
+
+      {awaitingUser > 0 && effectiveTab !== "live" ? (
+        <Pressable
+          accessibilityRole="button"
+          onPress={handleJumpToApprovals}
+          style={styles.approvalJumpBanner}
+        >
+          <ThemedCircleAlert size={14} uniProps={warningIconProps} />
+          <Text style={styles.approvalJumpText}>
+            {t("teamTrack.approvals.sectionTitle", { count: awaitingUser })}
+          </Text>
+        </Pressable>
+      ) : null}
+
+      {canResume ? <Text style={styles.resumeWarning}>{t("teamTrack.resumeWarning")}</Text> : null}
+
+      {error || actionError ? (
+        <View style={styles.errorRow}>
+          <Text style={styles.errorText} accessibilityRole="alert">
+            {actionError ?? error}
+          </Text>
+          {error && onRetry ? (
+            <Button size="xs" variant="ghost" onPress={onRetry}>
+              {t("common.actions.retry")}
+            </Button>
+          ) : null}
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+function TeamWorkbenchTabs({
+  setupSource,
+  liveActivity,
+  view,
+  activeTab,
+  onTabChange,
+}: WorkbenchContentProps) {
+  const { t } = useTranslation();
+  const setup =
+    view?.setup ?? (setupSource && "setup" in setupSource ? setupSource.setup : undefined);
+  const workerProfileCount = setup?.workers.length ?? 1;
+  const unread = liveActivity?.unread ?? 0;
+  const notesChanged = liveActivity?.notesChanged;
+  const tabOptions = useMemo(
+    () => [
+      {
+        value: "live" as const,
+        label: `${t("teamTrack.tabs.live")}${unread ? ` (${unread})` : ""}${notesChanged ? " •" : ""}`,
+        testID: "team-workbench-tab-live",
+      },
+      {
+        value: "setup" as const,
+        label: `${t("teamTrack.tabs.setup")} (${workerProfileCount})`,
+        testID: "team-workbench-tab-setup",
+      },
+    ],
+    [notesChanged, t, unread, workerProfileCount],
+  );
+  return (
+    <ScrollView horizontal style={styles.tabBar} showsHorizontalScrollIndicator={false}>
+      <SegmentedControl
+        size="sm"
+        value={activeTab}
+        options={tabOptions}
+        onValueChange={onTabChange}
+        testID="team-workbench-tabs"
+      />
+    </ScrollView>
+  );
+}
+
+function useCollaboration(
+  workbench: WorkbenchContentProps,
+  shown: TeamView | null,
+  isHistorical: boolean,
+  canControl: boolean,
+) {
+  const { onReadActivity, liveActivity, onSendMessage, onSetNote, onDeleteNote } = workbench;
+  const online = !workbench.connection || workbench.connection === "ready";
+  const collaborationSupported = workbench.collaborationSupported !== false;
+  const cycle = shown?.cycle;
+  const pastActivity = useTeamActivity(
+    isHistorical && collaborationSupported ? shown : null,
+    online,
+    onReadActivity,
+  );
+  const activity = isHistorical ? pastActivity : liveActivity;
+  const showFeed = Boolean(cycle && collaborationSupported && activity && onReadActivity);
+  const canCollaborate =
+    canControl &&
+    showFeed &&
+    Boolean(onSendMessage && onSetNote && onDeleteNote) &&
+    cycle?.phase !== "completed" &&
+    cycle?.phase !== "stopped";
+  return { activity: showFeed ? activity : null, online, canCollaborate };
+}
+
+function TeamLiveView({
+  workbench,
+  shown,
+  isHistorical,
+  canControl,
+  pendingAction,
+  onStopWorker,
+}: {
+  workbench: WorkbenchContentProps;
+  shown: TeamView | null;
+  isHistorical: boolean;
+  canControl: boolean;
+  pendingAction: string | null;
+  onStopWorker: (workerId: string) => void;
+}) {
+  const {
+    serverId,
+    client = null,
+    lead,
+    onSendMessage,
+    onSetNote,
+    onDeleteNote,
+    onCancelWorker,
+    onOpenWorkerSplit,
+    onOpenWorker,
+    onTabChange,
+    setupSource,
+  } = workbench;
+  const { t } = useTranslation();
+  const { activity, online, canCollaborate } = useCollaboration(
+    workbench,
+    shown,
+    isHistorical,
+    canControl,
+  );
+  const cycle = shown?.cycle ?? null;
+  const workers = cycle?.workers ?? NO_WORKERS;
+  const liveLead =
+    !isHistorical && workbench.selected && workbench.runtimeAvailable !== false ? lead : undefined;
+  const liveWorkers = isHistorical ? undefined : workbench.liveWorkers;
+  const pendingApprovals = usePendingApprovals(workers, canControl, serverId);
+  const [channelPrefill, setChannelPrefill] = useState<string | null>(null);
+  const handleOpenSetup = useCallback(() => onTabChange("setup"), [onTabChange]);
+  const handleClearChannelPrefill = useCallback(() => setChannelPrefill(null), []);
+  const handleFeedbackForWorker = useCallback((workerName: string) => {
+    setChannelPrefill(`@${workerName} `);
+  }, []);
+
+  const workerNameById = useMemo(
+    () => new Map(workers.map((worker) => [worker.id, worker.name])),
+    [workers],
+  );
+  const leadDisplayName = shown?.setup.leadName || lead?.name || t("teamTrack.lead");
+  return (
+    <>
+      {pendingApprovals.length > 0 ? (
+        <ScrollView
+          style={styles.approvals}
+          keyboardShouldPersistTaps="handled"
+          testID="team-workbench-approvals"
+        >
+          <View style={styles.approvalContent}>
+            <Text style={styles.approvalSectionTitle}>
+              {t("teamTrack.approvals.sectionTitle", { count: pendingApprovals.length })}
+            </Text>
+            {pendingApprovals.map((permission) => (
+              <TeamInlineApprovalCard
+                key={permission.request.id}
+                serverId={serverId ?? ""}
+                permission={permission}
+                workerName={workerNameById.get(permission.agentId) ?? t("teamTrack.role.worker")}
+                client={client}
+              />
+            ))}
+          </View>
+        </ScrollView>
+      ) : null}
+      <TeamRoster
+        cycle={cycle}
+        lead={lead}
+        leadDisplayName={leadDisplayName}
+        liveLead={liveLead}
+        liveWorkers={workbench.liveWorkers}
+        isHistorical={isHistorical}
+        canControl={canControl}
+        canCollaborate={canCollaborate}
+        pendingAction={pendingAction}
+        hasSetupSource={Boolean(setupSource)}
+        openIsSplit={Boolean(onOpenWorkerSplit)}
+        onOpenTranscript={onOpenWorkerSplit ?? onOpenWorker}
+        onStopWorker={onCancelWorker ? onStopWorker : undefined}
+        onFeedbackToLead={handleFeedbackForWorker}
+        onOpenSetup={handleOpenSetup}
+        hasFeed={Boolean(activity)}
+        hasApprovals={pendingApprovals.length > 0}
+      />
+      {shown && activity ? (
+        <TeamChannelPanel
+          leadId={shown.leadId}
+          leadName={leadDisplayName}
+          workers={workers}
+          liveWorkers={liveWorkers}
+          leadIntent={liveLead?.workingIntent}
+          activity={activity}
+          online={online}
+          canCollaborate={canCollaborate}
+          draftPrefill={channelPrefill}
+          onDraftPrefillConsumed={handleClearChannelPrefill}
+          onSendMessage={onSendMessage}
+          onSetNote={onSetNote}
+          onDeleteNote={onDeleteNote}
+        />
+      ) : null}
+    </>
+  );
+}
+
+function resolveControls(
+  { mode, selected, archived, runtimeAvailable = true }: WorkbenchContentProps,
+  cyclePhase: TeamPhase,
+  online: boolean,
+  isHistorical: boolean,
+) {
+  const canControl = mode === "live" && online && Boolean(selected) && !archived && !isHistorical;
+  const canPause = canControl && cyclePhase === "running";
+  const canResume =
+    canControl && runtimeAvailable && (cyclePhase === "paused" || cyclePhase === "interrupted");
+  const canStop =
+    canControl &&
+    (cyclePhase === "running" ||
+      cyclePhase === "awaiting_user" ||
+      cyclePhase === "pausing" ||
+      cyclePhase === "paused" ||
+      cyclePhase === "interrupted");
+  return { canControl, canPause, canResume, canStop };
+}
+
+function useWorkbenchCycle(props: WorkbenchContentProps, historical: TeamView | null) {
+  const { view = null, connection = "ready", onLoadTranscripts } = props;
+  const online = connection === "ready";
+  const shown = historical ?? view;
+  const cycle = shown?.cycle ?? null;
+  const workers = cycle?.workers ?? NO_WORKERS;
+  const cyclePhase = cycle?.phase ?? "ready";
+  const isHistorical = historical !== null;
 
   useEffect(() => {
     if (!onLoadTranscripts || !shown?.leadId || workers.length === 0 || !online) return undefined;
@@ -833,24 +900,82 @@ function TeamWorkbenchContent(
     ).catch(() => undefined);
     return () => controller.abort();
   }, [onLoadTranscripts, online, shown?.leadId, workers]);
+  const controls = resolveControls(props, cyclePhase, online, isHistorical);
+  return {
+    ...controls,
+    cycle,
+    cyclePhase,
+    isHistorical,
+    shown,
+    availableCycles: shown?.availableCycles ?? [],
+  };
+}
 
-  const selectedWorker = useMemo(
-    () =>
-      selectedWorkerId ? (workers.find((worker) => worker.id === selectedWorkerId) ?? null) : null,
-    [selectedWorkerId, workers],
+function TeamSetupPane({
+  workbench,
+  confirmed,
+  onConfirmed,
+}: {
+  workbench: WorkbenchContentProps;
+  confirmed: TeamView | null;
+  onConfirmed: (view: TeamView) => void;
+}) {
+  const { t } = useTranslation();
+  const { setupSource, providers, leadRunning = false, onOpenModels } = workbench;
+  if (!setupSource) {
+    return (
+      <View style={styles.emptyState}>
+        <Text style={styles.mutedText}>{t("teamSetup.unavailable")}</Text>
+      </View>
+    );
+  }
+  return (
+    <TeamSetupEditor
+      source={setupSource}
+      providers={providers}
+      running={leadRunning}
+      onOpenModels={onOpenModels}
+      embedded
+      visible
+      confirmed={confirmed}
+      onConfirmed={onConfirmed}
+    />
   );
+}
 
-  const canControl = mode === "live" && online && selected && !archived && !isHistorical;
-  const canPause = canControl && cyclePhase === "running";
-  const canResume =
-    canControl && runtimeAvailable && (cyclePhase === "paused" || cyclePhase === "interrupted");
-  const canStop =
-    canControl &&
-    (cyclePhase === "running" ||
-      cyclePhase === "awaiting_user" ||
-      cyclePhase === "pausing" ||
-      cyclePhase === "paused" ||
-      cyclePhase === "interrupted");
+function TeamWorkbenchContent(props: WorkbenchContentProps) {
+  const {
+    mode,
+    presentation,
+    activeTab,
+    onTabChange,
+    onClose,
+    setupSource,
+    view,
+    error,
+    onControl,
+    onCancelWorker,
+    onReadCycle,
+    onRetry,
+  } = props;
+
+  const [historical, setHistorical] = useState<TeamView | null>(null);
+  const {
+    cycle,
+    cyclePhase,
+    shown,
+    availableCycles,
+    isHistorical,
+    canControl,
+    canPause,
+    canResume,
+    canStop,
+  } = useWorkbenchCycle(props, historical);
+  const [showHistoryPicker, setShowHistoryPicker] = useState(false);
+  const [pendingAction, setPendingAction] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+  const [confirmedSetupView, setConfirmedSetupView] = useState<TeamView | null>(null);
+  const inAction = useRef(false);
 
   const runAction = useCallback(async (id: string, action: () => Promise<void>) => {
     if (inAction.current) return;
@@ -873,13 +998,11 @@ function TeamWorkbenchContent(
       setShowHistoryPicker(false);
       if (cycleNumber === null || cycleNumber === view?.cycle?.number) {
         setHistorical(null);
-        setSelectedWorkerId(null);
         return;
       }
       void runAction(`cycle:${cycleNumber}`, async () => {
         const loaded = await onReadCycle(cycleNumber);
         setHistorical(loaded);
-        setSelectedWorkerId(null);
       });
     },
     [onReadCycle, runAction, view?.cycle?.number],
@@ -901,234 +1024,86 @@ function TeamWorkbenchContent(
     },
     [onCancelWorker, runAction],
   );
-  const handleJumpToApprovals = useCallback(() => {
-    setSelectedWorkerId(null);
-    onTabChange("tasks");
-  }, [onTabChange]);
-  const handleTabSelect = useCallback(
-    (next: TeamWorkbenchTab) => {
-      setSelectedWorkerId(null);
-      onTabChange(next);
-    },
-    [onTabChange],
-  );
-  const handleOpenSetup = useCallback(() => onTabChange("setup"), [onTabChange]);
-  const handleBackFromWorker = useCallback(() => setSelectedWorkerId(null), []);
-  const handleClearChannelPrefill = useCallback(() => setChannelPrefill(null), []);
   const handleConfirmedSetup = useCallback((next: TeamView) => {
     setConfirmedSetupView((prev) =>
       !prev || prev.leadId !== next.leadId || next.revision > prev.revision ? next : prev,
     );
   }, []);
-  const handleFeedbackForWorker = useCallback(
-    (workerName: string) => {
-      setChannelPrefill(`@${workerName} `);
-      setSelectedWorkerId(null);
-      onTabChange("channel");
-    },
-    [onTabChange],
-  );
-
-  const workerNameById = useMemo(
-    () => new Map(workers.map((worker) => [worker.id, worker.name])),
-    [workers],
-  );
-  const canCollaborate =
-    mode === "live" &&
-    collaborationSupported &&
-    online &&
-    selected &&
-    !archived &&
-    !isHistorical &&
-    cycle !== null &&
-    cycle.phase !== "completed" &&
-    cycle.phase !== "stopped";
-
-  const setup =
-    shown?.setup ?? (setupSource && "setup" in setupSource ? setupSource.setup : undefined);
-  const workerProfileCount = setup?.workers.length ?? 1;
-  const availableCycles = shown?.availableCycles ?? [];
   const effectiveTab: TeamWorkbenchTab = mode === "draft" ? "setup" : activeTab;
-  const progressRatio = workers.length > 0 ? Math.min(1, completed / workers.length) : 0;
-  const progressFillStyle = useMemo(
-    () => ({ width: `${progressRatio * 100}%` as const }),
-    [progressRatio],
-  );
-  const tabOptions = useMemo(
-    () => [
-      {
-        value: "tasks" as const,
-        label:
-          workers.length > 0
-            ? `${t("teamTrack.tabs.tasks")} (${completed}/${workers.length})`
-            : t("teamTrack.tabs.tasks"),
-        testID: "team-workbench-tab-tasks",
-      },
-      {
-        value: "channel" as const,
-        label: t("teamTrack.tabs.channel"),
-        testID: "team-workbench-tab-channel",
-      },
-      {
-        value: "setup" as const,
-        label: `${t("teamTrack.tabs.setup")} (${workerProfileCount})`,
-        testID: "team-workbench-tab-setup",
-      },
-    ],
-    [completed, t, workerProfileCount, workers.length],
-  );
-  const showStatusStrip =
-    mode === "live" && (workers.length > 0 || gate || awaitingUser > 0 || error || actionError);
+  const inSheet = presentation === "sheet";
 
   return (
     <View style={styles.panel} testID="team-workbench">
-      <TeamWorkbenchHeader
-        mode={mode}
-        cycle={cycle}
-        cyclePhase={cyclePhase}
-        availableCycles={availableCycles}
-        showHistoryPicker={showHistoryPicker}
-        canPause={canPause}
-        canResume={canResume}
-        canStop={canStop}
-        pendingAction={pendingAction}
-        hasReadCycle={Boolean(onReadCycle)}
-        hasControl={Boolean(onControl)}
-        onToggleHistory={handleToggleHistory}
-        onPause={handlePause}
-        onResume={handleResume}
-        onStop={handleStop}
-        onClose={onClose}
-      />
+      {!(inSheet && mode === "draft") ? (
+        <TeamWorkbenchHeader
+          mode={mode}
+          inSheet={inSheet}
+          compact={props.compact}
+          cycle={cycle}
+          cyclePhase={cyclePhase}
+          availableCycles={availableCycles}
+          showHistoryPicker={showHistoryPicker}
+          canPause={canPause}
+          canResume={canResume}
+          canStop={canStop}
+          pendingAction={pendingAction}
+          hasReadCycle={Boolean(onReadCycle)}
+          hasControl={Boolean(onControl)}
+          onToggleHistory={handleToggleHistory}
+          onPause={handlePause}
+          onResume={handleResume}
+          onStop={handleStop}
+          onClose={onClose}
+        />
+      ) : null}
 
       {showHistoryPicker && availableCycles.length > 1 ? (
-        <View style={styles.historyStrip} testID="team-workbench-history-strip">
-          {availableCycles.map((number) => (
-            <HistoryCycleChip
-              key={number}
-              number={number}
-              active={cycle?.number === number}
-              isCurrent={view?.cycle?.number === number}
-              onSelect={selectHistoryCycle}
-            />
-          ))}
-        </View>
+        <ScrollView horizontal style={styles.historyScroll} showsHorizontalScrollIndicator={false}>
+          <View style={styles.historyStrip} testID="team-workbench-history-strip">
+            {availableCycles.map((number) => (
+              <HistoryCycleChip
+                key={number}
+                number={number}
+                active={cycle?.number === number}
+                isCurrent={view?.cycle?.number === number}
+                onSelect={selectHistoryCycle}
+              />
+            ))}
+          </View>
+        </ScrollView>
       ) : null}
 
-      {showStatusStrip ? (
-        <View style={styles.statusStrip}>
-          {workers.length > 0 ? (
-            <View style={styles.progressSection}>
-              <View style={styles.progressLabels}>
-                <Text style={styles.progressText}>
-                  {t("teamTrack.progress", { completed, total: workers.length })}
-                </Text>
-                <Text style={styles.summaryMetaText}>
-                  {t("teamSetup.summaryBar", { workers: workerProfileCount })}
-                </Text>
-              </View>
-              <View style={styles.progressTrack}>
-                <View style={[styles.progressFill, progressFillStyle]} />
-              </View>
-            </View>
-          ) : null}
-
-          {gate ? (
-            <View style={styles.gateRow}>
-              <ThemedShieldCheck size={13} uniProps={primaryIconProps} />
-              <Text style={styles.gateText}>
-                {t("teamTrack.gate.title")}: {t(`teamTrack.gate.state.${gate.state}`)} ·{" "}
-                {t("teamTrack.gate.progress", gate)}
-              </Text>
-            </View>
-          ) : null}
-
-          {awaitingUser > 0 && effectiveTab !== "tasks" ? (
-            <Pressable
-              accessibilityRole="button"
-              onPress={handleJumpToApprovals}
-              style={styles.approvalJumpBanner}
-            >
-              <ThemedCircleAlert size={14} uniProps={warningIconProps} />
-              <Text style={styles.approvalJumpText}>
-                {t("teamTrack.approvals.sectionTitle", { count: awaitingUser })}
-              </Text>
-            </Pressable>
-          ) : null}
-
-          {canResume ? <Text style={styles.resumeWarning}>{t("teamTrack.resumeWarning")}</Text> : null}
-
-          {error || actionError ? (
-            <View style={styles.errorRow}>
-              <Text style={styles.errorText} accessibilityRole="alert">
-                {actionError ?? error}
-              </Text>
-              {error && onRetry ? (
-                <Button size="xs" variant="ghost" onPress={onRetry}>
-                  {t("common.actions.retry")}
-                </Button>
-              ) : null}
-            </View>
-          ) : null}
-        </View>
-      ) : null}
-
+      {mode === "live" && setupSource ? <TeamWorkbenchTabs {...props} /> : null}
       {mode === "live" ? (
-        <View style={styles.tabBar}>
-          <SegmentedControl
-            size="sm"
-            value={effectiveTab}
-            options={tabOptions}
-            onValueChange={handleTabSelect}
-            testID="team-workbench-tabs"
-          />
-        </View>
+        <TeamProgress
+          cycle={cycle}
+          canResume={canResume}
+          error={error}
+          actionError={actionError}
+          onRetry={onRetry}
+          effectiveTab={effectiveTab}
+          onTabChange={onTabChange}
+        />
       ) : null}
 
       <View style={styles.body}>
-        <TeamWorkbenchBody
-          effectiveTab={effectiveTab}
-          setupSource={setupSource}
-          providers={providers}
-          leadRunning={leadRunning}
-          onOpenModels={onOpenModels}
-          confirmedSetupView={confirmedSetupView}
-          onConfirmedSetup={handleConfirmedSetup}
-          shown={shown}
-          cycle={cycle}
-          workers={workers}
-          roots={roots}
-          childrenMap={childrenMap}
-          online={online}
-          canCollaborate={canCollaborate}
-          channelPrefill={channelPrefill}
-          onClearChannelPrefill={handleClearChannelPrefill}
-          onReadActivity={onReadActivity}
-          onSendMessage={onSendMessage}
-          onSetNote={onSetNote}
-          onDeleteNote={onDeleteNote}
-          selectedWorker={selectedWorker}
-          serverId={serverId ?? ""}
-          client={client}
-          pendingApprovals={pendingApprovals}
-          workerNameById={workerNameById}
-          lead={lead}
-          liveLead={liveLead}
-          liveLeadActive={liveLeadActive}
-          leadWaiting={leadWaiting}
-          liveWorkers={liveWorkers}
-          cyclePhase={cyclePhase}
-          isHistorical={isHistorical}
-          canControl={canControl}
-          pendingAction={pendingAction}
-          openIsSplit={Boolean(onOpenWorkerSplit)}
-          onSelectWorker={setSelectedWorkerId}
-          onBackFromWorker={handleBackFromWorker}
-          onOpenTranscript={onOpenWorkerSplit ?? onOpenWorker}
-          onStopWorker={onCancelWorker ? handleStopWorker : undefined}
-          onFeedbackToLead={handleFeedbackForWorker}
-          onOpenSetup={handleOpenSetup}
-        />
+        {effectiveTab === "setup" ? (
+          <TeamSetupPane
+            workbench={props}
+            confirmed={confirmedSetupView}
+            onConfirmed={handleConfirmedSetup}
+          />
+        ) : (
+          <TeamLiveView
+            key={`${shown?.leadId}:${cycle?.number}`}
+            workbench={props}
+            shown={shown}
+            isHistorical={isHistorical}
+            canControl={canControl}
+            pendingAction={pendingAction}
+            onStopWorker={handleStopWorker}
+          />
+        )}
       </View>
     </View>
   );
@@ -1182,6 +1157,8 @@ export function TeamWorkbench(props: TeamWorkbenchProps) {
 
   const animatedColumnStyle = useAnimatedStyle(() => ({ width: resizeWidth.value }));
   const sheetHeader = useMemo(() => ({ title: t("teamTrack.workbenchTitle") }), [t]);
+  const { height } = useWindowDimensions();
+  const sheetSize = useMemo(() => ({ height: Math.min(780, height * 0.72) }), [height]);
 
   if (!open) return null;
 
@@ -1191,10 +1168,14 @@ export function TeamWorkbench(props: TeamWorkbenchProps) {
         header={sheetHeader}
         visible={open}
         onClose={onClose}
+        scrollable={false}
+        density="compact"
+        snapPoints={SHEET_SNAP_POINTS}
+        contentStyle={styles.sheetContent}
         testID="team-workbench-sheet"
       >
-        <View style={styles.sheetContainer}>
-          <TeamWorkbenchContent {...props} />
+        <View style={[styles.sheetContainer, sheetSize]}>
+          <TeamWorkbenchContent {...props} compact />
         </View>
       </AdaptiveModalSheet>
     );
@@ -1208,7 +1189,7 @@ export function TeamWorkbench(props: TeamWorkbenchProps) {
         pressed={resizePressed}
         testID="team-workbench-resize-handle"
       />
-      <TeamWorkbenchContent {...props} />
+      <TeamWorkbenchContent {...props} compact={visibleWidth < 400} />
     </Animated.View>
   );
 }
@@ -1222,9 +1203,14 @@ const styles = StyleSheet.create((theme) => ({
     borderLeftColor: theme.colors.border,
     backgroundColor: theme.colors.surface1,
   },
+  sheetContent: {
+    padding: 0,
+    minHeight: 0,
+  },
   sheetContainer: {
-    minHeight: 460,
-    flex: 1,
+    minHeight: 0,
+    flexGrow: 1,
+    flexShrink: 1,
   },
   panel: {
     flex: 1,
@@ -1288,9 +1274,13 @@ const styles = StyleSheet.create((theme) => ({
     fontSize: 11,
     fontWeight: theme.fontWeight.medium,
   },
+  historyScroll: {
+    flexGrow: 0,
+    flexShrink: 0,
+    backgroundColor: theme.colors.surface0,
+  },
   historyStrip: {
     flexDirection: "row",
-    flexWrap: "wrap",
     gap: theme.spacing[1],
     paddingHorizontal: theme.spacing[3],
     paddingVertical: theme.spacing[2],
@@ -1340,11 +1330,8 @@ const styles = StyleSheet.create((theme) => ({
     fontSize: theme.fontSize.sm,
     fontWeight: theme.fontWeight.medium,
   },
-  summaryMetaText: {
-    color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.sm,
-  },
   progressTrack: {
+    flex: 1,
     height: 4,
     borderRadius: theme.borderRadius.full,
     backgroundColor: theme.colors.surface2,
@@ -1393,8 +1380,11 @@ const styles = StyleSheet.create((theme) => ({
     gap: theme.spacing[2],
   },
   tabBar: {
-    paddingHorizontal: theme.spacing[3],
-    paddingVertical: theme.spacing[2],
+    flexGrow: 0,
+    flexShrink: 0,
+    backgroundColor: theme.colors.surface0,
+    paddingHorizontal: theme.spacing[2],
+    paddingVertical: theme.spacing[1],
     borderBottomWidth: theme.borderWidth[1],
     borderBottomColor: theme.colors.border,
   },
@@ -1402,13 +1392,27 @@ const styles = StyleSheet.create((theme) => ({
     flex: 1,
     minHeight: 0,
   },
-  bodyScroll: {
-    flex: 1,
-    minHeight: 0,
+  approvals: {
+    maxHeight: "30%",
+    flexGrow: 0,
   },
-  bodyContent: {
-    padding: theme.spacing[3],
-    gap: theme.spacing[3],
+  approvalContent: {
+    padding: theme.spacing[2],
+    gap: theme.spacing[1],
+  },
+  roster: {
+    flexGrow: 0,
+    maxHeight: "48%",
+    minHeight: 0,
+    backgroundColor: theme.colors.surface0,
+  },
+  shortRoster: {
+    maxHeight: "24%",
+  },
+  rosterContent: {
+    paddingHorizontal: theme.spacing[3],
+    paddingVertical: theme.spacing[1.5],
+    gap: theme.spacing[1],
   },
   emptyState: {
     flex: 1,
@@ -1426,14 +1430,11 @@ const styles = StyleSheet.create((theme) => ({
     alignItems: "flex-start",
   },
   leadCard: {
-    gap: theme.spacing[1],
-    padding: theme.spacing[3],
-    borderRadius: theme.borderRadius.lg,
-    borderWidth: theme.borderWidth[1],
-    borderColor: theme.colors.border,
-    backgroundColor: theme.colors.surface0,
+    gap: 2,
+    paddingVertical: theme.spacing[1],
   },
   leadCardTitle: {
+    flex: 1,
     color: theme.colors.foreground,
     fontSize: theme.fontSize.sm,
     fontWeight: theme.fontWeight.semibold,
@@ -1442,10 +1443,13 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.sm,
     lineHeight: 17,
-    paddingTop: theme.spacing[1],
+    paddingStart: 23,
   },
   workerList: {
-    gap: theme.spacing[2],
+    marginStart: 7,
+    paddingStart: theme.spacing[2],
+    borderStartWidth: theme.borderWidth[1],
+    borderStartColor: theme.colors.borderAccent,
   },
   workerHeaderRow: {
     flexDirection: "row",
@@ -1453,38 +1457,10 @@ const styles = StyleSheet.create((theme) => ({
     justifyContent: "space-between",
     gap: theme.spacing[2],
   },
-  workerTitleGroup: {
-    flex: 1,
-    minWidth: 0,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: theme.spacing[2],
-  },
   workerPhaseText: {
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.sm,
-    flexShrink: 0,
-  },
-  engineBadge: {
-    paddingHorizontal: theme.spacing[2],
-    paddingVertical: 2,
-    borderRadius: theme.borderRadius.sm,
-    backgroundColor: theme.colors.surface2,
-  },
-  engineBadgeAgy: {
-    backgroundColor: theme.colors.accent,
-  },
-  engineBadgeText: {
-    color: theme.colors.foreground,
-    fontSize: 11,
-    fontWeight: theme.fontWeight.semibold,
-  },
-  engineBadgeTextAgy: {
-    color: theme.colors.accentForeground,
-  },
-  modelLabel: {
-    color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.sm,
+    maxWidth: "45%",
     flexShrink: 1,
   },
   detailSection: {

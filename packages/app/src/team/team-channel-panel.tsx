@@ -2,39 +2,48 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
-import { Pencil, Plus, Send, StickyNote, Trash2 } from "lucide-react-native";
 import {
-  TEAM_USER_SENDER_ID,
-  type TeamActivity,
-  type TeamMessage,
-  type TeamNote,
-  type TeamWorkerView,
+  Activity,
+  ChevronDown,
+  ChevronRight,
+  Pencil,
+  Plus,
+  Pin,
+  Trash2,
+} from "lucide-react-native";
+import type {
+  TeamActivity,
+  TeamMessage,
+  TeamNote,
+  TeamWorkerView,
 } from "@omp-desktop/protocol/agent-team";
-import { setCssColorAlpha } from "@/appearance/color";
 import { Button } from "@/components/ui/button";
-import { Switch } from "@/components/ui/switch";
-import { EditingTextInput, type EditingTextInputHandle } from "@/components/ui/text-input";
+import { EditingTextInput } from "@/components/ui/text-input";
 import type { Theme } from "@/styles/theme";
 import { toErrorMessage } from "@/utils/error-messages";
+import { TeamActivityFeed } from "./team-activity-feed";
+import { TeamMessageComposer } from "./team-message-composer";
+import type { TeamMemberPresentation } from "./team-worker-views";
+import type { TeamActivityState } from "./use-team-activity";
 
-export interface TeamChannelPanelProps {
+interface TeamChannelPanelProps {
   leadId: string;
-  leadName?: string | null;
-  cycleNumber: number | null;
-  revision: number;
+  leadName: string;
+  leadIntent?: string | null;
+  liveWorkers?: ReadonlyMap<string, TeamMemberPresentation>;
+  activity: TeamActivityState;
   workers: readonly TeamWorkerView[];
   online: boolean;
   canCollaborate: boolean;
   draftPrefill?: string | null;
   onDraftPrefillConsumed?: () => void;
-  onReadActivity: (cycle: number, after?: number) => Promise<TeamActivity>;
-  onSendMessage: (input: {
+  onSendMessage?: (input: {
     to: TeamMessage["to"];
     text: string;
     urgent?: boolean;
   }) => Promise<TeamActivity>;
-  onSetNote: (input: { key: string; value: string }) => Promise<TeamActivity>;
-  onDeleteNote: (key: string) => Promise<TeamActivity>;
+  onSetNote?: (input: { key: string; value: string }) => Promise<TeamActivity>;
+  onDeleteNote?: (key: string) => Promise<TeamActivity>;
 }
 
 interface NoteDraftState {
@@ -44,14 +53,11 @@ interface NoteDraftState {
   resetKey: number;
 }
 
-const ThemedStickyNote = withUnistyles(StickyNote);
-const TeamMessageInput = withUnistyles(EditingTextInput, (theme) => ({
-  // Light theme's muted text falls below 4.5:1 on the composer's surface1.
-  placeholderTextColor:
-    theme.colorScheme === "light"
-      ? setCssColorAlpha(theme.colors.foreground, 0.65)
-      : theme.colors.foregroundMuted,
-}));
+const ThemedPin = withUnistyles(Pin);
+const ThemedActivity = withUnistyles(Activity);
+const ThemedChevronDown = withUnistyles(ChevronDown);
+const ThemedChevronRight = withUnistyles(ChevronRight);
+const accentIconProps = (theme: Theme) => ({ color: theme.colors.accent });
 const mutedIconProps = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 
 function NoteCardItem({
@@ -173,78 +179,36 @@ function NoteEditorCard({
   );
 }
 
-function MessageCardItem({
-  message,
-  leadId,
-  senderLabel,
-  recipientLabel,
+function NotesToggle({
+  notesOpen,
+  notesChanged,
+  toggleNotes,
+  notes,
 }: {
-  message: TeamMessage;
-  leadId: string;
-  senderLabel: string;
-  recipientLabel: string;
+  notesOpen: boolean;
+  notesChanged: boolean;
+  toggleNotes: () => void;
+  notes: readonly TeamNote[];
 }) {
   const { t } = useTranslation();
-  const isUser = message.senderId === TEAM_USER_SENDER_ID;
-  const isLead = message.senderId === leadId;
-  let badgeStyle = styles.workerBadge;
-  if (isUser) badgeStyle = styles.userBadge;
-  else if (isLead) badgeStyle = styles.leadBadge;
-
-  return (
-    <View
-      style={[styles.messageCard, isUser ? styles.userMessageCard : null]}
-      testID={`team-message-${message.seq}`}
-    >
-      <View style={styles.messageHeader}>
-        <View style={styles.messageRoute}>
-          <View style={[styles.senderBadge, badgeStyle]}>
-            <Text style={[styles.senderBadgeText, isUser ? styles.userBadgeText : null]}>
-              {senderLabel}
-            </Text>
-          </View>
-          <Text style={styles.arrow}>→</Text>
-          <Text style={styles.recipientText} numberOfLines={1}>
-            {recipientLabel}
-          </Text>
-        </View>
-        {message.urgent ? (
-          <View style={styles.urgentBadge}>
-            <Text style={styles.urgentText}>{t("teamTrack.urgent")}</Text>
-          </View>
-        ) : null}
-      </View>
-      <Text style={styles.messageText} selectable>
-        {message.text}
-      </Text>
-    </View>
-  );
-}
-
-function RecipientChip({
-  id,
-  label,
-  selected,
-  onSelect,
-}: {
-  id: TeamMessage["to"];
-  label: string;
-  selected: boolean;
-  onSelect: (target: TeamMessage["to"]) => void;
-}) {
-  const accessibilityState = useMemo(() => ({ selected }), [selected]);
-  const handlePress = useCallback(() => onSelect(id), [id, onSelect]);
+  const disclosureState = useMemo(() => ({ expanded: notesOpen }), [notesOpen]);
+  const notesLabel = t(notesChanged ? "teamTrack.notesChanged" : "teamTrack.notes");
+  const noteIconProps = notesChanged ? accentIconProps : mutedIconProps;
+  const Chevron = notesOpen ? ThemedChevronDown : ThemedChevronRight;
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityState={accessibilityState}
-      onPress={handlePress}
-      style={[styles.chip, selected ? styles.chipSelected : null]}
-      testID={`team-channel-target-${id}`}
+      accessibilityState={disclosureState}
+      accessibilityLabel={notesLabel}
+      onPress={toggleNotes}
+      style={styles.pin}
+      testID="team-notes-toggle"
     >
-      <Text style={[styles.chipText, selected ? styles.chipTextSelected : null]} numberOfLines={1}>
-        {label}
+      <ThemedPin size={13} uniProps={noteIconProps} />
+      <Text style={[styles.muted, notesChanged && styles.updated]} numberOfLines={1}>
+        {t("teamTrack.notes")} · {notes.length}
       </Text>
+      <Chevron size={14} uniProps={mutedIconProps} />
     </Pressable>
   );
 }
@@ -252,167 +216,42 @@ function RecipientChip({
 export function TeamChannelPanel({
   leadId,
   leadName,
-  cycleNumber,
-  revision,
+  leadIntent,
+  liveWorkers,
+  activity,
   workers,
   online,
   canCollaborate,
   draftPrefill,
   onDraftPrefillConsumed,
-  onReadActivity,
   onSendMessage,
   onSetNote,
   onDeleteNote,
 }: TeamChannelPanelProps) {
   const { t } = useTranslation();
-  const [activity, setActivity] = useState<TeamActivity | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [loadingMore, setLoadingMore] = useState(false);
-  const [loadError, setLoadError] = useState<string | null>(null);
-  const [reloadNonce, setReloadNonce] = useState(0);
-
-  const [recipient, setRecipient] = useState<TeamMessage["to"]>("lead");
-  const [urgent, setUrgent] = useState(true);
-  const [messageText, setMessageText] = useState("");
-  const [sendingMessage, setSendingMessage] = useState(false);
-  const [composerError, setComposerError] = useState<string | null>(null);
-  const messageInputRef = useRef<EditingTextInputHandle>(null);
-
+  const { data, error: loadError, retry, onActivity, notesChanged, markNotesRead } = activity;
+  const [notesOpen, setNotesOpen] = useState(false);
+  const toggleNotes = useCallback(() => setNotesOpen((open) => !open), []);
+  const notesScroll = useRef<ScrollView>(null);
   const [noteEditor, setNoteEditor] = useState<NoteDraftState | null>(null);
   const [savingNote, setSavingNote] = useState(false);
   const [deletingKey, setDeletingKey] = useState<string | null>(null);
   const [noteError, setNoteError] = useState<string | null>(null);
 
-  const requestSeq = useRef(0);
   const noteResetCounter = useRef(0);
 
   useEffect(() => {
-    if (!draftPrefill) return;
-    setRecipient("lead");
-    setUrgent(true);
-    setMessageText((current) => {
-      const next = current.trim().length > 0 ? `${current.trimEnd()} ${draftPrefill}` : draftPrefill;
-      messageInputRef.current?.replaceText(next);
-      return next;
-    });
-    onDraftPrefillConsumed?.();
-  }, [draftPrefill, onDraftPrefillConsumed]);
-
-  useEffect(() => {
-    if (cycleNumber === null) {
-      setActivity(null);
-      setLoadError(null);
-      return undefined;
-    }
-    if (!online) return undefined;
-    const seq = ++requestSeq.current;
-    let cancelled = false;
-    setLoading(true);
-    setLoadError(null);
-    void (async () => {
-      try {
-        const next = await onReadActivity(cycleNumber);
-        if (!cancelled && requestSeq.current === seq) setActivity(next);
-      } catch (failure) {
-        if (!cancelled && requestSeq.current === seq) setLoadError(toErrorMessage(failure));
-      } finally {
-        if (!cancelled && requestSeq.current === seq) setLoading(false);
-      }
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [cycleNumber, onReadActivity, online, reloadNonce, revision]);
-
-  const activeWorkers = useMemo(
-    () => workers.filter((worker) => worker.phase !== "canceled"),
-    [workers],
-  );
-
-  useEffect(() => {
-    if (
-      recipient !== "lead" &&
-      recipient !== "all" &&
-      !activeWorkers.some((worker) => worker.id === recipient)
-    ) {
-      setRecipient("lead");
-      setUrgent(true);
-    }
-  }, [activeWorkers, recipient]);
-
-  const memberName = useCallback(
-    (id: string) => {
-      if (id === TEAM_USER_SENDER_ID) return t("teamTrack.you");
-      if (id === leadId || id === "lead") return leadName?.trim() || t("teamTrack.lead");
-      if (id === "all") return t("teamTrack.all");
-      return workers.find((worker) => worker.id === id)?.name ?? id;
-    },
-    [leadId, leadName, t, workers],
-  );
-
-  const handleRetry = useCallback(() => setReloadNonce((n) => n + 1), []);
-  const handleSelectRecipient = useCallback((target: TeamMessage["to"]) => {
-    setRecipient(target);
-    if (target === "lead") setUrgent(true);
-    else if (target !== "all") setUrgent(false);
-  }, []);
-
-  const handleLoadMore = useCallback(() => {
-    if (cycleNumber === null || !activity?.hasMore || activity.nextCursor === null || loadingMore) {
-      return;
-    }
-    setLoadingMore(true);
-    setLoadError(null);
-    const cursor = activity.nextCursor;
-    void (async () => {
-      try {
-        const page = await onReadActivity(cycleNumber, cursor);
-        setActivity((current) => {
-          if (!current || current.cycle !== page.cycle) return page;
-          const seen = new Set(current.messages.map((item) => item.seq));
-          return {
-            ...page,
-            messages: [...current.messages, ...page.messages.filter((item) => !seen.has(item.seq))],
-          };
-        });
-      } catch (failure) {
-        setLoadError(toErrorMessage(failure));
-      } finally {
-        setLoadingMore(false);
-      }
-    })();
-  }, [activity, cycleNumber, loadingMore, onReadActivity]);
-
-  const canWakeLead = recipient === "lead" || recipient === "all";
-
-  const handleSendMessage = useCallback(() => {
-    const trimmed = messageText.trim();
-    if (!trimmed || !canCollaborate || sendingMessage) return;
-    setSendingMessage(true);
-    setComposerError(null);
-    void (async () => {
-      try {
-        const next = await onSendMessage({
-          to: recipient,
-          text: trimmed,
-          urgent: canWakeLead ? urgent : false,
-        });
-        setActivity(next);
-        setMessageText("");
-        messageInputRef.current?.replaceText("");
-      } catch (failure) {
-        setComposerError(toErrorMessage(failure));
-      } finally {
-        setSendingMessage(false);
-      }
-    })();
-  }, [canCollaborate, canWakeLead, messageText, onSendMessage, recipient, sendingMessage, urgent]);
+    if (notesOpen) markNotesRead();
+  }, [markNotesRead, notesOpen]);
 
   const handleOpenAddNote = useCallback(() => {
+    setNotesOpen(true);
+    notesScroll.current?.scrollTo({ y: 0, animated: false });
     setNoteError(null);
     setNoteEditor({ mode: "create", key: "", value: "", resetKey: ++noteResetCounter.current });
   }, []);
   const handleEditNote = useCallback((note: TeamNote) => {
+    notesScroll.current?.scrollTo({ y: 0, animated: false });
     setNoteError(null);
     setNoteEditor({
       mode: "edit",
@@ -433,7 +272,7 @@ export function TeamChannelPanel({
   }, []);
 
   const handleSaveNote = useCallback(() => {
-    if (!noteEditor || !canCollaborate || savingNote) return;
+    if (!noteEditor || !canCollaborate || !onSetNote || savingNote) return;
     const key = noteEditor.key.trim();
     const value = noteEditor.value.trim();
     if (!key || !value) return;
@@ -442,7 +281,7 @@ export function TeamChannelPanel({
     void (async () => {
       try {
         const next = await onSetNote({ key, value });
-        setActivity(next);
+        onActivity(next);
         setNoteEditor(null);
       } catch (failure) {
         setNoteError(toErrorMessage(failure));
@@ -450,17 +289,17 @@ export function TeamChannelPanel({
         setSavingNote(false);
       }
     })();
-  }, [canCollaborate, noteEditor, onSetNote, savingNote]);
+  }, [canCollaborate, noteEditor, onActivity, onSetNote, savingNote]);
 
   const handleDeleteNote = useCallback(
     (key: string) => {
-      if (!canCollaborate || deletingKey !== null) return;
+      if (!canCollaborate || !onDeleteNote || deletingKey !== null) return;
       setDeletingKey(key);
       setNoteError(null);
       void (async () => {
         try {
           const next = await onDeleteNote(key);
-          setActivity(next);
+          onActivity(next);
           setNoteEditor((current) => (current?.key === key ? null : current));
         } catch (failure) {
           setNoteError(toErrorMessage(failure));
@@ -469,210 +308,108 @@ export function TeamChannelPanel({
         }
       })();
     },
-    [canCollaborate, deletingKey, onDeleteNote],
+    [canCollaborate, deletingKey, onActivity, onDeleteNote],
   );
 
-  const recipientOptions = useMemo<Array<{ id: TeamMessage["to"]; label: string }>>(
-    () => [
-      { id: "lead", label: t("teamTrack.channel.toLead") },
-      { id: "all", label: t("teamTrack.channel.toAll") },
-      ...activeWorkers.map((worker) => ({ id: worker.id, label: worker.name })),
-    ],
-    [activeWorkers, t],
-  );
-
-  if (cycleNumber === null) {
-    return (
-      <View style={styles.emptyContainer} testID="team-channel-empty">
-        <Text style={styles.muted}>{t("teamTrack.channel.readOnlyHint")}</Text>
-      </View>
-    );
-  }
-
-  const messages = activity?.messages ?? [];
-  const notes: readonly TeamNote[] = activity?.notes ?? [];
+  const notes = data?.notes ?? [];
   const noteControlsDisabled = savingNote || deletingKey !== null;
 
   return (
     <View style={styles.root} testID="team-channel-panel">
-      <ScrollView
-        style={styles.scroll}
-        contentContainerStyle={styles.scrollContent}
-        keyboardShouldPersistTaps="handled"
-      >
-        {loadError ? (
-          <View style={styles.errorBanner}>
-            <Text style={styles.errorText} accessibilityRole="alert">
-              {loadError}
-            </Text>
-            <Button size="xs" variant="ghost" disabled={!online} onPress={handleRetry}>
-              {t("common.actions.retry")}
-            </Button>
-          </View>
+      <View style={styles.sectionHeader}>
+        <ThemedActivity size={15} uniProps={online ? accentIconProps : mutedIconProps} />
+        <Text style={styles.sectionTitle} numberOfLines={1}>
+          {t("teamTrack.feed")}
+        </Text>
+        <NotesToggle
+          notesOpen={notesOpen}
+          notesChanged={notesChanged}
+          toggleNotes={toggleNotes}
+          notes={notes}
+        />
+        {canCollaborate ? (
+          <Button
+            size="xs"
+            variant="ghost"
+            leftIcon={Plus}
+            accessibilityLabel={t("teamTrack.channel.addNote")}
+            disabled={noteControlsDisabled || Boolean(noteEditor)}
+            onPress={handleOpenAddNote}
+            testID="team-note-add-button"
+          />
         ) : null}
-
-        <View style={styles.section} testID="team-channel-notes-section">
-          <View style={styles.sectionHeader}>
-            <View style={styles.sectionTitleRow}>
-              <ThemedStickyNote size={14} uniProps={mutedIconProps} />
-              <Text style={styles.sectionTitle}>
-                {t("teamTrack.notes")} ({notes.length})
-              </Text>
-            </View>
-            {canCollaborate && noteEditor?.mode !== "create" ? (
-              <Button
-                size="xs"
-                variant="secondary"
-                leftIcon={Plus}
-                onPress={handleOpenAddNote}
-                testID="team-note-add-button"
-              >
-                {t("teamTrack.channel.addNote")}
-              </Button>
-            ) : null}
-          </View>
-          <Text style={styles.sectionHint}>{t("teamTrack.channel.notesHint")}</Text>
-
-          {noteEditor ? (
-            <NoteEditorCard
-              draft={noteEditor}
-              saving={savingNote}
-              error={noteError}
-              onChangeKey={handleChangeNoteKey}
-              onChangeValue={handleChangeNoteValue}
-              onSave={handleSaveNote}
-              onCancel={handleCancelNote}
-            />
-          ) : null}
-
-          {notes.length === 0 && !noteEditor ? (
-            <Text style={styles.muted}>{t("teamTrack.noNotes")}</Text>
-          ) : (
-            <View style={styles.cardList}>
-              {notes.map((note) => (
-                <NoteCardItem
-                  key={note.key}
-                  note={note}
-                  canCollaborate={canCollaborate}
-                  disabled={noteControlsDisabled}
-                  deleting={deletingKey === note.key}
-                  onEdit={handleEditNote}
-                  onDelete={handleDeleteNote}
-                />
-              ))}
-            </View>
-          )}
+      </View>
+      {loadError ? (
+        <View style={styles.errorBanner}>
+          <Text style={styles.errorText} accessibilityRole="alert">
+            {loadError}
+          </Text>
+          <Button size="xs" variant="ghost" disabled={!online} onPress={retry}>
+            {t("common.actions.retry")}
+          </Button>
         </View>
+      ) : null}
 
-        <View
-          style={[styles.section, styles.sectionDivider]}
-          testID="team-channel-messages-section"
-        >
-          <View style={styles.sectionHeader}>
-            <Text style={styles.sectionTitle}>
-              {t("teamTrack.messages")} ({messages.length})
-            </Text>
-            {loading && !activity ? (
-              <Text style={styles.muted}>{t("teamTrack.loading")}</Text>
-            ) : null}
-          </View>
+      {notesOpen ? (
+        <ScrollView ref={notesScroll} style={styles.drawer} keyboardShouldPersistTaps="handled">
+          <View style={styles.section} testID="team-channel-notes-section">
+            <Text style={styles.sectionHint}>{t("teamTrack.channel.notesHint")}</Text>
 
-          {messages.length === 0 ? (
-            <Text style={styles.muted}>{t("teamTrack.noMessages")}</Text>
-          ) : (
-            <View style={styles.cardList}>
-              {messages.map((message) => (
-                <MessageCardItem
-                  key={message.seq}
-                  message={message}
-                  leadId={leadId}
-                  senderLabel={memberName(message.senderId)}
-                  recipientLabel={memberName(message.to)}
-                />
-              ))}
-              {activity?.hasMore ? (
-                <Button
-                  size="xs"
-                  variant="ghost"
-                  disabled={!online || loadingMore}
-                  loading={loadingMore}
-                  onPress={handleLoadMore}
-                >
-                  {t("teamTrack.loadMore")}
-                </Button>
-              ) : null}
-            </View>
-          )}
-        </View>
-      </ScrollView>
-
-      {canCollaborate ? (
-        <View style={styles.composer} testID="team-channel-composer">
-          <View style={styles.recipientRow}>
-            <Text style={styles.recipientLabel}>{t("teamTrack.channel.toLabel")}</Text>
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              contentContainerStyle={styles.recipientChips}
-            >
-              {recipientOptions.map((option) => (
-                <RecipientChip
-                  key={option.id}
-                  id={option.id}
-                  label={option.label}
-                  selected={recipient === option.id}
-                  onSelect={handleSelectRecipient}
-                />
-              ))}
-            </ScrollView>
-          </View>
-
-          {canWakeLead ? (
-            <View style={styles.wakeRow}>
-              <Text style={styles.wakeLabel}>{t("teamTrack.channel.urgentWake")}</Text>
-              <Switch
-                accessibilityLabel={t("teamTrack.channel.urgentWake")}
-                value={urgent}
-                onValueChange={setUrgent}
-                disabled={sendingMessage}
-                testID="team-channel-urgent-switch"
+            {noteEditor && canCollaborate ? (
+              <NoteEditorCard
+                draft={noteEditor}
+                saving={savingNote}
+                error={noteError}
+                onChangeKey={handleChangeNoteKey}
+                onChangeValue={handleChangeNoteValue}
+                onSave={handleSaveNote}
+                onCancel={handleCancelNote}
               />
-            </View>
-          ) : null}
+            ) : null}
 
-          <View style={styles.composerInputRow}>
-            <TeamMessageInput
-              ref={messageInputRef}
-              initialValue=""
-              onChangeText={setMessageText}
-              editable={!sendingMessage}
-              multiline
-              placeholder={t("teamTrack.channel.messagePlaceholder")}
-              style={[styles.input, styles.composerInput]}
-              testID="team-channel-message-input"
-            />
-            <Button
-              size="sm"
-              leftIcon={Send}
-              disabled={!messageText.trim() || sendingMessage}
-              loading={sendingMessage}
-              onPress={handleSendMessage}
-              testID="team-channel-send-button"
-            >
-              {sendingMessage ? t("teamTrack.channel.sending") : t("teamTrack.channel.send")}
-            </Button>
+            {noteError && !noteEditor ? (
+              <Text style={styles.errorText} accessibilityRole="alert">
+                {noteError}
+              </Text>
+            ) : null}
+            {notes.length === 0 && !noteEditor ? (
+              <Text style={styles.muted}>{t("teamTrack.noNotes")}</Text>
+            ) : (
+              <View style={styles.cardList}>
+                {notes.map((note) => (
+                  <NoteCardItem
+                    key={note.key}
+                    note={note}
+                    canCollaborate={canCollaborate}
+                    disabled={noteControlsDisabled}
+                    deleting={deletingKey === note.key}
+                    onEdit={handleEditNote}
+                    onDelete={handleDeleteNote}
+                  />
+                ))}
+              </View>
+            )}
           </View>
-          {composerError ? (
-            <Text style={styles.errorText} accessibilityRole="alert">
-              {composerError}
-            </Text>
-          ) : null}
-        </View>
-      ) : (
-        <View style={styles.readOnlyBar}>
-          <Text style={styles.muted}>{t("teamTrack.channel.readOnlyHint")}</Text>
-        </View>
-      )}
+        </ScrollView>
+      ) : null}
+      <TeamActivityFeed
+        leadId={leadId}
+        leadName={leadName}
+        leadIntent={leadIntent}
+        workers={workers}
+        liveWorkers={liveWorkers}
+        activity={activity}
+      />
+      {canCollaborate && onSendMessage ? (
+        <TeamMessageComposer
+          workers={workers}
+          leadName={leadName}
+          draftPrefill={draftPrefill}
+          onDraftPrefillConsumed={onDraftPrefillConsumed}
+          onSendMessage={onSendMessage}
+          onActivity={onActivity}
+        />
+      ) : null}
     </View>
   );
 }
@@ -682,40 +419,42 @@ const styles = StyleSheet.create((theme) => ({
     flex: 1,
     minHeight: 0,
   },
-  emptyContainer: {
-    flex: 1,
-    padding: theme.spacing[4],
-    justifyContent: "center",
-    alignItems: "center",
-  },
-  scroll: {
-    flex: 1,
-    minHeight: 0,
-  },
-  scrollContent: {
-    padding: theme.spacing[3],
-    gap: theme.spacing[4],
+  drawer: {
+    maxHeight: "58%",
+    flexGrow: 0,
+    backgroundColor: theme.colors.surface0,
+    borderBottomWidth: theme.borderWidth[1],
+    borderBottomColor: theme.colors.border,
   },
   section: {
+    padding: theme.spacing[2],
     gap: theme.spacing[2],
-  },
-  sectionDivider: {
-    borderTopWidth: theme.borderWidth[1],
-    borderTopColor: theme.colors.border,
-    paddingTop: theme.spacing[3],
   },
   sectionHeader: {
     flexDirection: "row",
     alignItems: "center",
-    justifyContent: "space-between",
-    gap: theme.spacing[2],
+    minHeight: 36,
+    gap: theme.spacing[1.5],
+    paddingHorizontal: theme.spacing[3],
+    borderTopWidth: theme.borderWidth[1],
+    borderTopColor: theme.colors.border,
+    borderBottomWidth: theme.borderWidth[1],
+    borderBottomColor: theme.colors.border,
+    backgroundColor: theme.colors.surface0,
   },
-  sectionTitleRow: {
+  pin: {
+    flexShrink: 1,
+    paddingVertical: theme.spacing[1.5],
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[1],
   },
+  updated: {
+    color: theme.colors.accent,
+    fontWeight: theme.fontWeight.semibold,
+  },
   sectionTitle: {
+    flex: 1,
     color: theme.colors.foreground,
     fontSize: theme.fontSize.sm,
     fontWeight: theme.fontWeight.semibold,
@@ -767,138 +506,6 @@ const styles = StyleSheet.create((theme) => ({
     fontSize: theme.fontSize.sm,
     lineHeight: 18,
   },
-  messageCard: {
-    gap: theme.spacing[1],
-    padding: theme.spacing[2],
-    borderRadius: theme.borderRadius.md,
-    borderWidth: theme.borderWidth[1],
-    borderColor: theme.colors.border,
-    backgroundColor: theme.colors.surface0,
-  },
-  userMessageCard: {
-    borderColor: theme.colors.borderAccent,
-    backgroundColor: theme.colors.surface1,
-  },
-  messageHeader: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    gap: theme.spacing[2],
-  },
-  messageRoute: {
-    flex: 1,
-    minWidth: 0,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: theme.spacing[1],
-  },
-  senderBadge: {
-    paddingHorizontal: theme.spacing[2],
-    paddingVertical: 2,
-    borderRadius: theme.borderRadius.sm,
-  },
-  userBadge: {
-    backgroundColor: theme.colors.accent,
-  },
-  leadBadge: {
-    backgroundColor: theme.colors.surface2,
-  },
-  workerBadge: {
-    backgroundColor: theme.colors.surface2,
-  },
-  senderBadgeText: {
-    color: theme.colors.foreground,
-    fontSize: 11,
-    fontWeight: theme.fontWeight.semibold,
-  },
-  userBadgeText: {
-    color: theme.colors.accentForeground,
-  },
-  arrow: {
-    color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.sm,
-  },
-  recipientText: {
-    flexShrink: 1,
-    color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.sm,
-  },
-  urgentBadge: {
-    paddingHorizontal: theme.spacing[1],
-    paddingVertical: 1,
-    borderRadius: theme.borderRadius.sm,
-    backgroundColor: theme.colors.surface2,
-    borderWidth: theme.borderWidth[1],
-    borderColor: theme.colors.statusWarning,
-  },
-  urgentText: {
-    color: theme.colors.statusWarning,
-    fontSize: 11,
-    fontWeight: theme.fontWeight.semibold,
-  },
-  messageText: {
-    color: theme.colors.foreground,
-    fontSize: theme.fontSize.sm,
-    lineHeight: 19,
-  },
-  composer: {
-    gap: theme.spacing[2],
-    padding: theme.spacing[3],
-    borderTopWidth: theme.borderWidth[1],
-    borderTopColor: theme.colors.border,
-    backgroundColor: theme.colors.surface0,
-  },
-  recipientRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: theme.spacing[2],
-  },
-  recipientLabel: {
-    color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.sm,
-    flexShrink: 0,
-  },
-  recipientChips: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: theme.spacing[1],
-  },
-  chip: {
-    paddingHorizontal: theme.spacing[2],
-    paddingVertical: 4,
-    borderRadius: theme.borderRadius.full,
-    borderWidth: theme.borderWidth[1],
-    borderColor: theme.colors.border,
-    backgroundColor: theme.colors.surface1,
-    maxWidth: 140,
-  },
-  chipSelected: {
-    borderColor: theme.colors.accent,
-    backgroundColor: theme.colors.surface2,
-  },
-  chipText: {
-    color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.sm,
-  },
-  chipTextSelected: {
-    color: theme.colors.foreground,
-    fontWeight: theme.fontWeight.semibold,
-  },
-  wakeRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    gap: theme.spacing[2],
-  },
-  wakeLabel: {
-    color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.sm,
-  },
-  composerInputRow: {
-    flexDirection: "row",
-    alignItems: "flex-end",
-    gap: theme.spacing[2],
-  },
   input: {
     minHeight: 34,
     paddingHorizontal: theme.spacing[2],
@@ -917,23 +524,10 @@ const styles = StyleSheet.create((theme) => ({
     minHeight: 72,
     textAlignVertical: "top",
   },
-  composerInput: {
-    flex: 1,
-    minWidth: 0,
-    minHeight: 40,
-    maxHeight: 110,
-    textAlignVertical: "top",
-  },
   editorActions: {
     flexDirection: "row",
     alignItems: "center",
     gap: theme.spacing[2],
-  },
-  readOnlyBar: {
-    padding: theme.spacing[3],
-    borderTopWidth: theme.borderWidth[1],
-    borderTopColor: theme.colors.border,
-    backgroundColor: theme.colors.surface0,
   },
   errorBanner: {
     flexDirection: "row",

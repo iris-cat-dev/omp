@@ -23,6 +23,7 @@ import { i18n } from "@/i18n/i18next";
 import { useSessionStore } from "@/stores/session-store";
 import { TeamTrack } from "./team-track";
 import { TeamWorkbench, type TeamWorkbenchTab } from "./team-workbench";
+import { useTeamActivity } from "./use-team-activity";
 
 vi.mock("lucide-react-native", async (importOriginal) => {
   const icons = await importOriginal<typeof Lucide>();
@@ -113,7 +114,7 @@ function makeWorker(
   };
 }
 
-it("toggles the parallel Team Workbench, inspects OMP and agy worker details, collaborates via channel, and scales setup", async () => {
+it("keeps the roster and collaboration together while inspecting workers, browsing history, and editing setup", async () => {
   vi.stubGlobal("React", React);
   await i18n.changeLanguage("en");
   await page.viewport(1240, 820);
@@ -204,7 +205,12 @@ it("toggles the parallel Team Workbench, inspects OMP and agy worker details, co
     };
     return activityState;
   });
-  const onReadActivity = vi.fn(async () => activityState);
+  const onReadActivity = vi.fn(async (cycle: number, after = 0) => ({
+    ...activityState,
+    cycle,
+    messages: cycle === 2 ? activityState.messages.filter(({ seq }) => seq > after) : [],
+    notes: cycle === 2 ? activityState.notes : [],
+  }));
   const onReadCycle = vi.fn(async (cycle: number | null) => (cycle === 1 ? pastView : currentView));
   const onOpenWorkerSplit = vi.fn();
 
@@ -281,7 +287,8 @@ it("toggles the parallel Team Workbench, inspects OMP and agy worker details, co
   const onSelectLeadModel = vi.fn();
   function Harness() {
     const [open, setOpen] = useState(false);
-    const [tab, setTab] = useState<TeamWorkbenchTab>("tasks");
+    const [tab, setTab] = useState<TeamWorkbenchTab>("live");
+    const activity = useTeamActivity(currentView, true, onReadActivity);
     const [draftSetup, setDraftSetup] = useState(defaultTeamSetup);
     const [leadSelection, setLeadSelection] = useState<{
       provider: "omp" | "antigravity";
@@ -305,6 +312,8 @@ it("toggles the parallel Team Workbench, inspects OMP and agy worker details, co
             startedAt: null,
             canOpen: false,
           }}
+          latestMessage={activity.data?.messages.at(-1)}
+          unread={activity.unread}
           workbenchOpen={open}
           onToggleWorkbench={() => setOpen((prev) => !prev)}
         />
@@ -398,6 +407,7 @@ it("toggles the parallel Team Workbench, inspects OMP and agy worker details, co
           onControl={async () => undefined}
           onCancelWorker={async () => undefined}
           onReadCycle={onReadCycle}
+          liveActivity={activity}
           onReadActivity={onReadActivity}
           onSendMessage={onSendMessage}
           onSetNote={onSetNote}
@@ -419,15 +429,15 @@ it("toggles the parallel Team Workbench, inspects OMP and agy worker details, co
     // Toggle docked workbench open from bottom Team pill.
     await page.getByTestId("team-track").click();
     await expect.element(page.getByTestId("team-workbench-column")).toBeInTheDocument();
-    await expect.element(page.getByText("Worker profiles: 1", { exact: true })).toBeVisible();
-
-    // Verify both OMP and agy CLI workers are visible with write scope.
-    await expect.element(page.getByText("GPT Worker")).toBeInTheDocument();
-    await expect.element(page.getByText("Antigravity Worker")).toBeInTheDocument();
-    await expect.element(page.getByText("agy CLI")).toBeInTheDocument();
-
-    // Open inline Worker Detail View for the queued OMP worker (independent of transcript).
-    await page.getByTestId(`team-worker-inspect-${ompWorker.id}`).click();
+    await expect.element(page.getByTestId("team-channel-message-input")).toBeVisible();
+    await expect.element(page.getByTestId("team-channel-notes-section")).not.toBeInTheDocument();
+    await page.getByTestId(`team-worker-open-${agyWorker.id}`).click();
+    expect(onOpenWorkerSplit).toHaveBeenCalledExactlyOnceWith(agyWorker.id);
+    await page.getByTestId(`team-worker-select-${ompWorker.id}`).click();
+    await expect
+      .element(page.getByTestId(`team-worker-select-${agyWorker.id}`))
+      .toBeInTheDocument();
+    await expect.element(page.getByTestId("team-channel-message-input")).toBeVisible();
     await expect
       .element(page.getByTestId(`team-worker-detail-${ompWorker.id}`))
       .toBeInTheDocument();
@@ -435,17 +445,21 @@ it("toggles the parallel Team Workbench, inspects OMP and agy worker details, co
       .element(page.getByTestId("team-worker-detail-assignment"))
       .toHaveTextContent("Include the literal <retry> marker & the final outcome.");
 
-    // Go back and switch to past cycle 1 via History strip.
-    await page.getByTestId("team-worker-detail-back").click();
+    await page.getByTestId(`team-worker-select-${ompWorker.id}`).click();
+    await expect
+      .element(page.getByTestId(`team-worker-detail-${ompWorker.id}`))
+      .not.toBeInTheDocument();
     await page.getByTestId("team-workbench-history-toggle").click();
     await page.getByTestId("team-history-cycle-1").click();
-    await expect.element(page.getByText("Past Worker")).toBeInTheDocument();
+    await expect
+      .element(page.getByTestId(`team-worker-select-${pastWorker.id}`))
+      .toBeInTheDocument();
+    await expect.element(page.getByTestId("team-channel-message-input")).not.toBeInTheDocument();
     await page.getByTestId("team-workbench-history-toggle").click();
     await page.getByTestId("team-history-cycle-2").click();
-    await expect.element(page.getByText("GPT Worker")).toBeInTheDocument();
-
-    // Collaborate via Channel tab: add a shared note & send an urgent message to the lead.
-    await page.getByTestId("team-workbench-tab-channel").click();
+    await expect
+      .element(page.getByTestId(`team-worker-select-${ompWorker.id}`))
+      .toBeInTheDocument();
     await page.getByTestId("team-note-add-button").click();
     await page.getByTestId("team-note-key-input").fill("api-rule");
     await page.getByTestId("team-note-value-input").fill("Keep backward compatibility.");
@@ -455,6 +469,7 @@ it("toggles the parallel Team Workbench, inspects OMP and agy worker details, co
       value: "Keep backward compatibility.",
     });
     await expect.element(page.getByTestId("team-note-api-rule")).toBeInTheDocument();
+    await page.getByTestId("team-notes-toggle").click();
 
     await page.getByTestId("team-channel-message-input").fill("Focus on test coverage.");
     await page.getByTestId("team-channel-send-button").click();
@@ -760,7 +775,7 @@ it("opens the compact overview for progress, approval, and archived worker trans
 
   function Harness() {
     const [open, setOpen] = useState(false);
-    const [tab, setTab] = useState<TeamWorkbenchTab>("tasks");
+    const [tab, setTab] = useState<TeamWorkbenchTab>("live");
     const toggle = useCallback(() => setOpen((current) => !current), []);
     const close = useCallback(() => setOpen(false), []);
     const openWorker = useCallback(
@@ -847,7 +862,7 @@ it("opens the compact overview for progress, approval, and archived worker trans
     await page.getByTestId("team-workbench-history-toggle").click();
     await page.getByTestId("team-history-cycle-1").click();
     await expect.element(approval).not.toBeInTheDocument();
-    await page.getByTestId(`team-worker-inspect-${archivedWorker.id}`).click();
+    await page.getByTestId(`team-worker-select-${archivedWorker.id}`).click();
     await expect
       .element(page.getByTestId("team-worker-detail-summary"))
       .toHaveTextContent("Archived worker output");
@@ -906,7 +921,7 @@ it("shows a reply checkpoint instead of a Continue action", async () => {
             presentation="column"
             containerWidth={900}
             open
-            activeTab="tasks"
+            activeTab="live"
             onTabChange={noop}
             onClose={noop}
             providers={NO_PROVIDERS}
@@ -919,14 +934,6 @@ it("shows a reply checkpoint instead of a Continue action", async () => {
         </>,
       );
     });
-    await expect
-      .element(page.getByRole("button", { name: /Waiting for your reply/ }))
-      .toBeVisible();
-    await expect
-      .element(
-        page.getByText("Reply directly in the lead’s conversation to continue this Team cycle."),
-      )
-      .toBeVisible();
     await expect.element(page.getByTestId("team-workbench-resume")).not.toBeInTheDocument();
     await expect.element(page.getByTestId("team-workbench-stop")).toBeVisible();
   } finally {

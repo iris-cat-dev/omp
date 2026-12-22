@@ -3,8 +3,14 @@ import { Pressable, Text, View, type PressableStateCallbackType } from "react-na
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
-import { ChevronDown, PanelRight, Users } from "lucide-react-native";
-import type { TeamView, TeamWorkerPhase, TeamWorkerView } from "@omp-desktop/protocol/agent-team";
+import { ChevronDown, MessageSquare, PanelRight, StickyNote, Users } from "lucide-react-native";
+import {
+  TEAM_USER_SENDER_ID,
+  type TeamMessage,
+  type TeamView,
+  type TeamWorkerPhase,
+  type TeamWorkerView,
+} from "@omp-desktop/protocol/agent-team";
 import { StatusRing } from "@/components/status-ring";
 import { composerPillStyles } from "@/composer/pill-styles";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
@@ -22,6 +28,9 @@ export interface TeamTrackProps {
   presentation?: "pill" | "overview";
   connection: TeamConnection;
   lead: TeamMemberPresentation;
+  unread?: number;
+  notesChanged?: boolean;
+  latestMessage?: TeamMessage;
   workbenchOpen: boolean;
   onToggleWorkbench: () => void;
 }
@@ -29,6 +38,8 @@ export interface TeamTrackProps {
 const NO_WORKERS: readonly TeamWorkerView[] = [];
 const ThemedChevronDown = withUnistyles(ChevronDown);
 const ThemedUsers = withUnistyles(Users);
+const ThemedMessage = withUnistyles(MessageSquare);
+const ThemedNote = withUnistyles(StickyNote);
 const ThemedPanelRight = withUnistyles(PanelRight);
 const primaryIconProps = (theme: Theme) => ({ color: theme.colors.primary });
 const mutedIconProps = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
@@ -146,25 +157,75 @@ function resolveTrackLabels(input: {
   };
 }
 
-export function TeamTrack({
+function activitySummary(t: TFunction, props: TeamTrackProps) {
+  const { latestMessage, view, lead, workbenchOpen, unread, notesChanged } = props;
+  const sender = latestMessage?.senderId;
+  let senderLabel;
+  if (sender === TEAM_USER_SENDER_ID) senderLabel = t("teamTrack.you");
+  else if (sender === view?.leadId)
+    senderLabel = view?.setup.leadName || lead.name || t("teamTrack.lead");
+  else senderLabel = view?.cycle?.workers.find((worker) => worker.id === sender)?.name;
+  const preview =
+    !workbenchOpen && latestMessage
+      ? `${senderLabel ? `${senderLabel}: ` : ""}${latestMessage.text.replace(/\s+/g, " ").slice(0, 80)}`
+      : null;
+  const description = [
+    unread ? t("teamTrack.unread", { count: unread }) : null,
+    notesChanged ? t("teamTrack.notesChanged") : null,
+    preview,
+  ]
+    .filter(Boolean)
+    .join(", ");
+  return { preview, description };
+}
+
+function ActivityBadge({
+  preview,
+  compact,
+  unread = 0,
+  notesChanged,
+}: {
+  preview: string | null;
+  compact: boolean;
+  unread?: number;
+  notesChanged?: boolean;
+}) {
+  return (
+    <>
+      {unread > 0 || preview ? (
+        <View style={styles.activity} testID="team-track-activity">
+          <ThemedMessage size={13} uniProps={unread ? primaryIconProps : mutedIconProps} />
+          {unread > 0 ? <Text style={styles.unread}>{unread}</Text> : null}
+          {preview ? (
+            <Text numberOfLines={1} style={[styles.preview, compact && styles.compactPreview]}>
+              {preview}
+            </Text>
+          ) : null}
+        </View>
+      ) : null}
+      {notesChanged ? <ThemedNote size={14} uniProps={primaryIconProps} /> : null}
+    </>
+  );
+}
+
+function useTrackStatus({
   view,
   selected,
   compact,
-  presentation = "pill",
+  presentation,
   connection,
   lead,
-  workbenchOpen,
-  onToggleWorkbench,
 }: TeamTrackProps) {
   const { t } = useTranslation();
-  const workers = view?.cycle?.workers ?? NO_WORKERS;
+  const cycle = view?.cycle;
+  const workers = cycle?.workers ?? NO_WORKERS;
   const { phases, awaitingUser, awaitingLead, completed } = useMemo(
     () => countTeamWorkers(workers),
     [workers],
   );
-  const failed = phases.has("failed") || phases.has("blocked") || Boolean(view?.cycle?.error);
-  const gate = view?.cycle?.reviewGate;
-  const awaitingReply = view?.cycle?.phase === "awaiting_user";
+  const failed = phases.has("failed") || phases.has("blocked") || Boolean(cycle?.error);
+  const gate = cycle?.reviewGate;
+  const awaitingReply = cycle?.phase === "awaiting_user";
   const status = resolveTeamStatus({
     awaitingUser,
     awaitingReply,
@@ -192,7 +253,17 @@ export function TeamTrack({
     awaitingReply,
     awaitingLead,
   });
+  return { label, overviewStatus, accessibilityLabel, status, awaitingUser, overview };
+}
+
+export function TeamTrack(props: TeamTrackProps) {
+  const { compact, unread, notesChanged, workbenchOpen, onToggleWorkbench } = props;
+  const { t } = useTranslation();
+  const { label, overviewStatus, accessibilityLabel, status, awaitingUser, overview } =
+    useTrackStatus(props);
   const EndIcon = overview ? ThemedChevronDown : ThemedPanelRight;
+  const { preview, description } = activitySummary(t, props);
+  const accessibleSummary = [accessibilityLabel, description].filter(Boolean).join(", ");
 
   const accessibilityState = useMemo(() => ({ expanded: workbenchOpen }), [workbenchOpen]);
   const resolvePillStyle = useCallback(
@@ -212,7 +283,7 @@ export function TeamTrack({
       <TooltipTrigger asChild>
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel={accessibilityLabel}
+          accessibilityLabel={accessibleSummary}
           accessibilityState={accessibilityState}
           onPress={onToggleWorkbench}
           style={resolvePillStyle}
@@ -235,6 +306,12 @@ export function TeamTrack({
               {overviewStatus}
             </Text>
           ) : null}
+          <ActivityBadge
+            preview={preview}
+            compact={compact}
+            unread={unread}
+            notesChanged={notesChanged}
+          />
           {awaitingUser > 0 ? (
             <View style={styles.attentionBadge} testID="team-track-approval-badge">
               <Text style={styles.attentionBadgeText}>{awaitingUser}</Text>
@@ -292,6 +369,27 @@ const styles = StyleSheet.create((theme) => ({
   },
   dotSuccess: {
     backgroundColor: theme.colors.statusSuccess,
+  },
+  activity: {
+    flexDirection: "row",
+    alignItems: "center",
+    flexShrink: 1,
+    minWidth: 0,
+    gap: theme.spacing[1],
+  },
+  unread: {
+    color: theme.colors.primary,
+    fontSize: theme.fontSize.sm,
+    fontWeight: theme.fontWeight.semibold,
+  },
+  preview: {
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
+    flexShrink: 1,
+    maxWidth: 160,
+  },
+  compactPreview: {
+    maxWidth: 92,
   },
   attentionBadge: {
     minWidth: 18,

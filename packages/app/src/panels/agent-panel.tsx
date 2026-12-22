@@ -132,6 +132,7 @@ import {
   type TeamWorkbenchTab,
 } from "@/team/team-workbench";
 import { useAgentTeam } from "@/team/use-agent-team";
+import { useTeamActivity } from "@/team/use-team-activity";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
 import { getInitDeferred, getInitKey } from "@/utils/agent-initialization";
 import { normalizeAgentSnapshot } from "@/utils/agent-snapshots";
@@ -1317,28 +1318,28 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
         teamPhase !== "stopped"));
   const showTeamTrack =
     teamHistorySupported && (teamSelected || (canBeTeamLead && Boolean(team.view?.cycle)));
+  const teamActivity = useTeamActivity(
+    showTeamTrack && teamCollaborationSupported ? team.view : null,
+    teamReady,
+    team.onReadActivity,
+  );
   const canShowDockedTeamColumn = !compactFormFactor && paneWidth >= TEAM_WORKBENCH_MIN_PANE_WIDTH;
   const [teamWorkbenchPreference, setTeamWorkbenchPreference] = useState<boolean | null>(null);
-  const [teamWorkbenchTab, setTeamWorkbenchTab] = useState<TeamWorkbenchTab>("tasks");
+  const [teamWorkbenchTab, setTeamWorkbenchTab] = useState<TeamWorkbenchTab>("live");
   const autoOpenTeamWorkbench = showTeamTrack && teamSelected && canShowDockedTeamColumn;
   const teamWorkbenchOpen = showTeamTrack && (teamWorkbenchPreference ?? autoOpenTeamWorkbench);
   const hasTeamCycle = Boolean(team.view?.cycle);
   const prevHasTeamCycleRef = useRef(hasTeamCycle);
   useEffect(() => {
     if (!prevHasTeamCycleRef.current && hasTeamCycle) {
-      setTeamWorkbenchTab("tasks");
-    } else if (!hasTeamCycle && teamSelected && teamWorkbenchTab === "channel") {
-      setTeamWorkbenchTab("setup");
+      setTeamWorkbenchTab("live");
     }
     prevHasTeamCycleRef.current = hasTeamCycle;
-  }, [hasTeamCycle, teamSelected, teamWorkbenchTab]);
+  }, [hasTeamCycle]);
   const handleToggleTeamWorkbench = useCallback(() => {
-    if (!teamWorkbenchOpen) {
-      if (!hasTeamCycle) setTeamWorkbenchTab("setup");
-      else if (compactFormFactor) setTeamWorkbenchTab("tasks");
-    }
+    if (!teamWorkbenchOpen) setTeamWorkbenchTab(hasTeamCycle ? "live" : "setup");
     setTeamWorkbenchPreference(!teamWorkbenchOpen);
-  }, [compactFormFactor, hasTeamCycle, teamWorkbenchOpen]);
+  }, [hasTeamCycle, teamWorkbenchOpen]);
   const handleOpenTeamSetup = useCallback(() => {
     setTeamWorkbenchTab("setup");
     setTeamWorkbenchPreference(true);
@@ -1542,6 +1543,9 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
         compact: compactTeamTrack,
         connection: team.connection,
         lead: leadPresentation,
+        unread: teamActivity.unread,
+        notesChanged: teamActivity.notesChanged,
+        latestMessage: teamActivity.data?.messages.at(-1),
         workbenchOpen: teamWorkbenchOpen,
         onToggleWorkbench: handleToggleTeamWorkbench,
       }
@@ -2007,6 +2011,7 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
             onControl={team.onControl}
             onCancelWorker={team.onCancelWorker}
             onReadCycle={team.onReadCycle}
+            liveActivity={teamActivity}
             onReadActivity={team.onReadActivity}
             onSendMessage={team.onSendMessage}
             onSetNote={team.onSetNote}
