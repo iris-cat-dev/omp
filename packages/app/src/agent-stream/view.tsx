@@ -617,7 +617,10 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     const isActive = useRetainedPanelActive();
     const historyInput = isActive ? streamItems : EMPTY_STREAM_HEAD;
     const headInput = isActive ? streamHead : EMPTY_STREAM_HEAD;
-    const effectiveStreamItems = useMemo(() => hideRetiredGoalUpdates(historyInput), [historyInput]);
+    const effectiveStreamItems = useMemo(
+      () => hideRetiredGoalUpdates(historyInput),
+      [historyInput],
+    );
     const effectiveStreamHead = useMemo(
       () => (headInput ? hideRetiredGoalUpdates(headInput) : undefined),
       [headInput],
