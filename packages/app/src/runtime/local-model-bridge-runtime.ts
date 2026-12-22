@@ -1,3 +1,5 @@
+import deepEqual from "fast-deep-equal";
+import type { AgentModelDefinition } from "@omp-desktop/protocol/agent-types";
 import { useSyncExternalStore } from "react";
 import { getDesktopDaemonStatus, shouldUseDesktopDaemon } from "@/desktop/daemon/desktop-daemon";
 import type { HostRuntimeStore } from "./host-runtime";
@@ -16,7 +18,7 @@ export function mountLocalModelBridgeRuntime(store: HostRuntimeStore): void {
   let sourceRevision = 0;
   let watchedSource: ModelBridgeConnection | null = null;
   let unwatchSource: (() => void) | null = null;
-  let catalogHash: string | null = null;
+  let catalog: { enabled: boolean; models: AgentModelDefinition[] } | null = null;
   assertClientReady = (client) => {
     for (const host of store.getHosts()) {
       if (host.serverId === localServerId || store.getSnapshot(host.serverId)?.client !== client)
@@ -55,19 +57,33 @@ export function mountLocalModelBridgeRuntime(store: HostRuntimeStore): void {
       unwatchSource?.();
       unwatchSource = null;
       watchedSource = source;
-      catalogHash = null;
+      catalog = null;
       const sourceClient = localServerId ? store.getSnapshot(localServerId)?.client : null;
       if (source && sourceClient) {
         unwatchSource = sourceClient.on("providers_snapshot_update", (message) => {
           if (message.payload.cwd) return;
           const entry = message.payload.entries.find((candidate) => candidate.provider === "omp");
           if (!entry || entry.status === "loading" || entry.status === "error") return;
-          // Only selectable catalog changes should interrupt active remote turns.
-          const hash = JSON.stringify({ enabled: entry.enabled, models: entry.models });
-          if (hash === catalogHash) return;
-          catalogHash = hash;
-          sourceRevision += 1;
-          reconcile();
+          // Discovery order and the first snapshot after opening the gateway
+          // must not tear down a live source with the same selectable models.
+          const models = (entry.models ?? []).toSorted((a, b) => {
+            if (a.id < b.id) return -1;
+            return a.id > b.id ? 1 : 0;
+          });
+          const next = { enabled: entry.enabled, models };
+          if (deepEqual(catalog, next)) return;
+          const first = catalog === null;
+          catalog = next;
+          const refresh = () => {
+            if (watchedSource !== source || catalog !== next) return;
+            sourceRevision += 1;
+            reconcile();
+          };
+          if (first && entry.enabled) {
+            void activeController
+              .matchesSourceCatalog(models)
+              .then((matches) => (matches ? undefined : refresh()));
+          } else refresh();
         });
       }
     }

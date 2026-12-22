@@ -1790,7 +1790,10 @@ export class DaemonClient {
       messageType === "omp.provider.codex.accounts.import.request" ||
       messageType === "omp.provider.login.finish.request";
     try {
-      this.sendTransportFrame(JSON.stringify(message), carriesCredential, onDispatched);
+      // Streaming snapshots are highly repetitive even below the general gzip threshold.
+      const threshold =
+        messageType === "local_model.frame" ? 2048 : JSON_COMPRESSION_THRESHOLD_BYTES;
+      this.sendTransportFrame(JSON.stringify(message), carriesCredential, onDispatched, threshold);
     } catch (error) {
       if (carriesCredential) throw new Error("Could not send the OMP provider credential request");
       throw error;
@@ -1801,6 +1804,7 @@ export class DaemonClient {
     frame: string | Uint8Array | ArrayBuffer,
     carriesCredential = false,
     onDispatched?: () => void,
+    threshold = JSON_COMPRESSION_THRESHOLD_BYTES,
   ): void {
     if (!this.transport) {
       throw new Error("Transport not connected");
@@ -1808,7 +1812,7 @@ export class DaemonClient {
     const compress =
       this.gzipJsonMessages &&
       typeof frame === "string" &&
-      frame.length * 3 >= JSON_COMPRESSION_THRESHOLD_BYTES &&
+      frame.length * 3 >= threshold &&
       frame.length <= MAX_COMPRESSED_JSON_DECODED_BYTES;
     if (compress || this.outboundJsonQueue) {
       let bytes = 0;
@@ -1827,7 +1831,7 @@ export class DaemonClient {
         .then(async () => {
           queue.bytes -= bytes;
           if (epoch !== this.transportValidationEpoch) return undefined;
-          const compressed = compress ? await compressJsonFrame(frame as string) : null;
+          const compressed = compress ? await compressJsonFrame(frame as string, threshold) : null;
           if (epoch === this.transportValidationEpoch) {
             this.sendRawTransportFrame(compressed ?? frame, onDispatched);
           }
