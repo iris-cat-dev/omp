@@ -1659,7 +1659,6 @@ const teamView = {
   revision: 3,
   setup: {
     workers: [{ id: "22222222-2222-4222-8222-222222222222", name: "Worker 1", modelId: null }],
-    maxParallel: 3,
     modelRouting: "manual" as const,
   },
   cycle: null,

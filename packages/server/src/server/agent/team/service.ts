@@ -1088,10 +1088,10 @@ export class TeamService {
     const runtime = this.runtime!;
     const reserved: Array<{ ticket: TeamWorkerTicket; worker: TeamWorker }> = [];
     let unblockedParent = false;
-    const state = await this.update(leadId, ({ cycle, setup }) => {
+    const state = await this.update(leadId, ({ cycle }) => {
       if (!this.accepting || this.frozenLeaders.has(leadId) || cycle?.phase !== "running")
         return false;
-      const { launches, waiting, blocked } = planWorkerLaunches(cycle, setup.maxParallel);
+      const { launches, waiting, blocked } = planWorkerLaunches(cycle);
       let changed = false;
       for (const worker of cycle.workers) {
         if (

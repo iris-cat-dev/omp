@@ -654,10 +654,6 @@ export function TeamSetupEditor({
     },
     [changeSetup, setup, t],
   );
-  const setMaxParallel = useCallback(
-    (maxParallel: number) => changeSetup({ ...setup, maxParallel }),
-    [changeSetup, setup],
-  );
 
   const leadModelValue = useMemo<TeamModelSelectionValue>(
     () => ({
@@ -1105,8 +1101,7 @@ export function TeamSetupEditor({
         ))}
       </View>
 
-      {/* Compact Bottom Count & Concurrency Row */}
-      <View style={styles.countsRow}>
+      <View style={styles.countRow}>
         <InlineCountControl
           label={t("teamSetup.countShort")}
           value={setup.workers.length}
@@ -1117,17 +1112,6 @@ export function TeamSetupEditor({
           increaseLabel={t("teamSetup.increaseWorkers")}
           testID="team-setup-worker-count"
           onChange={setWorkerCount}
-        />
-        <InlineCountControl
-          label={t("teamSetup.parallelShort")}
-          value={setup.maxParallel}
-          min={1}
-          max={8}
-          disabled={!canEdit || busy}
-          decreaseLabel={t("teamSetup.decreaseParallel")}
-          increaseLabel={t("teamSetup.increaseParallel")}
-          testID="team-setup-max-parallel"
-          onChange={setMaxParallel}
         />
       </View>
 
@@ -1550,12 +1534,8 @@ const styles = StyleSheet.create((theme) => ({
     fontSize: theme.fontSize.sm,
     lineHeight: 16,
   },
-  countsRow: {
+  countRow: {
     flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    flexWrap: "wrap",
-    gap: theme.spacing[3],
     paddingTop: theme.spacing[2],
   },
   countGroup: {

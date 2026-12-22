@@ -233,7 +233,6 @@ describe("Antigravity CLI (agy) as Team Leader via real stdio MCP bridge", () =>
           modelId: "openai-codex/gpt-5.4",
         },
       ],
-      maxParallel: 3,
       modelRouting: "manual",
     };
 
@@ -488,7 +487,6 @@ describe("Antigravity CLI (agy) as Team Leader via real stdio MCP bridge", () =>
           modelId: "openai-codex/gpt-5.4",
         },
       ],
-      maxParallel: 3,
       modelRouting: "manual",
     };
 

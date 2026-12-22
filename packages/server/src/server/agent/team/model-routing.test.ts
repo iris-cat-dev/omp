@@ -19,7 +19,6 @@ function setupFor(modelIds: (string | null)[], routingPolicy?: TeamRoutingPolicy
       name: `Worker ${index + 1}`,
       modelId,
     })),
-    maxParallel: 3,
     modelRouting: "score",
     ...(routingPolicy === undefined ? {} : { routingPolicy }),
   };

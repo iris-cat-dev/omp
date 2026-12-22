@@ -947,7 +947,6 @@ function TeamWorkbenchContent(
   const setup =
     shown?.setup ?? (setupSource && "setup" in setupSource ? setupSource.setup : undefined);
   const workerProfileCount = setup?.workers.length ?? 1;
-  const maxParallelCount = setup?.maxParallel ?? 3;
   const availableCycles = shown?.availableCycles ?? [];
   const effectiveTab: TeamWorkbenchTab = mode === "draft" ? "setup" : activeTab;
   const progressRatio = workers.length > 0 ? Math.min(1, completed / workers.length) : 0;
@@ -1025,10 +1024,7 @@ function TeamWorkbenchContent(
                   {t("teamTrack.progress", { completed, total: workers.length })}
                 </Text>
                 <Text style={styles.summaryMetaText}>
-                  {t("teamSetup.summaryBar", {
-                    workers: workerProfileCount,
-                    parallel: maxParallelCount,
-                  })}
+                  {t("teamSetup.summaryBar", { workers: workerProfileCount })}
                 </Text>
               </View>
               <View style={styles.progressTrack}>
