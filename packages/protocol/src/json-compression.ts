@@ -12,17 +12,17 @@ export function supportsJsonCompression(): boolean {
 }
 
 /** Compress only JSON text and existing JSON chunks, before transport encryption. */
-export async function compressJsonFrame(frame: string | Uint8Array): Promise<Uint8Array | null> {
+export async function compressJsonFrame(
+  frame: string | Uint8Array,
+  threshold = JSON_COMPRESSION_THRESHOLD_BYTES,
+): Promise<Uint8Array | null> {
   if (typeof frame === "string") {
-    if (frame.length * 3 < JSON_COMPRESSION_THRESHOLD_BYTES) return null;
+    if (frame.length * 3 < threshold) return null;
   } else if (frame[0] !== JSON_MESSAGE_CHUNK_OPCODE) {
     throw new Error("Only JSON frames can be compressed");
   }
   const bytes = typeof frame === "string" ? new TextEncoder().encode(frame) : frame;
-  if (
-    bytes.byteLength < JSON_COMPRESSION_THRESHOLD_BYTES ||
-    bytes.byteLength > MAX_COMPRESSED_JSON_DECODED_BYTES
-  )
+  if (bytes.byteLength < threshold || bytes.byteLength > MAX_COMPRESSED_JSON_DECODED_BYTES)
     return null;
 
   const compressed = await transform(bytes, new CompressionStream("gzip"), bytes.byteLength);

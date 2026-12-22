@@ -268,6 +268,10 @@ test("only its physical owner can detach a bridge and runtime retirement precede
       { type: "local_model.attach", requestId: "compete", models: g.gateway.models },
       other,
     );
+    expect(h.messages.at(-1)?.message).toMatchObject({
+      type: "rpc_error",
+      payload: { requestId: "compete", code: "local_model_owner_conflict" },
+    });
     await h.session.handle({ type: "local_model.detach", requestId: "wrong-detach" }, other);
     expect(await bridge.getLaunchConfig()).not.toBeNull();
     expect(bridge.isEnabled()).toBe(true);
@@ -277,6 +281,28 @@ test("only its physical owner can detach a bridge and runtime retirement precede
     expect(await bridge.getLaunchConfig()).toBeNull();
     expect(bridge.isEnabled()).toBe(true);
     expect(order).toEqual(["retire", "refresh"]);
+  } finally {
+    await h.session.dispose();
+    await bridge.close();
+  }
+});
+
+test("a failure retiring runtimes after acquiring ownership is not an owner conflict", async () => {
+  const bridge = new LocalModelBridge();
+  const g = createGateway();
+  const h = createHarness(async () => g.gateway, bridge);
+  h.retireRuntimes.mockRejectedValueOnce(new Error("retirement failed"));
+  try {
+    await h.session.handle({
+      type: "local_model.attach",
+      requestId: "attach",
+      models: g.gateway.models,
+    });
+    expect(h.messages.at(-1)?.message).toMatchObject({
+      type: "rpc_error",
+      payload: { requestId: "attach", code: "handler_error" },
+    });
+    expect((await bridge.getLaunchConfig())?.models).toEqual(g.gateway.models);
   } finally {
     await h.session.dispose();
     await bridge.close();

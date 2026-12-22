@@ -45,10 +45,13 @@ The execution boundary is:
 The local daemon starts an inference-only native OMP model worker with built-in tools disabled. It loads enabled local provider extensions, including their model catalogs, authentication, and native streaming implementations; disabled plugins remain excluded. Both model-bridge listeners bind ephemeral loopback ports, require process-scoped bearer tokens, and expose only catalog/native inference operations; they are not public HTTP proxies. Native reasoning, tool calls, image input, and Unicode streaming do not pass through an OpenAI-format conversion. Keyless local providers (`auth: none`, such as locally configured compatible servers) remain keyless.
 
 Plugin models discovered asynchronously become usable as soon as they appear in the shared model catalog.
+Changes to visible model capabilities, such as the context window, refresh the shared model catalog even if the model ID is unchanged. Reordering the same catalog does not interrupt a turn.
 
 Native `task` subagents reuse the same local model source and private bridge authorization. Starting a child keeps the parent session's local models usable; no remote provider API key is required for `desktop-local`.
 
 Keep Desktop, its local daemon, and both host connections running while using local models. Losing the source cancels forwarding and fails inference explicitly; it does not fall back to a remotely configured model or retry a disconnected source indefinitely. Remote schedules and unattended work also require the local source to remain connected. Changing sources pauses existing OMP runtimes; their conversation history is retained for resuming with the selected source.
+
+If the previous connection still owns the remote bridge during a reconnect, Desktop retries attachment until the ownership conflict clears or the binding changes. This requires a daemon that reports the ownership conflict explicitly. Other attachment errors are not retried automatically, and interrupted inference requests are not replayed.
 
 To use the server's own models and credentials, turn off **Use models configured on this computer** in that host's settings. Another Desktop connection cannot take over an attached model source.
 

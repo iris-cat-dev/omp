@@ -60,7 +60,8 @@ export const TeamSetupSchema = z
     reviewerThinkingOptionId: ThinkingOptionIdSchema.nullable().optional(),
     reviewerAccountId: TeamAccountIdSchema.optional(),
     workers: z.array(TeamProfileSchema).min(1).max(8),
-    maxParallel: z.int().min(1).max(8).default(3),
+    // Accept the retired limit from older clients, saved conversations, and presets.
+    maxParallel: z.int().min(1).max(8).optional(),
     modelRouting: z.enum(["manual", "score"]).default("manual"),
     routingPolicy: TeamRoutingPolicySchema.optional(),
     reviewGate: z.boolean().optional(),
@@ -94,6 +95,10 @@ export const TeamSetupSchema = z
       ids.add(id);
       names.add(name);
     }
+  })
+  .transform((setup): Omit<typeof setup, "maxParallel"> => {
+    delete setup.maxParallel;
+    return setup;
   });
 
 export type TeamSetup = z.output<typeof TeamSetupSchema>;
@@ -102,7 +107,6 @@ export type TeamRoutingPolicy = z.output<typeof TeamRoutingPolicySchema>;
 export function defaultTeamSetup(): TeamSetup {
   return {
     workers: [{ id: "00000000-0000-4000-8000-000000000001", name: "Worker", modelId: null }],
-    maxParallel: 3,
     modelRouting: "manual",
   };
 }

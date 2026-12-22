@@ -1,7 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 import type { PluginLocalModelBridgeDecision } from "@omp-desktop/plugin";
 import type { DaemonEvent, DaemonEventHandler } from "@omp-desktop/client/internal/daemon-client";
-import type { LocalModel, LocalModelInferenceRequest } from "@omp-desktop/protocol/local-models";
+import {
+  LOCAL_MODEL_OWNER_CONFLICT,
+  type LocalModel,
+  type LocalModelInferenceRequest,
+} from "@omp-desktop/protocol/local-models";
 import { LocalModelBridgeController, type LocalModelBridgeClient } from "./local-model-bridge";
 import { LocalModelBridgePolicyRegistry } from "./local-model-bridge-policy";
 
@@ -41,6 +45,74 @@ function selectSource(
 }
 
 describe("local model bridge lifecycle", () => {
+  it("recovers after a stale owner outlives the initial attach retries", async () => {
+    vi.useFakeTimers();
+    try {
+      const { controller, remote, source, connections } = bridgeFixture();
+      const start = Date.now();
+      remote.attachLocalModels.mockImplementation(async () => {
+        if (Date.now() - start < 181_000) {
+          throw Object.assign(new Error("Previous owner still attached"), {
+            code: LOCAL_MODEL_OWNER_CONFLICT,
+            requestType: "local_model.attach",
+          });
+        }
+      });
+      controller.reconcile(source, connections);
+      await vi.advanceTimersByTimeAsync(180_000);
+      expect(controller.getStatus("remote")?.status).toBe("error");
+      await vi.advanceTimersByTimeAsync(32_000);
+      expect(controller.getStatus("remote")).toMatchObject({ status: "ready", modelCount: 1 });
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not retry a generic attach failure after the daemon acquired ownership", async () => {
+    vi.useFakeTimers();
+    try {
+      const { controller, remote, source, connections } = bridgeFixture();
+      remote.attachLocalModels.mockRejectedValueOnce(
+        Object.assign(new Error("Local model operation failed"), {
+          code: "handler_error",
+          requestType: "local_model.attach",
+        }),
+      );
+      controller.reconcile(source, connections);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(controller.getStatus("remote")).toMatchObject({
+        status: "error",
+        error: "Local model operation failed",
+      });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("never retries a rejected attach after switching back to remote models", async () => {
+    vi.useFakeTimers();
+    try {
+      const { controller, remote, local, source, connections } = bridgeFixture();
+      remote.attachLocalModels.mockRejectedValueOnce(
+        Object.assign(new Error("busy"), {
+          code: LOCAL_MODEL_OWNER_CONFLICT,
+          requestType: "local_model.attach",
+        }),
+      );
+      controller.reconcile(source, connections);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(controller.getStatus("remote")?.status).toBe("error");
+      selectSource(controller, "remote", "remote");
+      controller.reconcile(source, connections);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(remote.attachLocalModels.mock.calls).toEqual([[local.models], [[]]]);
+      expect(controller.getStatus("remote")?.status).toBe("remote");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("leaves an unselected host's model ownership unchanged until explicitly selected", async () => {
     const controller = new LocalModelBridgeController();
     const local = new BridgeClient();
