@@ -41,6 +41,37 @@ describe("OMP session descriptor", () => {
     });
   });
 
+  test("finishes a long multi-root header without searching later records for a replacement", async () => {
+    const root = await mkdtemp(path.join(tmpdir(), "paseo-omp-long-header-"));
+    try {
+      const header = {
+        type: "session",
+        id: "multi-root",
+        cwd: root,
+        additionalDirectories: Array.from({ length: 2000 }, (_, i) =>
+          path.join(root, `additional-workspace-directory-${i}`),
+        ),
+      };
+      const title = { type: "title", title: "Before header" };
+      const valid = await writeSession(root, "valid.jsonl", [title, header]);
+      const malformed = await writeSession(root, "malformed.jsonl", [
+        title,
+        { ...header, cwd: null },
+        { type: "session", id: "later", cwd: root },
+      ]);
+
+      await expect(inspectOmpSessionHistoryAvailability(valid)).resolves.toEqual({
+        status: "available",
+      });
+      await expect(inspectOmpSessionHistoryAvailability(malformed)).resolves.toEqual({
+        status: "unavailable",
+        reason: "malformed",
+      });
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   test("cwd filtering continues past the global candidate overscan", async () => {
     const root = await mkdtemp(path.join(tmpdir(), "paseo-omp-session-cwd-limit-"));
     const sessionsDir = path.join(root, "sessions");

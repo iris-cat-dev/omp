@@ -646,12 +646,38 @@ describe("ReplicaCache", () => {
     },
   );
 
-  it("persists the complete directory with only the focused timeline tail", async () => {
+  it("restores readable messages without cursor coverage when a cached row is incompatible", async () => {
+    const storage = new MemoryStorage();
+    const cache = new ReplicaCache(storage);
+    cache.setHosts([SERVER_ID]);
+    seedSession();
+    await cache.flush();
+    useSessionStore.getState().clearSession(SERVER_ID);
+
+    const key = "@omp-desktop:replica-cache";
+    const stored = JSON.parse(storage.values.get(key)!);
+    stored.hosts[0].timelines[0].items.unshift({ kind: "obsolete_tool" });
+    storage.values.set(key, JSON.stringify(stored));
+
+    const reader = new ReplicaCache(storage);
+    reader.setHosts([SERVER_ID]);
+    await reader.restore();
+    const session = useSessionStore.getState().sessions[SERVER_ID];
+    expect(session?.agents.get("agent-1")?.title).toBe("Agent agent-1");
+    expect(selectAgentTimelineState(session, "agent-1")).toEqual({
+      status: "painted",
+      items: [message("message-1", "Cached")],
+    });
+  });
+
+  it("restores both conversations when focus changes before the first idle write", async () => {
+    vi.useFakeTimers();
     const storage = new MemoryStorage();
     const cache = new ReplicaCache(storage);
     cache.setHosts([SERVER_ID]);
     seedSession();
 
+    cache.start();
     const store = useSessionStore.getState();
     store.setAgents(SERVER_ID, (agents) =>
       new Map(agents).set("agent-2", agent("agent-2", "workspace-2", "/repo/other")),
@@ -681,6 +707,7 @@ describe("ReplicaCache", () => {
     store.setAgentAuthoritativeHistoryApplied(SERVER_ID, "agent-2", true);
     store.setFocusedAgentId(SERVER_ID, "agent-2");
     await cache.flush();
+    cache.setHosts([]);
 
     store.clearSession(SERVER_ID);
     const reader = new ReplicaCache(storage);
@@ -696,25 +723,95 @@ describe("ReplicaCache", () => {
       "project-2",
       "empty-project",
     ]);
-    expect(Array.from(timelines?.keys() ?? [])).toEqual(["agent-2"]);
+    expect(timelines?.get("agent-1")).toEqual([message("message-1", "First")]);
     expect(timelines?.get("agent-2")).toEqual(secondTimeline.slice(-50));
     expect(session?.agentTimelineCursor.has("agent-2")).toBe(false);
     expect(selectAgentTimelineState(session, "agent-2")).toEqual({
       status: "painted",
       items: secondTimeline.slice(-50),
     });
+  });
 
-    const persisted = JSON.parse(storage.values.get("@omp-desktop:replica-cache") ?? "null") as {
-      version: number;
-      hosts: Array<{ timeline: Record<string, unknown> | null }>;
-    };
-    expect(persisted.version).toBe(7);
-    expect(Object.keys(persisted.hosts[0]?.timeline ?? {}).sort()).toEqual([
-      "agentId",
-      "hasOlder",
-      "items",
-      "range",
-    ]);
+  it("reads the single conversation saved by version 7 without losing its cursor", async () => {
+    const storage = new MemoryStorage();
+    const cache = new ReplicaCache(storage);
+    cache.setHosts([SERVER_ID]);
+    seedSession();
+    await cache.flush();
+    const key = "@omp-desktop:replica-cache";
+    const { timelines, ...host } = JSON.parse(storage.values.get(key)!).hosts[0];
+    storage.values.set(
+      key,
+      JSON.stringify({ version: 7, hosts: [{ ...host, timeline: timelines[0] }] }),
+    );
+    useSessionStore.getState().clearSession(SERVER_ID);
+    const reader = new ReplicaCache(storage);
+    reader.setHosts([SERVER_ID]);
+    await reader.restore();
+    expect(
+      selectAgentTimelineState(useSessionStore.getState().sessions[SERVER_ID], "agent-1"),
+    ).toMatchObject({
+      status: "synced",
+      items: [message("message-1", "Cached")],
+      range: { epoch: "epoch-1", startSeq: 1, endSeq: 12 },
+    });
+  });
+
+  it("keeps revisited conversations recent and forgets removed agents", async () => {
+    vi.useFakeTimers();
+    const storage = new MemoryStorage();
+    const cache = new ReplicaCache(storage);
+    cache.setHosts([SERVER_ID]);
+    seedSession();
+    const store = useSessionStore.getState();
+    const ids = Array.from({ length: 9 }, (_, index) => `agent-${index + 1}`);
+    store.setAgents(SERVER_ID, new Map(ids.map((id) => [id, agent(id)])));
+    store.setAgentStreamTail(SERVER_ID, new Map(ids.map((id) => [id, [message(id, id)]])));
+    cache.start();
+    for (const id of [...ids.slice(1, 8), "agent-1", "agent-9"]) {
+      store.setFocusedAgentId(SERVER_ID, id);
+    }
+    await cache.flush();
+    store.removeSessionAgents(SERVER_ID, new Set(["agent-3"]));
+    await cache.flush();
+    cache.setHosts([]);
+    store.clearSession(SERVER_ID);
+    const reader = new ReplicaCache(storage);
+    reader.setHosts([SERVER_ID]);
+    await reader.restore();
+    const tails = useSessionStore.getState().sessions[SERVER_ID]?.agentStreamTail;
+    expect(tails?.get("agent-1")).toEqual([message("agent-1", "agent-1")]);
+    expect(tails?.get("agent-9")).toEqual([message("agent-9", "agent-9")]);
+    expect(tails?.has("agent-2")).toBe(false);
+    expect(tails?.has("agent-3")).toBe(false);
+  });
+
+  it("drops older conversations before evicting the host and its newest conversation", async () => {
+    const storage = new MemoryStorage();
+    const cache = new ReplicaCache(storage, { maxBytes: 10_000 });
+    cache.setHosts([SERVER_ID]);
+    seedSession();
+    const store = useSessionStore.getState();
+    store.setAgents(SERVER_ID, (agents) => new Map(agents).set("agent-2", agent("agent-2")));
+    const newest = message("new", "最".repeat(1_500));
+    store.setAgentStreamTail(
+      SERVER_ID,
+      new Map([
+        ["agent-1", [message("old", "旧".repeat(1_500))]],
+        ["agent-2", [newest]],
+      ]),
+    );
+    await cache.flush();
+    store.setFocusedAgentId(SERVER_ID, "agent-2");
+    await cache.flush();
+    store.clearSession(SERVER_ID);
+    const reader = new ReplicaCache(storage);
+    reader.setHosts([SERVER_ID]);
+    await reader.restore();
+    const restored = useSessionStore.getState().sessions[SERVER_ID];
+    expect(restored?.agents.has("agent-1")).toBe(true);
+    expect(restored?.agentStreamTail.get("agent-2")).toEqual([newest]);
+    expect(restored?.agentStreamTail.has("agent-1")).toBe(false);
   });
 
   it("persists reconciled rows without caching unreconciled local presentations", async () => {
@@ -915,10 +1012,7 @@ describe("ReplicaCache", () => {
     await cache.flush();
 
     expect(useSessionStore.getState().sessions[SERVER_ID]).toBeUndefined();
-    expect(JSON.parse(storage.values.get("@omp-desktop:replica-cache") ?? "null")).toEqual({
-      version: 7,
-      hosts: [],
-    });
+    expect(JSON.parse(storage.values.get("@omp-desktop:replica-cache") ?? "null").hosts).toEqual([]);
 
     // Rejection removes the stale authoritative range, so the normal canonical
     // consumer must apply the complete native row instead of discarding it.

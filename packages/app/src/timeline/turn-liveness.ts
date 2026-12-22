@@ -4,22 +4,30 @@ export interface ActiveTurnIdentity {
   workingIntent?: string | null;
 }
 
-export type TurnLiveness =
-  | { phase: "idle"; cancellationRequestId: number | null }
+interface TurnTerminal {
+  turnId: string | null;
+  outcome: "completed" | "failed" | "user_stopped" | "interrupted";
+}
+
+export type TurnLiveness = {
+  cancellationRequestId: number | null;
+  manualStopTurnId?: string;
+} & (
+  | { phase: "idle"; terminal?: TurnTerminal }
   | {
       phase: "open";
       turnId: string | null;
       startedAt: Date | null;
-      cancellationRequestId: number | null;
       workingIntent?: string;
-    };
+    }
+);
 
 export type TurnLivenessTransition =
   | { type: "snapshot"; activeTurn: ActiveTurnIdentity | null }
   | { type: "stream_open"; turn: ActiveTurnIdentity }
-  | { type: "stream_close"; turnId: string | null }
+  | ({ type: "stream_close" } & TurnTerminal)
   | { type: "working_intent"; turnId: string; intent: string }
-  | { type: "cancellation_started"; requestId: number }
+  | { type: "cancellation_started"; requestId: number; manualStop?: boolean }
   | { type: "cancellation_settled"; requestId: number };
 
 export const TURN_LIVENESS_IDLE: TurnLiveness = {
@@ -44,8 +52,11 @@ export function applyTurnLivenessTransition(
   const next = transitions.reduce(reduceTurnLiveness, current);
   if (next === current) return turns as Map<string, TurnLiveness>;
   const updated = new Map(turns);
-  if (next.phase === "idle" && next.cancellationRequestId === null) updated.delete(agentId);
-  else updated.set(agentId, next);
+  if (next.phase === "idle" && !next.terminal && next.cancellationRequestId === null) {
+    updated.delete(agentId);
+  } else {
+    updated.set(agentId, next);
+  }
   return updated;
 }
 
@@ -55,6 +66,7 @@ export interface TurnPresentation {
   startedAt: Date | null;
   turnId: string | null;
   workingIntent?: string;
+  terminal?: TurnTerminal;
 }
 
 export function resolveTurnPresentation(liveness: TurnLiveness): TurnPresentation {
@@ -72,17 +84,31 @@ export function resolveTurnPresentation(liveness: TurnLiveness): TurnPresentatio
     isCancelling: liveness.cancellationRequestId !== null,
     startedAt: null,
     turnId: null,
+    ...(liveness.terminal ? { terminal: liveness.terminal } : {}),
   };
 }
 
-function closeTurn(current: TurnLiveness, turnId: string | null): TurnLiveness {
+function closeTurn(current: TurnLiveness, { turnId, outcome }: TurnTerminal): TurnLiveness {
   // COMPAT(agentTurnIdentity): added in v0.2.6, remove after 2027-01-31 once daemon floor >= v0.2.6.
   const targetsDifferentIdentifiedTurn =
     current.phase === "open" &&
     turnId !== null &&
     current.turnId !== null &&
     turnId !== current.turnId;
-  return targetsDifferentIdentifiedTurn ? current : TURN_LIVENESS_IDLE;
+  if (targetsDifferentIdentifiedTurn) return current;
+  if (turnId && current.phase === "idle" && current.terminal?.turnId === turnId) return current;
+  // Reload and replacement can also interrupt a provider. A cancellation RPC
+  // alone, or a provider's "user" reason alone, is not proof of a manual stop.
+  const id = turnId ?? (current.phase === "open" ? current.turnId : null);
+  return {
+    phase: "idle",
+    cancellationRequestId: null,
+    terminal: {
+      turnId: id,
+      outcome:
+        outcome === "user_stopped" && current.manualStopTurnId !== id ? "interrupted" : outcome,
+    },
+  };
 }
 
 function openTurn(current: TurnLiveness, activeTurn: ActiveTurnIdentity): TurnLiveness {
@@ -102,6 +128,9 @@ function openTurn(current: TurnLiveness, activeTurn: ActiveTurnIdentity): TurnLi
     turnId: activeTurn.turnId,
     startedAt: sameTurn ? (current.startedAt ?? activeTurn.startedAt) : activeTurn.startedAt,
     ...(workingIntent ? { workingIntent } : {}),
+    ...(current.manualStopTurnId === activeTurn.turnId
+      ? { manualStopTurnId: current.manualStopTurnId }
+      : {}),
     cancellationRequestId:
       sameTurn || current.phase === "idle" ? current.cancellationRequestId : null,
   };
@@ -113,12 +142,17 @@ export function reduceTurnLiveness(
 ): TurnLiveness {
   if (transition.type === "cancellation_started") {
     if (current.cancellationRequestId === transition.requestId) return current;
-    return { ...current, cancellationRequestId: transition.requestId };
+    return {
+      ...current,
+      cancellationRequestId: transition.requestId,
+      manualStopTurnId:
+        transition.manualStop && current.phase === "open" ? (current.turnId ?? undefined) : undefined,
+    };
   }
 
   if (transition.type === "cancellation_settled") {
     if (current.cancellationRequestId !== transition.requestId) return current;
-    return { ...current, cancellationRequestId: null };
+    return { ...current, cancellationRequestId: null, manualStopTurnId: undefined };
   }
 
   if (transition.type === "working_intent") {
@@ -136,10 +170,23 @@ export function reduceTurnLiveness(
   }
 
   if (transition.type === "stream_close") {
-    return closeTurn(current, transition.turnId);
+    return closeTurn(current, transition);
   }
 
   const activeTurn = transition.type === "snapshot" ? transition.activeTurn : transition.turn;
-  if (!activeTurn) return TURN_LIVENESS_IDLE;
+  if (!activeTurn) {
+    if (current.phase === "idle") {
+      return current.terminal || current.manualStopTurnId ? current : TURN_LIVENESS_IDLE;
+    }
+    // A directory update may arrive before the corresponding terminal event.
+    if (current.manualStopTurnId) {
+      return {
+        phase: "idle",
+        cancellationRequestId: current.cancellationRequestId,
+        manualStopTurnId: current.manualStopTurnId,
+      };
+    }
+    return TURN_LIVENESS_IDLE;
+  }
   return openTurn(current, activeTurn);
 }

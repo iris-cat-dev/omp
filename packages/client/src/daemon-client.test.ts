@@ -6579,6 +6579,67 @@ test("returns unavailable agent history as a readable timeline response", async 
   });
 });
 
+test("delivers readable history and revisions around incompatible rows to both consumers", async () => {
+  const mock = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "history-recovery",
+    logger: noopLogger,
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+  const connected = client.connect();
+  mock.triggerOpen();
+  await connected;
+  const delivered = vi.fn();
+  client.on("fetch_agent_timeline_response", delivered);
+  const response = client.fetchAgentTimeline("agent-1", { requestId: "partial" });
+  const row = (seq: number, item: Record<string, unknown>) => ({
+    provider: "omp",
+    timestamp: "2026-11-04T00:00:00.000Z",
+    seqStart: seq,
+    seqEnd: seq,
+    sourceSeqRanges: [{ startSeq: seq, endSeq: seq }],
+    collapsed: [],
+    item,
+  });
+  const question = row(1, { type: "user_message", text: "question" });
+  const answer = row(3, { type: "assistant_message", text: "answer" });
+  const revision = row(1, { ...question.item, rewindStatus: "ready" });
+  const payload = {
+    requestId: "partial",
+    agentId: "agent-1",
+    agent: { id: "agent-1", status: "obsolete" },
+    direction: "tail",
+    projection: "projected",
+    epoch: "epoch",
+    reset: false,
+    staleCursor: false,
+    gap: false,
+    window: { minSeq: 1, maxSeq: 3, nextSeq: 4 },
+    startCursor: { epoch: "epoch", seq: 1 },
+    endCursor: { epoch: "epoch", seq: 3, contentVersion: 7 },
+    hasOlder: false,
+    hasNewer: false,
+    entries: [question, row(2, { type: "tool_call", status: "obsolete" }), answer],
+    revisedEntries: [null, revision],
+    error: null,
+  };
+  mock.triggerMessage(wrapSessionMessage({ type: "fetch_agent_timeline_response", payload }));
+  const recovered = await response;
+  expect(recovered).toEqual({
+    ...payload,
+    agent: null,
+    entries: [question, answer],
+    revisedEntries: [revision],
+  });
+  expect(delivered).toHaveBeenCalledExactlyOnceWith({
+    type: "fetch_agent_timeline_response",
+    payload: recovered,
+  });
+});
+
 test("rejects and logs a correlated response that violates the protocol schema", async () => {
   const mock = createMockTransport();
   const warnings: string[] = [];

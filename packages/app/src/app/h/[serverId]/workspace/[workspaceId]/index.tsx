@@ -4,6 +4,7 @@ import { StyleSheet, View } from "react-native";
 import { useLocalSearchParams, useRootNavigationState } from "expo-router";
 import { HostRouteBootstrapBoundary } from "@/components/host-route-bootstrap-boundary";
 import { RetainedPanel } from "@/components/retained-panel";
+import { readCachedAgentWorkspaceId } from "@/navigation/agent-route-resolution";
 import {
   type ActiveWorkspaceSelection,
   useActiveWorkspaceSelection,
@@ -118,8 +119,16 @@ function HostWorkspaceRouteContent() {
   const openIntent = useMemo(() => parseWorkspaceOpenIntent(openValue), [openValue]);
   const recoveryAgentId = openIntent?.kind === "agent" ? openIntent.agentId : null;
   const isAgentOpenIntent = recoveryAgentId !== null;
+  // A restored replica can already contain this conversation and its workspace
+  // while a disconnected host has not supplied a live directory yet.
+  const hasCachedOwner = useSessionStore((state) =>
+    Boolean(
+      recoveryAgentId &&
+        readCachedAgentWorkspaceId(state.sessions[serverId], recoveryAgentId) === workspaceId,
+    ),
+  );
   const isOpenIntentWaitingForWorkspace = Boolean(
-    isAgentOpenIntent && (!hasHydratedWorkspaces || !workspaceExists),
+    isAgentOpenIntent && (!workspaceExists || (!hasHydratedWorkspaces && !hasCachedOwner)),
   );
   useEffect(() => {
     if (!serverId || !workspaceId) {
@@ -130,6 +139,7 @@ function HostWorkspaceRouteContent() {
 
   useEffect(() => {
     if (!openValue) {
+      consumedIntentRef.current = null;
       return;
     }
     if (!rootNavigationState?.key) {

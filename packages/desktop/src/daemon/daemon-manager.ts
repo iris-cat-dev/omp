@@ -15,6 +15,7 @@ import {
   writeAttachmentBase64,
   writeAttachmentBytes,
 } from "../features/attachments.js";
+import { readReplicaCache, writeReplicaCache } from "../features/replica-cache.js";
 import type { AppUpdateCheckIntent, AppReleaseChannel } from "../features/auto-updater.js";
 import type * as AppUpdater from "../features/auto-updater.js";
 import { getBundledCliShimPath } from "../integrations/cli-install/paths.js";
@@ -48,7 +49,7 @@ import { tailFile } from "../diagnostics/tail-file.js";
 import { wallpaperMediaRegistry } from "../wallpaper/media-registry.js";
 import type * as WallpaperCommands from "../wallpaper/commands.js";
 import type * as WallpaperProtocol from "@omp-desktop/protocol/desktop-wallpaper";
-import { getMainWindows } from "../window/main-windows.js";
+import { getMainWindows, isMainWindowSender } from "../window/main-windows.js";
 import type { registerLocalPluginHost } from "../plugins/local-runtime-host.js";
 import { DESKTOP_DISTRIBUTION_IDENTITY } from "../distribution.js";
 import { waitForLoginShellEnv } from "../login-shell-env.js";
@@ -797,6 +798,13 @@ export function registerDaemonManager(deps: {
   let handleWallpaperCommand: ReturnType<typeof WallpaperCommands.createWallpaperCommandHandler> | undefined;
 
   ipcMain.handle("paseo:invoke", async (event, command: string, args?: Record<string, unknown>) => {
+    if (command === "read_replica_cache" || command === "write_replica_cache") {
+      if (!isMainWindowSender(event.sender)) throw new Error("Replica cache requires a main window");
+      const userData = app.getPath("userData");
+      return command === "read_replica_cache"
+        ? readReplicaCache(userData)
+        : writeReplicaCache(userData, args?.value);
+    }
     if (command.startsWith("paseo:wallpaper:")) {
       const { isWallpaperCommand } = require("@omp-desktop/protocol/desktop-wallpaper") as typeof WallpaperProtocol;
       const wallpaperCommand = command.slice("paseo:wallpaper:".length);

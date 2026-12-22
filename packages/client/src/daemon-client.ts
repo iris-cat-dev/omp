@@ -48,6 +48,9 @@ import {
   AgentRefreshedStatusPayloadSchema,
   AgentInitializationProgressStatusPayloadSchema,
   AgentResumedStatusPayloadSchema,
+  AgentTimelineEntryPayloadSchema,
+  FetchAgentTimelineResponseMessageSchema,
+  WSSessionOutboundSchema,
   CheckoutRenameBranchResponseSchema,
   MAX_WORKSPACE_FILE_BYTES,
   parseServerInfoStatusPayload,
@@ -311,6 +314,24 @@ function normalizePassword(value: string | undefined): string | null {
   }
   return value.length > 0 ? value : null;
 }
+
+// Only used after the generated validator rejects a history page. Keep the
+// envelope and cursors strict, and never replace a replica with an unreadable page.
+const timelinePayload = FetchAgentTimelineResponseMessageSchema.shape.payload;
+const recoverableRows = AgentTimelineEntryPayloadSchema.nullable().catch(null).array();
+const recoverableTimelineResponse = WSSessionOutboundSchema.extend({
+  message: FetchAgentTimelineResponseMessageSchema.extend({
+    payload: timelinePayload.extend({
+      agent: timelinePayload.shape.agent.catch(null),
+      entries: recoverableRows
+        .refine((rows) => rows.length === 0 || rows.some((row) => row !== null))
+        .transform((rows) => rows.filter((row) => row !== null)),
+      revisedEntries: recoverableRows
+        .transform((rows) => rows.filter((row) => row !== null))
+        .optional(),
+    }),
+  }),
+});
 
 function extractCorrelatedResponseIdentity(input: unknown): CorrelatedResponseIdentity | null {
   if (!input || typeof input !== "object") {
@@ -7962,7 +7983,7 @@ export class DaemonClient {
     startMs: number,
     validate: WSOutboundMessageValidator,
   ): void {
-    const parsed = validate(parsedJson);
+    let parsed = validate(parsedJson);
     if (!parsed.success) {
       const responseIdentity = extractCorrelatedResponseIdentity(parsedJson);
       const envelopeType =
@@ -7974,13 +7995,18 @@ export class DaemonClient {
           : "unknown";
       const msgType = responseIdentity?.responseType ?? envelopeType;
       this.logger.warn({ msgType, error: parsed.error.message }, "Message validation failed");
-      if (responseIdentity) {
-        this.rejectWaitersForRequestId(
-          responseIdentity.requestId,
-          new DaemonProtocolError(responseIdentity),
-        );
+      if (msgType === "fetch_agent_timeline_response") {
+        parsed = recoverableTimelineResponse.safeParse(parsedJson);
       }
-      return;
+      if (!parsed.success) {
+        if (responseIdentity) {
+          this.rejectWaitersForRequestId(
+            responseIdentity.requestId,
+            new DaemonProtocolError(responseIdentity),
+          );
+        }
+        return;
+      }
     }
 
     this.consecutiveLivenessFailures = 0;

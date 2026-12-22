@@ -1,9 +1,16 @@
-import type { ReplicaCacheStorage } from "./index";
+import { invokeDesktopCommand } from "@/desktop/electron/invoke";
+import { isElectronRuntimeMac } from "@/desktop/host";
+import { REPLICA_CACHE_KEY, type ReplicaCacheStorage } from "./index";
 
 const DATABASE_NAME = "omp-desktop-replica-cache";
 const STORE_NAME = "key-value";
 
 let databasePromise: Promise<IDBDatabase> | null = null;
+
+// macOS mini-electron's IndexedDB does not survive a process restart.
+function useDesktopReplicaFile(key: string): boolean {
+  return key === REPLICA_CACHE_KEY && isElectronRuntimeMac();
+}
 
 function openDatabase(): Promise<IDBDatabase> {
   databasePromise ??= new Promise((resolve, reject) => {
@@ -25,6 +32,7 @@ function openDatabase(): Promise<IDBDatabase> {
 }
 
 async function getItem(key: string): Promise<string | null> {
+  if (useDesktopReplicaFile(key)) return invokeDesktopCommand<string | null>("read_replica_cache");
   const database = await openDatabase();
   return new Promise((resolve, reject) => {
     const request = database.transaction(STORE_NAME, "readonly").objectStore(STORE_NAME).get(key);
@@ -38,6 +46,7 @@ async function getItem(key: string): Promise<string | null> {
 }
 
 async function setItem(key: string, value: string): Promise<void> {
+  if (useDesktopReplicaFile(key)) return invokeDesktopCommand<void>("write_replica_cache", { value });
   const database = await openDatabase();
   return new Promise((resolve, reject) => {
     const transaction = database.transaction(STORE_NAME, "readwrite");
@@ -53,6 +62,9 @@ async function setItem(key: string, value: string): Promise<void> {
 }
 
 async function removeItem(key: string): Promise<void> {
+  if (useDesktopReplicaFile(key)) {
+    return invokeDesktopCommand<void>("write_replica_cache", { value: null });
+  }
   const database = await openDatabase();
   return new Promise((resolve, reject) => {
     const transaction = database.transaction(STORE_NAME, "readwrite");

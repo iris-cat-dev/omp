@@ -774,7 +774,8 @@ const ToolFileChangeBaseSchema = z.object({
   oldText: z.string().optional(),
   newText: z.string().optional(),
 });
-const ToolFileChangeSchema = z.discriminatedUnion("kind", [
+// zod-aot 0.20.4 drops enum discriminators, leaving only "renamed" in the dispatch.
+const ToolFileChangeSchema = z.union([
   ToolFileChangeBaseSchema.extend({
     kind: z.enum(["added", "modified", "deleted", "changed"]),
   }),

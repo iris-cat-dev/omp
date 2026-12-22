@@ -375,6 +375,15 @@ export const es: TranslationResources = {
       continuePlanning: "Seguir planificando",
       question: "¿Cómo le gustaría proceder?",
     },
+    turnStatus: {
+      executing: "En ejecución",
+      waitingBuild: "Esperando la compilación",
+      waitingTask: "Esperando la tarea",
+      completed: "Completado",
+      user_stopped: "Detenido por el usuario",
+      interrupted: "Interrumpido",
+      failed: "Error de ejecución",
+    },
     turnMetadata: {
       statistics: "Estadísticas de la respuesta",
       completionTime: "Hora de finalización",

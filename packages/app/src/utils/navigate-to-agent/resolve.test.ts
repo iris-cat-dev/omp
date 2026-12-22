@@ -163,6 +163,16 @@ describe("resolveNavigateToAgent", () => {
     expect(nav.readRequests).toEqual([{ serverId: SERVER_ID, agentId: AGENT_ID }]);
   });
 
+  it("uses the supplied owner instead of looping back to the agent URL on a blank cache id", () => {
+    const nav = createNavigation("   ");
+    const route = resolveNavigateToAgent(
+      { serverId: SERVER_ID, agentId: AGENT_ID, workspaceId: OWNER_ID },
+      nav.deps,
+    );
+    expect(route).toBe(`/h/${SERVER_ID}/workspace/${OWNER_ID}`);
+    expect(nav.agentIds()).toEqual([AGENT_ID]);
+  });
+
   it.each([HOST_ID, OWNER_ID])(
     "reveals a notification in its existing pane without changing ownership (%s)",
     (ownerId) => {

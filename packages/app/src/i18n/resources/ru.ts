@@ -384,6 +384,15 @@ export const ru: TranslationResources = {
       continuePlanning: "Продолжить планирование",
       question: "Как бы вы хотели продолжить?",
     },
+    turnStatus: {
+      executing: "Выполняется",
+      waitingBuild: "Ожидание сборки",
+      waitingTask: "Ожидание задачи",
+      completed: "Успешно завершено",
+      user_stopped: "Остановлено пользователем",
+      interrupted: "Прервано",
+      failed: "Ошибка выполнения",
+    },
     turnMetadata: {
       statistics: "Статистика ответа",
       completionTime: "Время завершения",

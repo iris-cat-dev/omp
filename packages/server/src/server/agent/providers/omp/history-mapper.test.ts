@@ -1117,6 +1117,66 @@ describe("OMP history mapper", () => {
     }
   });
 
+  test("keeps readable cold history and prompt identities across damaged message bodies", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "omp-damaged-history-"));
+    const sessionFile = join(dir, "session.jsonl");
+    const messages = [
+      { role: "user", content: "first prompt" },
+      { role: "assistant", content: null },
+      { role: "user", content: { unexpected: true } },
+      { role: "custom", content: null },
+      { role: "user", content: [null, { type: "text", text: "next prompt" }] },
+      {
+        role: "assistant",
+        content: [
+          { type: "text", text: "answer" },
+          null,
+          { type: "toolCall", id: "tool", name: "constructor", arguments: {} },
+        ],
+      },
+      { role: "toolResult", toolCallId: "tool", toolName: "constructor", content: [] },
+      { role: "assistant", content: "plain text reply" },
+    ];
+    const journal = [
+      { type: "session", id: "root", cwd: dir },
+      ...messages.map((message, index) => ({
+        type: "message",
+        id: `entry-${index}`,
+        parentId: index ? `entry-${index - 1}` : "root",
+        message,
+      })),
+    ].map((entry) => JSON.stringify(entry)).join("\n") + "\n";
+    try {
+      writeFileSync(sessionFile, journal);
+      const client = new OmpAgentClient({
+        logger: pino({ level: "silent" }),
+        runtimeSettings: ompHistoryRuntimeSettings,
+      });
+      const input = {
+        sessionFile,
+        provider: "omp" as const,
+        epoch: "damaged-history",
+        timestamp: "2026-10-01T00:00:00Z",
+        options: { direction: "tail" as const, limit: 0 },
+      };
+      const page = await client.readHistoryPage(input);
+      expect(page.rows.map((row) => row.item)).toMatchObject([
+        { type: "user_message", text: "first prompt", messageId: "entry-0" },
+        { type: "user_message", text: "next prompt", messageId: "entry-4" },
+        { type: "assistant_message", text: "answer", messageId: "omp-history-assistant-2" },
+        { type: "tool_call", name: "constructor", callId: "tool", status: "running" },
+        { type: "tool_call", name: "constructor", callId: "tool", status: "completed" },
+        { type: "assistant_message", text: "plain text reply" },
+      ]);
+      const prompts = await client.readHistoryPage({ ...input, onlyUserMessages: true });
+      expect(prompts.epoch).toBe(page.epoch);
+      expect(prompts.rows).toEqual(page.rows.slice(0, 2));
+      expect(readFileSync(sessionFile, "utf8")).toBe(journal);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test("reads only the canonical ranges of a projected tool page", async () => {
     const dir = mkdtempSync(join(tmpdir(), "omp-interleaved-history-"));
     const sessionFile = join(dir, "session.jsonl");

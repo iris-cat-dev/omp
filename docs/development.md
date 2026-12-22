@@ -109,6 +109,30 @@ lease immediately. See [provider subscriptions](../packages/protocol/README.md#p
 
 Outbound attachment unions must be exercised through the generated WebSocket validator, not only `Schema.parse`. Transformed union options retain their input object discriminator during AOT generation; text and normalized source metadata must survive both warm stream and cold timeline decoding.
 
+Keep `ToolFileChangeSchema` a plain union: the generated discriminator lookup
+misses branches with multiple enum values. If outbound validation rejects a
+timeline response, the client rechecks it with Zod, retaining readable entries
+and revisions while still validating the envelope, window and cursors. A
+nonempty page with no readable entries must not replace cached history.
+Once the agent is known, the first history read only covers the transcript.
+The composer accepts drafts but blocks submission during that initial wait.
+Sync failures leave the conversation open with an inline retry. A missing
+provider file leaves cached messages readable in read-only mode.
+
+A missing live sequence must not stall the transcript. Within the same epoch,
+show subsequent prompts, replies and tool updates while keeping the confirmed
+cursor before the gap. Coalesce catch-ups per agent and retry with exponential
+backoff (1–30 seconds); the inline retry can run sooner. Automatic pagination
+does not detach the reader from live output. Reconcile projected replies by
+source sequence, keeping any suffix not returned by the page. A readable tool
+record alone is not proof that a filtered-out reply was restored.
+
+The latest turn's status is independent of history sync. A running OMP `wait`
+shows a build wait only when its progress identifies a running build job.
+Only a matching local stop action and a user-cancel event for the same turn
+count as a manual stop. Other cancellations are interruptions. A history
+error, an idle snapshot or a pause in output is not a completion event.
+
 OMP `compact` and `prompt` admission RPCs wait for their response, runtime exit, or session close rather than the short control-plane timeout. Prompt admission can wait for compaction, input hooks, and image preparation; a local timeout does not withdraw that input. Native `manual_compaction_start`/`manual_compaction_end` events use the same compaction timeline and deduplication path as Desktop's `/compact` marker.
 
 ### OMP SDK backend
@@ -284,6 +308,10 @@ agents through CLI. Missing packages/artifacts report the cold-history
 prerequisite, with no scanner fallback or host startup. Tests may select their
 independent built stage through `OMP_DESKTOP_TEST_SDK_ROOT`; production environment
 sanitization remains unchanged.
+
+The availability probe finishes a session header split at the 64 KiB read
+boundary, up to 4 MiB. Cold history skips damaged message bodies and keeps
+readable blocks in mixed arrays without rewriting the provider journal.
 
 Full branch replay and first-time page indexing read journal records in order,
 overlapping at most eight reads and 1 MiB of indexed payload per batch (an
@@ -561,11 +589,23 @@ The installer at `.dev/issue-139-fixed-app/OMP-Desktop-Setup-0.6.0-x64.exe` is
 This verifies its extracted application, not interactive installer/uninstaller
 flows or a long-session Windows 11 stutter timeline.
 
-Replica persistence serializes only the latest 50 serializable canonical timeline
-items. Pending local messages do not count toward that window; omitted canonical
+Replica persistence keeps up to eight recently focused conversations per host,
+with up to 50 serializable canonical items each. Focus changes are tracked between
+idle writes. Version 8 reads the single tail saved by version 7. When the byte
+budget is exceeded, older tails are discarded before whole hosts. Pending local
+messages do not count toward the item limit; omitted canonical
 rows still prevent authoritative coverage. Older rows are inspected only when
-needed to fill the tail or verify coverage. Cache version 6 and restored cursor
-semantics are unchanged. This bounds serialization work, not live timeline retention.
+needed to fill the tail or verify coverage. On restore, incompatible rows are
+discarded without losing the rest of the replica. A partial timeline can paint
+immediately, but cannot supply an authoritative cursor for incremental sync.
+Retry a missing transcript through `ensureAgentIsInitialized`: a fresh tail
+replaces a partial replica rather than appending a second copy of its replies.
+
+On macOS mini-electron, IndexedDB is process-local. The main window saves the
+bounded replica in `userData/replica-cache.json` (atomic replacement, mode
+`0600`, 32 MiB maximum). This cache is not a backup of provider journals.
+Directory events update the UI directly; only a consumer of committed directory
+publications should request extra directory reads on live updates.
 
 Syntax tokenization keeps a 200-entry LRU with an additional 2,000,000 UTF-16 code
 unit budget across its extension/source keys. This is not a byte-accurate token

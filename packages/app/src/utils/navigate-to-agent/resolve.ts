@@ -34,10 +34,9 @@ export function resolveNavigateToAgent(
   input: NavigateToAgentInput,
   deps: NavigateToAgentDeps,
 ): string {
-  const agentWorkspaceId =
-    deps.readAgentNavTarget({ serverId: input.serverId, agentId: input.agentId })
-      .agentWorkspaceId ?? input.workspaceId;
-  const workspaceId = normalizeWorkspaceOpaqueId(agentWorkspaceId);
+  const { agentWorkspaceId } = deps.readAgentNavTarget(input);
+  const workspaceId =
+    normalizeWorkspaceOpaqueId(agentWorkspaceId) ?? normalizeWorkspaceOpaqueId(input.workspaceId);
   const tabHost = workspaceId ? resolveWorkspaceTabHost({ ...input, workspaceId }, deps) : null;
 
   if (!workspaceId) {

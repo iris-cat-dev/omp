@@ -317,8 +317,8 @@ function parseBusinessToolArgs(toolName: string, rawArgs: unknown): OmpTrackedTo
   if (toolName === "edit") {
     return parseEditToolArgs(rawArgs);
   }
-  const schema = SIMPLE_TOOL_SCHEMAS[toolName as SimpleToolKind];
-  if (schema) {
+  if (Object.hasOwn(SIMPLE_TOOL_SCHEMAS, toolName)) {
+    const schema = SIMPLE_TOOL_SCHEMAS[toolName as SimpleToolKind];
     const parsed = schema.safeParse(rawArgs);
     if (parsed.success) {
       return {

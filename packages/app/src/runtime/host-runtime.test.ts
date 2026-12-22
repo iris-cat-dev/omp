@@ -3775,7 +3775,7 @@ describe("HostRuntimeStore", () => {
     sessionStore.clearSession(host.serverId);
   });
 
-  it("submits an automatically drained message through the submission producer", async () => {
+  it("shows a queued message and attachment exactly once while awaiting the send ACK", async () => {
     const host = makeHost({ serverId: "srv_drain_submission" });
     const fakeClient = new FakeDaemonClient();
     const send = new Deferred<void>();
@@ -3824,18 +3824,20 @@ describe("HostRuntimeStore", () => {
     store.drainQueuedAgentMessage(host.serverId, "agent");
     await fakeClient.waitForSentMessages(1);
 
-    // The row and the pending submission must exist while the RPC is still in flight —
-    // the user sees their message and the working footer immediately, exactly as when
-    // they press send.
+    // A pending row must be visible once across the history and live segments.
     const session = useSessionStore.getState().sessions[host.serverId];
-    const tail = session?.agentStreamTail.get("agent") ?? [];
-    expect(tail).toHaveLength(1);
-    expect(tail[0]).toMatchObject({
-      kind: "user_message",
-      text: "read this file",
-      attachments: [{ type: "text", title: "main.ts", text: "Workspace file: src/main.ts" }],
-    });
-    expect(session?.messageSubmissions.get("agent")).toBeDefined();
+    const visible = [
+      ...(session?.agentStreamTail.get("agent") ?? []),
+      ...(session?.agentStreamHead.get("agent") ?? []),
+    ];
+    expect(visible).toMatchObject([
+      {
+        kind: "user_message",
+        text: "read this file",
+        attachments: [{ type: "text", title: "main.ts", text: "Workspace file: src/main.ts" }],
+      },
+    ]);
+    expect(session?.messageSubmissions.get("agent")).toMatchObject([{ rpcSettled: false }]);
 
     send.resolve();
     useSessionStore.getState().clearSession(host.serverId);

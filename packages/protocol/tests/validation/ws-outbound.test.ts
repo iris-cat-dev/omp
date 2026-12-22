@@ -360,39 +360,9 @@ const SourceSchema = z.object({
     );
   });
 
-  it.each([
-    { name: "absent", contextKind: undefined, expectedContextKind: undefined },
-    { name: "chat history", contextKind: "chat_history", expectedContextKind: "chat_history" },
-    { name: "directory", contextKind: "directory", expectedContextKind: "directory" },
-    { name: "future", contextKind: "future_context", expectedContextKind: undefined },
-  ])("decodes complete external text in warm and cold envelopes with $name context", ({
-    contextKind,
-    expectedContextKind,
-  }) => {
+  function timelineEnvelopes(timelineItem: unknown) {
     const timestamp = "2026-11-10T11:00:00.000Z";
-    const attachment = {
-      type: "text",
-      mimeType: "text/plain",
-      title: "Persistent external text",
-      text: "Full external resource snapshot\nSecond line survives source removal.\nSearch: durable-query-20261110",
-      externalResource: {
-        provider: "ui-smoke/external",
-        providerLabel: "External snapshot demo",
-        resourceType: "document",
-        id: "resource",
-        identifier: "DEMO-42",
-        title: "Persistent external text",
-        url: "https://example.com/resource/42",
-      },
-    };
-    const item = {
-      type: "user_message",
-      text: "/ui-attachment-save durable-ui-snapshot",
-      messageId: "local-submission-1",
-      clientMessageId: "submitted-1",
-      rewindStatus: "unavailable",
-    };
-    const envelopes = (timelineItem: unknown) => [
+    return [
       {
         type: "session",
         message: {
@@ -437,11 +407,65 @@ const SourceSchema = z.object({
         },
       },
     ];
-    const inputs = envelopes({
+  }
+
+  it.each(["edit", "write"])("decodes %s file changes in live and historical messages", (type) => {
+    const fileChanges = [
+      { kind: "added", path: "a", newText: "new" },
+      { kind: "modified", path: "b", oldText: "old", newText: "new" },
+      { kind: "deleted", path: "c", oldText: "removed" },
+      { kind: "changed", path: "d" },
+      { kind: "renamed", path: "e", sourcePath: "f" },
+    ];
+    const item = {
+      type: "tool_call",
+      callId: "files",
+      name: type,
+      status: "completed",
+      error: null,
+      detail: { type, filePath: "a", fileChanges },
+    };
+    for (const envelope of timelineEnvelopes(item)) {
+      expect(validateWSOutboundMessage(envelope)).toEqual({ success: true, data: envelope });
+    }
+  });
+
+  it.each([
+    { name: "absent", contextKind: undefined, expectedContextKind: undefined },
+    { name: "chat history", contextKind: "chat_history", expectedContextKind: "chat_history" },
+    { name: "directory", contextKind: "directory", expectedContextKind: "directory" },
+    { name: "future", contextKind: "future_context", expectedContextKind: undefined },
+  ])("decodes complete external text in warm and cold envelopes with $name context", ({
+    contextKind,
+    expectedContextKind,
+  }) => {
+    const attachment = {
+      type: "text",
+      mimeType: "text/plain",
+      title: "Persistent external text",
+      text: "Full external resource snapshot\nSecond line survives source removal.\nSearch: durable-query-20261110",
+      externalResource: {
+        provider: "ui-smoke/external",
+        providerLabel: "External snapshot demo",
+        resourceType: "document",
+        id: "resource",
+        identifier: "DEMO-42",
+        title: "Persistent external text",
+        url: "https://example.com/resource/42",
+      },
+    };
+    const item = {
+      type: "user_message",
+      text: "/ui-attachment-save durable-ui-snapshot",
+      messageId: "local-submission-1",
+      clientMessageId: "submitted-1",
+      rewindStatus: "unavailable",
+    };
+    const inputs = timelineEnvelopes({
       ...item,
       attachments: [{ ...attachment, ...(contextKind ? { contextKind } : {}) }],
     });
-    const expected = envelopes({
+    const expected = timelineEnvelopes({
       ...item,
       attachments: [{
         ...attachment,

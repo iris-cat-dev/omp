@@ -16,6 +16,7 @@ import {
   deriveAgentStreamTurnLiveness,
   commitTimelineResponseResult,
   processTimelineResponse,
+  type AgentStreamReducerSideEffect,
   type ProcessTimelineResponseOutput,
   type TimelineReducerSideEffect,
 } from "@/timeline/session-stream-reducers";
@@ -358,7 +359,7 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
   }, [isAppVisible]);
 
   const recoverTimelineGap = useCallback(
-    (agentId: string, cursor: { epoch: string; endSeq: number }) => {
+    (agentId: string, cursor: AgentStreamReducerSideEffect["cursor"]) => {
       const retained = useSessionStore.getState().sessions[serverId]?.agentTimelineCursor.get(agentId);
       viewedTimelineSyncRef.current?.recoverGap(agentId, {
         ...cursor,

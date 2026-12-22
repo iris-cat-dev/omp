@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { AgentStreamEventPayload } from "@omp-desktop/protocol/messages";
+import { useSessionStore } from "@/stores/session-store";
 import {
   createUserMessage,
   hydrateStreamState,
@@ -10,6 +11,8 @@ import {
 import {
   createAgentStreamReducerQueue,
   cancelAgentStreamReducerFlush,
+  commitTimelineResponseResult,
+  createSessionAgentStreamReducerQueue,
   deriveAgentStreamTurnLiveness,
   processTimelineResponse,
   processAgentStreamEvent,
@@ -147,11 +150,13 @@ describe("deriveAgentStreamTurnLiveness", () => {
         turn: { turnId: "turn-1", startedAt: started.timestamp },
       },
     ]);
-    for (const event of [
-      { type: "turn_completed", provider: "claude" },
-      { type: "turn_failed", provider: "claude", error: "failed" },
-      { type: "turn_canceled", provider: "claude", reason: "canceled" },
-    ] as AgentStreamEventPayload[]) {
+    const terminals: [AgentStreamEventPayload, string][] = [
+      [{ type: "turn_completed", provider: "claude" }, "completed"],
+      [{ type: "turn_failed", provider: "claude", error: "failed" }, "failed"],
+      [{ type: "turn_canceled", provider: "claude", reason: "user" }, "user_stopped"],
+      [{ type: "turn_canceled", provider: "claude", reason: "provider_aborted" }, "interrupted"],
+    ];
+    for (const [event, outcome] of terminals) {
       expect(
         deriveAgentStreamTurnLiveness([
           started,
@@ -159,7 +164,7 @@ describe("deriveAgentStreamTurnLiveness", () => {
         ]),
       ).toEqual([
         { type: "stream_open", turn: { turnId: "turn-1", startedAt: started.timestamp } },
-        { type: "stream_close", turnId: "turn-1" },
+        { type: "stream_close", turnId: "turn-1", outcome },
       ]);
     }
   });
@@ -178,7 +183,7 @@ describe("deriveAgentStreamTurnLiveness", () => {
           2,
         ),
       ]),
-    ).toEqual([{ type: "stream_close", turnId: null }]);
+    ).toEqual([{ type: "stream_close", turnId: null, outcome: "completed" }]);
   });
 
   it("restarts timing when a terminal event and the next start share one reducer batch", () => {
@@ -192,7 +197,7 @@ describe("deriveAgentStreamTurnLiveness", () => {
     );
 
     expect(deriveAgentStreamTurnLiveness([completed, restarted])).toEqual([
-      { type: "stream_close", turnId: "turn-1" },
+      { type: "stream_close", turnId: "turn-1", outcome: "completed" },
       {
         type: "stream_open",
         turn: { turnId: "turn-2", startedAt: restarted.timestamp },
@@ -4210,7 +4215,7 @@ describe("processAgentStreamEvent", () => {
     expect(gapped.taskSnapshot).toBeUndefined();
   });
 
-  it("detects gap and emits catch-up side effect", () => {
+  it("shows replies across a gap without committing the missing sequence", () => {
     const existingCursor: TimelineCursor = {
       epoch: "epoch-1",
       startSeq: 1,
@@ -4225,16 +4230,173 @@ describe("processAgentStreamEvent", () => {
       currentCursor: existingCursor,
     });
 
+    expect(getAssistantTexts([...result.tail, ...result.head])).toEqual(["far ahead"]);
     expect(result.cursorChanged).toBe(false);
-    expect(result.changedTail).toBe(false);
-    expect(result.changedHead).toBe(false);
 
     const catchUp = result.sideEffects.find((e) => e.type === "catch_up");
     expect(catchUp).toBeDefined();
     expect(catchUp!.cursor).toEqual({
       epoch: "epoch-1",
       endSeq: 4,
+      throughSeq: 10,
     });
+  });
+
+  it("keeps a live reply through a failed catch-up and replaces it in sequence after completion", () => {
+    const live = processAgentStreamEvents({
+      currentTail: [],
+      currentHead: [],
+      currentCursor: undefined,
+      events: [
+        makeStreamReducerEvent(makeAssistantTimelineEvent("before"), 1),
+        makeStreamReducerEvent(makeAssistantTimelineEvent("after"), 3),
+        makeStreamReducerEvent(makeAssistantTimelineEvent("after"), 3),
+        makeStreamReducerEvent(makeAssistantTimelineEvent(" the gap"), 4),
+        makeStreamReducerEvent({ type: "turn_completed", provider: "claude" }, 5),
+      ],
+    });
+    expect(getAssistantTexts(live.tail)).toEqual(["before", "after the gap"]);
+    expect(live.cursor?.endSeq).toBe(1);
+    const failed = processTimelineResponse({
+      ...baseTimelineInput,
+      currentTail: live.tail,
+      currentHead: live.head,
+      currentCursor: live.cursor!,
+      payload: { ...baseTimelineInput.payload, error: "offline" },
+    });
+    expect(getAssistantTexts(failed.tail)).toEqual(["before", "after the gap"]);
+    const repaired = processTimelineResponse({
+      ...baseTimelineInput,
+      currentTail: failed.tail,
+      currentHead: failed.head,
+      currentCursor: live.cursor!,
+      payload: {
+        ...baseTimelineInput.payload,
+        startCursor: { seq: 2 },
+        endCursor: { seq: 4 },
+        entries: [
+          makeToolCallTimelineEntry(2, "missing-tool", "completed", { type: "unknown" }),
+          makeTimelineEntry(3, "after the gap", "assistant_message", 4),
+        ],
+      },
+    });
+    expect(
+      [...repaired.tail, ...repaired.head].map((item) =>
+        item.kind === "assistant_message" ? item.text : item.kind,
+      ),
+    ).toEqual(["before", "tool_call", "after the gap"]);
+    expect(repaired.cursor?.endSeq).toBe(4);
+  });
+
+  it("does not erase a readable live reply when a repaired page contains only the missing tool", () => {
+    const live = processAgentStreamEvents({
+      currentTail: [],
+      currentHead: [],
+      currentCursor: { epoch: "epoch-1", startSeq: 1, endSeq: 1 },
+      events: [
+        makeStreamReducerEvent(makeAssistantTimelineEvent("still readable"), 3),
+        makeStreamReducerEvent({ type: "turn_completed", provider: "claude" }, 4),
+      ],
+    });
+    const repaired = processTimelineResponse({
+      ...baseTimelineInput,
+      currentTail: live.tail,
+      currentHead: live.head,
+      currentCursor: live.cursor!,
+      payload: {
+        ...baseTimelineInput.payload,
+        startCursor: { seq: 2 },
+        endCursor: { seq: 3 },
+        entries: [makeToolCallTimelineEntry(2, "missing-tool", "completed", { type: "unknown" })],
+      },
+    });
+    expect(repaired.tail).toMatchObject([
+      { kind: "tool_call" },
+      { kind: "assistant_message", text: "still readable" },
+    ]);
+    expect(repaired.cursor?.endSeq).toBe(3);
+  });
+
+  it("keeps the reader live if automatic catch-up stalls between pages", ({ onTestFinished }) => {
+    const serverId = "paginated-live-catch-up";
+    const store = useSessionStore.getState();
+    const payload = {
+      ...baseTimelineInput.payload,
+      startCursor: { seq: 2 },
+      endCursor: { seq: 2 },
+      entries: [makeTimelineEntry(2, "backfilled")],
+      hasNewer: true,
+    };
+    const { agentId } = payload;
+    store.initializeSession(serverId, null);
+    store.markAgentHistorySynchronized(serverId, agentId);
+    const queue = createSessionAgentStreamReducerQueue({
+      serverId,
+      setAgentStreamState: store.setAgentStreamState,
+      setAgentTimelineCursor: store.setAgentTimelineCursor,
+      recoverTimelineGap: vi.fn(),
+    });
+    onTestFinished(() => {
+      queue.dispose();
+      store.clearSession(serverId);
+    });
+    const currentCursor = { epoch: payload.epoch, startSeq: 1, endSeq: 1 };
+    commitTimelineResponseResult({
+      serverId,
+      agentId,
+      payload,
+      currentCursor,
+      currentNewerAvailable: false,
+      result: processTimelineResponse({ ...baseTimelineInput, currentCursor, payload }),
+      shouldMarkAuthoritativeHistoryApplied: false,
+      store,
+    });
+    queue.enqueue(agentId, makeStreamReducerEvent(makeAssistantTimelineEvent("latest", "new"), 4));
+    queue.flush();
+    const session = useSessionStore.getState().sessions[serverId]!;
+    expect(getAssistantTexts([
+      ...(session.agentStreamTail.get(agentId) ?? []),
+      ...(session.agentStreamHead.get(agentId) ?? []),
+    ])).toEqual(["backfilled", "latest"]);
+  });
+
+  it("keeps only the unconfirmed suffix when a page races the next streamed chunks", () => {
+    const live = processAgentStreamEvents({
+      currentTail: [],
+      currentHead: [],
+      currentCursor: { epoch: "epoch-1", startSeq: 1, endSeq: 1 },
+      events: [
+        makeStreamReducerEvent(makeAssistantTimelineEvent("world", "reply"), 3),
+        makeStreamReducerEvent(makeAssistantTimelineEvent("!", "reply"), 4),
+      ],
+    });
+    const page = (text: string, end: number) => ({
+      ...baseTimelineInput.payload,
+      startCursor: { seq: end },
+      endCursor: { seq: end },
+      entries: [
+        {
+          ...makeTimelineEntry(2, text, "assistant_message", end),
+          item: { type: "assistant_message", messageId: "reply", text },
+        },
+      ],
+    });
+    const partial = processTimelineResponse({
+      ...baseTimelineInput,
+      currentTail: live.tail,
+      currentHead: live.head,
+      currentCursor: live.cursor!,
+      payload: { ...page("Hello world", 3), startCursor: { seq: 2 } },
+    });
+    expect(getAssistantTexts([...partial.tail, ...partial.head]).join("")).toBe("Hello world!");
+    const full = processTimelineResponse({
+      ...baseTimelineInput,
+      currentTail: partial.tail,
+      currentHead: partial.head,
+      currentCursor: partial.cursor!,
+      payload: page("Hello world!", 4),
+    });
+    expect(getAssistantTexts([...full.tail, ...full.head])).toEqual(["Hello world!"]);
   });
 
   it("drops stale timeline event", () => {

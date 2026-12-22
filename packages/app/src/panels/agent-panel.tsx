@@ -1,7 +1,6 @@
 import { Alert } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
-import type { DaemonClient } from "@omp-desktop/client/internal/daemon-client";
 import { TEAM_WORKER_LABEL, TeamAgentIdSchema } from "@omp-desktop/protocol/agent-team";
 import type { AgentHistoryUnavailable } from "@omp-desktop/protocol/messages";
 import type { TFunction } from "i18next";
@@ -73,7 +72,10 @@ import { useContainerWidthBelow } from "@/hooks/use-container-width";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { filterSelectableModels } from "@/provider-selection/model-catalog";
 import { buildSelectableProviderSelectorProviders } from "@/provider-selection/provider-selection";
-import { reconcileMissingAgentStateWithPresentAgent } from "@/panels/agent-panel-load-state";
+import {
+  clearHistorySyncErrorAfterSuccessfulSync,
+  reconcileMissingAgentStateWithPresentAgent,
+} from "@/panels/agent-panel-load-state";
 import {
   reconcileReconnectToastState,
   type ReconnectToastState,
@@ -86,7 +88,6 @@ import { useAgentPanelDescriptor } from "@/panels/agent-panel-descriptor";
 import {
   type HostRuntimeConnectionStatus,
   getHostRuntimeConnectionStatusSince,
-  getHostRuntimeStore,
   useHostRuntimeAgentDirectoryStatus,
   useHostRuntimeClient,
   useHostRuntimeConnectionStatus,
@@ -133,8 +134,8 @@ import {
 import { useAgentTeam } from "@/team/use-agent-team";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
 import { getInitDeferred, getInitKey } from "@/utils/agent-initialization";
-import { planTimelineTailFetch } from "@/timeline/timeline-sync-plan";
-import { derivePendingPermissionKey, normalizeAgentSnapshot } from "@/utils/agent-snapshots";
+import { normalizeAgentSnapshot } from "@/utils/agent-snapshots";
+import { storeFetchedAgentDetail } from "@/utils/store-fetched-agent-detail";
 import { applyLegacyDaemonWorkspaceOwnership } from "@/workspace/legacy-daemon-workspaces";
 import type { WorkspaceFileOpenRequest } from "@/workspace/file-open";
 import { buildDraftAgentSetup, type ClientSlashCommand } from "@/client-slash-commands";
@@ -342,57 +343,6 @@ function renderChatAgentNonReadyView(args: {
     );
   }
   return null;
-}
-
-function shouldStoreFetchedAgentInActiveDirectory(agent: Agent): boolean {
-  return !agent.archivedAt && Boolean(agent.projectPlacement);
-}
-
-type FetchAgentResult = Awaited<ReturnType<DaemonClient["fetchAgent"]>>;
-
-function storeFetchedAgentDetail(input: {
-  serverId: string;
-  result: NonNullable<FetchAgentResult>;
-}): Agent {
-  const normalized = normalizeAgentSnapshot(input.result.agent, input.serverId);
-  const hydrated: Agent = applyLegacyDaemonWorkspaceOwnership({
-    serverId: input.serverId,
-    agent: {
-      ...normalized,
-      projectPlacement: input.result.project,
-    },
-  });
-  const store = useSessionStore.getState();
-
-  if (shouldStoreFetchedAgentInActiveDirectory(hydrated)) {
-    store.setAgents(input.serverId, (previous) => {
-      const next = new Map(previous);
-      next.set(hydrated.id, hydrated);
-      return next;
-    });
-  } else {
-    store.setAgentDetails(input.serverId, (previous) => {
-      const next = new Map(previous);
-      next.set(hydrated.id, hydrated);
-      return next;
-    });
-  }
-
-  store.setPendingPermissions(input.serverId, (previous) => {
-    const next = new Map(previous);
-    for (const [key, pending] of next.entries()) {
-      if (pending.agentId === hydrated.id) {
-        next.delete(key);
-      }
-    }
-    for (const request of hydrated.pendingPermissions) {
-      const key = derivePendingPermissionKey(hydrated.id, request);
-      next.set(key, { key, agentId: hydrated.id, request });
-    }
-    return next;
-  });
-
-  return hydrated;
 }
 
 function AgentPanel() {
@@ -673,7 +623,7 @@ function AgentPanelBody({
     if (!client || !isConnected || !hasSession) {
       return;
     }
-    if (lookupState.tag === "loading" || lookupState.tag === "not_found") {
+    if (lookupState.tag !== "idle") {
       return;
     }
 
@@ -730,7 +680,7 @@ function AgentPanelBody({
     workspaceKey,
   ]);
 
-  if (lookupState.tag === "not_found") {
+  if (!agentState.id && lookupState.tag === "not_found") {
     return (
       <View style={styles.container} testID="agent-not-found">
         <View style={styles.errorContainer}>
@@ -740,7 +690,7 @@ function AgentPanelBody({
     );
   }
 
-  if (lookupState.tag === "error") {
+  if (!agentState.id && lookupState.tag === "error") {
     return <AgentLoadErrorView message={lookupState.message} onRetry={retryAgentLookup} />;
   }
 
@@ -1087,18 +1037,22 @@ function ChatAgentContent({
   const retryAgentLoad = useCallback(() => setMissingAgentState({ kind: "idle" }), []);
 
   const retryTimelineSync = useCallback(() => {
-    if (!agentId || !viewedTimelineSync) return;
-    viewedTimelineSync.retryVisibleAgentTimeline(agentId);
-  }, [agentId, viewedTimelineSync]);
+    if (missingAgentState.kind === "error" && visibilityCatchUpStatus !== "error") {
+      retryAgentLoad();
+    } else if (agentId) {
+      viewedTimelineSync?.retryVisibleAgentTimeline(agentId);
+    }
+  }, [agentId, missingAgentState.kind, retryAgentLoad, viewedTimelineSync, visibilityCatchUpStatus]);
 
   const retryUnavailableHistory = useCallback(() => {
     if (!agentId || isRetryingUnavailableHistory) return;
     setIsRetryingUnavailableHistory(true);
-    void getHostRuntimeStore()
-      .fetchAgentTimeline(serverId, agentId, planTimelineTailFetch())
+    // A painted replica has no resume cursor. Bootstrap must replace it, not
+    // append the recovered transcript to the cached messages.
+    void ensureAgentIsInitialized(agentId)
       .catch((error) => toastApi.error(toErrorMessage(error)))
       .finally(() => setIsRetryingUnavailableHistory(false));
-  }, [agentId, isRetryingUnavailableHistory, serverId, toastApi]);
+  }, [agentId, ensureAgentIsInitialized, isRetryingUnavailableHistory, toastApi]);
 
   useEffect(() => {
     initAttemptTokenRef.current += 1;
@@ -1113,11 +1067,9 @@ function ChatAgentContent({
       return;
     }
     if (agentState.id && (hasAppliedAuthoritativeHistory || historyUnavailable)) {
-      if (
-        missingAgentState.kind === "resolving" ||
-        missingAgentState.kind === "not_found" ||
-        missingAgentState.kind === "error"
-      ) {
+      if (missingAgentState.kind === "error") {
+        setMissingAgentState(clearHistorySyncErrorAfterSuccessfulSync);
+      } else if (missingAgentState.kind !== "idle") {
         setMissingAgentState(reconcileMissingAgentStateWithPresentAgent);
       }
       return;
@@ -1136,45 +1088,17 @@ function ChatAgentContent({
     setMissingAgentState({ kind: "resolving" });
     const attemptToken = ++initAttemptTokenRef.current;
 
-    ensureAgentIsInitialized(agentId)
-      .then(async () => {
-        if (attemptToken !== initAttemptTokenRef.current) {
-          return;
-        }
-        const currentSession = useSessionStore.getState().sessions[serverId];
-        const currentAgent =
-          currentSession?.agents.get(agentId) ?? currentSession?.agentDetails.get(agentId);
-        if (!currentAgent) {
-          const result = await client.fetchAgent({ agentId });
-          if (attemptToken !== initAttemptTokenRef.current) {
-            return;
-          }
-          if (!result) {
-            setMissingAgentState({
-              kind: "not_found",
-              message: `Agent not found: ${agentId}`,
-            });
-            return;
-          }
-          storeFetchedAgentDetail({ serverId, result });
-        }
-        if (attemptToken !== initAttemptTokenRef.current) {
-          return;
-        }
-        setMissingAgentState({ kind: "idle" });
-        return;
-      })
-      .catch((error) => {
-        if (attemptToken !== initAttemptTokenRef.current) {
-          return;
-        }
-        const message = toErrorMessage(error);
-        if (isNotFoundErrorMessage(message)) {
-          setMissingAgentState({ kind: "not_found", message });
-          return;
-        }
-        setMissingAgentState({ kind: "error", message });
-      });
+    // AgentPanelBody already resolved the agent. Timeline errors (including a
+    // missing provider file) must not turn into a failed agent lookup.
+    ensureAgentIsInitialized(agentId).then(
+      () => {
+        if (attemptToken === initAttemptTokenRef.current) setMissingAgentState({ kind: "idle" });
+      },
+      (error: unknown) => {
+        if (attemptToken !== initAttemptTokenRef.current) return;
+        setMissingAgentState({ kind: "error", message: toErrorMessage(error) });
+      },
+    );
   }, [
     agentState.id,
     agentState.archivedAt,
@@ -1880,7 +1804,7 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
         isArchivingCurrentAgent={isArchivingCurrentAgent}
         archivedAt={agentState.archivedAt}
         cwd={cwd}
-        isSubmitLoading={false}
+        isSubmitLoading={showHistorySyncOverlay}
         agentInputDraft={agentInputDraft}
         onAttentionInputFocus={onAttentionInputFocus}
         onAttentionPromptSend={onAttentionPromptSend}
@@ -1962,6 +1886,11 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
       testID={isTeamWorker ? "team-worker-transcript" : undefined}
     >
       {streamContent}
+      {showHistorySyncOverlay ? (
+        <View style={styles.historySyncOverlay} testID="agent-history-overlay">
+          <AgentInitializationLoading serverId={serverId} agentId={agentId} />
+        </View>
+      ) : null}
     </View>
   );
   const contentContainer = hasActiveComposer ? (
@@ -2041,12 +1970,6 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
             </View>
             {taskPanelSpacer}
           </View>
-
-          {showHistorySyncOverlay ? (
-            <View style={styles.historySyncOverlay} testID="agent-history-overlay">
-              <AgentInitializationLoading serverId={serverId} agentId={agentId} />
-            </View>
-          ) : null}
 
           <ToastViewport toast={toast} onDismiss={dismiss} placement="panel" />
         </View>

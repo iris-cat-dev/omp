@@ -42,6 +42,7 @@ import type { StreamItem } from "@/types/stream";
 import type { PendingMessageSubmission } from "@/composer/submission/model";
 import type { ComposerSendStatus } from "@/composer/types";
 import type { TurnPresentation } from "@/timeline/turn-liveness";
+import { resolveTurnStatus } from "./turn-status";
 import type { PendingPermission } from "@/types/shared";
 import type {
   AgentCapabilityFlags,
@@ -703,10 +704,20 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
           : effectiveStreamItems,
       [effectiveStreamHead, effectiveStreamItems],
     );
+    const turnStatus = useMemo(
+      () => resolveTurnStatus(effectiveTurnPresentation, rawStreamItems, context.status === "error"),
+      [effectiveTurnPresentation, rawStreamItems, context.status],
+    );
+    const statusLabel =
+      turnStatus === "cancelling"
+        ? t("composer.cancel.cancelingAgent")
+        : turnStatus
+          ? t(`agentStream.turnStatus.${turnStatus}`)
+          : undefined;
     const workingMessage =
-      isTurnActive && !effectiveTurnPresentation.isCancelling && effectiveTurnPresentation.turnId
-        ? effectiveTurnPresentation.workingIntent
-        : undefined;
+      turnStatus === "executing" && effectiveTurnPresentation.workingIntent
+        ? `${statusLabel} · ${effectiveTurnPresentation.workingIntent}`
+        : statusLabel;
     const historyDuplicatePreviewIds = useMemo(
       () => collectDuplicateToolImagePreviewIds(effectiveStreamItems),
       [effectiveStreamItems],
@@ -1392,12 +1403,12 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     );
     const turnFooterNode = useMemo(
       () =>
-        isTurnActive || bottomTurnFooterHost ? (
+        isTurnActive || bottomTurnFooterHost || workingMessage ? (
           <TurnFooter
             isRunning={isTurnActive}
             inFlightTurnStartedAt={baseRenderModel.turnTiming.runningStartedAt}
             metricProps={bottomTurnMetricProps}
-            workingMessage={workingMessage ?? undefined}
+            statusMessage={workingMessage}
             host={bottomTurnFooterHost}
             strategy={streamRenderStrategy}
             supportsTimelineCursor={supportsAgentForkContextCursor}

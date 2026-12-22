@@ -493,6 +493,15 @@ export const zhCN: TranslationResources = {
       continuePlanning: "继续规划",
       question: "你想如何继续？",
     },
+    turnStatus: {
+      executing: "正在执行",
+      waitingBuild: "等待构建完成",
+      waitingTask: "等待任务完成",
+      completed: "正常完成",
+      user_stopped: "用户已停止",
+      interrupted: "执行中断",
+      failed: "执行失败",
+    },
     turnMetadata: {
       statistics: "本轮统计",
       completionTime: "完成时间",

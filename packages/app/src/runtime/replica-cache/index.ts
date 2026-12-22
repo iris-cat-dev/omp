@@ -24,10 +24,9 @@ import { isUnreconciledLocalUserMessage, type StreamItem } from "@/types/stream"
 import { normalizeAgentSnapshot } from "@/utils/agent-snapshots";
 import { containsTimelineImageAsset } from "@/assistant-image/timeline-assets";
 
-const STORAGE_KEY = "@omp-desktop:replica-cache";
-// Older replicas can claim complete coverage for user rows whose attachments
-// were dropped by the canonical consumer. Rehydrate from native history.
-const CACHE_VERSION = 7;
+export const REPLICA_CACHE_KEY = "@omp-desktop:replica-cache";
+const CACHE_VERSION = 8;
+const MAX_TIMELINES_PER_HOST = 8;
 const PERSIST_AFTER_USER_INACTIVITY_MS = 5_000;
 const MAX_TIMELINE_ITEMS = 50;
 const MAX_CACHE_BYTES = 32 * 1024 * 1024;
@@ -306,7 +305,7 @@ const StoredHostSchema = z.strictObject({
   workspaces: z.array(StoredWorkspaceSchema),
   projects: z.array(StoredProjectSchema),
   emptyProjects: z.array(StoredProjectSchema),
-  timeline: StoredTimelineSchema.nullable(),
+  timelines: z.array(StoredTimelineSchema),
   directorySync: z.unknown().optional(),
 });
 
@@ -314,6 +313,43 @@ const StoredCacheSchema = z.strictObject({
   version: z.literal(CACHE_VERSION),
   hosts: z.array(StoredHostSchema),
 });
+
+// A row from another build must not invalidate the directory or the rest of
+// the transcript. A partial replica can paint, but cannot resume from its cursor.
+const RestoredTimelineSchema = StoredTimelineSchema.extend({
+  items: z.array(StoredTimelineItemSchema.nullable().catch(null)),
+}).transform((timeline) => {
+  const items = timeline.items.filter((item) => item !== null);
+  return {
+    ...timeline,
+    items,
+    range: items.length === timeline.items.length ? timeline.range : null,
+  };
+});
+const RestoredTimeline = RestoredTimelineSchema.nullable().catch(null);
+// Version 7 had one tail per host. Earlier versions lost attachment coverage.
+const RestoredCacheSchema = z.discriminatedUnion("version", [
+  StoredCacheSchema.extend({
+    hosts: z.array(
+      StoredHostSchema.extend({
+        timelines: z
+          .array(RestoredTimeline)
+          .transform((rows) => rows.filter((row) => row !== null).slice(0, MAX_TIMELINES_PER_HOST)),
+      }),
+    ),
+  }),
+  z.strictObject({
+    version: z.literal(7),
+    hosts: z.array(
+      StoredHostSchema.omit({ timelines: true })
+        .extend({ timeline: RestoredTimeline })
+        .transform(({ timeline, ...host }) => ({
+          ...host,
+          timelines: timeline ? [timeline] : [],
+        })),
+    ),
+  }),
+]);
 
 type StoredAgent = z.infer<typeof StoredAgentSchema>;
 type StoredHost = z.infer<typeof StoredHostSchema>;
@@ -325,10 +361,7 @@ interface ReplicaInput {
   agents: ReadonlyMap<string, Agent>;
   workspaces: ReadonlyMap<string, WorkspaceDescriptor>;
   projects: ReadonlyMap<string, ProjectDescriptor>;
-  focusedAgent: Agent | undefined;
-  timelineItems: StreamItem[] | undefined;
-  timelineRange: SessionReplicaTimeline["range"];
-  timelineHasOlder: boolean;
+  timelines: SessionReplicaTimeline[];
 }
 
 export interface ReplicaCacheStorage {
@@ -341,10 +374,7 @@ interface ReplicaCacheOptions {
   maxBytes?: number;
 }
 
-function deserializeTimeline(stored: StoredHost["timeline"]): SessionReplica["timeline"] {
-  if (!stored) {
-    return null;
-  }
+function deserializeTimeline(stored: StoredHost["timelines"][number]): SessionReplicaTimeline {
   return {
     agentId: stored.agentId,
     items: stored.items.map(deserializeTimelineItem),
@@ -681,87 +711,100 @@ function replicaInputsEqual(left: ReplicaInput, right: ReplicaInput): boolean {
     left.agents === right.agents &&
     left.workspaces === right.workspaces &&
     left.projects === right.projects &&
-    left.focusedAgent === right.focusedAgent &&
-    left.timelineItems === right.timelineItems &&
-    left.timelineRange === right.timelineRange &&
-    left.timelineHasOlder === right.timelineHasOlder
+    left.timelines.length === right.timelines.length &&
+    left.timelines.every((timeline, index) => timeline === right.timelines[index])
   );
 }
 
-function selectReplicaInput(session: SessionState, agentId: string | null): ReplicaInput {
-  const agent = agentId ? session.agents.get(agentId) : undefined;
-  const timeline = agentId
-    ? selectAgentTimelineState(session, agentId)
-    : { status: "cold" as const };
+function selectReplicaInput(
+  session: SessionState,
+  recentIds: readonly string[],
+  previous?: ReplicaInput,
+): ReplicaInput {
+  const timelines: SessionReplicaTimeline[] = [];
+  for (const agentId of recentIds) {
+    if (!session.agents.has(agentId)) continue;
+    const timeline = selectAgentTimelineState(session, agentId);
+    if (timeline.status === "cold") continue;
+    const prior = previous?.timelines.find((entry) => entry.agentId === agentId);
+    const streaming = (session.agentStreamHead.get(agentId)?.length ?? 0) > 0;
+    const range = !streaming && timeline.status === "synced" ? timeline.range : null;
+    const hasOlder = !streaming && timeline.status === "synced" && timeline.older === "available";
+    // Never advance the cached cursor past a still-streaming head.
+    if (
+      prior &&
+      prior.items === timeline.items &&
+      (streaming || (prior.range === range && prior.hasOlder === hasOlder))
+    ) {
+      timelines.push(prior);
+    } else {
+      timelines.push({ agentId, items: timeline.items, range, hasOlder });
+    }
+  }
   return {
     agents: session.agents,
     workspaces: session.workspaces,
     projects: session.projects,
-    focusedAgent: agent,
-    timelineItems: timeline.status === "cold" ? undefined : timeline.items,
-    timelineRange: timeline.status === "synced" ? timeline.range : null,
-    timelineHasOlder: timeline.status === "synced" && timeline.older === "available",
+    timelines,
+  };
+}
+
+function serializeTimeline(input: SessionReplicaTimeline): StoredHost["timelines"][number] {
+  const timeline = input.items;
+  const items: StoredTimelineItem[] = [];
+  const range = input.range;
+  let canPersistCoverage = range !== null && range.retainedRanges === undefined;
+  let canonicalCount = 0;
+  let reachesRangeEnd = false;
+
+  // Select the last serializable rows, not just the last source rows.
+  for (let index = timeline.length - 1; index >= 0; index--) {
+    const item = timeline[index];
+    if (item.kind === "user_message" && isUnreconciledLocalUserMessage(item)) continue;
+    canonicalCount += 1;
+    if (items.length < MAX_TIMELINE_ITEMS) {
+      const stored = serializeTimelineItem(item);
+      if (stored) items.push(stored);
+      else canPersistCoverage = false;
+    }
+    if (canPersistCoverage && range !== null) {
+      canPersistCoverage =
+        canonicalCount <= MAX_TIMELINE_ITEMS &&
+        isTimelineItemStoredLosslessly(item) &&
+        item.timelineCursor?.epoch === range.epoch &&
+        item.timelineCursor.seq >= range.startSeq &&
+        item.timelineCursor.seq <= range.endSeq;
+      reachesRangeEnd ||= item.timelineCursor?.seq === range.endSeq;
+    }
+    // Earlier rows cannot affect a full tail once coverage is already lost.
+    if (items.length === MAX_TIMELINE_ITEMS && !canPersistCoverage) break;
+  }
+  items.reverse();
+  canPersistCoverage &&= reachesRangeEnd;
+  return {
+    agentId: input.agentId,
+    items,
+    range:
+      canPersistCoverage && range !== null
+        ? {
+            epoch: range.epoch,
+            startSeq: range.startSeq,
+            endSeq: range.endSeq,
+            contentVersion: range.contentVersion,
+          }
+        : null,
+    hasOlder: canPersistCoverage && input.hasOlder,
   };
 }
 
 function serializeHost(serverId: string, input: ReplicaInput, directorySync?: unknown): StoredHost {
-  const timeline = input.timelineItems;
-  const items: StoredTimelineItem[] | undefined = timeline ? [] : undefined;
-  const range = input.timelineRange;
-  let canPersistCoverage =
-    range !== null && range.retainedRanges === undefined && timeline !== undefined;
-  let canonicalCount = 0;
-  let reachesRangeEnd = false;
-
-  if (timeline && items) {
-    // Select the last serializable rows, not just the last source rows.
-    for (let index = timeline.length - 1; index >= 0; index--) {
-      const item = timeline[index];
-      if (item.kind === "user_message" && isUnreconciledLocalUserMessage(item)) continue;
-      canonicalCount += 1;
-      if (items.length < MAX_TIMELINE_ITEMS) {
-        const stored = serializeTimelineItem(item);
-        if (stored) items.push(stored);
-        else canPersistCoverage = false;
-      }
-      if (canPersistCoverage && range !== null) {
-        canPersistCoverage =
-          canonicalCount <= MAX_TIMELINE_ITEMS &&
-          isTimelineItemStoredLosslessly(item) &&
-          item.timelineCursor?.epoch === range.epoch &&
-          item.timelineCursor.seq >= range.startSeq &&
-          item.timelineCursor.seq <= range.endSeq;
-        reachesRangeEnd ||= item.timelineCursor?.seq === range.endSeq;
-      }
-      // Earlier rows cannot affect a full tail once coverage is already lost.
-      if (items.length === MAX_TIMELINE_ITEMS && !canPersistCoverage) break;
-    }
-    items.reverse();
-  }
-  canPersistCoverage &&= reachesRangeEnd;
   return {
     serverId,
     agents: Array.from(input.agents.values(), serializeAgent),
     workspaces: Array.from(input.workspaces.values(), serializeWorkspace),
     projects: Array.from(input.projects.values(), serializeProject),
     emptyProjects: [],
-    timeline:
-      input.focusedAgent && items
-        ? {
-            agentId: input.focusedAgent.id,
-            items,
-            range:
-              canPersistCoverage && range !== null
-                ? {
-                    epoch: range.epoch,
-                    startSeq: range.startSeq,
-                    endSeq: range.endSeq,
-                    contentVersion: range.contentVersion,
-                  }
-                : null,
-            hasOlder: canPersistCoverage ? input.timelineHasOlder : false,
-          }
-        : null,
+    timelines: input.timelines.map(serializeTimeline),
     ...(directorySync ? { directorySync } : {}),
   };
 }
@@ -781,7 +824,7 @@ function deserializeHost(stored: StoredHost): SessionReplica {
     agents: new Map(agents.map((agent) => [agent.id, agent])),
     workspaces: new Map(workspaces.map((workspace) => [workspace.id, workspace])),
     projects,
-    timeline: deserializeTimeline(stored.timeline),
+    timelines: stored.timelines.map(deserializeTimeline),
   };
 }
 
@@ -799,7 +842,7 @@ function legacyProjectDescriptorFromWorkspace(workspace: WorkspaceDescriptor): P
 export class ReplicaCache {
   private readonly activeServerIds = new Set<string>();
   private readonly storedHosts = new Map<string, StoredHost>();
-  private readonly lastFocusedAgentIds = new Map<string, string>();
+  private readonly recentAgentIds = new Map<string, string[]>();
   private readonly capturedInputs = new Map<string, ReplicaInput>();
   private readonly maxBytes: number;
   private needsPersist = false;
@@ -829,8 +872,8 @@ export class ReplicaCache {
         removedStoredHost = true;
       }
     }
-    for (const serverId of this.lastFocusedAgentIds.keys()) {
-      if (!next.has(serverId)) this.lastFocusedAgentIds.delete(serverId);
+    for (const serverId of this.recentAgentIds.keys()) {
+      if (!next.has(serverId)) this.recentAgentIds.delete(serverId);
     }
     for (const serverId of this.capturedInputs.keys()) {
       if (!next.has(serverId)) this.capturedInputs.delete(serverId);
@@ -842,7 +885,7 @@ export class ReplicaCache {
   async restore(): Promise<void> {
     let raw: string | null;
     try {
-      raw = await this.storage.getItem(STORAGE_KEY);
+      raw = await this.storage.getItem(REPLICA_CACHE_KEY);
     } catch {
       return;
     }
@@ -854,7 +897,7 @@ export class ReplicaCache {
       await this.clearInvalidCache();
       return;
     }
-    const cache = StoredCacheSchema.safeParse(parsed);
+    const cache = RestoredCacheSchema.safeParse(parsed);
     if (!cache.success) {
       await this.clearInvalidCache();
       return;
@@ -865,7 +908,6 @@ export class ReplicaCache {
         continue;
       }
       this.storedHosts.set(host.serverId, host);
-      if (host.timeline) this.lastFocusedAgentIds.set(host.serverId, host.timeline.agentId);
     }
     const bounded = this.buildBoundedPayload();
     if (!bounded) {
@@ -875,13 +917,12 @@ export class ReplicaCache {
     }
     if (bounded.evicted) this.needsPersist = true;
     for (const host of this.storedHosts.values()) {
+      const recentIds = host.timelines.map((timeline) => timeline.agentId);
+      this.recentAgentIds.set(host.serverId, recentIds);
       useSessionStore.getState().restoreSessionReplica(host.serverId, deserializeHost(host));
       const session = useSessionStore.getState().sessions[host.serverId];
       if (session) {
-        this.capturedInputs.set(
-          host.serverId,
-          selectReplicaInput(session, this.lastFocusedAgentIds.get(host.serverId) ?? null),
-        );
+        this.capturedInputs.set(host.serverId, selectReplicaInput(session, recentIds));
       }
     }
   }
@@ -896,8 +937,15 @@ export class ReplicaCache {
   start(): void {
     if (this.unsubscribe) return;
     const changedBeforeSubscription = this.captureSessions();
-    this.unsubscribe = useSessionStore.subscribe(() => {
+    this.unsubscribe = useSessionStore.subscribe((state, previous) => {
       if (this.activeServerIds.size === 0) return;
+      // A user may switch several times before the delayed write.
+      for (const serverId of this.activeServerIds) {
+        const agentId = state.sessions[serverId]?.focusedAgentId;
+        if (agentId && agentId !== previous.sessions[serverId]?.focusedAgentId) {
+          this.rememberFocus(serverId, agentId);
+        }
+      }
       this.schedulePersist();
     });
     if (changedBeforeSubscription || this.needsPersist) this.schedulePersist();
@@ -909,10 +957,10 @@ export class ReplicaCache {
       this.storedHosts.delete(oldServerId);
       this.storedHosts.set(newServerId, { ...stored, serverId: newServerId });
     }
-    const focusedAgentId = this.lastFocusedAgentIds.get(oldServerId);
-    if (focusedAgentId) {
-      this.lastFocusedAgentIds.delete(oldServerId);
-      this.lastFocusedAgentIds.set(newServerId, focusedAgentId);
+    const recentIds = this.recentAgentIds.get(oldServerId);
+    if (recentIds) {
+      this.recentAgentIds.delete(oldServerId);
+      this.recentAgentIds.set(newServerId, recentIds);
     }
     const capturedInput = this.capturedInputs.get(oldServerId);
     if (capturedInput) {
@@ -933,7 +981,7 @@ export class ReplicaCache {
     if (!stored) {
       const session = useSessionStore.getState().sessions[serverId];
       if (!session) return;
-      const input = selectReplicaInput(session, this.lastFocusedAgentIds.get(serverId) ?? null);
+      const input = selectReplicaInput(session, this.recentAgentIds.get(serverId) ?? []);
       this.capturedInputs.set(serverId, input);
       stored = serializeHost(serverId, input);
     }
@@ -970,7 +1018,7 @@ export class ReplicaCache {
     }
     const write = this.writeQueue
       .catch(() => undefined)
-      .then(() => this.storage.setItem(STORAGE_KEY, bounded.payload));
+      .then(() => this.storage.setItem(REPLICA_CACHE_KEY, bounded.payload));
     this.writeQueue = write;
     await write.catch(() => undefined);
   }
@@ -986,25 +1034,20 @@ export class ReplicaCache {
     return changed;
   }
 
+  private rememberFocus(serverId: string, agentId: string): void {
+    const ids = this.recentAgentIds.get(serverId) ?? [];
+    if (ids[0] === agentId) return;
+    const index = ids.indexOf(agentId);
+    if (index !== -1) ids.splice(index, 1);
+    ids.unshift(agentId);
+    if (ids.length > MAX_TIMELINES_PER_HOST) ids.pop();
+    this.recentAgentIds.set(serverId, ids);
+  }
+
   private captureHost(serverId: string, session: SessionState): boolean {
-    if (session.focusedAgentId) {
-      this.lastFocusedAgentIds.set(serverId, session.focusedAgentId);
-    }
-    const focusedAgentId = this.lastFocusedAgentIds.get(serverId) ?? null;
+    if (session.focusedAgentId) this.rememberFocus(serverId, session.focusedAgentId);
     const previous = this.capturedInputs.get(serverId);
-    const selected = selectReplicaInput(session, focusedAgentId);
-    const hasTimelineHead =
-      focusedAgentId !== null && (session.agentStreamHead.get(focusedAgentId)?.length ?? 0) > 0;
-    let input = selected;
-    if (hasTimelineHead && previous && selected.timelineItems === previous.timelineItems) {
-      input = {
-        ...selected,
-        timelineRange: previous.timelineRange,
-        timelineHasOlder: previous.timelineHasOlder,
-      };
-    } else if (hasTimelineHead) {
-      input = { ...selected, timelineRange: null, timelineHasOlder: false };
-    }
+    const input = selectReplicaInput(session, this.recentAgentIds.get(serverId) ?? [], previous);
     if (previous && replicaInputsEqual(previous, input)) return false;
 
     this.capturedInputs.set(serverId, input);
@@ -1018,6 +1061,21 @@ export class ReplicaCache {
     let evicted = false;
     let payload = this.serialize();
     if (payload === null) return null;
+    let excess = Buffer.byteLength(payload, "utf8") - this.maxBytes;
+    if (excess <= 0) return { payload, evicted };
+    // Shed older tails before sacrificing an entire host and its directory.
+    for (const host of this.storedHosts.values()) {
+      while (host.timelines.length > 1 && excess > 0) {
+        const removed = host.timelines.pop();
+        excess -= Buffer.byteLength(JSON.stringify(removed), "utf8") + 1;
+        evicted = true;
+      }
+      if (excess <= 0) break;
+    }
+    if (evicted) {
+      payload = this.serialize();
+      if (payload === null) return null;
+    }
     while (Buffer.byteLength(payload, "utf8") > this.maxBytes && this.storedHosts.size > 0) {
       const oldestServerId = this.storedHosts.keys().next().value;
       if (oldestServerId === undefined) break;
@@ -1039,7 +1097,7 @@ export class ReplicaCache {
 
   private async clearInvalidCache(): Promise<void> {
     try {
-      await this.storage.removeItem(STORAGE_KEY);
+      await this.storage.removeItem(REPLICA_CACHE_KEY);
     } catch {
       // A storage failure must not turn invalid cached data into application state.
     }

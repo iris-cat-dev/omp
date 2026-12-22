@@ -376,6 +376,15 @@ export const ja: TranslationResources = {
       continuePlanning: "計画を続ける",
       question: "どのように続けますか？",
     },
+    turnStatus: {
+      executing: "実行中",
+      waitingBuild: "ビルドの完了待ち",
+      waitingTask: "タスクの完了待ち",
+      completed: "正常終了",
+      user_stopped: "ユーザーが停止しました",
+      interrupted: "実行が中断されました",
+      failed: "実行に失敗しました",
+    },
     turnMetadata: {
       statistics: "応答の統計",
       completionTime: "完了日時",

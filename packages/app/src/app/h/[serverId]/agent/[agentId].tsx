@@ -2,13 +2,21 @@ import { useCallback, useEffect, useMemo, useRef } from "react";
 import { useLocalSearchParams, useRouter, type Href } from "expo-router";
 import { HostRouteBootstrapBoundary } from "@/components/host-route-bootstrap-boundary";
 import { useFetchQuery } from "@/data/query";
-import { resolveAgentRoute, type AgentRouteLookup } from "@/navigation/agent-route-resolution";
+import { i18n } from "@/i18n/i18next";
+import {
+  readCachedAgentWorkspaceId,
+  resolveAgentRoute,
+  type AgentRouteLookup,
+} from "@/navigation/agent-route-resolution";
 import { AgentRouteResolutionView } from "@/navigation/agent-route-resolution-view";
 import { useSessionStore } from "@/stores/session-store";
 import { getHostRuntimeStore, useHostRuntimeSnapshot, useHosts } from "@/runtime/host-runtime";
 import { buildHostRootRoute, buildSettingsHostRoute } from "@/utils/host-routes";
 import { toErrorMessage } from "@/utils/error-messages";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
+import { storeFetchedAgentDetail } from "@/utils/store-fetched-agent-detail";
+import { normalizeWorkspaceOpaqueId } from "@/utils/workspace-identity";
+import { shouldUseLegacyDaemonWorkspaceDirectory } from "@/workspace/legacy-daemon-workspaces";
 
 export default function HostAgentReadyRoute() {
   return (
@@ -36,19 +44,46 @@ function HostAgentReadyRouteContent() {
     if (!serverId || !agentId) {
       return null;
     }
-    return state.sessions[serverId]?.agents?.get(agentId)?.workspaceId ?? null;
+    return readCachedAgentWorkspaceId(state.sessions[serverId], agentId);
   });
   const shouldLookupAgent = Boolean(
     serverId && agentId && client && connectionStatus === "online" && !agentWorkspaceId,
   );
   const lookupQuery = useFetchQuery({
     queryKey: ["agentRouteResolution", serverId, agentId, runtimeSnapshot?.clientGeneration ?? 0],
-    queryFn: async () => {
+    queryFn: async ({ signal }) => {
       if (!client) {
         throw new Error("Target host client is unavailable");
       }
       const result = await client.fetchAgent({ agentId });
-      return result?.agent?.workspaceId ?? null;
+      signal.throwIfAborted();
+      const session = useSessionStore.getState().sessions[serverId];
+      if (
+        session?.client !== client ||
+        session.clientGeneration !== runtimeSnapshot?.clientGeneration
+      ) {
+        throw new Error("Target host client changed");
+      }
+      const cachedWorkspaceId = readCachedAgentWorkspaceId(session, agentId);
+      if (cachedWorkspaceId) return cachedWorkspaceId;
+      if (!result) return null;
+      if (result.agent.id !== agentId) {
+        throw new Error("Target host returned a different agent");
+      }
+      // Only legacy daemons assign ownership by cwd. A missing modern workspace ID
+      // is a lookup failure, not proof that the agent is gone.
+      if (
+        !normalizeWorkspaceOpaqueId(result.agent.workspaceId) &&
+        !shouldUseLegacyDaemonWorkspaceDirectory(session.serverInfo)
+      ) {
+        throw new Error(i18n.t("workspace.route.recovery.unavailableTitle"));
+      }
+      const agent = storeFetchedAgentDetail({ serverId, result });
+      const workspaceId = normalizeWorkspaceOpaqueId(agent.workspaceId);
+      if (!workspaceId) {
+        throw new Error(i18n.t("workspace.route.recovery.unavailableTitle"));
+      }
+      return workspaceId;
     },
     enabled: shouldLookupAgent,
     retry: false,
@@ -90,9 +125,9 @@ function HostAgentReadyRouteContent() {
     if (resolution.kind === "invalid") {
       navigationKey = "invalid";
     } else if (resolution.kind === "resolved") {
-      navigationKey = `workspace:${resolution.workspaceId}`;
+      navigationKey = JSON.stringify([serverId, agentId, resolution.workspaceId]);
     } else if (resolution.kind === "notFound") {
-      navigationKey = "not-found";
+      navigationKey = JSON.stringify([serverId, agentId, null]);
     }
     if (!navigationKey || handledNavigationRef.current === navigationKey) {
       return;

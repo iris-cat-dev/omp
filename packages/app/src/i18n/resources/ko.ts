@@ -374,6 +374,15 @@ export const ko: TranslationResources = {
       continuePlanning: "계획 계속하기",
       question: "어떻게 진행할까요?",
     },
+    turnStatus: {
+      executing: "실행 중",
+      waitingBuild: "빌드 완료 대기 중",
+      waitingTask: "작업 완료 대기 중",
+      completed: "정상 완료",
+      user_stopped: "사용자가 중지함",
+      interrupted: "실행 중단됨",
+      failed: "실행 실패",
+    },
     turnMetadata: {
       statistics: "응답 통계",
       completionTime: "완료 시각",

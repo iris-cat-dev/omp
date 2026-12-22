@@ -850,6 +850,14 @@ export function replaceWithCanonicalStream(
   };
 }
 
+// Only unconfirmed live text needs chunk boundaries. A catch-up page can end
+// halfway through a displayed reply; keep lengths, not another copy of its text.
+interface UnconfirmedChunk {
+  seq: number;
+  length: number;
+  previous?: UnconfirmedChunk;
+}
+
 export interface AssistantMessageItem {
   kind: "assistant_message";
   id: string;
@@ -863,6 +871,7 @@ export interface AssistantMessageItem {
   nativeUsage?: AgentUsage;
   blockGroupId?: string;
   blockIndex?: number;
+  unconfirmed?: UnconfirmedChunk;
 }
 
 export interface TimelinePosition {
@@ -1067,7 +1076,7 @@ function appendUserMessage(
   }
 
   const chunkSeed = chunk.trim() || chunk;
-  const id = messageId ?? createUniqueTimelineId(state, "user", chunkSeed, timestamp);
+  const id = messageId || createUniqueTimelineId(state, "user", chunkSeed, timestamp);
   const nextItem = createUserMessage({
     id,
     clientMessageId,
@@ -2312,7 +2321,7 @@ function applyCanonicalUserMessageEvent(params: {
     Boolean(event.item.images?.length) ||
     Boolean(event.item.attachments?.length);
   const id =
-    event.item.messageId ??
+    event.item.messageId ||
     createUniqueTimelineId([...tail, ...head], "user", normalized.chunk.trim(), timestamp);
 
   const canonical = createUserMessage({

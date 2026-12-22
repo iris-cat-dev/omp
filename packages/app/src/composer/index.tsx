@@ -2088,7 +2088,7 @@ function ComposerContentImpl({
       return;
     }
     setSendError(null);
-    const requestId = beginAgentCancellation(serverId, agentId);
+    const requestId = beginAgentCancellation(serverId, agentId, true);
     void cancellation
       .catch((error) => {
         console.error("[Composer] Failed to stop agent:", error);
@@ -2703,7 +2703,7 @@ function ComposerContentImpl({
     teamSendBlocked ||
     isSubmitLoadingVisible ||
     (waitForGithubAutoAttachOnSubmit && githubAutoAttach.isResolving);
-  const isBtwInput = inputMode === "chat" && parseBtwQuestion(userInput) !== null;
+  const isBtwInput = !isSubmitLoading && inputMode === "chat" && parseBtwQuestion(userInput) !== null;
 
   const messageInputAutoFocus = autoFocus && isDesktopWebBreakpoint;
   const submitLoadingPressHandler =
@@ -2819,7 +2819,7 @@ function ComposerContentImpl({
                   value={userInput}
                   onChangeText={handleUserInputChange}
                   onSubmit={handleSubmit}
-                  onSubmitOverride={handleBtwSubmit}
+                  onSubmitOverride={isSubmitLoading ? undefined : handleBtwSubmit}
                   hasExternalContent={hasExternalContent}
                   allowEmptySubmit={allowEmptySubmit}
                   submitButtonAccessibilityLabel={
@@ -2857,14 +2857,14 @@ function ComposerContentImpl({
                   placeholder={messagePlaceholder}
                   autoFocus={messageInputAutoFocus}
                   autoFocusKey={`${serverId}:${agentId}:${autoFocusKey ?? ""}`}
-                  disabled={isSubmitLoading}
+                  disabled={isSubmitLoading && !liveAgentComposer}
                   leftContent={leftContent}
                   rightLeadingContent={rightLeadingContent}
                   activeActionContent={activeActionContent}
                   isAgentRunning={isAgentRunning}
                   defaultSendBehavior={activeSendBehavior}
                   onQueue={teamSelected ? undefined : handleQueue}
-                  onSubmitLoadingPress={isBtwInput ? undefined : submitLoadingPressHandler}
+                  onSubmitLoadingPress={isBtwInput || isSubmitLoading ? undefined : submitLoadingPressHandler}
                   onKeyPress={handleCommandKeyPress}
                   onSelectionChange={handleSelectionChange}
                   onFocusChange={handleFocusChange}

@@ -501,6 +501,15 @@ export const en = {
       continuePlanning: "Continue planning",
       question: "How would you like to proceed?",
     },
+    turnStatus: {
+      executing: "Running",
+      waitingBuild: "Waiting for build",
+      waitingTask: "Waiting for task",
+      completed: "Completed",
+      user_stopped: "Stopped by user",
+      interrupted: "Interrupted",
+      failed: "Failed",
+    },
     turnMetadata: {
       statistics: "Turn statistics",
       completionTime: "Completed at",

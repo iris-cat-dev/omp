@@ -1,6 +1,6 @@
 import React, { memo, useCallback, useMemo, type ReactNode } from "react";
 import { Clock3 } from "lucide-react-native";
-import { View } from "react-native";
+import { Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { MAX_CONTENT_WIDTH } from "@/constants/layout";
 import { SPACING, type Theme } from "@/styles/theme";
@@ -45,7 +45,7 @@ export const TurnFooter = memo(function TurnFooter({
   isRunning,
   inFlightTurnStartedAt,
   metricProps,
-  workingMessage,
+  statusMessage,
   host,
   strategy,
   supportsTimelineCursor,
@@ -58,7 +58,7 @@ export const TurnFooter = memo(function TurnFooter({
   isRunning: boolean;
   inFlightTurnStartedAt: Date | null;
   metricProps: PluginTurnMetricProps;
-  workingMessage?: string;
+  statusMessage?: string;
   host: TurnFooterHost | null;
   strategy: TurnContentStrategy;
   supportsTimelineCursor: boolean;
@@ -74,16 +74,27 @@ export const TurnFooter = memo(function TurnFooter({
         <RunningTurnFooter
           inFlightTurnStartedAt={inFlightTurnStartedAt}
           metricProps={metricProps}
-          workingMessage={workingMessage}
+          workingMessage={statusMessage}
         />
       </TurnFooterRow>
     );
   }
+  const outcome = statusMessage ? (
+    <Text testID="turn-outcome" style={stylesheet.workingMessage}>
+      {statusMessage}
+    </Text>
+  ) : null;
   if (!host) {
-    return null;
+    // A turn can fail or be stopped before the first assistant message.
+    return outcome ? (
+      <TurnFooterRow>
+        <View style={stylesheet.turnFooterSlot}>{outcome}</View>
+      </TurnFooterRow>
+    ) : null;
   }
   return (
     <CompletedTurnFooterRow
+      outcome={outcome}
       strategy={strategy}
       items={host.items}
       rawItems={host.rawItems}
@@ -101,6 +112,7 @@ export const TurnFooter = memo(function TurnFooter({
 });
 
 export const CompletedTurnFooterRow = memo(function CompletedTurnFooterRow({
+  outcome,
   strategy,
   items,
   rawItems,
@@ -114,6 +126,7 @@ export const CompletedTurnFooterRow = memo(function CompletedTurnFooterRow({
   localDaemon,
   onForkAssistantTurn,
 }: {
+  outcome?: ReactNode;
   strategy: TurnContentStrategy;
   items: StreamItem[];
   rawItems?: StreamItem[] | null;
@@ -168,15 +181,18 @@ export const CompletedTurnFooterRow = memo(function CompletedTurnFooterRow({
   );
   const statistics = useMemo(
     () => (
-      <TurnStatsSummary
-        durationMs={timing?.durationMs}
-        completedAt={timing?.completedAt}
-        tokenTotalLabel={turnTokenStats ? formatTokenCount(turnTokenStats.totalTokens) : null}
-        metricProps={metricProps}
-        compact={compact}
-      />
+      <>
+        {outcome}
+        <TurnStatsSummary
+          durationMs={timing?.durationMs}
+          completedAt={timing?.completedAt}
+          tokenTotalLabel={turnTokenStats ? formatTokenCount(turnTokenStats.totalTokens) : null}
+          metricProps={metricProps}
+          compact={compact}
+        />
+      </>
     ),
-    [timing, turnTokenStats, metricProps, compact],
+    [outcome, timing, turnTokenStats, metricProps, compact],
   );
 
   return (

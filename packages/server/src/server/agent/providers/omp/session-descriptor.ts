@@ -18,6 +18,7 @@ const OMP_SESSION_DIR_ENV = "OMP_SESSION_DIR";
 // Import listing intentionally bounds header parsing to this window. Sessions
 // with unusually large preambles may omit their first-prompt preview.
 const HEAD_BYTES = 64 * 1024;
+const MAX_HISTORY_HEADER_BYTES = 4 * 1024 * 1024;
 const TAIL_BYTES = 256 * 1024;
 const FULL_SCAN_LINE_LIMIT = 2_000;
 // Recent queries parse a bounded window; complete-history queries parse every
@@ -80,19 +81,16 @@ export type OmpSessionHistoryAvailability =
 export async function inspectOmpSessionHistoryAvailability(
   filePath: string,
 ): Promise<OmpSessionHistoryAvailability> {
-  let headChunk: string | null;
   try {
-    headChunk = await readHeadChunkStrict(filePath);
+    return (await readSessionHead(filePath, "history"))
+      ? { status: "available" }
+      : { status: "unavailable", reason: "malformed" };
   } catch (error) {
     if (typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT") {
       return { status: "unavailable", reason: "missing" };
     }
     throw error;
   }
-  if (!headChunk || !parseSessionHeaderFromChunk(headChunk)) {
-    return { status: "unavailable", reason: "malformed" };
-  }
-  return { status: "available" };
 }
 
 export async function listOmpImportableSessions(
@@ -263,10 +261,9 @@ export async function readOmpSessionDescriptor(
   filePath: string,
 ): Promise<OmpSessionDescriptor | null> {
   // OMP may emit title/session_info lines before the session header.
-  const headChunk = await readHeadChunkStrict(filePath).catch(() => null);
-  if (!headChunk) return null;
-  const header = parseSessionHeaderFromChunk(headChunk);
-  if (!header) return null;
+  const head = await readSessionHead(filePath, "import").catch(() => null);
+  if (!head) return null;
+  const { header, headChunk } = head;
 
   const tail = await readTail(filePath).catch(() => "");
   const tailInfo = parseSessionTail(tail);
@@ -299,13 +296,29 @@ function toOmpImportSessionConfig(descriptor: OmpSessionDescriptor): OmpImportSe
   };
 }
 
-async function readHeadChunkStrict(filePath: string): Promise<string | null> {
+async function readSessionHead(
+  filePath: string,
+  purpose: "history" | "import",
+): Promise<{ header: OmpSessionHeader; headChunk: string } | null> {
   const handle = await open(filePath, "r");
   try {
     const buffer = Buffer.alloc(HEAD_BYTES);
     const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
     if (bytesRead <= 0) return null;
-    return buffer.subarray(0, bytesRead).toString("utf8");
+    const headChunk = buffer.subarray(0, bytesRead).toString("utf8");
+    const header = parseSessionHeaderFromChunk(headChunk);
+    if (header) return { header, headChunk };
+    if (purpose === "import" || bytesRead < buffer.length) return null;
+
+    // Multi-root sessions can have a header larger than the import preview.
+    // Complete only the line cut by that window, not an arbitrary later record.
+    const start = buffer.lastIndexOf(0x0a) + 1;
+    if (start === bytesRead) return null;
+    for await (const line of handle.readLines({ start, end: start + MAX_HISTORY_HEADER_BYTES - 1 })) {
+      const complete = parseSessionHeader(line.trim());
+      return complete ? { header: complete, headChunk } : null;
+    }
+    return null;
   } finally {
     await handle.close().catch(() => undefined);
   }

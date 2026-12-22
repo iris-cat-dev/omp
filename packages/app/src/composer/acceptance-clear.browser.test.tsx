@@ -402,7 +402,7 @@ it("switches from Stop to normal Enter while the last message is still unconfirm
   act(() => {
     edit("");
     store.applyAgentTurnLiveness(serverId, agentId, [
-      { type: "stream_close", turnId: "plan-turn" },
+      { type: "stream_close", turnId: "plan-turn", outcome: "completed" },
       { type: "snapshot", activeTurn: null },
     ]);
   });

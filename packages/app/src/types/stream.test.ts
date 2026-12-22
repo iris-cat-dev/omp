@@ -39,6 +39,28 @@ const externalSnapshotAttachment = {
 } as const;
 
 describe("user message identity", () => {
+  it("keeps prompts with empty provider IDs distinct during hydration and catch-up", () => {
+    const event: AgentStreamEventPayload = {
+      type: "timeline",
+      provider: "omp",
+      item: { type: "user_message", messageId: "", text: "repeat" },
+    };
+    const timestamp = new Date(1000);
+    const tail = hydrateStreamState([{ event, timestamp, timelineCursor: { epoch: "e", seq: 1 } }]);
+    const next = applyStreamEvent({
+      tail,
+      head: [],
+      event,
+      timestamp,
+      timelineCursor: { epoch: "e", seq: 2 },
+    });
+    expect(next.tail).toMatchObject([
+      { kind: "user_message", text: "repeat", timelineCursor: { seq: 1 } },
+      { kind: "user_message", text: "repeat", timelineCursor: { seq: 2 } },
+    ]);
+    expect(next.tail[0]?.id).not.toBe(next.tail[1]?.id);
+  });
+
   it("keeps a local canonical ID pending until a distinct native ID arrives", () => {
     const timestamp = new Date(1000);
     const timelineCursor = { epoch: "epoch-1", seq: 5 };

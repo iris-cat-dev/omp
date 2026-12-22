@@ -1,5 +1,16 @@
 import type { HostRuntimeConnectionStatus } from "@/runtime/host-runtime";
+import type { SessionState } from "@/stores/session-store";
 import { normalizeWorkspaceOpaqueId } from "@/utils/workspace-identity";
+
+export function readCachedAgentWorkspaceId(
+  session: Pick<SessionState, "agents" | "agentDetails"> | undefined,
+  agentId: string,
+): string | null {
+  return (
+    normalizeWorkspaceOpaqueId(session?.agents.get(agentId)?.workspaceId) ??
+    normalizeWorkspaceOpaqueId(session?.agentDetails.get(agentId)?.workspaceId)
+  );
+}
 
 export type AgentRouteLookup =
   | { kind: "idle" }

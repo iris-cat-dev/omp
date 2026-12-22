@@ -529,6 +529,8 @@ function createSessionForTest(options: SessionForTestOptions = {}): Session {
     agentManager: asAgentManager({
       listAgents: vi.fn(() => []),
       listProviderSubagentActivity: vi.fn(() => []),
+      supportsOmpTeamWorkflow: () => false,
+      supportsOmpBtw: () => false,
       subscribe: vi.fn(() => () => {}),
       getRegisteredClient: vi.fn(
         () =>

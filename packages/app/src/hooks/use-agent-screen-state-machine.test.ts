@@ -333,6 +333,36 @@ describe("deriveAgentScreenViewState", () => {
     expect(ready.sync).toEqual({ status: "sync_error", isRetrying: true });
   });
 
+  it("opens a known agent on first sync failure and keeps it visible through retry", () => {
+    const input: AgentScreenMachineInput = {
+      ...createBaseInput(),
+      agent: createAgent("agent-1"),
+      needsAuthoritativeSync: true,
+      missingAgentState: { kind: "error", message: "Invalid history response" },
+    };
+    const failed = deriveAgentScreenViewState({ input, memory: createBaseMemory() });
+    expect(expectReadyState(failed.state).sync).toEqual({ status: "sync_error", isRetrying: false });
+
+    const retry = deriveAgentScreenViewState({
+      input: { ...input, missingAgentState: { kind: "resolving" }, visibilityCatchUpStatus: "pending" },
+      memory: failed.memory,
+    });
+    expect(expectReadyState(retry.state).sync).toEqual({ status: "catching_up", ui: "silent" });
+  });
+
+  it("does not wait for an offline host to open a known agent", () => {
+    const result = deriveAgentScreenViewState({
+      input: {
+        ...createBaseInput(),
+        agent: createAgent("agent-1"),
+        needsAuthoritativeSync: true,
+        isConnected: false,
+      },
+      memory: createBaseMemory(),
+    });
+    expect(expectReadyState(result.state).sync.status).toBe("reconnecting");
+  });
+
   it("returns blocking error before first paint when refresh fails", () => {
     const memory = createBaseMemory();
     const input: AgentScreenMachineInput = {
@@ -382,7 +412,7 @@ describe("deriveAgentScreenViewState", () => {
     expect(ready.sync.status).toBe("idle");
   });
 
-  it("keeps first route entry blocked until authoritative history is applied", () => {
+  it("opens a known agent while its first history request is still pending", () => {
     const memory = createBaseMemory();
     const input: AgentScreenMachineInput = {
       ...createBaseInput(),
@@ -394,13 +424,9 @@ describe("deriveAgentScreenViewState", () => {
 
     const result = deriveAgentScreenViewState({ input, memory });
 
-    expect(result.state).toEqual({
-      tag: "boot",
-      reason: "loading",
-      source: "none",
-    });
-    expect(result.memory.hasRenderedReady).toBe(false);
-    expect(result.memory.lastReadyAgent).toBeNull();
+    const ready = expectReadyState(result.state);
+    expect(ready.agent.id).toBe("agent-1");
+    expect(ready.sync).toEqual({ status: "catching_up", ui: "overlay" });
   });
 
   it("renders an archived agent before provider history is initialized", () => {

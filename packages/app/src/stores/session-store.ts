@@ -414,7 +414,7 @@ export interface SessionReplica {
   agents: Map<string, Agent>;
   workspaces: Map<string, WorkspaceDescriptor>;
   projects: Map<string, ProjectDescriptor>;
-  timeline: SessionReplicaTimeline | null;
+  timelines: SessionReplicaTimeline[];
 }
 
 export type AgentTimelineState =
@@ -608,7 +608,7 @@ interface SessionStoreActions {
     turnId: string,
     usage: AgentUsage,
   ) => void;
-  beginAgentCancellation: (serverId: string, agentId: string) => number;
+  beginAgentCancellation: (serverId: string, agentId: string, manualStop?: boolean) => number;
   settleAgentCancellation: (serverId: string, agentId: string, requestId: number) => void;
   clearAgentTurnLiveness: (serverId: string) => void;
   beginAgentMessageSubmission: (
@@ -957,19 +957,17 @@ export const useSessionStore = create<SessionStore>()(
             return prev;
           }
           const session = createInitialSessionState(serverId, null);
-          const timeline = replica.timeline;
           const agentStreamTail = new Map<string, StreamItem[]>();
           const agentTasks = new Map<string, TodoEntry[]>();
-          if (timeline) {
-            agentStreamTail.set(timeline.agentId, timeline.items);
-            const tasks = latestTasksFromStream(timeline.items);
-            if (tasks.length > 0) agentTasks.set(timeline.agentId, tasks);
-          }
           const agentTimelineCursor = new Map<string, AgentTimelineCursorState>();
           const agentTimelineHasOlder = new Map<string, boolean>();
           const agentTimelineHasNewer = new Map<string, boolean>();
           const agentAuthoritativeHistoryApplied = new Map<string, boolean>();
-          if (timeline?.range) {
+          for (const timeline of replica.timelines) {
+            agentStreamTail.set(timeline.agentId, timeline.items);
+            const tasks = latestTasksFromStream(timeline.items);
+            if (tasks.length > 0) agentTasks.set(timeline.agentId, tasks);
+            if (!timeline.range) continue;
             agentTimelineCursor.set(timeline.agentId, timeline.range);
             agentTimelineHasOlder.set(timeline.agentId, timeline.hasOlder);
             agentTimelineHasNewer.set(timeline.agentId, false);
@@ -1420,12 +1418,13 @@ export const useSessionStore = create<SessionStore>()(
         });
       },
 
-      beginAgentCancellation: (serverId, agentId) => {
+      beginAgentCancellation: (serverId, agentId, manualStop) => {
         nextCancellationRequestId += 1;
         const requestId = nextCancellationRequestId;
         get().applyAgentTurnLiveness(serverId, agentId, {
           type: "cancellation_started",
           requestId,
+          manualStop,
         });
         return requestId;
       },

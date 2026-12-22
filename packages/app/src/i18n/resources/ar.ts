@@ -371,6 +371,15 @@ export const ar: TranslationResources = {
       continuePlanning: "متابعة التخطيط",
       question: "كيف تريد المتابعة؟",
     },
+    turnStatus: {
+      executing: "جارٍ التنفيذ",
+      waitingBuild: "في انتظار اكتمال البناء",
+      waitingTask: "في انتظار اكتمال المهمة",
+      completed: "اكتمل بنجاح",
+      user_stopped: "أوقفه المستخدم",
+      interrupted: "انقطع التنفيذ",
+      failed: "فشل التنفيذ",
+    },
     turnMetadata: {
       statistics: "إحصاءات الرد",
       completionTime: "وقت الاكتمال",

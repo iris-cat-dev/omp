@@ -141,7 +141,7 @@ describe("workspace replica authority", () => {
       projects: new Map([
         [cachedWorkspace.projectId, projectDescriptorFromTestWorkspace(cachedWorkspace)],
       ]),
-      timeline: null,
+      timelines: [],
     });
     const cachedSession = useSessionStore.getState().sessions[SERVER_ID];
     if (!cachedSession) throw new Error("expected initialized session");

@@ -126,6 +126,18 @@ export function getIsLastWorkspaceSelectionHydrated(): boolean {
 }
 
 export function navigateToWorkspace(input: NavigateToWorkspaceInput): string {
+  // Hydration replaces the in-memory layouts. Carry a cold-start agent selection
+  // to its owner's route instead of opening a tab that restoration would discard.
+  if (input.target?.kind === "agent" && !useWorkspaceLayoutStore.persist.hasHydrated()) {
+    return navigateToWorkspacePure(
+      {
+        ...input,
+        workspaceId: input.target.workspaceId?.trim() || input.workspaceId,
+        deferAgentTargetUntilNavigation: true,
+      },
+      navigateDeps(),
+    );
+  }
   ensureProjectLayoutsMigrated(input.serverId);
   return navigateToWorkspacePure(input, navigateDeps());
 }

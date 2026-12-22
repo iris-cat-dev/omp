@@ -353,10 +353,15 @@ describe("message submission ordering", () => {
     store.applyAgentTurnLiveness("test-server", agentId, {
       type: "stream_close",
       turnId: "turn-1",
+      outcome: "completed",
     });
     expect(presentation()).toMatchObject({ isActive: false, turnId: null });
     store.applyAgentTurnLiveness("test-server", agentId, { type: "snapshot", activeTurn: null });
-    expect(presentation()).toMatchObject({ isActive: false, turnId: null });
+    expect(presentation()).toMatchObject({
+      isActive: false,
+      turnId: null,
+      terminal: { turnId: "turn-1", outcome: "completed" },
+    });
     expect(getTestSessionReferences().session.messageSubmissions.get(agentId)).toEqual([
       { clientMessageId, rpcSettled: true, providerAcknowledged: false },
     ]);

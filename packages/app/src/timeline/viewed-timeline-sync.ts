@@ -34,11 +34,19 @@ export interface ViewedTimelineUiBridge {
   retryVisibleAgentTimeline(agentId: string): void;
 }
 
+interface TimelineGapCursor {
+  epoch: string;
+  endSeq: number;
+  contentVersion?: number;
+  // Highest live sequence observed beyond the contiguous cursor. Never sent to the server.
+  throughSeq?: number;
+}
+
 export interface ViewedTimelineSync extends ViewedTimelineUiBridge {
   setActive(active: boolean): void;
   setConnected(connected: boolean): void;
   setDeliveryMode(mode: TimelineDeliveryMode): void;
-  recoverGap(agentId: string, cursor: { epoch: string; endSeq: number; contentVersion?: number }): void;
+  recoverGap(agentId: string, cursor: TimelineGapCursor): void;
   dispose(): void;
 }
 
@@ -49,9 +57,9 @@ const VIEWED_TIMELINE_HOT_AGENT_LIMIT = 5;
 type CatchUpStatus = "running" | "complete" | "error";
 
 interface CatchUpState {
-  generation: number;
   status: CatchUpStatus;
-  request?: ProjectedTimelineForwardFetchPlan;
+  request: ProjectedTimelineForwardFetchPlan;
+  fallbackToLatestTailOnOverflow: boolean;
   cancelRetry?: () => void;
   retryDelayMs?: number;
 }
@@ -62,41 +70,6 @@ const getNextRetryDelayMs = (previousDelayMs: number | undefined): number => {
   }
   return Math.min(previousDelayMs * 2, MAX_RETRY_DELAY_MS);
 };
-
-function isSameCatchUpRequest(
-  left: ProjectedTimelineForwardFetchPlan | undefined,
-  right: ProjectedTimelineForwardFetchPlan | undefined,
-): boolean {
-  if (!left || !right || left.direction !== right.direction) return false;
-  if (left.direction !== "after" || right.direction !== "after") return true;
-  return left.cursor.epoch === right.cursor.epoch && left.cursor.seq === right.cursor.seq &&
-    left.cursor.contentVersion === right.cursor.contentVersion;
-}
-
-type CatchUpDecision = "keep" | "keep-and-park" | "replace";
-
-function decideCatchUp(input: {
-  current: CatchUpState | undefined;
-  request: ProjectedTimelineForwardFetchPlan;
-  supersede: boolean;
-}): CatchUpDecision {
-  if (!input.current) return "replace";
-  if (input.supersede) {
-    if (
-      input.current.status === "running" &&
-      isSameCatchUpRequest(input.current.request, input.request)
-    ) {
-      return "keep";
-    }
-    if (input.current.status === "running" && input.current.request?.direction === "tail") {
-      return "keep-and-park";
-    }
-    return "replace";
-  }
-  return input.current.status === "running" || input.current.status === "complete"
-    ? "keep"
-    : "replace";
-}
 
 function normalizeAgentIds(agentIds: string[]): string[] {
   return [...new Set(agentIds)].filter(Boolean).sort();
@@ -109,10 +82,9 @@ function sameAgentIds(left: string[], right: string[]): boolean {
 export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): ViewedTimelineSync {
   const sources = new Map<string, string[]>();
   const catchUps = new Map<string, CatchUpState>();
-  const catchUpGenerations = new Map<string, number>();
-  // Authoritative fetch owed but not runnable yet: disconnected, unacknowledged, or parked.
-  // Acknowledgement and tail completion are the only drain points.
-  const pendingCatchUps = new Map<string, ProjectedTimelineForwardFetchPlan>();
+  // Keep live gaps until a page covers their high-water mark, even across retries.
+  // Requests without a target (e.g. bootstrap) are consumed when their fetch starts.
+  const pendingGaps = new Map<string, TimelineGapCursor>();
   const visibilityCatchUpPending = new Set<string>();
   const visibilityCatchUpErrors = new Set<string>();
   // User-initiated retries only. Background retries stay silent; a retry the user asked for
@@ -155,12 +127,12 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
 
   const isAcknowledged = (agentId: string) => acknowledged.includes(agentId);
   const isDesired = (agentId: string) => desired.includes(agentId);
-  const ownsCatchUp = (agentId: string, generation: number) =>
+  const ownsCatchUp = (agentId: string, catchUp: CatchUpState) =>
     !disposed &&
     connected &&
     isDesired(agentId) &&
     isAcknowledged(agentId) &&
-    catchUps.get(agentId)?.generation === generation;
+    catchUps.get(agentId) === catchUp;
 
   const notifyListeners = () => {
     for (const listener of listeners) listener();
@@ -177,7 +149,8 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
     let changed = false;
     for (const agentId of agentIds) {
       if (manualRetries.delete(agentId)) changed = true;
-      if (!visibilityCatchUpPending.delete(agentId)) continue;
+      visibilityCatchUpPending.delete(agentId);
+      if (visibilityCatchUpErrors.has(agentId)) continue;
       visibilityCatchUpErrors.add(agentId);
       changed = true;
     }
@@ -185,118 +158,124 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
   };
 
   const cancelCatchUp = (agentId: string) => {
-    catchUpGenerations.set(agentId, (catchUpGenerations.get(agentId) ?? 0) + 1);
     catchUps.get(agentId)?.cancelRetry?.();
     catchUps.delete(agentId);
-    pendingCatchUps.delete(agentId);
+    pendingGaps.delete(agentId);
   };
 
-  const fetchUntilCurrent = async (
+  const planNextPage = (
     agentId: string,
-    generation: number,
     request: ProjectedTimelineForwardFetchPlan,
-    fallbackToLatestTailOnOverflow: boolean,
-  ): Promise<void> => {
-    if (!ownsCatchUp(agentId, generation)) return;
+    page: TimelinePageResult,
+  ) => {
+    const { endCursor } = page;
+    const from = request.direction === "after" ? request.cursor : undefined;
+    let gap = pendingGaps.get(agentId);
+    if (
+      gap?.throughSeq !== undefined &&
+      endCursor &&
+      (endCursor.epoch === gap.epoch
+        ? endCursor.seq >= gap.throughSeq
+        : from?.epoch === gap.epoch)
+    ) {
+      // A page covered the live rows or an authoritative reset replaced their epoch.
+      pendingGaps.delete(agentId);
+      gap = undefined;
+    }
+    if (page.hasNewer) {
+      if (!endCursor) {
+        throw new Error(`Timeline page for ${agentId} hasNewer without an end cursor`);
+      }
+      if (
+        from?.epoch === endCursor.epoch &&
+        endCursor.seq <= from.seq &&
+        (endCursor.contentVersion ?? 0) <= (from.contentVersion ?? 0)
+      ) {
+        throw new Error(`Timeline page for ${agentId} did not advance its cursor`);
+      }
+      return planTimelineCatchUpAfter(endCursor);
+    }
+    if (!gap) return;
+    if (gap.throughSeq === undefined) {
+      pendingGaps.delete(agentId);
+      return planTimelineResumeFetch(gap);
+    }
 
+    // The live stream can fill a hole before the older page snapshot arrives.
+    const retained = ports.readCursor(agentId);
+    let next = gap;
+    if (endCursor?.epoch === gap.epoch && endCursor.seq > next.endSeq) {
+      next = { epoch: gap.epoch, endSeq: endCursor.seq, contentVersion: endCursor.contentVersion };
+    }
+    if (retained?.epoch === gap.epoch && retained.endSeq > next.endSeq) next = retained;
+    if (next.endSeq >= gap.throughSeq) {
+      pendingGaps.delete(agentId);
+      return;
+    }
+    if (from?.epoch === gap.epoch && next.endSeq <= from.seq) {
+      throw new Error(`Timeline for ${agentId} did not advance toward live seq ${gap.throughSeq}`);
+    }
+    return planTimelineResumeFetch(next);
+  };
+
+  const fetchUntilCurrent = async (agentId: string, catchUp: CatchUpState): Promise<void> => {
     try {
-      const page = await ports.fetchPage(agentId, request);
-      if (!ownsCatchUp(agentId, generation)) return;
-      if (page.hasNewer && page.endCursor) {
-        if (fallbackToLatestTailOnOverflow && !page.hasMoreRevisions && !page.revisedEntries?.length) {
-          await ports.fetchLatestTail(agentId);
-          catchUps.set(agentId, { generation, status: "complete" });
+      while (ownsCatchUp(agentId, catchUp)) {
+        const { request } = catchUp;
+        let page = await ports.fetchPage(agentId, request);
+        if (!ownsCatchUp(agentId, catchUp)) return;
+        if (
+          page.hasNewer &&
+          page.endCursor &&
+          catchUp.fallbackToLatestTailOnOverflow &&
+          !pendingGaps.has(agentId) &&
+          !page.hasMoreRevisions &&
+          !page.revisedEntries?.length
+        ) {
+          page = await ports.fetchLatestTail(agentId);
+          if (!ownsCatchUp(agentId, catchUp)) return;
+        }
+        const next = planNextPage(agentId, request, page);
+        if (!next) {
+          catchUp.status = "complete";
           setVisibilityCatchUpReady(agentId);
           return;
         }
-        await fetchUntilCurrent(
-          agentId,
-          generation,
-          planTimelineCatchUpAfter(page.endCursor),
-          false,
-        );
-        return;
+        catchUp.request = next;
+        catchUp.fallbackToLatestTailOnOverflow = false;
       }
-      if (page.hasNewer) {
-        throw new Error(`Timeline page for ${agentId} hasNewer without an end cursor`);
-      }
-      catchUps.set(agentId, { generation, status: "complete" });
-      const pendingCatchUp = pendingCatchUps.get(agentId);
-      if (pendingCatchUp) {
-        startCatchUp(agentId, { request: pendingCatchUp, supersede: true });
-        return;
-      }
-      setVisibilityCatchUpReady(agentId);
     } catch (error) {
-      if (catchUps.get(agentId)?.generation === generation) {
-        const nextRetryDelayMs = getNextRetryDelayMs(catchUps.get(agentId)?.retryDelayMs);
-        const cancelRetry = ports.schedule(() => {
-          const current = catchUps.get(agentId);
-          if (current?.generation !== generation || current.status !== "error") return;
-          startCatchUp(agentId);
-        }, nextRetryDelayMs);
-        catchUps.set(agentId, {
-          generation,
-          status: "error",
-          request,
-          cancelRetry,
-          retryDelayMs: nextRetryDelayMs,
-        });
-        setVisibilityCatchUpError([agentId]);
-        ports.reportError(error);
-      }
+      if (!ownsCatchUp(agentId, catchUp)) return;
+      catchUp.status = "error";
+      catchUp.retryDelayMs = getNextRetryDelayMs(catchUp.retryDelayMs);
+      catchUp.cancelRetry = ports.schedule(() => {
+        if (ownsCatchUp(agentId, catchUp)) startCatchUp(agentId, catchUp);
+      }, catchUp.retryDelayMs);
+      setVisibilityCatchUpError([agentId]);
+      ports.reportError(error);
     }
   };
 
-  const startCatchUp = (
-    agentId: string,
-    options: {
-      request?: ProjectedTimelineForwardFetchPlan;
-      supersede?: boolean;
-    } = {},
-  ) => {
-    const { request, supersede = false } = options;
-    if (!connected || !isDesired(agentId) || !isAcknowledged(agentId)) {
-      if (request) pendingCatchUps.set(agentId, request);
-      return;
-    }
-    const nextRequest = request ?? planTimelineResumeFetch(ports.readCursor(agentId));
-    const current = catchUps.get(agentId);
-    const decision = decideCatchUp({ current, request: nextRequest, supersede });
-    if (decision === "keep-and-park") {
-      pendingCatchUps.set(agentId, nextRequest);
-      return;
-    }
-    if (decision === "keep") {
-      return;
-    }
-    current?.cancelRetry?.();
-    const generation = (catchUpGenerations.get(agentId) ?? 0) + 1;
-    catchUpGenerations.set(agentId, generation);
-    const retryDelayMs =
-      supersede || current?.status !== "error" ? undefined : current.retryDelayMs;
-    catchUps.set(agentId, {
-      generation,
+  const startCatchUp = (agentId: string, retry?: CatchUpState) => {
+    if (!connected || !isDesired(agentId) || !isAcknowledged(agentId)) return;
+    const gap = pendingGaps.get(agentId);
+    const request = retry?.request ?? planTimelineResumeFetch(gap ?? ports.readCursor(agentId));
+    const catchUp: CatchUpState = {
       status: "running",
-      request: nextRequest,
-      retryDelayMs,
-    });
-    pendingCatchUps.delete(agentId);
-    void fetchUntilCurrent(
-      agentId,
-      generation,
-      nextRequest,
-      request === undefined && nextRequest.direction === "after",
-    );
+      request,
+      fallbackToLatestTailOnOverflow:
+        retry?.fallbackToLatestTailOnOverflow ?? (!gap && request.direction === "after"),
+      retryDelayMs: retry?.retryDelayMs,
+    };
+    catchUps.get(agentId)?.cancelRetry?.();
+    catchUps.set(agentId, catchUp);
+    if (!retry && gap && gap.throughSeq === undefined) pendingGaps.delete(agentId);
+    void fetchUntilCurrent(agentId, catchUp);
   };
 
   const startAcknowledgedCatchUps = () => {
     for (const agentId of acknowledged) {
-      const pendingCatchUp = pendingCatchUps.get(agentId);
-      startCatchUp(agentId, {
-        request: pendingCatchUp,
-        supersede: Boolean(pendingCatchUp),
-      });
+      if (!catchUps.has(agentId)) startCatchUp(agentId);
     }
   };
 
@@ -310,7 +289,7 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
       await ports.setSubscription(requested);
     } catch (error) {
       membershipNeedsRetry = true;
-      setVisibilityCatchUpError(requested);
+      setVisibilityCatchUpError(requested.filter((id) => isDesired(id) && !isAcknowledged(id)));
       cancelMembershipRetry?.();
       const nextRetryDelayMs = getNextRetryDelayMs(membershipRetryDelayMs);
       cancelMembershipRetry = ports.schedule(() => {
@@ -372,12 +351,13 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
     if (!isDesired(agentId) || manualRetries.has(agentId)) return;
     const catchUp = catchUps.get(agentId);
     const membershipRetryable = deliveryMode === "selective" && membershipNeedsRetry && connected;
-    if (catchUp?.status !== "error" && !membershipRetryable) return;
+    const joiningRetry = catchUp?.status === "running" && visibilityCatchUpErrors.has(agentId);
+    if (catchUp?.status !== "error" && !joiningRetry && !membershipRetryable) return;
     manualRetries.add(agentId);
     notifyListeners();
+    if (joiningRetry) return;
     if (catchUp?.status === "error") {
-      catchUp.cancelRetry?.();
-      startCatchUp(agentId, { request: catchUp.request, supersede: true });
+      startCatchUp(agentId, catchUp);
       return;
     }
     cancelMembershipRetry?.();
@@ -515,11 +495,31 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
     },
     recoverGap(agentId, cursor) {
       if (!isDesired(agentId)) return;
-      startCatchUp(agentId, {
-        request: planTimelineCatchUpAfter({ epoch: cursor.epoch, seq: cursor.endSeq,
-          ...(cursor.contentVersion !== undefined ? { contentVersion: cursor.contentVersion } : {}) }),
-        supersede: true,
-      });
+      const current = catchUps.get(agentId);
+      const activeRequest = current?.status === "complete" ? undefined : current?.request;
+      if (
+        cursor.throughSeq === undefined &&
+        activeRequest?.direction === "after" &&
+        activeRequest.cursor.epoch === cursor.epoch &&
+        activeRequest.cursor.seq >= cursor.endSeq &&
+        (activeRequest.cursor.contentVersion ?? 0) >= (cursor.contentVersion ?? 0)
+      ) {
+        return;
+      }
+
+      const pending = pendingGaps.get(agentId);
+      if (
+        pending?.epoch === cursor.epoch &&
+        pending.throughSeq !== undefined &&
+        (cursor.throughSeq === undefined || pending.throughSeq >= cursor.throughSeq)
+      ) {
+        return;
+      }
+      pendingGaps.set(agentId, cursor);
+      // Running pages and scheduled retries both own the next opportunity to
+      // cover this gap. Only a new epoch can supersede an active forward fetch.
+      if (activeRequest?.direction === "tail" || activeRequest?.cursor.epoch === cursor.epoch) return;
+      startCatchUp(agentId);
     },
     dispose() {
       disposed = true;

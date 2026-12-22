@@ -1155,6 +1155,18 @@ export async function readActiveOmpEntryChain(
   return chain;
 }
 
+function historyMessageContent(role: string, content: unknown): unknown {
+  // Tool results can carry arbitrary structured payloads, unlike chat content.
+  if (role !== "user" && role !== "assistant" && role !== "custom") return content;
+  if (typeof content === "string") {
+    return role === "assistant" ? [{ type: "text", text: content }] : content;
+  }
+  // Keep even an unreadable user/assistant turn in the mapper's identity counters.
+  // Dropping the whole message would give the next prompt the wrong journal ID.
+  if (!Array.isArray(content)) return [];
+  return content.every(recordOf) ? content : content.filter(recordOf);
+}
+
 function mapEntryMessage(entry: OmpSessionEntry): OmpAgentMessage | null {
   // Native JSONL persists custom messages at the top level, unlike live role:custom messages.
   // `custom` entries are plugin state, not visible messages, and remain filtered below.
@@ -1175,6 +1187,7 @@ function mapEntryMessage(entry: OmpSessionEntry): OmpAgentMessage | null {
     if (["user", "assistant", "toolResult", "custom", "bashExecution"].includes(message.role)) {
       return {
         ...message,
+        content: historyMessageContent(message.role, message.content),
         ...(message.role === "custom" || message.role === "assistant" ? { entryId: entry.id } : {}),
       } as unknown as OmpAgentMessage;
     }

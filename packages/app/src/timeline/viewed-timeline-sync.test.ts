@@ -128,6 +128,14 @@ class TimelineWorld {
     return result.promise;
   }
 
+  async openReadyTimeline(): Promise<void> {
+    this.sync.setConnected(true);
+    this.sync.replaceVisibleAgentIds("workspace", ["agent-a"]);
+    (await this.nextMembership()).succeed();
+    (await this.nextFetch("agent-a")).respond({ hasNewer: false });
+    await vi.waitFor(() => expect(this.sync.getAgentTimelineStatus("agent-a")).toBe("ready"));
+  }
+
   nextMembership(): Promise<MembershipRequest> {
     const request = this.memberships.shift();
     if (request) return Promise.resolve(request);
@@ -506,13 +514,7 @@ test("a manual retry that fails returns to the error state", async () => {
 
 test("gap recovery supersedes completed catch-up and pages through the current tail", async () => {
   const world = new TimelineWorld();
-  world.sync.setConnected(true);
-  world.sync.replaceVisibleAgentIds("workspace", ["agent-a"]);
-  const membership = await world.nextMembership();
-  membership.succeed();
-  const initial = await world.nextFetch("agent-a");
-  initial.respond({ hasNewer: false });
-  await vi.waitFor(() => expect(world.sync.getAgentTimelineStatus("agent-a")).toBe("ready"));
+  await world.openReadyTimeline();
 
   world.sync.recoverGap("agent-a", { epoch: "epoch-agent-a", endSeq: 10 });
   const gapPage = await world.nextFetch("agent-a");
@@ -554,13 +556,7 @@ test("drains revision pages at the same seq instead of replacing them with a tai
 
 test("repeated recovery for the same running gap reuses the in-flight fetch", async () => {
   const world = new TimelineWorld();
-  world.sync.setConnected(true);
-  world.sync.replaceVisibleAgentIds("workspace", ["agent-a"]);
-  const membership = await world.nextMembership();
-  membership.succeed();
-  const initial = await world.nextFetch("agent-a");
-  initial.respond({ hasNewer: false });
-  await vi.waitFor(() => expect(world.sync.getAgentTimelineStatus("agent-a")).toBe("ready"));
+  await world.openReadyTimeline();
 
   const cursor = { epoch: "epoch-agent-a", endSeq: 10 };
   world.sync.recoverGap("agent-a", cursor);
@@ -569,6 +565,134 @@ test("repeated recovery for the same running gap reuses the in-flight fetch", as
 
   world.expectNoPendingFetch();
   gapPage.respond({ hasNewer: false });
+});
+
+test("a live gap failure notifies a ready panel and a manual retry stays non-blocking", async () => {
+  const world = new TimelineWorld();
+  await world.openReadyTimeline();
+  const statuses: string[] = [];
+  world.sync.subscribe(() => statuses.push(world.sync.getAgentTimelineStatus("agent-a")));
+  const cursor = { epoch: "epoch-agent-a", endSeq: 10, contentVersion: 3 };
+  world.sync.recoverGap("agent-a", cursor);
+  const failed = await world.nextFetch("agent-a");
+  expect(world.sync.getAgentTimelineStatus("agent-a")).toBe("ready");
+  failed.fail("gap unavailable");
+  expect(await world.nextError()).toBe("gap unavailable");
+  expect(world.sync.getAgentTimelineStatus("agent-a")).toBe("error");
+
+  world.sync.recoverGap("agent-a", cursor);
+  world.expectNoPendingFetch();
+  world.sync.retryVisibleAgentTimeline("agent-a");
+  const retry = await world.nextFetch("agent-a");
+  expect(retry.request).toEqual(failed.request);
+  world.sync.retryVisibleAgentTimeline("agent-a");
+  world.elapse(1_000);
+  world.expectNoPendingFetch();
+  retry.respond({ hasNewer: true, seq: 14, contentVersion: 4 });
+  const last = await world.nextFetch("agent-a");
+  expect(last.request).toMatchObject({ direction: "after", cursor: { seq: 14, contentVersion: 4 } });
+  expect(world.sync.getAgentTimelineStatus("agent-a")).toBe("retrying");
+  last.respond({ hasNewer: false, seq: 15 });
+
+  await vi.waitFor(() => expect(statuses).toEqual(["error", "retrying", "ready"]));
+  world.expectNoPendingFetch();
+});
+
+test("live traffic cannot bypass backoff or replace a failed gap page with a tail", async () => {
+  const world = new TimelineWorld();
+  await world.openReadyTimeline();
+  const cursor = { epoch: "epoch-agent-a", endSeq: 10, throughSeq: 18 };
+  world.sync.recoverGap("agent-a", cursor);
+  const first = await world.nextFetch("agent-a");
+  expect(first.request).toEqual({
+    direction: "after",
+    cursor: { epoch: cursor.epoch, seq: 10 },
+    limit: 40,
+    projection: "projected",
+  });
+  first.respond({ hasNewer: true, seq: 14, contentVersion: 4 });
+  const failed = await world.nextFetch("agent-a");
+  failed.fail("missing second page");
+  await world.nextError();
+  for (let throughSeq = 18; throughSeq <= 25; throughSeq++) {
+    world.sync.recoverGap("agent-a", { ...cursor, throughSeq });
+  }
+  world.elapse(999);
+  world.expectNoPendingFetch();
+  world.elapse(1_000);
+  const retry = await world.nextFetch("agent-a");
+  expect(retry.request).toEqual(failed.request);
+  expect(world.sync.getAgentTimelineStatus("agent-a")).toBe("error");
+  retry.fail("still unavailable");
+  await vi.waitFor(() => expect(world.errors).toHaveLength(2));
+
+  world.sync.recoverGap("agent-a", { ...cursor, endSeq: 14, contentVersion: 4, throughSeq: 26 });
+  world.elapse(1_999);
+  world.expectNoPendingFetch();
+  world.elapse(2_000);
+  const resumed = await world.nextFetch("agent-a");
+  expect(resumed.request).toEqual(failed.request);
+  world.sync.retryVisibleAgentTimeline("agent-a");
+  expect(world.sync.getAgentTimelineStatus("agent-a")).toBe("retrying");
+  world.expectNoPendingFetch();
+  resumed.respond({ hasNewer: false, seq: 26 });
+  await vi.waitFor(() => expect(world.sync.getAgentTimelineStatus("agent-a")).toBe("ready"));
+  world.expectNoPendingFetch();
+});
+
+test("a later live gap beyond the in-flight snapshot needs only one forward continuation", async () => {
+  const world = new TimelineWorld();
+  world.cursors.set("agent-a", { epoch: "epoch-agent-a", endSeq: 10 });
+  world.sync.setConnected(true);
+  world.sync.replaceVisibleAgentIds("workspace", ["agent-a"]);
+  (await world.nextMembership()).succeed();
+  const snapshot = await world.nextFetch("agent-a");
+  const cursor = { epoch: "epoch-agent-a", endSeq: 10 };
+  for (const throughSeq of [14, 22, 18]) {
+    world.sync.recoverGap("agent-a", { ...cursor, throughSeq });
+  }
+  world.expectNoPendingFetch();
+  snapshot.respond({ hasNewer: false, seq: 18, contentVersion: 5 });
+  const continuation = await world.nextFetch("agent-a");
+  expect(continuation.request).toEqual({
+    direction: "after",
+    cursor: { epoch: cursor.epoch, seq: 18, contentVersion: 5 },
+    limit: 40,
+    projection: "projected",
+  });
+  world.sync.recoverGap("agent-a", { ...cursor, endSeq: 18, throughSeq: 25 });
+  continuation.respond({ hasNewer: false, seq: 25 });
+  await vi.waitFor(() => expect(world.sync.getAgentTimelineStatus("agent-a")).toBe("ready"));
+  world.expectNoPendingFetch();
+});
+
+test.each([false, true])("a stalled gap backs off with hasNewer=%s", async (hasNewer) => {
+  const world = new TimelineWorld();
+  await world.openReadyTimeline();
+  const cursor = { epoch: "epoch-agent-a", endSeq: 10, throughSeq: 14 };
+  world.sync.recoverGap("agent-a", cursor);
+  const stale = await world.nextFetch("agent-a");
+  stale.respond({ hasNewer, seq: 10 });
+  const retry = await world.nextRetry();
+  expect(world.sync.getAgentTimelineStatus("agent-a")).toBe("error");
+  world.expectNoPendingFetch();
+  retry();
+  const refreshed = await world.nextFetch("agent-a");
+  world.cursors.set("agent-a", { epoch: cursor.epoch, endSeq: 14 });
+  refreshed.respond({ hasNewer: false, seq: 12 });
+  await vi.waitFor(() => expect(world.sync.getAgentTimelineStatus("agent-a")).toBe("ready"));
+  world.expectNoPendingFetch();
+});
+
+test("a failed subscription change does not flag an already synchronized agent", async () => {
+  const world = new TimelineWorld();
+  await world.openReadyTimeline();
+  world.sync.replaceVisibleAgentIds("workspace", ["agent-a", "agent-b"]);
+  (await world.nextMembership()).fail("subscription unavailable");
+  await world.nextError();
+
+  expect(world.sync.getAgentTimelineStatus("agent-a")).toBe("ready");
+  expect(world.sync.getAgentTimelineStatus("agent-b")).toBe("error");
 });
 
 test("membership failure autonomously retries without another visibility declaration", async () => {

@@ -2197,7 +2197,6 @@ export class HostRuntimeStore {
             markAgentLoading: () => controller.markAgentDirectorySyncLoading(),
             markAgentReady: () => controller.markAgentDirectorySyncReady(),
             markAgentError: (error) => controller.markAgentDirectorySyncError(error),
-            onAgentDirectoryCommitted: () => this.emit(host.serverId),
           },
           this.replicaCache,
         ),
@@ -2582,7 +2581,7 @@ export class HostRuntimeStore {
     request: Parameters<DaemonClient["fetchAgentTimeline"]>[1],
   ): Promise<Awaited<ReturnType<DaemonClient["fetchAgentTimeline"]>>> {
     const directory = this.directorySyncByServer.get(serverId);
-    if (!directory) throw new Error(`Unknown host runtime for serverId ${serverId}`);
+    if (!directory) return Promise.reject(new Error(`Unknown host runtime for serverId ${serverId}`));
     return directory.fetchTimeline(agentId, request);
   }
 

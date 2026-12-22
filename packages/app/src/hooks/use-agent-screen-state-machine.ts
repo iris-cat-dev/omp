@@ -61,15 +61,6 @@ function hasOptimisticCreateContinuity(input: AgentScreenMachineInput): boolean 
   return input.continuity.kind === "optimistic-create";
 }
 
-function shouldBlockInitialAuthoritativeReadyState(input: AgentScreenMachineInput): boolean {
-  return (
-    !input.isArchived &&
-    !hasOptimisticCreateContinuity(input) &&
-    !input.hasHydratedHistoryBefore &&
-    (input.needsAuthoritativeSync || input.isHistorySyncing)
-  );
-}
-
 export interface AgentScreenMachineMemory {
   hasRenderedReady: boolean;
   lastReadyAgent: AgentScreenAgent | null;
@@ -113,8 +104,11 @@ function updateInitialSyncFailureMemory(args: {
 }): void {
   if (args.input.hasHydratedHistoryBefore) {
     args.nextMemory.hadInitialSyncFailure = false;
-  }
-  if (args.input.missingAgentState.kind === "error" && !args.input.hasHydratedHistoryBefore) {
+  } else if (
+    args.input.missingAgentState.kind === "error" ||
+    args.input.visibilityCatchUpStatus === "error" ||
+    args.input.visibilityCatchUpStatus === "retrying"
+  ) {
     args.nextMemory.hadInitialSyncFailure = true;
   }
 }
@@ -149,19 +143,6 @@ function resolveAgentScreenSource(args: {
   return "stale";
 }
 
-function resolveCatchingUpUi(args: {
-  hasOptimisticCreateContinuity: boolean;
-  isVisibilityCatchUpPending: boolean;
-  hasHydratedHistoryBefore: boolean;
-  hadInitialSyncFailure: boolean;
-}): "overlay" | "silent" {
-  if (args.hasOptimisticCreateContinuity) return "silent";
-  if (args.hasHydratedHistoryBefore) return "silent";
-  if (args.isVisibilityCatchUpPending) return "overlay";
-  if (args.hadInitialSyncFailure) return "silent";
-  return "overlay";
-}
-
 function resolveAgentScreenSync(args: {
   input: AgentScreenMachineInput;
   hadInitialSyncFailure: boolean;
@@ -186,12 +167,10 @@ function resolveAgentScreenSync(args: {
   ) {
     return {
       status: "catching_up",
-      ui: resolveCatchingUpUi({
-        hasOptimisticCreateContinuity: hasOptimisticCreateContinuity(input),
-        isVisibilityCatchUpPending: input.visibilityCatchUpStatus === "pending",
-        hasHydratedHistoryBefore: input.hasHydratedHistoryBefore,
-        hadInitialSyncFailure,
-      }),
+      ui:
+        hasOptimisticCreateContinuity(input) || input.hasHydratedHistoryBefore || hadInitialSyncFailure
+          ? "silent"
+          : "overlay",
     };
   }
   return { status: "idle" };
@@ -214,7 +193,6 @@ export function deriveAgentScreenViewState({
 
   const useOptimisticCreateFlowAgent = shouldUseOptimisticCreateFlowAgent(input);
   const candidateAgent = resolveCandidateAgent({ input, useOptimisticCreateFlowAgent });
-  const shouldBlockReadyState = shouldBlockInitialAuthoritativeReadyState(input);
 
   if (input.missingAgentState.kind === "not_found") {
     return {
@@ -226,22 +204,11 @@ export function deriveAgentScreenViewState({
     };
   }
 
-  if (input.missingAgentState.kind === "error" && !nextMemory.hasRenderedReady) {
+  if (input.missingAgentState.kind === "error" && !candidateAgent && !nextMemory.lastReadyAgent) {
     return {
       state: {
         tag: "error",
         message: input.missingAgentState.message,
-      },
-      memory: nextMemory,
-    };
-  }
-
-  if (candidateAgent && shouldBlockReadyState) {
-    return {
-      state: {
-        tag: "boot",
-        reason: "loading",
-        source: "none",
       },
       memory: nextMemory,
     };

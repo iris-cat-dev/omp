@@ -118,19 +118,21 @@ describe("ensureAgentIsInitialized", () => {
       agents: new Map(),
       workspaces: new Map(),
       projects: new Map(),
-      timeline: {
-        agentId,
-        items: [
-          {
-            kind: "assistant_message",
-            id: "painted-item",
-            text: "Painted before hydration",
-            timestamp: new Date("2026-07-27T10:00:00.000Z"),
-          },
-        ],
-        range: null,
-        hasOlder: false,
-      },
+      timelines: [
+        {
+          agentId,
+          items: [
+            {
+              kind: "assistant_message",
+              id: "painted-item",
+              text: "Painted before hydration",
+              timestamp: new Date("2026-07-27T10:00:00.000Z"),
+            },
+          ],
+          range: null,
+          hasOlder: false,
+        },
+      ],
     });
 
     void ensureAgentIsInitialized({
@@ -161,20 +163,22 @@ describe("ensureAgentIsInitialized", () => {
       agents: new Map(),
       workspaces: new Map(),
       projects: new Map(),
-      timeline: {
-        agentId,
-        items: [
-          {
-            kind: "assistant_message",
-            id: "canonical-item",
-            text: "Canonical before restart",
-            timelineCursor: { epoch: "epoch-1", seq: 12 },
-            timestamp: new Date("2026-07-27T10:00:00.000Z"),
-          },
-        ],
-        range: { epoch: "epoch-1", startSeq: 10, endSeq: 12 },
-        hasOlder: true,
-      },
+      timelines: [
+        {
+          agentId,
+          items: [
+            {
+              kind: "assistant_message",
+              id: "canonical-item",
+              text: "Canonical before restart",
+              timelineCursor: { epoch: "epoch-1", seq: 12 },
+              timestamp: new Date("2026-07-27T10:00:00.000Z"),
+            },
+          ],
+          range: { epoch: "epoch-1", startSeq: 10, endSeq: 12 },
+          hasOlder: true,
+        },
+      ],
     });
 
     void ensureAgentIsInitialized({
