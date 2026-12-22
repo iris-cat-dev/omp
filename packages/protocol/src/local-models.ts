@@ -2,6 +2,7 @@ import { z } from "zod";
 
 export const LOCAL_MODEL_PROVIDER = "desktop-local";
 export const LOCAL_MODEL_MAX_REQUEST_BYTES = 32 * 1024 * 1024;
+export const LOCAL_MODEL_OWNER_CONFLICT = "local_model_owner_conflict";
 // A detached source is gone until explicitly reattached, not a retryable upstream outage.
 export const LOCAL_MODEL_UNAVAILABLE_STATUS = 410;
 

@@ -6,7 +6,7 @@ import {
   type LocalModelStreamFrame,
 } from "@omp-desktop/protocol/local-models";
 import type { SessionInboundMessage, SessionOutboundMessage } from "../../messages.js";
-import type { LocalModelBridge } from "../../local-model-bridge.js";
+import { LocalModelOwnerConflictError, type LocalModelBridge } from "../../local-model-bridge.js";
 import type { OmpLocalModelGateway } from "../../agent/providers/omp/local-model-gateway.js";
 
 interface SourceState {
@@ -34,16 +34,18 @@ export class LocalModelSession {
 
   handle(message: SessionInboundMessage, source = this.defaultSource): Promise<void> | undefined {
     if (!message.type.startsWith("local_model.")) return undefined;
-    return this.dispatch(message, source).catch(() => {
+    return this.dispatch(message, source).catch((error: unknown) => {
       if (this.disposed || !this.sources.has(source)) return;
+      const conflict = error instanceof LocalModelOwnerConflictError ? error : null;
       this.options.emit(
         {
           type: "rpc_error",
           payload: {
             requestId: "requestId" in message ? String(message.requestId) : "",
             requestType: message.type,
-            code: "handler_error",
+            code: conflict?.code ?? "handler_error",
             error:
+              conflict?.message ??
               "Local model operation failed. Check the local model connection and configuration.",
           },
         },

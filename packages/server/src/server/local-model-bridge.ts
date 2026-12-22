@@ -8,6 +8,7 @@ import {
 } from "node:http";
 import {
   LOCAL_MODEL_MAX_REQUEST_BYTES,
+  LOCAL_MODEL_OWNER_CONFLICT,
   LOCAL_MODEL_PROVIDER,
   LOCAL_MODEL_UNAVAILABLE_STATUS,
   LocalModelCatalogSchema,
@@ -33,6 +34,14 @@ interface PendingStream {
   headers: boolean;
 }
 
+export class LocalModelOwnerConflictError extends Error {
+  readonly code = LOCAL_MODEL_OWNER_CONFLICT;
+
+  constructor() {
+    super("Local models are already attached by another connection");
+  }
+}
+
 export class LocalModelBridge {
   private owner: Owner | null = null;
   private readonly pending = new Map<string, PendingStream>();
@@ -49,7 +58,7 @@ export class LocalModelBridge {
   async attach(ownerId: string, models: LocalModel[], emit: Owner["emit"]): Promise<void> {
     if (this.closed) throw new Error("Local model bridge is closed");
     if (this.owner && this.owner.id !== ownerId) {
-      throw new Error("Local models are already attached by another connection");
+      throw new LocalModelOwnerConflictError();
     }
     const catalog = LocalModelCatalogSchema.parse(models);
     if (catalog.some((model) => model.provider === LOCAL_MODEL_PROVIDER)) {

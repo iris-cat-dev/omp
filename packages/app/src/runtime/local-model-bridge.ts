@@ -1,13 +1,16 @@
+import deepEqual from "fast-deep-equal";
 import type { DaemonClient, DaemonEvent } from "@omp-desktop/client/internal/daemon-client";
 import type {
   PluginLocalModelBridgeCancelReason,
   PluginLocalModelBridgeDecision,
 } from "@omp-desktop/plugin";
 import {
+  LOCAL_MODEL_OWNER_CONFLICT,
   LocalModelInferenceRequestSchema,
   type LocalModel,
   type LocalModelStreamFrame,
 } from "@omp-desktop/protocol/local-models";
+import type { ProvidersSnapshotUpdateMessage } from "@omp-desktop/protocol/messages";
 import {
   buildPolicyRejectionFrames,
   localModelBridgePolicies,
@@ -16,6 +19,10 @@ import {
 } from "./local-model-bridge-policy";
 import { LocalModelStream } from "./local-model-stream";
 import type { HostProfile } from "@/types/host-connection";
+
+type SnapshotModel = NonNullable<
+  ProvidersSnapshotUpdateMessage["payload"]["entries"][number]["models"]
+>[number];
 
 export type LocalModelBridgeClient = Pick<
   DaemonClient,
@@ -110,14 +117,30 @@ export class LocalModelBridgeController {
     }
   }
 
-  /** Compare the first provider notification with the already-open, unfiltered catalog. */
-  async matchesSourceCatalog(ids: readonly string[]): Promise<boolean> {
+  /** Compare fields common to the initial provider snapshot and the gateway's raw catalog. */
+  async matchesSourceCatalog(models: readonly SnapshotModel[]): Promise<boolean> {
     const catalog = this.sourceCatalog;
     if (!catalog) return false;
     const snapshot = await catalog.catch(() => null);
     if (!snapshot || catalog !== this.sourceCatalog) return false;
-    const current = snapshot.models.map((model) => `${model.provider}/${model.id}`).sort();
-    return current.length === ids.length && current.every((id, index) => id === ids[index]);
+    if (snapshot.models.length !== models.length) return false;
+    const byId = new Map(snapshot.models.map((model) => [`${model.provider}/${model.id}`, model]));
+    return models.every((model) => {
+      const raw = byId.get(model.id);
+      if (!raw) return false;
+      // Provider snapshots omit unpriced rows and price placeholders.
+      const priced = raw.cost && raw.cost.input > 0 && raw.cost.output > 0;
+      return (
+        model.label === (raw.name ?? raw.id) &&
+        model.contextWindowMaxTokens === raw.contextWindow &&
+        Boolean(model.metadata?.supportsImages) === (raw.input?.includes("image") === true) &&
+        Boolean(model.thinkingOptions?.length) === Boolean(raw.reasoning) &&
+        deepEqual(model.metadata?.serviceTiers, raw.serviceTiers) &&
+        (model.pricing
+          ? model.pricing.input === raw.cost?.input && model.pricing.output === raw.cost?.output
+          : !priced)
+      );
+    });
   }
 
   subscribe = (listener: () => void): (() => void) => {
@@ -314,7 +337,7 @@ export class LocalModelBridgeController {
             "requestType" in cause &&
             cause.requestType === "local_model.attach" &&
             "code" in cause &&
-            cause.code === "handler_error"
+            cause.code === LOCAL_MODEL_OWNER_CONFLICT
           ) {
             const delay = [3000, 9000, 20000][binding.attachFailures++] ?? 30000;
             binding.attachRetry = setTimeout(() => {
