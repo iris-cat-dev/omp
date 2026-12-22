@@ -1,0 +1,3 @@
+name: 打包 App
+description: 生成本地签名的 OMP Desktop.app（macOS arm64），不生成 DMG 或 ZIP。
+command: npm run build:mac:app
