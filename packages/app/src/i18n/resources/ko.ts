@@ -23,6 +23,7 @@ export const ko: TranslationResources = {
   runtimeResources: en.runtimeResources,
   promptAnalysis: en.promptAnalysis,
   externalFilePreview: en.externalFilePreview,
+  filePreviewEncoding: en.filePreviewEncoding,
   common: {
     back: "뒤로",
     loading: "불러오는 중...",

@@ -119,6 +119,12 @@ export const en = {
     releaseWarning:
       "This permanently discards this resource's in-memory variables and handles. They cannot be restored from history. Running resources cannot be released.",
   },
+  filePreviewEncoding: {
+    open: "Preview with encoding",
+    automatic: "Automatic",
+    readOnly: "{{encoding}} · Read-only",
+    failed: "This file could not be decoded as text with this encoding.",
+  },
   externalFilePreview: {
     title: "Local file preview",
     localOnly: "Read-only. Files stay on this device and are not uploaded.",
@@ -131,7 +137,7 @@ export const en = {
       directory: "Directories cannot be previewed. Drop individual files instead.",
       tooLarge: "This file exceeds the 2 MiB preview limit.",
       imageTooLarge: "This image exceeds the 16 MiB preview limit.",
-      unsupported: "Preview supports UTF-8 text and supported image formats only.",
+      unsupported: "No preview available. If this is a text file, try choosing its encoding.",
       unreadable: "This item could not be read from your device. Try dropping the file again.",
     },
   },

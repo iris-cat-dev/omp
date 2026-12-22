@@ -26,8 +26,17 @@ import { isWeb } from "@/constants/platform";
 import { useAppSettings } from "@/hooks/use-settings";
 import { useLiveFile } from "./live-file/hook";
 import { useFilePreview } from "./preview-lifecycle/hook";
-import { resolveFilePreviewLifecycle } from "./preview-lifecycle/model";
+import {
+  resolveFilePreviewLifecycle,
+  type FilePreviewLifecycleSnapshot,
+} from "./preview-lifecycle/model";
 import { FilePanelBar } from "./bar";
+import { PreviewEncodingMenu } from "./preview-encoding-menu";
+import {
+  decodePreviewText,
+  utf16BomEncoding,
+  type LegacyTextEncoding,
+} from "./text-preview-encoding";
 import { FileHtmlPreview } from "./html-preview";
 import { FileImagePreview } from "./image-preview";
 import { FileMarkdownPreview } from "./markdown-preview";
@@ -48,6 +57,7 @@ const foregroundMutedColorMapping = (theme: Theme) => ({
 
 interface FilePreviewBodyProps {
   preview: ExplorerFile | null;
+  encodingFailed?: boolean;
   mode?: "preview" | "source";
   isLoading: boolean;
   isMobile: boolean;
@@ -132,6 +142,7 @@ function TooLargeSource({ size }: { size?: number }) {
 
 function FilePreviewBody({
   preview,
+  encodingFailed,
   mode,
   isLoading,
   isMobile: _isMobile,
@@ -204,7 +215,11 @@ function FilePreviewBody({
 
   return (
     <View style={styles.centerState}>
-      <Text style={styles.emptyText}>{t("panels.file.binaryPreviewUnavailable")}</Text>
+      <Text style={styles.emptyText}>
+        {encodingFailed
+          ? t("filePreviewEncoding.failed")
+          : t("panels.file.binaryPreviewUnavailable")}
+      </Text>
       <Text style={styles.binaryMetaText}>{formatFileSize({ size: preview.size })}</Text>
     </View>
   );
@@ -269,11 +284,12 @@ export function FilePane({
 
   useEffect(() => setPreviewMode("preview"), [targetKey]);
 
-  const { file: preview, imageAttachment } = resolveFilePreviewLifecycle(previewLifecycle);
+  const { file, preview, imageAttachment, encoding, encodingFailed, onEncodingChange } =
+    useReadonlyPreview(previewLifecycle, targetKey);
   const imagePreviewUri = useAttachmentPreviewUrl(imageAttachment);
   const isRenderable = isRenderablePreview(preview, location.path);
   const editable = isEditableTextFile({
-    preview,
+    preview: file,
     supportsEditing,
   });
   const canTogglePreviewMode = isRenderable && !location.lineStart;
@@ -297,6 +313,9 @@ export function FilePane({
       retryLabel={t("common.actions.retry")}
       filename={getFileNameFromPath(location.path) ?? location.path}
       previewMode={canTogglePreviewMode ? previewMode : undefined}
+      encoding={encoding}
+      encodingFailed={encodingFailed}
+      onEncodingChange={onEncodingChange}
       onPreviewModeChange={canTogglePreviewMode ? setPreviewMode : undefined}
       lineCount={lineCount}
       editable={editable}
@@ -310,6 +329,33 @@ export function FilePane({
       workspaceRoot={normalizedWorkspaceRoot}
     />
   );
+}
+
+function useReadonlyPreview(lifecycle: FilePreviewLifecycleSnapshot, targetKey: string | null) {
+  const { file, imageAttachment, binaryBytes } = resolveFilePreviewLifecycle(lifecycle);
+  const [choice, setChoice] = useState<{ targetKey: string; encoding: LegacyTextEncoding } | null>(
+    null,
+  );
+  const selectEncoding = useCallback(
+    (encoding: LegacyTextEncoding | null) =>
+      setChoice(targetKey && encoding ? { targetKey, encoding } : null),
+    [targetKey],
+  );
+  const override = choice && choice.targetKey === targetKey ? choice.encoding : null;
+  const encoding = binaryBytes ? (override ?? utf16BomEncoding(binaryBytes)) : null;
+  const decodedPreview = useMemo(() => {
+    if (!file || !binaryBytes || !encoding) return null;
+    const content = decodePreviewText(binaryBytes, encoding);
+    return content === null ? null : { ...file, kind: "text" as const, content };
+  }, [file, binaryBytes, encoding]);
+  return {
+    file,
+    preview: decodedPreview ?? file,
+    imageAttachment,
+    encoding,
+    encodingFailed: encoding !== null && decodedPreview === null,
+    onEncodingChange: binaryBytes ? selectEncoding : undefined,
+  };
 }
 
 function isRenderablePreview(preview: ExplorerFile | null, path: string): boolean {
@@ -339,6 +385,9 @@ function FilePanePresentation({
   retryLabel,
   filename,
   previewMode,
+  encoding,
+  encodingFailed,
+  onEncodingChange,
   onPreviewModeChange,
   lineCount,
   editable,
@@ -361,6 +410,9 @@ function FilePanePresentation({
   retryLabel: string;
   filename: string;
   previewMode?: "preview" | "source";
+  encoding: LegacyTextEncoding | null;
+  encodingFailed: boolean;
+  onEncodingChange?: (encoding: LegacyTextEncoding | null) => void;
   onPreviewModeChange?: (mode: "preview" | "source") => void;
   lineCount?: number;
   editable: boolean;
@@ -447,10 +499,15 @@ function FilePanePresentation({
           lineCount={lineCount}
           mode={previewMode}
           onModeChange={onPreviewModeChange}
-        />
+        >
+          {onEncodingChange ? (
+            <PreviewEncodingMenu encoding={encoding} onSelect={onEncodingChange} />
+          ) : null}
+        </FilePanelBar>
       ) : null}
       <FilePreviewBody
         preview={preview}
+        encodingFailed={encodingFailed}
         mode={previewMode}
         isLoading={isLoading}
         isMobile={isMobile}

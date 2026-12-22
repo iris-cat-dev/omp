@@ -1,6 +1,11 @@
 import { MAX_WORKSPACE_FILE_BYTES } from "@omp-desktop/protocol/messages";
 import { imagePreviewMimeTypeForExtension } from "@omp-desktop/protocol/path-utils";
 import { WORKSPACE_FILE_DRAG_MIME } from "@/attachments/workspace-file-drag";
+import {
+  decodePreviewText,
+  utf16BomEncoding,
+  type LegacyTextEncoding,
+} from "@/file-pane/text-preview-encoding";
 
 export const EXTERNAL_FILE_PREVIEW_MAX_BYTES = 2 * 1024 * 1024;
 const TEXT_SAMPLE_BYTES = 8 * 1024;
@@ -15,9 +20,9 @@ export type ExternalFilePreviewItem =
   | { name: string; file: File; error?: never }
   | { name: string; file?: never; error: ExternalFilePreviewError };
 export type ExternalFilePreviewResult =
-  | { status: "ready"; kind: "text"; content: string }
+  | { status: "ready"; kind: "text"; content: string; encoding: LegacyTextEncoding | null }
   | { status: "ready"; kind: "image"; blob: Blob }
-  | { status: "error"; error: ExternalFilePreviewError };
+  | { status: "error"; error: ExternalFilePreviewError; encoding?: LegacyTextEncoding };
 
 export function isExternalFileTransfer(transfer: DataTransfer | null): transfer is DataTransfer {
   if (!transfer) return false;
@@ -44,27 +49,10 @@ export function collectExternalPreviewItems(transfer: DataTransfer): ExternalFil
   });
 }
 
-function decodeText(bytes: ArrayBuffer, partial: boolean): string | null {
-  try {
-    // Streaming a prefix tolerates a UTF-8 character split at the sample boundary.
-    // Fatal decoding rejects malformed UTF-8 instead of replacing binary bytes.
-    const content = new TextDecoder("utf-8", { fatal: true }).decode(bytes, { stream: partial });
-    // Permit ordinary text whitespace, but not NUL or binary control characters.
-    for (let index = 0; index < content.length; index++) {
-      const code = content.charCodeAt(index);
-      if (code <= 8 || (code >= 14 && code <= 31) || (code >= 127 && code <= 159)) {
-        return null;
-      }
-    }
-    return content;
-  } catch {
-    return null;
-  }
-}
-
 export async function readExternalPreviewFile(
   file: File,
   isCurrent: () => boolean,
+  encodingOverride: LegacyTextEncoding | null = null,
 ): Promise<ExternalFilePreviewResult | null> {
   if (!isCurrent()) return null;
   try {
@@ -81,16 +69,21 @@ export async function readExternalPreviewFile(
     const sample = await file.slice(0, TEXT_SAMPLE_BYTES).arrayBuffer();
     if (!isCurrent()) return null;
     const partial = file.size > TEXT_SAMPLE_BYTES;
-    const sampledText = decodeText(sample, partial);
-    if (sampledText === null) return { status: "error", error: "unsupported" };
-    if (!partial) return { status: "ready", kind: "text", content: sampledText };
-
-    const bytes = await file.arrayBuffer();
-    if (!isCurrent()) return null;
-    const content = decodeText(bytes, false);
-    return content === null
-      ? { status: "error", error: "unsupported" }
-      : { status: "ready", kind: "text", content };
+    const encoding = encodingOverride ?? utf16BomEncoding(new Uint8Array(sample));
+    // A sample may split a character. Still validate the complete file before previewing it.
+    const sampledText = decodePreviewText(new Uint8Array(sample), encoding ?? "utf-8", partial);
+    if (sampledText !== null && !partial) {
+      return { status: "ready", kind: "text", content: sampledText, encoding };
+    }
+    if (sampledText !== null) {
+      const bytes = new Uint8Array(await file.arrayBuffer());
+      if (!isCurrent()) return null;
+      const content = decodePreviewText(bytes, encoding ?? "utf-8");
+      if (content !== null) return { status: "ready", kind: "text", content, encoding };
+    }
+    return encoding
+      ? { status: "error", error: "unsupported", encoding }
+      : { status: "error", error: "unsupported" };
   } catch {
     return isCurrent() ? { status: "error", error: "unreadable" } : null;
   }

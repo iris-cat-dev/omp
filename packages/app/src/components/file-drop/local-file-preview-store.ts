@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import type { LegacyTextEncoding } from "@/file-pane/text-preview-encoding";
 import {
   readExternalPreviewFile,
   type ExternalFilePreviewItem,
@@ -13,16 +14,16 @@ export type LocalFilePreviewEntry = ExternalFilePreviewItem & {
 
 export interface LocalFilePreviewStore {
   entries: Record<string, LocalFilePreviewEntry>;
-  load: (previewId: string) => Promise<void>;
+  load: (previewId: string, encoding?: LegacyTextEncoding | null) => Promise<void>;
   setMode: (previewId: string, mode: LocalFilePreviewEntry["mode"]) => void;
 }
 
 // Deliberately memory-only: neither File handles nor decoded content leave this store.
 export const useLocalFilePreviewStore = create<LocalFilePreviewStore>((set, get) => ({
   entries: {},
-  load: async (previewId) => {
+  load: async (previewId, encoding) => {
     const entry = get().entries[previewId];
-    if (!entry || entry.loading || entry.result || entry.error || !entry.file) return;
+    if (!entry || entry.loading || (encoding === undefined && entry.result) || !entry.file) return;
     const file = entry.file;
     set((state) => ({
       entries: { ...state.entries, [previewId]: { ...entry, loading: true } },
@@ -30,7 +31,7 @@ export const useLocalFilePreviewStore = create<LocalFilePreviewStore>((set, get)
     // IDs are never reused. Closing invalidates pending reads, but unmounting a
     // tab does not: its result and selected mode survive remounts.
     const isCurrent = () => get().entries[previewId]?.file === file;
-    const result = await readExternalPreviewFile(file, isCurrent);
+    const result = await readExternalPreviewFile(file, isCurrent, encoding);
     if (!result) return;
     set((state) => {
       const current = state.entries[previewId];

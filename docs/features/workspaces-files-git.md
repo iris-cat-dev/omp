@@ -125,7 +125,7 @@ These actions add content without sending the draft:
 
 Desktop paste prefers native file-backed images when the same clipboard event also exposes a synthesized PNG bitmap, preventing one copied image from becoming two attachments. Screenshot-only pastes, multiple original images, other attached files, and separate repeated pastes remain intact; images are not deduplicated by filename, content, or timing.
 
-Drop external UTF-8 text files or [supported images](#file-discovery-and-editing) onto chat history or another ordinary area to open local read-only tabs without uploading anything. Images up to **16 MiB** use the same zoom and pan controls as workspace images. Text files up to **2 MiB**, including extensionless files, offer **Preview / Source** for Markdown and HTML. Outside workspaces, drops open a dedicated preview page. Closing a tab releases its content; reloading removes these session-only tabs. Directories, unsupported formats, and oversize files show an explanation. The composer still accepts drops as attachments, and terminals still insert paths.
+Drop external text files or [supported images](#file-discovery-and-editing) onto chat history or another ordinary area to open local read-only tabs without uploading anything. Images up to **16 MiB** use the same zoom and pan controls as workspace images. Text files up to **2 MiB**, including extensionless files, offer **Preview / Source** for Markdown and HTML and use the same encoding selection as workspace files. Outside workspaces, drops open a dedicated preview page. Closing a tab releases its content; reloading removes these session-only tabs. Directories, unsupported formats, and oversize files show an explanation. The composer still accepts drops as attachments, and terminals still insert paths.
 
 Long Markdown previews scroll inside the file pane, keeping the toolbar and file metadata visible while the final paragraph remains reachable.
 
@@ -140,6 +140,8 @@ Windows does not open scripts, shortcuts, unknown file types, or paths redirecte
 ## File discovery and editing
 
 File tabs and local image drops preview PNG, APNG, JPEG (including `.jfif`), GIF, WebP, BMP, SVG, and ICO. Extensions are case-insensitive. AVIF, HEIC/HEIF, TIFF, PSD, and camera RAW are not supported by the file preview.
+
+Desktop/Web file tabs recognize UTF-8 and UTF-16 with a byte-order mark automatically. If a text file has no preview, use **Preview with encoding** to try GBK/GB18030, Big5, Shift JIS, Windows-1252, or UTF-16 LE/BE. Files decoded this way are read-only: previewing does not convert or overwrite the original file. Editing workspace text still requires UTF-8.
 
 Images open fitted to the available pane space, keeping their aspect ratio and all edges visible as the pane resizes. Scroll over a detail to zoom toward it, or use **− / +** in the file toolbar. Drag an enlarged image to pan. Click the zoom percentage for **Actual size (100%)**, or choose **Fit to window** to recenter the whole image.
 

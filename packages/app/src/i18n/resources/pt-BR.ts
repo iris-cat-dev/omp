@@ -23,6 +23,7 @@ export const ptBR: TranslationResources = {
   runtimeResources: en.runtimeResources,
   promptAnalysis: en.promptAnalysis,
   externalFilePreview: en.externalFilePreview,
+  filePreviewEncoding: en.filePreviewEncoding,
   common: {
     back: "Voltar",
     loading: "Carregando...",

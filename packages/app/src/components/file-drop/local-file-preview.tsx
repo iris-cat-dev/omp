@@ -8,7 +8,10 @@ import { FilePanelBar } from "@/file-pane/bar";
 import { FileHtmlPreview } from "@/file-pane/html-preview";
 import { FileImagePreview } from "@/file-pane/image-preview";
 import { FileMarkdownPreview } from "@/file-pane/markdown-preview";
+import { PreviewEncodingMenu } from "@/file-pane/preview-encoding-menu";
 import { FileSourceView } from "@/file-pane/source/view";
+import type { LegacyTextEncoding } from "@/file-pane/text-preview-encoding";
+import type { ExternalFilePreviewError, ExternalFilePreviewResult } from "./external-file-preview";
 import {
   useLocalFilePreviewStore,
   type LocalFilePreviewStore,
@@ -55,7 +58,9 @@ export function LocalFilePreview({ previewId }: { previewId: string }) {
           mode={entry.mode}
           onModeChange={onModeChange}
           showTreeToggle={false}
-        />
+        >
+          <LocalPreviewEncodingMenu entry={entry} previewId={previewId} />
+        </FilePanelBar>
       ) : null}
       <View style={styles.metadata}>
         {entry ? (
@@ -79,6 +84,50 @@ export function LocalFilePreview({ previewId }: { previewId: string }) {
           {t("externalFilePreview.empty")}
         </Text>
       ) : null}
+    </View>
+  );
+}
+
+function LocalPreviewEncodingMenu({
+  entry,
+  previewId,
+}: {
+  entry: LocalFilePreviewEntry;
+  previewId: string;
+}) {
+  const onSelect = useCallback(
+    (encoding: LegacyTextEncoding | null) =>
+      void useLocalFilePreviewStore.getState().load(previewId, encoding),
+    [previewId],
+  );
+  const { result } = entry;
+  if (!result || !entry.file) return null;
+  if (result.status === "ready" && (result.kind !== "text" || !result.encoding)) return null;
+  if (result.status === "error" && result.error !== "unsupported") return null;
+  return (
+    <PreviewEncodingMenu
+      encoding={result.encoding ?? null}
+      disabled={entry.loading}
+      onSelect={onSelect}
+    />
+  );
+}
+
+function LocalPreviewError({
+  error,
+  result,
+}: {
+  error: ExternalFilePreviewError;
+  result: ExternalFilePreviewResult | null;
+}) {
+  const { t } = useTranslation();
+  return (
+    <View style={styles.centerState} testID={`local-file-preview-error-${error}`}>
+      <Text accessibilityRole="alert" style={styles.message}>
+        {result?.status === "error" && result.encoding
+          ? t("filePreviewEncoding.failed")
+          : t(`externalFilePreview.errors.${error}`)}
+      </Text>
     </View>
   );
 }
@@ -132,16 +181,10 @@ function LocalPreviewBody({
       </View>
     );
   }
-  if (error) {
-    return (
-      <View style={styles.centerState} testID={`local-file-preview-error-${error}`}>
-        <Text accessibilityRole="alert" style={styles.message}>
-          {t(`externalFilePreview.errors.${error}`)}
-        </Text>
-      </View>
-    );
+  if (error && !entry.loading) {
+    return <LocalPreviewError error={error} result={entry.result} />;
   }
-  if (content === undefined) {
+  if (entry.loading || content === undefined) {
     return (
       <View style={styles.centerState} testID="local-file-preview-loading">
         <LoadingSpinner color={theme.colors.foregroundMuted} />

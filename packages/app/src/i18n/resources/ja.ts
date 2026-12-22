@@ -23,6 +23,7 @@ export const ja: TranslationResources = {
   runtimeResources: en.runtimeResources,
   promptAnalysis: en.promptAnalysis,
   externalFilePreview: en.externalFilePreview,
+  filePreviewEncoding: en.filePreviewEncoding,
   common: {
     back: "戻る",
     loading: "読み込み中...",

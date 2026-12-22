@@ -9,6 +9,7 @@ import type { LiveFileSnapshot } from "../live-file/model";
 export interface FilePanePreview {
   file: ExplorerFile;
   imageAttachment: AttachmentMetadata | null;
+  binaryBytes?: Uint8Array;
 }
 
 export type FilePreviewLifecycleSnapshot =
@@ -25,7 +26,11 @@ const initialSnapshot: FilePreviewLifecycleSnapshot = { status: "initial" };
 export async function createFilePanePreview(file: FileReadResult): Promise<FilePanePreview | null> {
   const explorerFile = explorerFileFromReadResult(file);
   if (file.kind !== "image") {
-    return { file: explorerFile, imageAttachment: null };
+    return {
+      file: explorerFile,
+      imageAttachment: null,
+      ...(file.kind === "binary" && file.bytes.byteLength > 0 ? { binaryBytes: file.bytes } : {}),
+    };
   }
 
   const imageAttachment = await persistAttachmentFromBytes({
@@ -136,6 +141,7 @@ export function filePreviewFromLifecycle(
 export function resolveFilePreviewLifecycle(snapshot: FilePreviewLifecycleSnapshot): {
   file: ExplorerFile | null;
   imageAttachment: AttachmentMetadata | null;
+  binaryBytes?: Uint8Array;
 } {
   const preview = filePreviewFromLifecycle(snapshot);
   return preview ?? { file: null, imageAttachment: null };

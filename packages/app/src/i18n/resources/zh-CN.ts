@@ -117,6 +117,12 @@ export const zhCN: TranslationResources = {
     releaseTitle: "释放内核状态？",
     releaseWarning: "此操作永久丢弃该资源的内存变量和句柄，无法从历史恢复。运行中的资源不能释放。",
   },
+  filePreviewEncoding: {
+    open: "选择编码预览",
+    automatic: "自动",
+    readOnly: "{{encoding}} · 只读",
+    failed: "无法用此编码将文件解码为文本。",
+  },
   externalFilePreview: {
     title: "本地文件预览",
     localOnly: "只读预览。文件保留在此设备上，不会上传。",
@@ -129,7 +135,7 @@ export const zhCN: TranslationResources = {
       directory: "无法预览文件夹，请拖入单个文件。",
       tooLarge: "此文件超过 2 MiB 的预览大小限制。",
       imageTooLarge: "此图片超过 16 MiB 的预览大小限制。",
-      unsupported: "仅支持 UTF-8 文本和受支持的图片格式。",
+      unsupported: "无法预览。如果这是一个文本文件，请尝试选择编码。",
       unreadable: "无法从此设备读取该项目，请尝试重新拖入文件。",
     },
   },
