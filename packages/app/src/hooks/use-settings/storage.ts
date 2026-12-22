@@ -177,7 +177,7 @@ export const DEFAULT_CLIENT_SETTINGS: AppSettings = {
   pluginThemeId: null,
   language: "system",
   sendBehavior: "steer",
-  composerPrediction: false,
+  composerPrediction: true,
   relayServerAddress: DEFAULT_RELAY_SERVER_ADDRESS,
   relayServerHistory: [DEFAULT_RELAY_SERVER_ADDRESS],
   terminalScrollbackLines: DEFAULT_TERMINAL_SCROLLBACK_LINES,

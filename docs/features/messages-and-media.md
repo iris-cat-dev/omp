@@ -32,7 +32,7 @@ After sending, click the attachment card in the message to read its complete sav
 
 ## Follow-up suggestions
 
-In the Desktop app, enable **Settings → Chat behavior → Suggest a follow-up message**. The option is off by default. In the focused OMP conversation, a successful reply can produce a gray suggestion when the composer is empty. Keep typing a matching prefix to see the rest, or press **Tab** or **Right Arrow** at the end to fill the draft without sending it.
+Follow-up suggestions are on by default in the Desktop app. To turn them off, go to **Settings → Chat behavior → Suggest a follow-up message**. In the focused OMP conversation, a successful reply can produce a gray suggestion when the composer is empty. Keep typing a matching prefix to see the rest, or press **Tab** or **Right Arrow** at the end to fill the draft without sending it.
 
 Each suggestion uses one additional request to the conversation's current model and can add to token usage, even if you do not accept it. The prediction itself is not saved as a chat message. This feature requires a host with the updated OMP SDK; it does not run in other providers or terminal input.
 
