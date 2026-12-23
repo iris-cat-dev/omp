@@ -66,6 +66,9 @@ import {
 import type {
   AgentStreamEventPayload,
   AgentSnapshotPayload,
+  AgentGoalAction,
+  AgentGoalLimits,
+  AgentGoalSnapshot,
   ProjectPlacementPayload,
   AgentPermissionResolvedMessage,
   CreateAgentRequestMessage,
@@ -4481,6 +4484,58 @@ export class DaemonClient {
     if (!payload.accepted) {
       throw new Error(payload.error ?? "setAgentFeature rejected");
     }
+  }
+
+  async setAgentGoalObjective(
+    agentId: string,
+    objective: string,
+    limits?: AgentGoalLimits,
+  ): Promise<void> {
+    const requestId = this.createRequestId();
+    const message = SessionInboundMessageSchema.parse({
+      type: "set_agent_goal_objective_request",
+      agentId,
+      objective,
+      limits,
+      requestId,
+    });
+    const payload = await this.sendRequest({
+      requestId,
+      message,
+      options: { skipQueue: true },
+      select: (msg) =>
+        msg.type === "set_agent_goal_objective_response" && msg.payload.requestId === requestId
+          ? msg.payload
+          : null,
+    });
+    if (!payload.accepted) throw new Error(payload.error ?? "setAgentGoalObjective rejected");
+  }
+
+  async controlAgentGoal(
+    agentId: string,
+    action: AgentGoalAction,
+  ): Promise<AgentGoalSnapshot | null> {
+    const requestId = this.createRequestId();
+    const message = SessionInboundMessageSchema.parse({
+      type: "control_agent_goal_request",
+      agentId,
+      action,
+      requestId,
+    });
+    const payload = await this.sendRequest({
+      requestId,
+      message,
+      options: { skipQueue: true },
+      select: (msg) =>
+        msg.type === "control_agent_goal_response" && msg.payload.requestId === requestId
+          ? msg.payload
+          : null,
+    });
+    if (!payload.accepted) throw new Error(payload.error ?? "controlAgentGoal rejected");
+    if (payload.goal === undefined || (action === "start" && payload.goal?.status !== "active")) {
+      throw new Error("The daemon did not confirm the requested goal change");
+    }
+    return payload.goal;
   }
 
   async requestAgentTeam(input: TeamRequest): Promise<TeamResult> {

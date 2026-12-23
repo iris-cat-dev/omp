@@ -30,6 +30,7 @@ import { FileDropZone } from "@/components/file-drop/file-drop-zone";
 import { QuotedSelectionContextMenu } from "@/components/quoted-selection-context-menu";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { Composer } from "@/composer";
+import { LiveGoalBar } from "@/composer/live-goal-bar";
 import type { ComposerSendStatus } from "@/composer/types";
 import { resolveLiveAntigravityModels } from "@/composer/agent-controls/utils";
 import { useWorkspaceHasBranch } from "@/composer/workspace-branch";
@@ -1277,6 +1278,10 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
     (agentState.provider === "omp" || agentState.provider === "antigravity") &&
     !agentState.parentAgentId &&
     !isTeamWorker;
+  const goalSelected = agentState.features?.some(
+    (feature) =>
+      feature.type === "select" && feature.id === "workflow_mode" && feature.value === "goal",
+  ) === true;
   const teamSelected =
     canBeTeamLead &&
     agentState.features?.some(
@@ -1958,6 +1963,15 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
 
           <View style={styles.composerRail}>
             <View style={styles.composerStack}>
+              {hasActiveComposer && agentState.provider === "omp" ? (
+                <LiveGoalBar
+                  key={`${serverId}:${agentId}`}
+                  serverId={serverId}
+                  agentId={agentId}
+                  client={isHostConnected ? client : null}
+                  selected={goalSelected}
+                />
+              ) : null}
               {isTeamWorker && approvalStage ? (
                 <View
                   style={styles.historyUnavailableContainer}

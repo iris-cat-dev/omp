@@ -233,10 +233,21 @@ serializes Persistent as `disabled`, distinct from thinking off (`none`), and se
 a renewable task deadline as a developer message. Side requests do not inherit
 that deadline.
 
-Desktop no longer offers Goal as a workflow. Old selections and drafts open as
-Standard without changing the thinking selection. Desktop disables native Goal
-instructions and tools for its sessions; the journal and ordinary history remain
-available, and the standalone OMP CLI still has its native Goal mode.
+Goal is an independent OMP workflow. Desktop enables `goal.continuationModes`
+for eligible RPC conversation hosts, not for sandbox, internal, management or
+Team Worker sessions. A host must advertise `get_state.goalReviewSupported`.
+A first prompt uses `goal create` with `review_completion` and `defer_continuation`
+to avoid submitting it twice. Explicit Start lets the SDK schedule the turn.
+`goal_updated` and native journal changes feed the same progress bar. Only the
+SDK owns continuation and usage accounting; Desktop does not run a resend timer.
+
+The SDK's `judge` role checks completion evidence. The optional acceptance
+command must succeed via ordinary foreground `bash` under the current tool policy.
+A missing judge or exhausted review allowance pauses the goal rather than treating
+it as complete. Rebuild the bundled SDK (`npm run build:omp-sdk:dev` for local
+development), restart the backend and reload old conversation hosts. This also
+replaces the previous Desktop-generated `goal.enabled: false` overlay without
+overriding an explicit user opt-out.
 
 `debug` is enabled in Node RPC hosts, including Desktop and SDK-backed remote sessions, subject to the normal `debug.enabled` setting, tool allowlists, and explicit denials. DAP adapter launch and `runInTerminal` use the shared cross-runtime process manager; stdio, TCP, and platform-specific socket transports no longer require Bun. Install/configure the target language's debugger adapter separately. Rebuild the SDK and recreate existing session hosts to load the repaired transport and tool registry; already-running hosts retain their loaded code.
 

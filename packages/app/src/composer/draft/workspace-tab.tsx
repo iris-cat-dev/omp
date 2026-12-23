@@ -17,6 +17,7 @@ import { useContainerWidthBelow } from "@/hooks/use-container-width";
 import { useToast } from "@/contexts/toast-context";
 import invariant from "tiny-invariant";
 import { Composer } from "@/composer";
+import { DraftGoalBar } from "@/composer/goal-bar";
 import { ComposerImportPill } from "@/composer/draft/import-pill";
 import { COMPOSER_PILL_CLEARANCE } from "@/composer/pill-styles";
 import { AgentStreamView } from "@/agent-stream/view";
@@ -801,6 +802,12 @@ export function WorkspaceDraftAgentTab({
               </View>
             </View>
           ) : null}
+          <DraftGoalBar
+            key={draftStoreKey}
+            featureValues={composerState.featureValues}
+            onSetFeature={draftOnSetFeature}
+            disabled={isSubmitting}
+          />
           <Composer
             agentId={tabId}
             serverId={serverId}

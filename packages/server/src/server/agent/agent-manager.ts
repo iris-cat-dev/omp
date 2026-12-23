@@ -3,7 +3,13 @@ import type { AgentBtwEvent } from "@omp-desktop/protocol/agent-btw";
 import { readOmpBtwCommand } from "./providers/omp/commands.js";
 import { randomUUID } from "node:crypto";
 import equal from "fast-deep-equal";
-import { ListCommandsResponseSchema } from "@omp-desktop/protocol/messages";
+import {
+  AgentGoalLimitsSchema,
+  type AgentGoalAction,
+  type AgentGoalLimits,
+  type AgentGoalSnapshot,
+  ListCommandsResponseSchema,
+} from "@omp-desktop/protocol/messages";
 import {
   isChoicePermissionRequest,
   type AgentAttentionNotificationData,
@@ -123,6 +129,7 @@ import {
   OMP_WORKFLOW_RESUME_FROM,
   parseOmpWorkflowLocale,
   parseOmpWorkflowSelection,
+  stripOmpDesktopTeamFeatureValues,
 } from "./providers/omp/workflow-config.js";
 import { createAntigravityWorkflowFeature } from "./providers/antigravity/team-mcp-bridge.js";
 import { ProviderSubagentCoalescer } from "./provider-subagents/coalescer.js";
@@ -1469,6 +1476,7 @@ export class AgentManager {
             normalizedConfig.featureValues?.[OMP_WORKFLOW_FEATURE_ID],
             false,
             this.canUseDraftTeamWorkflow(normalizedConfig, options),
+            !normalizedConfig.sandbox && !normalizedConfig.internal,
           ),
         ];
       }
@@ -1853,6 +1861,12 @@ export class AgentManager {
     }
     const teamSelected = features?.[OMP_WORKFLOW_FEATURE_ID] === "team";
     const workerLead = options.labels?.[TEAM_WORKER_LABEL];
+    if (
+      features?.[OMP_WORKFLOW_FEATURE_ID] === "goal" &&
+      (config.provider !== "omp" || workerLead || config.internal || config.sandbox)
+    ) {
+      throw new Error("Goal requires a regular OMP conversation");
+    }
     const existing =
       this.agents.get(resolvedAgentId) ?? (await this.registry?.get(resolvedAgentId));
     if (workerLead !== undefined) {
@@ -2021,21 +2035,9 @@ export class AgentManager {
     const saved = await this.registry?.get(resolvedAgentId);
     const isSavedResume =
       saved?.persistence?.sessionId === handle.sessionId && saved.provider === handle.provider;
-    if (
-      !isSavedResume &&
-      (mergedConfig.featureValues?.[OMP_WORKFLOW_FEATURE_ID] === "team" ||
-        mergedConfig.featureValues?.[OMP_WORKFLOW_RESUME_FROM] === "team" ||
-        Object.hasOwn(mergedConfig.featureValues ?? {}, TEAM_SETUP_FEATURE_ID))
-    ) {
-      const featureValues = { ...mergedConfig.featureValues };
-      if (featureValues[OMP_WORKFLOW_FEATURE_ID] === "team")
-        featureValues[OMP_WORKFLOW_FEATURE_ID] = "standard";
-      if (featureValues[OMP_WORKFLOW_RESUME_FROM] === "team")
-        delete featureValues[OMP_WORKFLOW_RESUME_FROM];
-      delete featureValues[TEAM_SETUP_FEATURE_ID];
-      mergedConfig.featureValues = featureValues;
+    if (!isSavedResume) {
+      mergedConfig.featureValues = stripOmpDesktopTeamFeatureValues(mergedConfig.featureValues);
     } else if (
-      isSavedResume &&
       saved?.config?.featureValues?.[OMP_WORKFLOW_FEATURE_ID] === "team" &&
       resumeOptions?.purpose !== "history" &&
       mergedConfig.featureValues?.[OMP_WORKFLOW_FEATURE_ID] !== "team"
@@ -3067,7 +3069,14 @@ export class AgentManager {
       throw new Error("Use the Desktop Workflow menu to change the Team workflow");
     }
     const agent = this.requireAgent(agentId);
-    if (agent.provider === "omp" && featureId === OMP_WORKFLOW_FEATURE_ID) {
+    const isOmpWorkflow = agent.provider === "omp" && featureId === OMP_WORKFLOW_FEATURE_ID;
+    if (
+      agent.provider === "omp" &&
+      ["goal_objective", "goal_limits", "goal_status"].includes(featureId)
+    ) {
+      throw new Error("Use the Goal controls to update the objective and limits");
+    }
+    if (isOmpWorkflow) {
       value = parseOmpWorkflowSelection(value);
     }
 
@@ -3086,7 +3095,8 @@ export class AgentManager {
     ) {
       agent.config.thinkingOptionId = value.trim();
     } else {
-      agent.config.featureValues = { ...agent.config.featureValues, [featureId]: value };
+      const values = { ...agent.config.featureValues, [featureId]: value };
+      agent.config.featureValues = isOmpWorkflow ? migrateOmpWorkflowValues(values) : values;
     }
     this.touchUpdatedAt(agent);
     this.emitState(agent);
@@ -3179,6 +3189,12 @@ export class AgentManager {
         if (values[OMP_WORKFLOW_FEATURE_ID] === "team" && provider !== "omp") {
           throw new Error("Team workflow requires OMP or Antigravity");
         }
+        if (
+          values[OMP_WORKFLOW_FEATURE_ID] === "goal" &&
+          (provider !== "omp" || runtimeConfig?.sandbox || agent?.internal || record?.internal)
+        ) {
+          throw new Error("Goal requires a regular OMP conversation");
+        }
         if (provider !== "omp") return false;
         if (record?.archivedAt) throw new Error(`Agent is archived: ${agentId}`);
 
@@ -3233,11 +3249,11 @@ export class AgentManager {
           if (locale !== undefined)
             await session.setFeature(OMP_WORKFLOW_LOCALE_FEATURE_ID, locale);
           await this.drainSessionEvents(agentId);
-          agent.config.featureValues = {
+          agent.config.featureValues = migrateOmpWorkflowValues({
             ...agent.config.featureValues,
             ...(mode !== undefined ? { [OMP_WORKFLOW_FEATURE_ID]: mode } : {}),
             ...(locale !== undefined ? { [OMP_WORKFLOW_LOCALE_FEATURE_ID]: locale } : {}),
-          };
+          });
           this.touchUpdatedAt(agent);
           this.syncFeaturesFromSession(agent);
           await this.persistSnapshot(agent);
@@ -3276,19 +3292,64 @@ export class AgentManager {
               mode,
               workflow?.type === "select" && workflow.options.some(({ id }) => id === "plan"),
               this.supportsOmpTeamWorkflow(),
+              !current.config?.sandbox,
             );
             features = [
               nextWorkflow,
               ...(features ?? []).filter((feature) => feature.id !== OMP_WORKFLOW_FEATURE_ID),
             ];
           }
-          return { ...current, config: { ...current.config, featureValues }, features };
+          return {
+            ...current,
+            config: { ...current.config, featureValues: migrateOmpWorkflowValues(featureValues) },
+            features,
+          };
         });
         this.dispatch({ type: "stored_agent_state", record: updated });
         return true;
       },
       true,
     );
+  }
+
+  async setAgentGoalObjective(
+    agentId: string,
+    objective: string,
+    limits?: AgentGoalLimits,
+  ): Promise<void> {
+    await this.runLifecycleMutation(agentId, async () => {
+      await this.assertNotTeamWorker(agentId);
+      const agent = this.requireSessionAgent(agentId);
+      if (!agent.session.setGoalObjective) throw new Error("This session does not support goals");
+      await agent.session.setGoalObjective(objective, limits);
+      await this.drainSessionEvents(agentId);
+      agent.config.featureValues = {
+        ...agent.config.featureValues,
+        goal_objective: objective.trim(),
+        goal_limits: limits,
+      };
+      this.touchUpdatedAt(agent);
+      await this.persistSnapshot(agent);
+      this.emitState(agent, { persist: false });
+    });
+  }
+
+  async controlAgentGoal(
+    agentId: string,
+    action: AgentGoalAction,
+  ): Promise<AgentGoalSnapshot | null> {
+    return this.runLifecycleMutation(agentId, async () => {
+      await this.assertNotTeamWorker(agentId);
+      const agent = this.requireSessionAgent(agentId);
+      if (!agent.session.controlGoal) throw new Error("This session does not support goals");
+      const goal = await agent.session.controlGoal(action);
+      await this.drainSessionEvents(agentId);
+      this.syncFeaturesFromSession(agent);
+      this.touchUpdatedAt(agent);
+      await this.persistSnapshot(agent);
+      this.emitState(agent, { persist: false });
+      return goal;
+    });
   }
 
   async setTitle(agentId: string, title: string): Promise<void> {
@@ -7263,7 +7324,8 @@ export class AgentManager {
       nextValues[feature.id] = feature.value;
     }
     if (nextValues) {
-      agent.config.featureValues = nextValues;
+      agent.config.featureValues =
+        agent.provider === "omp" ? migrateOmpWorkflowValues(nextValues) : nextValues;
     }
   }
 
@@ -7506,7 +7568,9 @@ export class AgentManager {
     for (const subscriber of this.subscribers) {
       if (
         subscriber.agentId &&
-        (event.type === "agent_stream" || event.type === "agent_deleted" || event.type === "agent_btw") &&
+        (event.type === "agent_stream" ||
+          event.type === "agent_deleted" ||
+          event.type === "agent_btw") &&
         subscriber.agentId !== event.agentId
       ) {
         continue;
@@ -7576,6 +7640,12 @@ export class AgentManager {
     const normalized: AgentSessionConfig = { ...config };
     if (normalized.provider === "omp" && normalized.featureValues) {
       normalized.featureValues = migrateOmpWorkflowValues(normalized.featureValues);
+      if (normalized.featureValues.goal_limits !== undefined) {
+        normalized.featureValues = {
+          ...normalized.featureValues,
+          goal_limits: AgentGoalLimitsSchema.parse(normalized.featureValues.goal_limits),
+        };
+      }
     }
     if (normalized.sandbox) normalized.cwd = normalized.sandbox.root;
 

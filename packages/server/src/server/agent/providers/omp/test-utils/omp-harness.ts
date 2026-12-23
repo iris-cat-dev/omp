@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setImmediate as waitForImmediate } from "node:timers/promises";
 import pino from "pino";
+import type { AgentGoalLimits } from "@omp-desktop/protocol/messages";
 
 import type {
   AgentLaunchContext,
@@ -649,6 +650,14 @@ export class OmpHarness {
 
   emitCredentialChanged(provider: string, credentialId: number): void {
     this.omp.latestSession().emit({ type: "credential_changed", provider, credentialId });
+  }
+
+  async updateGoalObjective(objective: string, limits?: AgentGoalLimits): Promise<void> {
+    await this.requireSession().setGoalObjective(objective, limits);
+  }
+
+  controlGoal(action: "start" | "pause" | "delete") {
+    return this.requireSession().controlGoal(action);
   }
 
   async rewind(messageId: string, restoredPrompt: string): Promise<void> {

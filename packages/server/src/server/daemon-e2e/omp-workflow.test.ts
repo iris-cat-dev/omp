@@ -111,12 +111,16 @@ test.each(cases)(
       await expect(
         client.sendAgentMessage(id, "Do not deliver", { workflowLocale: "invalid" }),
       ).rejects.toThrow("Invalid OMP workflow locale");
-      expect((await client.fetchAgent(id))?.agent.runtimeRetention?.state).toBe("unloaded");
+      expect(await client.fetchAgent(id)).toMatchObject({
+        agent: { runtimeRetention: { state: "unloaded" } },
+      });
 
       // Chat exercises concurrent speculative requests; Plan keeps the direct cold-send path.
       if (mode === "chat") {
         await Promise.all([client.prepareAgentRuntime(id), observer.prepareAgentRuntime(id)]);
-        expect((await client.fetchAgent(id))?.agent.runtimeRetention?.state).toBe("resident");
+        expect(await client.fetchAgent(id)).toMatchObject({
+          agent: { runtimeRetention: { state: "resident" } },
+        });
         expect(runtime.latestSession().prompts).toEqual([]);
       }
 
@@ -149,17 +153,31 @@ test.each(cases)(
       await vi.waitFor(() =>
         expect(harness.daemon.agentManager.getAgent(id)?.lifecycle).toBe("idle"),
       );
-      await client.applyAgentConfig(id, {
+      await client.applyAgentConfig(id, { featureValues: { workflow_mode: "goal" } });
+      const objective = "Fix the remaining regression and verify the result";
+      const limits = { maxIterations: 3, tokenBudget: 4000, timeBudgetSeconds: 600 };
+      await client.setAgentGoalObjective(id, objective, limits);
+      expect(await client.getAgentConfiguration(id)).toMatchObject({
         featureValues: {
           workflow_mode: "goal",
-          goal_objective: "Retired Desktop goal",
-          goal_status: "active",
+          workflow_locale: "zh-CN",
+          goal_objective: objective,
+          goal_limits: limits,
         },
       });
-      expect(await client.getAgentConfiguration(id)).toMatchObject({
-        featureValues: { workflow_mode: "standard", workflow_locale: "zh-CN" },
+      expect(native.state.goal?.enabled).not.toBe(true);
+      await expect(client.controlAgentGoal(id, "start")).resolves.toMatchObject({
+        objective,
+        status: "active",
       });
-      expect(native.state.goal).toBeUndefined();
+      await expect(client.controlAgentGoal(id, "pause")).resolves.toMatchObject({
+        status: "paused",
+      });
+      await client.controlAgentGoal(id, "delete");
+      const cleared = await client.getAgentConfiguration(id);
+      expect(cleared.featureValues?.workflow_mode).toBe("standard");
+      expect(cleared.featureValues).not.toHaveProperty("goal_objective");
+      expect(cleared.featureValues).not.toHaveProperty("goal_limits");
       expect(native.setThinkingLevelRequests).toEqual([]);
       if (mode === "plan") expect(native.planState.enabled).toBe(false);
       else expect(native.activeToolSetRequests).toEqual([["read", "glob", "grep"], null]);

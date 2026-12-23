@@ -207,6 +207,8 @@ describe("create agent preferences", () => {
             omp: {
               featureValues: {
                 workflow_mode: "goal",
+                goal_objective: "Do not copy this objective",
+                goal_limits: { tokenBudget: 1500 },
                 oauth_account_credential: "41",
                 durable_feature: true,
               },
@@ -217,6 +219,7 @@ describe("create agent preferences", () => {
         updates: {
           featureValues: {
             workflow_mode: "plan",
+            goal_limits: { acceptanceCommand: "bun test" },
             team_setup: defaultTeamSetup(),
           },
         },

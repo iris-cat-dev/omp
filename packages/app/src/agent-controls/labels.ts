@@ -143,6 +143,8 @@ export function formatAgentFeatureOptionLabel(
       return translate("agentControls.features.workflow.chat");
     case "plan":
       return translate("agentControls.features.workflow.plan");
+    case "goal":
+      return translate("agentControls.features.workflow.goal");
     case "team":
       return translate("agentControls.features.workflow.team");
     default:
@@ -164,6 +166,9 @@ export function formatAgentFeatureOptionDescription(
       case "ultrafast":
         return translate("agentControls.features.fast.ultrafastDescription");
     }
+  }
+  if (featureId === "workflow_mode" && option.id === "goal") {
+    return translate("agentControls.features.workflow.goalDescription");
   }
   if (featureId === "workflow_mode" && option.id === "team") {
     return translate("agentControls.features.workflow.teamDescription");

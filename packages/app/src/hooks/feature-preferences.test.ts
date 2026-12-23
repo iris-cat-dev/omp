@@ -181,10 +181,11 @@ describe("feature-preferences", () => {
     ).toEqual([accountFeature]);
   });
 
-  it("migrates legacy draft Goal to Standard and strips retired settings", () => {
+  it("keeps Goal settings only in the local Goal draft and never restores a run state", () => {
     const values = {
       workflow_mode: "goal",
       goal_objective: "Ship the goal bar",
+      goal_limits: { maxIterations: 3, acceptanceCommand: "bun test" },
       goal_status: "active",
       unknown_feature: true,
     };
@@ -194,30 +195,42 @@ describe("feature-preferences", () => {
         id: "workflow_mode",
         label: "Workflow",
         value: "standard",
-        options: [],
+        options: ["standard", "goal"].map((id) => ({ id, label: id })),
       },
     ];
 
-    expect(pruneFeatureValues(values, workflowFeatures)).toEqual({ workflow_mode: "standard" });
+    const expected = {
+      workflow_mode: "goal",
+      goal_objective: values.goal_objective,
+      goal_limits: values.goal_limits,
+    };
+    expect(pruneFeatureValues(values, workflowFeatures)).toEqual(expected);
     expect(
       resolveFeatureValues({
         features: workflowFeatures,
         persistedFeatureValues: {},
         localFeatureValues: values,
       }),
-    ).toEqual({ workflow_mode: "standard" });
+    ).toEqual(expected);
+    expect(pruneFeatureValues({ ...values, workflow_mode: "standard" }, workflowFeatures)).toEqual({
+      workflow_mode: "standard",
+    });
+    expect(retainDraftWorkflowValues(values, true, false)).toEqual({});
   });
 
-  it("migrates legacy Goal while the selected provider settles", () => {
+  it("retains the active draft's limits and objective while the provider settles", () => {
     expect(
       retainDraftWorkflowValues({
         workflow_mode: "goal",
         goal_objective: "Ship the goal bar",
+        goal_limits: { timeBudgetSeconds: 120 },
         workflow_locale: "zh-CN",
         fast_mode: true,
       }),
     ).toEqual({
-      workflow_mode: "standard",
+      workflow_mode: "goal",
+      goal_objective: "Ship the goal bar",
+      goal_limits: { timeBudgetSeconds: 120 },
       workflow_locale: "zh-CN",
     });
   });
@@ -243,7 +256,7 @@ describe("feature-preferences", () => {
     expect(resolveWorkflowFeatures(workflowFeatures, "custom", true)).toBe(workflowFeatures);
   });
 
-  it("hides legacy Goal controls from cached features without inventing thinking options", () => {
+  it("keeps Goal in the OMP workflow, without separate status or thinking controls", () => {
     const workflow: AgentFeature = {
       type: "select",
       id: "workflow_mode",
@@ -258,7 +271,8 @@ describe("feature-preferences", () => {
         "omp",
         true,
       ),
-    ).toEqual([
+    ).toEqual([workflow]);
+    expect(resolveWorkflowFeatures([workflow], "antigravity", true)).toEqual([
       {
         ...workflow,
         value: "standard",

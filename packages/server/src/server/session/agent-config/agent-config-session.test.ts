@@ -8,6 +8,7 @@ import {
 import type { AgentProviderNotice } from "../../agent/agent-sdk-types.js";
 import type { SessionOutboundMessage } from "../../messages.js";
 import type { ProxyPolicy } from "@omp-desktop/protocol/provider-config";
+import type { AgentGoalSnapshot } from "@omp-desktop/protocol/messages";
 
 class FakeAgentConfigOperations implements AgentConfigOperations {
   readonly loadedAgentIds: string[] = [];
@@ -52,6 +53,15 @@ class FakeAgentConfigOperations implements AgentConfigOperations {
     this.featureCalls.push({ agentId, featureId, value });
     this.callLog.push(`feature:${featureId}`);
     if (this.failWith) throw this.failWith;
+  }
+
+  async setGoalObjective(): Promise<void> {
+    this.callLog.push("saveGoal");
+    if (this.failWith) throw this.failWith;
+  }
+
+  async controlGoal(): Promise<AgentGoalSnapshot | null> {
+    return null;
   }
 
   async setThinking(
@@ -262,6 +272,42 @@ describe("AgentConfigSession", () => {
     expect(emitted[1]).toEqual({
       type: "set_agent_feature_response",
       payload: { requestId: "req-1", agentId: "agent-1", accepted: false, error: "feature boom" },
+    });
+  });
+
+  test("a missing native goal is not a successful start", async () => {
+    const { subsystem, emitted } = makeSubsystem();
+    await subsystem.handleControlAgentGoalRequest({
+      type: "control_agent_goal_request",
+      agentId: "agent-1",
+      action: "start",
+      requestId: "req-1",
+    });
+    expect(emitted.at(-1)).toMatchObject({
+      type: "control_agent_goal_response",
+      payload: { accepted: false, requestId: "req-1" },
+    });
+  });
+
+  test("rejects invalid Goal limits before switching workflow or loading a closed agent", async () => {
+    const { subsystem, emitted, operations } = makeSubsystem();
+    await subsystem.handleAgentConfigApplyRequest({
+      type: "agent.config.apply.request",
+      agentId: "agent-1",
+      requestId: "req-1",
+      config: {
+        featureValues: {
+          workflow_mode: "goal",
+          goal_objective: "Fix failing checks",
+          goal_limits: { maxIterations: 0 },
+        },
+      },
+    });
+    expect(operations.loadedAgentIds).toEqual([]);
+    expect(operations.callLog).toEqual([]);
+    expect(emitted.at(-1)).toMatchObject({
+      type: "agent.config.apply.response",
+      payload: { accepted: false },
     });
   });
 

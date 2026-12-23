@@ -25,6 +25,7 @@ import {
   AgentPromptContextSchema,
   type AgentPromptContext,
 } from "@omp-desktop/protocol/prompt-context";
+import type { AgentGoalLimits } from "@omp-desktop/protocol/messages";
 import type { Logger } from "pino";
 import type { PluginAgentPromptSelection } from "@omp-desktop/plugin/server";
 
@@ -909,8 +910,28 @@ class OmpCliRuntimeSession implements OmpRuntimeSession {
     };
   }
 
-  async pauseGoal() {
-    return OmpGoalResultSchema.parse(await this.request({ type: "goal", op: "pause" }));
+  async controlGoal(
+    op: "get" | "create" | "resume" | "pause" | "drop",
+    objective?: string,
+    limits?: AgentGoalLimits,
+    deferContinuation?: boolean,
+  ) {
+    const result = await this.request({
+      type: "goal",
+      op,
+      ...(op === "create" || op === "resume" ? { review_completion: true } : {}),
+      ...(op === "create"
+        ? {
+            objective,
+            max_iterations: limits?.maxIterations,
+            time_budget_seconds: limits?.timeBudgetSeconds,
+            token_budget: limits?.tokenBudget,
+            acceptance_command: limits?.acceptanceCommand,
+            defer_continuation: deferContinuation || undefined,
+          }
+        : {}),
+    });
+    return OmpGoalResultSchema.parse(result);
   }
 
   async getState(): Promise<OmpSessionState> {

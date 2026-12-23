@@ -1408,6 +1408,10 @@ const WORKFLOW_OPTION_TRANSLATIONS = {
     label: "agentControls.features.workflow.plan",
     description: "agentControls.features.workflow.planDescription",
   },
+  goal: {
+    label: "agentControls.features.workflow.goal",
+    description: "agentControls.features.workflow.goalDescription",
+  },
   team: {
     label: "agentControls.features.workflow.team",
     description: "agentControls.features.workflow.teamDescription",
@@ -1470,11 +1474,7 @@ function FeatureSelectComboboxOption({
       active={active}
       onPress={workflowTranslations ? handlePress : onPress}
       leadingSlot={leadingSlot}
-      testID={
-        featureId === WORKFLOW_MODE_FEATURE_ID && option.id === "team"
-          ? "agent-workflow-team"
-          : undefined
-      }
+      testID={workflowTranslations ? `agent-workflow-${option.id}` : undefined}
     />
   );
   if (!workflowTranslations) return item;
@@ -2082,7 +2082,7 @@ export const AgentControls = memo(function AgentControls({
       }
       if (
         featureId === WORKFLOW_MODE_FEATURE_ID &&
-        (value === "goal" || (value === "team" && !canUseTeam))
+        ((value === "goal" && agentProvider !== "omp") || (value === "team" && !canUseTeam))
       ) {
         return;
       }

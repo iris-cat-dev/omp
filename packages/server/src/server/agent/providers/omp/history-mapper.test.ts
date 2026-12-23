@@ -10,7 +10,12 @@ import { streamOmpCoreHistory, type OmpCapturedUserMessageEntry } from "./messag
 import type { OmpAgentMessage } from "./rpc-types.js";
 import { FakeOmp } from "./test-utils/fake-omp.js";
 import { OMP_HISTORY_MAPPER_HOOKS } from "./history-hooks.js";
-import { getOmpColdHistoryStats, readActiveOmpEntryChain, streamOmpHistory } from "./history.js";
+import {
+  getOmpColdHistoryStats,
+  readActiveOmpEntryChain,
+  readOmpHistoryPage,
+  streamOmpHistory,
+} from "./history.js";
 import { ompHistoryRuntimeSettings } from "./test-utils/history-sdk.js";
 import { OmpSdkRuntime } from "./sdk-runtime.js";
 import { OmpCliRuntime } from "./cli-runtime.js";
@@ -1603,6 +1608,76 @@ describe("OMP history mapper", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  test.each(["complete", "dropped", "paused"])(
+    "retains the last %s goal snapshot and replays legacy clears in both history paths",
+    async (status) => {
+      const dir = mkdtempSync(join(tmpdir(), "omp-goal-history-"));
+      const sessionFile = join(dir, "session.jsonl");
+      const timestamp = "2026-10-01T00:00:00.000Z";
+      const input = {
+        sessionFile,
+        provider: "omp" as const,
+        runtimeSettings: ompHistoryRuntimeSettings,
+        epoch: "goal",
+        timestamp,
+        options: { direction: "tail" as const, limit: 10 },
+      };
+      const goal = {
+        id: "goal-1",
+        objective: "Ship",
+        status,
+        iterations: 3,
+        tokensUsed: 123,
+        updatedAt: Date.parse(timestamp),
+      };
+      const snapshot = {
+        type: "mode_change",
+        id: "snapshot",
+        parentId: "root",
+        mode: status === "complete" ? "goal" : "goal_paused",
+        data: { goal },
+      };
+      const reset = { type: "mode_change", id: "reset", parentId: "snapshot", mode: "none" };
+      try {
+        writeFileSync(
+          sessionFile,
+          [{ type: "session", id: "root" }, snapshot].map((e) => JSON.stringify(e) + "\n").join(""),
+        );
+        const before = await readOmpHistoryPage(input);
+        expect(before.rows).toMatchObject([
+          {
+            item: {
+              name: "omp_goal_updated",
+              callId: "omp-goal:goal-1",
+              metadata: {
+                goalStatus: status,
+                goalObjective: "Ship",
+                goalIterations: 3,
+                goalTokensUsed: 123,
+                goalUpdatedAt: timestamp,
+              },
+            },
+          },
+        ]);
+        writeFileSync(sessionFile, JSON.stringify(reset) + "\n", { flag: "a" });
+        const after = await readOmpHistoryPage(input);
+        const streamed = [];
+        for await (const event of streamOmpHistory(input)) {
+          if (event.type === "timeline") streamed.push(event.item);
+        }
+        expect(after.rows.map((row) => row.item)).toEqual(streamed);
+        expect(streamed).toEqual([
+          before.rows[0]!.item,
+          ...(status === "paused"
+            ? [expect.objectContaining({ detail: expect.objectContaining({ text: "OMP goal cleared." }) })]
+            : []),
+        ]);
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
 
   test("maps only the active JSONL chain while hiding internal control records", async () => {
     const dir = mkdtempSync(join(tmpdir(), "omp-history-"));

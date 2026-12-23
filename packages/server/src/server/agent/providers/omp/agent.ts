@@ -19,6 +19,9 @@ import stripAnsi from "strip-ansi";
 import { z } from "zod";
 import type { AgentBtwEvent } from "@omp-desktop/protocol/agent-btw";
 import type {
+  AgentGoalAction,
+  AgentGoalLimits,
+  AgentGoalSnapshot,
   OmpCustomProviderInput,
   OmpInstallationStatus,
   OmpProviderAccountQuota,
@@ -92,6 +95,8 @@ import {
 import { ProxyPolicySchema, type ProxyPolicy } from "@omp-desktop/protocol/provider-config";
 import {
   AgentFeatureSchema,
+  AgentGoalLimitsSchema,
+  AgentGoalSnapshotSchema,
   AgentSandboxSchema,
 } from "@omp-desktop/protocol/messages";
 import { renderPromptAttachmentAsText } from "../../prompt-attachments.js";
@@ -176,6 +181,7 @@ import {
   installOmp,
 } from "./installer.js";
 import { OmpCliRuntime, OmpReadyTimeoutError } from "./cli-runtime.js";
+import { JsonlRpcRequestRejectedError } from "../jsonl-rpc-process.js";
 import { OmpSdkRuntime } from "./sdk-runtime.js";
 import { resolveOmpBackend, resolveOmpSdkInstallation } from "./sdk-installation.js";
 import {
@@ -198,6 +204,8 @@ import type {
   OmpAgentSessionEvent,
   OmpAgentMessage,
   OmpFastModeSelection,
+  OmpGoal,
+  OmpGoalUpdatedEvent,
   OmpImageContent,
   OmpModel,
   OmpPlanReview,
@@ -234,7 +242,7 @@ import {
 import { captureLocalSubmission } from "../../prompt-attachments.js";
 import { LOCAL_SUBMISSION_ANNOTATION } from "./local-submission.js";
 import { mapOmpTodoReminderEvent, mapOmpTodoState, mapOmpTodoToolResult } from "./todo-mapper.js";
-import { mapOmpRuntimeEventToTimelineItem } from "./event-mapper.js";
+import { mapOmpGoalUpdate, mapOmpRuntimeEventToTimelineItem } from "./event-mapper.js";
 import { mapOmpAdvisorMessageToToolCall } from "./advisor-message.js";
 import {
   abortOmpHostTools,
@@ -927,6 +935,29 @@ interface OmpAgentSessionOptions {
   deferredWorkflow?: OmpWorkflowSelection;
 }
 
+interface OmpGoalStart {
+  objective: string;
+  limits?: AgentGoalLimits;
+  expectedId?: string;
+  confirmed?: AgentGoalSnapshot;
+}
+
+function readGoalSnapshot(goal: OmpGoal | null | undefined): AgentGoalSnapshot | null {
+  const parsed = AgentGoalSnapshotSchema.safeParse(goal);
+  return parsed.success ? parsed.data : null;
+}
+
+function matchesGoalDraft(goal: AgentGoalSnapshot, draft: OmpGoalStart): boolean {
+  return (
+    (!draft.expectedId || goal.id === draft.expectedId) &&
+    goal.objective === draft.objective &&
+    goal.maxIterations === draft.limits?.maxIterations &&
+    goal.timeBudgetSeconds === draft.limits?.timeBudgetSeconds &&
+    goal.tokenBudget === draft.limits?.tokenBudget &&
+    goal.acceptanceCommand === draft.limits?.acceptanceCommand
+  );
+}
+
 function createOmpProviderIdleScheduler(): OmpProviderIdleScheduler {
   return {
     waitForRetry: async () => {
@@ -1082,12 +1113,14 @@ function createOmpFeatures(
   activeCredential?: OmpSessionState["activeCredential"],
   nativePlanAvailable = true,
   teamAvailable = false,
+  goalAvailable = true,
 ): AgentFeature[] {
   const features: AgentFeature[] = [
     createOmpWorkflowFeature(
       config.featureValues?.[OMP_WORKFLOW_FEATURE_ID],
       nativePlanAvailable,
       teamAvailable,
+      goalAvailable && !config.internal && !config.sandbox,
     ),
   ];
   const modelProvider = parseModelReference(config.model ?? null)?.provider;
@@ -1585,6 +1618,8 @@ function buildResumeStartInput(input: {
     proxyPolicy: input.resumeConfig.config.proxyPolicy,
     protocolMode: "rpc-ui",
     enableBtw: input.resumeConfig.config.internal !== true,
+    enableGoalContinuation:
+      input.resumeConfig.config.internal !== true && input.purpose !== "history",
     env: input.launchContext?.env,
     getImageGenerationConfig: input.launchContext?.getImageGenerationConfig,
     session: input.sessionFile,
@@ -2246,6 +2281,12 @@ export class OmpAgentSession implements AgentSession {
   private titleRevision = 0;
   private currentModeId: string | null;
   private activeWorkflowMode: "plan" | null = null;
+  private nativeGoal: AgentGoalSnapshot | null = null;
+  private goalStart: OmpGoalStart | null = null;
+  private goalOnNextPrompt = false;
+  private pendingGoalPrompt: string | null = null;
+  private droppingGoal = false;
+  private goalTurn = false;
   private restoredGoalNeedsCheck = false;
   private workflowControls = Promise.resolve();
   private readonly providerIdleScheduler: OmpProviderIdleScheduler;
@@ -2381,12 +2422,14 @@ export class OmpAgentSession implements AgentSession {
       options.initialState.activeCredential,
       !!options.runtimeSession.plan && !options.config.sandbox,
       this.teamAvailableForLead,
+      !this.desktopTeam?.worker,
     );
     this.chatTurnActive = options.live === false && configuredWorkflowMode === "chat";
     this.logger = options.logger;
     this.paseoTools = options.paseoTools;
     this.resumedSession = options.live === false;
     this.restoredGoalNeedsCheck = this.resumedSession;
+    this.goalOnNextPrompt = !this.resumedSession && this.features[0]?.value === "goal";
     this.providerIdleScheduler = options.providerIdleScheduler ?? createOmpProviderIdleScheduler();
     this.noTurnScheduler = options.noTurnScheduler ?? createOmpNoTurnScheduler();
     this.usagePoller = new OmpUsagePoller({
@@ -2553,6 +2596,7 @@ export class OmpAgentSession implements AgentSession {
       this.state.activeCredential,
       !!this.runtimeSession.plan && !this.config.sandbox,
       this.teamAvailableForLead,
+      !this.desktopTeam?.worker,
     );
     this.features.splice(0, this.features.length, ...nextFeatures);
   }
@@ -2729,7 +2773,10 @@ export class OmpAgentSession implements AgentSession {
     this.suppressAutonomousEventsAfterInterrupt = false;
     this.activeInterrupt = null;
     if (this.restoredGoalNeedsCheck) {
-      await this.pauseRestoredNativeGoal(await this.runtimeSession.getState());
+      await this.runWorkflowControl(async () => {
+        if (this.restoredGoalNeedsCheck && !signal.aborted)
+          await this.pauseRestoredNativeGoal((await this.runtimeSession.getState()).goal);
+      });
       if (signal.aborted) return { turnId };
     }
     if (this.isDesktopTeamSession() && !this.desktopTeam?.worker && options?.desktopTeamBrief) {
@@ -2780,15 +2827,17 @@ export class OmpAgentSession implements AgentSession {
     });
     const displayPromptText = payload.text;
     const preparedText = await this.prepareWorkflowTurnPrompt(
+      prompt,
       payload.text,
       nativeCommand,
       signal,
       options?.desktopTeamBrief,
     );
-    if (preparedText === null) return { turnId };
+    if (preparedText === null || signal.aborted) return { turnId };
     payload.text = preparedText;
     this.live = true;
     this.activeTurnId = turnId;
+    this.goalTurn = this.hasActiveGoal;
     this.activeTurnGeneration += 1;
     this.activeClientMessageId = clientMessageId ?? null;
     this.lastSubmittedPromptText = payload.text;
@@ -2846,6 +2895,7 @@ export class OmpAgentSession implements AgentSession {
 
   private failActivePrompt(turnId: string, error: unknown, status?: "error" | "aborted"): void {
     if (this.activeTurnId !== turnId || this.activeInterrupt?.turnId === turnId) return;
+    this.pauseUnsubmittedGoal();
     this.terminalizeActiveWork();
     this.usagePoller.stopTurn();
     this.finishNativeUsage(turnId);
@@ -2941,6 +2991,14 @@ export class OmpAgentSession implements AgentSession {
     }
     if (!this.live && !this.initialUsageProbeStarted) {
       this.initialUsageProbeStarted = true;
+      // Startup can pause a journal before the host attaches its first subscriber.
+      if (this.nativeGoal && this.features[0]?.value === "goal") {
+        callback({
+          type: "timeline",
+          provider: this.provider,
+          item: mapOmpGoalUpdate(this.nativeGoal),
+        });
+      }
       void this.usagePoller.refresh();
     }
     return () => {
@@ -3077,10 +3135,7 @@ export class OmpAgentSession implements AgentSession {
       provider: this.provider,
       sessionId: this.state.sessionId,
       model: modelToId(this.state.model),
-      thinkingOptionId: resolveThinkingOptionId(
-        this.lastKnownThinkingOptionId,
-        this.state,
-      ),
+      thinkingOptionId: resolveThinkingOptionId(this.lastKnownThinkingOptionId, this.state),
       modeId: this.currentModeId,
     };
   }
@@ -3251,15 +3306,23 @@ export class OmpAgentSession implements AgentSession {
     if (featureId !== OMP_WORKFLOW_FEATURE_ID) {
       throw new Error(`Unsupported OMP feature '${featureId}'`);
     }
-    await this.runWorkflowControl(() => this.setWorkflowSelection(parseOmpWorkflowSelection(value)));
+    await this.runWorkflowControl(() =>
+      this.setWorkflowSelection(parseOmpWorkflowSelection(value)),
+    );
   }
 
-  private async setWorkflowSelection(selection: OmpWorkflowSelection): Promise<void> {
+  private assertWorkflowAvailable(selection: OmpWorkflowSelection): void {
     if (this.features[0]?.type !== "select") {
       throw new Error("OMP workflow feature is unavailable");
     }
     if (selection === "team" && !this.teamAvailableForLead)
       throw new Error(OMP_TEAM_BACKEND_REQUIRED);
+    if (selection === "goal" && (this.config.sandbox || this.config.internal))
+      throw new Error("OMP Goal requires a persistent Desktop conversation");
+  }
+
+  private async setWorkflowSelection(selection: OmpWorkflowSelection): Promise<void> {
+    this.assertWorkflowAvailable(selection);
     const teamTransition = selection === "team" || this.isDesktopTeamSession();
     if (
       teamTransition &&
@@ -3289,30 +3352,22 @@ export class OmpAgentSession implements AgentSession {
   }
 
   private async applyWorkflowSelection(selection: OmpWorkflowSelection): Promise<void> {
-    if (selection === "plan" || this.activeWorkflowMode === "plan") {
-      const plan = this.runtimeSession.plan;
-      if (!plan) throw new Error("OMP Plan requires an updated Desktop SDK backend");
-      if (selection !== this.activeWorkflowMode) {
-        if (this.activeTurnId || this.pendingTurnAdmission || this.resolvingPlanApproval)
-          throw new Error("Wait for the current turn or review decision before changing Plan mode");
-        if (selection === "plan") {
-          await this.syncToolPresentation("default");
-          await plan.setMode(true);
-          this.activeWorkflowMode = "plan";
-        } else {
-          await this.disableActiveWorkflowMode();
-        }
-      }
-    }
+    const previous = this.features[0]?.value;
+    const leavingGoal = previous === "goal" && selection !== "goal";
+    await this.transitionNativeWorkflow(selection, leavingGoal);
     if (!this.activeTurnId && !this.pendingTurnAdmission) {
       await this.syncToolPresentation(
         selection === "team" ? "team-lead" : selection === "chat" ? "chat" : "default",
       );
     }
-    this.config.featureValues = {
+    this.config.featureValues = migrateOmpWorkflowValues({
       ...this.config.featureValues,
       [OMP_WORKFLOW_FEATURE_ID]: selection,
-    };
+    });
+    if (selection !== previous) {
+      this.goalOnNextPrompt =
+        selection === "goal" && !this.nativeGoal && !this.config.featureValues.goal_objective;
+    }
     // A native state refresh can replace the feature objects while tools switch.
     this.refreshFeatures();
     if (selection !== "chat" && selection !== "plan" && this.chatTurnActive) {
@@ -3321,7 +3376,32 @@ export class OmpAgentSession implements AgentSession {
     }
   }
 
+  private async transitionNativeWorkflow(
+    selection: OmpWorkflowSelection,
+    leavingGoal: boolean,
+  ): Promise<void> {
+    if (selection === "plan" || this.activeWorkflowMode === "plan") {
+      const plan = this.runtimeSession.plan;
+      if (!plan) throw new Error("OMP Plan requires an updated Desktop SDK backend");
+      if (selection !== this.activeWorkflowMode) {
+        if (this.activeTurnId || this.pendingTurnAdmission || this.resolvingPlanApproval)
+          throw new Error("Wait for the current turn or review decision before changing Plan mode");
+        if (selection === "plan") {
+          if (leavingGoal) await this.dropNativeGoal();
+          await this.syncToolPresentation("default");
+          await plan.setMode(true);
+          this.activeWorkflowMode = "plan";
+        } else {
+          await this.disableActiveWorkflowMode();
+        }
+      }
+    } else if (leavingGoal) {
+      await this.dropNativeGoal();
+    }
+  }
+
   private async prepareWorkflowTurnPrompt(
+    prompt: AgentPromptInput,
     promptText: string,
     nativeCommand: string | undefined,
     signal: AbortSignal,
@@ -3355,6 +3435,12 @@ export class OmpAgentSession implements AgentSession {
     if (selectedWorkflowMode !== "plan" && this.chatContextResetPending) {
       promptText = buildOmpChatExitTurnPrompt(promptText);
       this.chatContextResetPending = false;
+    }
+    if (selectedWorkflowMode === "goal" && this.goalOnNextPrompt) {
+      // Never save injected instructions or an extension command as the objective.
+      const objective = captureLocalSubmission(prompt, null).text;
+      if (!this.parseSlashCommandInput(objective)) await this.armGoalForPrompt(objective, signal);
+      if (signal.aborted) return null;
     }
     return this.withToolIntentLocale(promptText);
   }
@@ -3713,7 +3799,7 @@ export class OmpAgentSession implements AgentSession {
       await this.applyConfiguredFastMode();
       const plan = this.runtimeSession.plan;
       if (this.resumedSession) {
-        await this.pauseRestoredNativeGoal(this.state);
+        await this.pauseRestoredNativeGoal(this.state.goal);
         await this.restoreNativePlan(false);
       } else if (this.config.featureValues?.[OMP_WORKFLOW_FEATURE_ID] === "plan") {
         if (!plan) throw new Error("OMP Plan requires an updated Desktop SDK backend");
@@ -3770,19 +3856,279 @@ export class OmpAgentSession implements AgentSession {
     return action;
   }
 
-  private async pauseRestoredNativeGoal(state: OmpSessionState): Promise<void> {
-    const goal = state.goal;
+  private get hasActiveGoal(): boolean {
+    return this.nativeGoal?.status === "active";
+  }
+
+  private armGoalForPrompt(text: string, signal: AbortSignal): Promise<void> {
+    return this.runWorkflowControl(async () => {
+      if (!this.goalOnNextPrompt || signal.aborted) return;
+      const goal = await this.startNativeGoal({ text, signal });
+      if (!goal) return;
+      if (goal.status !== "active") throw new Error("OMP stopped the goal before prompt admission");
+      if (signal.aborted) await this.pauseNativeGoal(goal.id);
+      else this.pendingGoalPrompt = goal.id;
+    });
+  }
+
+  private assertGoalSelected(): void {
+    if (this.isDesktopTeamSession() || this.features[0]?.value !== "goal")
+      throw new Error("OMP Goal workflow is not selected");
+    this.assertToolPresentationReady();
+  }
+
+  setGoalObjective(objective: string, limits?: AgentGoalLimits): Promise<void> {
+    return this.runWorkflowControl(async () => {
+      this.assertGoalSelected();
+      const text = objective.trim();
+      if (!text) throw new Error("OMP goal objective is required");
+      if (this.hasActiveGoal) throw new Error("Pause the active goal before editing it");
+      const parsed = limits && AgentGoalLimitsSchema.parse(limits);
+      if (this.goalStart?.objective !== text || !equal(this.goalStart.limits, parsed))
+        this.goalStart = null;
+      this.config.featureValues = {
+        ...this.config.featureValues,
+        goal_objective: text,
+        goal_limits: parsed,
+      };
+      // Saving in an existing conversation is never a request to run.
+      if (this.resumedSession || this.hasConversationUserMessage || this.activeTurnId)
+        this.goalOnNextPrompt = false;
+    });
+  }
+
+  controlGoal(action: AgentGoalAction): Promise<AgentGoalSnapshot | null> {
+    return this.runWorkflowControl(async () => {
+      this.assertGoalSelected();
+      if (action === "start") {
+        if (this.pendingTurnAdmission || this.activeInterrupt)
+          throw new Error("Wait for the current prompt or interruption before starting a goal");
+        return await this.startNativeGoal();
+      }
+      if (action === "pause") {
+        this.goalOnNextPrompt = false;
+        return await this.pauseNativeGoal(this.nativeGoal?.id);
+      }
+      await this.dropNativeGoal();
+      this.exitGoalWorkflow();
+      return null;
+    });
+  }
+
+  private async startNativeGoal(firstPrompt?: {
+    text: string;
+    signal: AbortSignal;
+  }): Promise<AgentGoalSnapshot | null> {
+    this.assertGoalSelected();
+    if (
+      !this.state.goalReviewSupported &&
+      !(await this.runtimeSession.getState()).goalReviewSupported
+    )
+      throw new Error("OMP Goal requires an updated Desktop SDK with completion review");
+    const result = await this.runtimeSession.controlGoal("get");
+    if (firstPrompt?.signal.aborted) return null;
+    const journal = result.goal ?? result.state?.goal;
+    if (firstPrompt && (journal || result.state?.enabled)) {
+      // A journal restored by the runtime is never an implicit resume request.
+      this.goalOnNextPrompt = false;
+      await this.pauseRestoredNativeGoal({ ...result.state, goal: journal });
+      return null;
+    }
+    const current = journal ? AgentGoalSnapshotSchema.parse(journal) : null;
+    this.nativeGoal = current;
+    const attempt = this.resolveGoalDraft(current, firstPrompt?.text);
+    return await this.reconcileGoalStart(
+      current,
+      result.state?.enabled,
+      attempt,
+      firstPrompt?.signal,
+    );
+  }
+
+  private async reconcileGoalStart(
+    current: AgentGoalSnapshot | null,
+    enabled: boolean | undefined,
+    attempt: OmpGoalStart,
+    signal?: AbortSignal,
+  ): Promise<AgentGoalSnapshot | null> {
+    const matches = current && matchesGoalDraft(current, attempt);
+    if (current?.status === "active") {
+      if (!matches || !enabled) throw new Error("OMP did not confirm the requested goal is active");
+      this.goalStart = null;
+      this.restoredGoalNeedsCheck = false;
+      return current;
+    }
+    if (this.goalStart)
+      throw new Error(
+        "OMP could not confirm the previous goal start; it will not be submitted again",
+      );
+    if (matches && current?.status === "budget-limited")
+      throw new Error("The goal budget is exhausted. Change the limits or delete the goal first.");
+    if (matches && current?.status === "paused") attempt.expectedId = current.id;
+    else if (current) await this.dropNativeGoal();
+    return await this.submitGoalStart(attempt, signal);
+  }
+
+  private resolveGoalDraft(current: AgentGoalSnapshot | null, text?: string): OmpGoalStart {
+    const values = this.config.featureValues;
+    const saved = optionalString(values?.goal_objective)?.trim();
+    const objective = saved || text?.trim() || current?.objective;
+    if (!objective) throw new Error("OMP goal objective is required before starting");
+    if (!saved && current) return { objective, limits: current };
+    const limits = values?.goal_limits;
+    return {
+      objective,
+      limits: limits === undefined ? undefined : AgentGoalLimitsSchema.parse(limits),
+    };
+  }
+
+  private async submitGoalStart(
+    attempt: OmpGoalStart,
+    signal?: AbortSignal,
+  ): Promise<AgentGoalSnapshot | null> {
+    await this.syncToolPresentation("default");
+    this.assertRuntimeWorkAllowed();
+    if (signal?.aborted) return null;
+    if (this.activeInterrupt) throw new Error("OMP goal start was interrupted");
+    this.live = true;
+    this.suppressAutonomousEventsAfterInterrupt = false;
+    this.goalStart = attempt;
+    try {
+      // A foreground prompt owns the first turn. Only explicit Start may have
+      // the SDK schedule an immediate continuation while the session is idle.
+      const started = attempt.expectedId
+        ? await this.runtimeSession.controlGoal("resume")
+        : await this.runtimeSession.controlGoal(
+            "create",
+            attempt.objective,
+            attempt.limits,
+            !!signal,
+          );
+      const goal = readGoalSnapshot(started.goal);
+      const enabled = started.state?.enabled;
+      if (goal?.status !== "active" || !enabled || !matchesGoalDraft(goal, attempt)) {
+        if (!attempt.confirmed && enabled) await this.pauseNativeGoal(goal?.id);
+        throw new Error("OMP did not confirm that the requested goal is active");
+      }
+      this.goalStart = null;
+      this.goalOnNextPrompt = false;
+      this.restoredGoalNeedsCheck = false;
+      if (attempt.confirmed) return attempt.confirmed;
+      if (this.activeTurnId) this.goalTurn = true;
+      return (this.nativeGoal = goal);
+    } catch (error) {
+      if (error instanceof JsonlRpcRequestRejectedError) {
+        this.goalStart = null;
+        if (attempt.confirmed?.status === "active")
+          await this.pauseNativeGoal(attempt.confirmed.id);
+        throw error;
+      }
+      // The journal event precedes the reply. If the latter was lost, do not
+      // submit a second billable start or overwrite a subsequent terminal event.
+      if (attempt.confirmed) {
+        this.goalStart = null;
+        return attempt.confirmed;
+      }
+      this.restoredGoalNeedsCheck = true;
+      throw error;
+    }
+  }
+
+  private async pauseNativeGoal(expectedId?: string): Promise<AgentGoalSnapshot | null> {
+    const result = await this.runtimeSession.controlGoal("pause");
+    if (!expectedId && !result.goal && !result.state) return null;
+    const goal = readGoalSnapshot(result.goal);
+    if (
+      result.state?.enabled !== false ||
+      !goal ||
+      (goal.status !== "paused" && goal.status !== "budget-limited") ||
+      (expectedId && goal.id !== expectedId)
+    )
+      throw new Error("OMP did not confirm that the goal was paused");
+    this.goalStart = null;
+    this.restoredGoalNeedsCheck = false;
+    return (this.nativeGoal = goal);
+  }
+
+  private pauseUnsubmittedGoal(): void {
+    const id = this.pendingGoalPrompt;
+    if (!id) return;
+    this.pendingGoalPrompt = null;
+    this.restoredGoalNeedsCheck = true;
+    void this.runWorkflowControl(async () => {
+      if (this.nativeGoal?.id === id && this.nativeGoal.status === "active")
+        await this.pauseNativeGoal(id);
+      this.restoredGoalNeedsCheck = false;
+    }).catch((error: unknown) => {
+      this.emit({
+        type: "timeline",
+        provider: this.provider,
+        item: { type: "error", message: toDiagnosticErrorMessage(error) },
+      });
+    });
+  }
+
+  private async dropNativeGoal(): Promise<void> {
+    if (!this.nativeGoal && !this.goalStart) return;
+    this.droppingGoal = true;
+    try {
+      const result = await this.runtimeSession.controlGoal("drop");
+      if (result.goal !== null || result.state !== null)
+        throw new Error("OMP did not confirm that the goal was deleted");
+      this.nativeGoal = null;
+      this.goalStart = null;
+      this.pendingGoalPrompt = null;
+    } finally {
+      this.droppingGoal = false;
+    }
+  }
+
+  private exitGoalWorkflow(): void {
+    this.goalOnNextPrompt = false;
+    this.pendingGoalPrompt = null;
+    this.goalStart = null;
+    if (this.features[0]?.value !== "goal") return;
+    this.config.featureValues = migrateOmpWorkflowValues({
+      ...this.config.featureValues,
+      [OMP_WORKFLOW_FEATURE_ID]: "standard",
+    });
+    this.refreshFeatures();
+    this.emit({ type: "features_changed", provider: this.provider });
+  }
+
+  private confirmGoalStart(goal: AgentGoalSnapshot, enabled?: boolean): void {
+    const attempt = this.goalStart;
+    if (!attempt || !matchesGoalDraft(goal, attempt)) return;
+    // A goal can finish before the start RPC returns. Only follow terminal
+    // events for the same ID that the SDK already confirmed as active.
+    if ((goal.status === "active" && enabled) || attempt.confirmed?.id === goal.id) {
+      attempt.confirmed = goal;
+    }
+  }
+
+  private handleGoalUpdate(event: OmpGoalUpdatedEvent): void {
+    const update = event.goal === undefined ? event.state?.goal : event.goal;
+    const status = update?.status;
+    const terminal = update === null || status === "complete" || status === "dropped";
+    const goal = readGoalSnapshot(update);
+    if (!goal && !terminal) return;
+    if (goal) this.confirmGoalStart(goal, event.state?.enabled);
+    this.nativeGoal = terminal ? null : goal;
+    if (status === "active") {
+      this.goalOnNextPrompt = false;
+      if (this.activeTurnId) this.goalTurn = true;
+    } else if (terminal && !this.droppingGoal) {
+      this.exitGoalWorkflow();
+    }
+  }
+
+  private async pauseRestoredNativeGoal(goal: OmpSessionState["goal"]): Promise<void> {
+    this.nativeGoal = readGoalSnapshot(goal?.goal);
     if (goal?.enabled || goal?.goal?.status === "active") {
       // An ordinary prompt can re-arm continuation for an active native goal. Pause it
       // without dropping the objective or rewriting historical messages.
-      const paused = await this.runtimeSession.pauseGoal();
-      if (
-        paused.state?.enabled !== false ||
-        paused.goal?.status !== "paused" ||
-        (goal.goal?.id !== undefined && paused.goal.id !== goal.goal.id)
-      ) {
+      if (!(await this.pauseNativeGoal(goal.goal?.id)))
         throw new Error("OMP did not confirm that the restored goal was paused");
-      }
     }
     this.restoredGoalNeedsCheck = false;
   }
@@ -3969,6 +4315,7 @@ export class OmpAgentSession implements AgentSession {
       this.pendingTurnAdmission = null;
       this.suppressAutonomousEventsAfterInterrupt = true;
       admission.controller.abort();
+      this.pauseUnsubmittedGoal();
       this.emit({
         type: "turn_canceled",
         provider: this.provider,
@@ -3992,6 +4339,13 @@ export class OmpAgentSession implements AgentSession {
           await waitForOmpHostToolsIdle(this.runtimeSession);
         }
       }
+      // The SDK normally pauses on host abort. If there is still an active
+      // journal, confirm it is disarmed before admitting another prompt.
+      if (!admission && this.hasActiveGoal) {
+        await this.runWorkflowControl(async () => {
+          if (this.nativeGoal?.status === "active") await this.pauseNativeGoal(this.nativeGoal.id);
+        });
+      }
     } catch (error) {
       if (this.activeInterrupt === interrupt) {
         this.activeInterrupt = null;
@@ -3999,6 +4353,7 @@ export class OmpAgentSession implements AgentSession {
       throw error;
     }
     this.suppressAutonomousEventsAfterInterrupt = true;
+    this.pauseUnsubmittedGoal();
     if (turnId && this.activeTurnId === turnId) {
       this.terminalizeActiveWork();
       this.usagePoller.stopTurn();
@@ -4122,7 +4477,9 @@ export class OmpAgentSession implements AgentSession {
       // The supervisor owner and its broker subscription never change. Only the
       // native transcript association moves, while retirement stays fenced.
       await this.runtimeSession.branch(target);
-      await this.pauseRestoredNativeGoal(await this.runtimeSession.getState());
+      this.goalOnNextPrompt = false;
+      this.goalStart = null;
+      await this.pauseRestoredNativeGoal((await this.runtimeSession.getState()).goal);
       await this.restoreNativePlan(true);
       await this.refreshState();
       const currentTodo = mapOmpTodoState(this.state)[0];
@@ -4521,6 +4878,7 @@ export class OmpAgentSession implements AgentSession {
 
   private initializeAutonomousTurn(): void {
     this.activeTurnId = randomUUID();
+    this.goalTurn = this.hasActiveGoal;
     this.activeTurnGeneration += 1;
     this.activeClientMessageId = null;
     this.lastSubmittedPromptText = null;
@@ -4616,6 +4974,7 @@ export class OmpAgentSession implements AgentSession {
     ) {
       return;
     }
+    this.pauseUnsubmittedGoal();
     const item =
       this.activeNoTurnPromptItem ??
       (this.activeNoTurnPromptInput !== null
@@ -5091,6 +5450,7 @@ export class OmpAgentSession implements AgentSession {
       return true;
     }
     if (this.queueDeferredSubagentRuntimeEvent(event)) return true;
+    if (event.type === "goal_updated") this.handleGoalUpdate(event);
     if (
       handleOmpHostToolRuntimeEvent(event, {
         runtimeSession: this.runtimeSession,
@@ -5670,6 +6030,7 @@ export class OmpAgentSession implements AgentSession {
     const turnId = this.currentTurnIdForEvent();
     switch (event.type) {
       case "agent_start":
+        this.pendingGoalPrompt = null;
         this.activeTurnGeneration += 1;
         this.activeTurnStarted = true;
         this.credentialMessage = null;
@@ -5682,6 +6043,7 @@ export class OmpAgentSession implements AgentSession {
         });
         return;
       case "turn_start":
+        this.pendingGoalPrompt = null;
         this.activeTurnGeneration += 1;
         this.activeTurnStarted = true;
         this.credentialMessage = null;
@@ -5776,6 +6138,9 @@ export class OmpAgentSession implements AgentSession {
           terminalMessages = messages;
         } else if (this.activeTurnTerminalAssistantMessage) {
           terminalMessages = [this.activeTurnTerminalAssistantMessage];
+        } else if (this.goalTurn && this.nativeGoal?.status !== "active") {
+          // A native limit or stop can occur before a synthetic turn produces text.
+          terminalMessages = [];
         }
         // OMP can end an internal extension-notice cycle before it starts the
         // model turn for the same prompt. Ignore only cycles where neither the
@@ -5793,6 +6158,7 @@ export class OmpAgentSession implements AgentSession {
         const selectedWorkflowMode = normalizeOmpWorkflowSelection(this.features[0]?.value);
         if (
           selectedWorkflowMode === "standard" &&
+          !this.goalTurn &&
           !this.isDesktopTeamSession() &&
           !this.activeInterrupt &&
           terminalAssistant?.stopReason === "length" &&
@@ -6482,6 +6848,7 @@ export class OmpAgentSession implements AgentSession {
       !turnId ||
       !this.runtimeSession.predictNextMessage ||
       this.config.sandbox ||
+      this.hasActiveGoal ||
       this.desktopTeam?.worker ||
       planReview ||
       assistant?.stopReason === "error" ||
@@ -6576,7 +6943,8 @@ export class OmpAgentSession implements AgentSession {
         }
         if (modelRevision !== this.modelControlRevision) continue;
         this.applyRuntimeState(state, credentialRevision, titleRevision);
-        if (!state.isStreaming && !state.isCompacting) {
+        const continuingGoal = state.goal?.goal?.status === "active" && state.isSettled === false;
+        if (!state.isStreaming && !state.isCompacting && !continuingGoal) {
           this.completeTurn(turnId, messages, generation);
           return;
         }
@@ -7100,6 +7468,7 @@ export class OmpAgentClient implements AgentClient {
       proxyPolicy: config.proxyPolicy,
       protocolMode: "rpc-ui",
       enableBtw: config.internal !== true,
+      enableGoalContinuation: config.internal !== true,
       model: config.model,
       thinkingOptionId: resolveLaunchThinkingOption(config.thinkingOptionId),
       noSession: config.internal === true || options?.persistSession === false,

@@ -188,9 +188,9 @@ describe("AgentStorage", () => {
   test.each([
     ["enhanced", "plan", "standard", "plan"],
     ["plan", "enhanced", "plan", "standard"],
-    ["goal", "plan", "standard", "plan"],
-    ["chat", "goal", "chat", "standard"],
-    ["goal", "goal", "standard", "standard"],
+    ["goal", "plan", "goal", "plan"],
+    ["chat", "goal", "chat", "goal"],
+    ["goal", "goal", "goal", "goal"],
     ["standard", "standard", "standard", "standard"],
   ])(
     "restores a cold OMP workflow selection of %s from %s without advertising retired options",
@@ -203,6 +203,7 @@ describe("AgentStorage", () => {
             omp_workflow_resume_from: previous,
             goal_objective: "Preserve the original journal",
             goal_status: "completed",
+            goal_limits: { maxIterations: 5 },
             workflow_locale: "zh-CN",
           },
         },
@@ -210,6 +211,7 @@ describe("AgentStorage", () => {
       const options = [
         { id: "standard", label: "Standard" },
         { id: "plan", label: "Plan" },
+        { id: "goal", label: "Goal" },
         { id: "team", label: "Team" },
       ];
       legacy.features = [
@@ -220,9 +222,8 @@ describe("AgentStorage", () => {
           value: selected,
           effectiveValue: selected,
           options: [
-            ...options,
+            ...options.filter(({ id }) => id !== "goal" || selected === "goal"),
             { id: "enhanced", label: "Enhanced" },
-            { id: "goal", label: "Goal" },
           ],
         },
       ];
@@ -235,6 +236,9 @@ describe("AgentStorage", () => {
         workflow_mode: expected,
         omp_workflow_resume_from: baseline,
         workflow_locale: "zh-CN",
+        ...(expected === "goal"
+          ? { goal_objective: "Preserve the original journal", goal_limits: { maxIterations: 5 } }
+          : {}),
       });
       expect(restored.features).toEqual([
         expect.objectContaining({

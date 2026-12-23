@@ -90,8 +90,13 @@ vi.mock("react-native-reanimated", async (importOriginal) => {
 });
 vi.mock("@/components/adaptive-modal-sheet", async (importOriginal) => ({
   ...(await importOriginal<typeof ModalSheet>()),
-  AdaptiveModalSheet: ({ visible, children, testID }: AdaptiveModalSheetProps) =>
-    visible ? <section data-testid={testID}>{children}</section> : null,
+  AdaptiveModalSheet: ({ visible, children, footer, testID }: AdaptiveModalSheetProps) =>
+    visible ? (
+      <section data-testid={testID}>
+        {children}
+        {footer}
+      </section>
+    ) : null,
 }));
 vi.mock("@/runtime/host-runtime", () => ({
   useHostRuntimeClient: () => client,
@@ -195,6 +200,7 @@ vi.mock("@/hooks/use-draft-agent-features", () => ({
             value: String(featureValues.workflow_mode ?? "standard"),
             options: [
               { id: "standard", label: "Standard" },
+              { id: "goal", label: "Goal" },
               { id: "team", label: "Team" },
             ],
           },
@@ -662,6 +668,43 @@ describe("WorkspaceSetupDialog accepted draft snapshots", () => {
     expect(useDraftStore.getState().getDraftInput(draftKey())).toBeUndefined();
     publishAfterPaint();
     expect(useDraftStore.getState().getDraftInput(draftKey())).toBeUndefined();
+  });
+
+  it("keeps a Goal draft local until the first message and submits all verification settings", async () => {
+    teamSupport.enabled = true;
+    await act(async () => {
+      useWorkspaceSetupStore.getState().beginWorkspaceSetup({ serverId, sourceDirectory: cwd });
+      root.render(<Harness />);
+    });
+    await page.getByTestId("agent-feature-workflow_mode").click();
+    await page.getByTestId("agent-workflow-goal").click();
+    await page.getByTestId("agent-goal-edit").click();
+    await page.getByTestId("agent-goal-objective-input").fill("Fix the test suite");
+    await page.getByTestId("agent-goal-maxIterations").fill("5");
+    await page.getByTestId("agent-goal-timeBudgetSeconds").fill("600");
+    await page.getByTestId("agent-goal-tokenBudget").fill("10000");
+    await page.getByTestId("agent-goal-acceptanceCommand").fill("bun test");
+    await page.getByTestId("agent-goal-save").click();
+    await expect.element(page.getByTestId("agent-goal-editor")).not.toBeInTheDocument();
+    await expect.element(page.getByTestId("agent-goal-toggle")).not.toBeInTheDocument();
+    expect(client.createAgent).not.toHaveBeenCalled();
+    await act(async () => {
+      edit("Start with the parser");
+      enter();
+    });
+    expect(client.createAgent.mock.lastCall?.[0]).toMatchObject({
+      featureValues: {
+        workflow_mode: "goal",
+        goal_objective: "Fix the test suite",
+        goal_limits: {
+          maxIterations: 5,
+          timeBudgetSeconds: 600,
+          tokenBudget: 10000,
+          acceptanceCommand: "bun test",
+        },
+      },
+      initialPrompt: "Start with the parser",
+    });
   });
 
   it("creates a Team in the new project with the edited Worker configuration", async () => {

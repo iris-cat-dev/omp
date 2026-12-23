@@ -35,13 +35,74 @@ describe("OMP runtime event mapper", () => {
     });
   });
 
-  test("consumes native goal events without creating Desktop status lines", () => {
+  test("maps native goal progress and stop details to a stable timeline notice", () => {
+    const updatedAt = "2026-08-26T10:00:12.000Z";
     expect(
       mapOmpRuntimeEventToTimelineItem({
         type: "goal_updated",
-        goal: { id: "goal-1", objective: "Ship the release", status: "active" },
+        state: {
+          enabled: false,
+          mode: "active",
+          goal: {
+            id: "goal-1",
+            objective: "Ship the release",
+            status: "paused",
+            maxIterations: 4,
+            iterations: 2,
+            tokenBudget: 2000,
+            tokensUsed: 345,
+            timeUsedSeconds: 12,
+            timeBudgetSeconds: 120,
+            acceptanceCommand: "npm test",
+            stopReason: "no-progress",
+            updatedAt: Date.parse(updatedAt),
+          },
+        },
       }),
-    ).toEqual({ handled: true, item: null });
+    ).toMatchObject({
+      handled: true,
+      item: {
+        type: "tool_call",
+        callId: "omp-goal:goal-1",
+        name: "omp_goal_updated",
+        status: "completed",
+        detail: {
+          label: "OMP goal paused",
+          text: expect.stringContaining("Ship the release\nStatus: paused\nStopped: no-progress"),
+        },
+        metadata: {
+          synthetic: true,
+          source: "omp_goal_updated",
+          goalId: "goal-1",
+          goalStatus: "paused",
+          goalObjective: "Ship the release",
+          goalMaxIterations: 4,
+          goalIterations: 2,
+          goalTokenBudget: 2000,
+          goalTokensUsed: 345,
+          goalTimeUsedSeconds: 12,
+          goalTimeBudgetSeconds: 120,
+          goalAcceptanceCommand: "npm test",
+          goalStopReason: "no-progress",
+          goalUpdatedAt: updatedAt,
+        },
+      },
+    });
+  });
+
+  test("honors explicit goal clears without mistaking invalid data for a clear", () => {
+    const type = "goal_updated";
+    expect(mapOmpRuntimeEventToTimelineItem({ type, goal: null })).toMatchObject({
+      item: {
+        detail: { text: "OMP goal cleared." },
+        metadata: { synthetic: true, source: "omp_goal_updated" },
+      },
+    });
+    expect(mapOmpRuntimeEventToTimelineItem({ type, goal: { updatedAt: 9e15 } })).toEqual({
+      handled: true,
+      item: null,
+      logReason: "malformed_omp_goal_updated",
+    });
   });
 
   test("maps retry telemetry to status-line timeline items", () => {

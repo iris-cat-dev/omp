@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { StreamItem } from "@/types/stream";
-import { buildAgentStreamRenderModel, hideRetiredGoalUpdates } from "./model";
+import { buildAgentStreamRenderModel, latestGoalUpdate, projectGoalUpdates } from "./model";
 
 function createTimestamp(seed: number): Date {
   return new Date(`2026-01-01T00:00:${seed.toString().padStart(2, "0")}.000Z`);
@@ -24,10 +24,10 @@ function assistantMessage(id: string, seed: number): StreamItem {
   };
 }
 
-it("hides retired synthetic Goal updates without changing stored transcript items", () => {
+it("projects synthetic Goal updates separately without changing stored transcript items", () => {
   const user = userMessage("The original objective", 1);
   const assistant = assistantMessage("An ordinary answer about goals", 3);
-  const goalUpdate: StreamItem = {
+  const goalUpdate = {
     kind: "tool_call",
     id: "legacy-goal-update",
     timestamp: createTimestamp(2),
@@ -40,15 +40,29 @@ it("hides retired synthetic Goal updates without changing stored transcript item
         status: "completed",
         error: null,
         detail: { type: "plain_text", label: "OMP goal active", text: "An old Goal status update" },
+        metadata: { synthetic: true, source: "omp_goal_updated", goalStatus: "active" },
+      },
+    },
+  } satisfies StreamItem;
+  const stored = [user, goalUpdate, assistant];
+  const ordinary = [user, assistant];
+  expect(projectGoalUpdates(stored).visible).toEqual(ordinary);
+  expect(stored).toEqual([user, goalUpdate, assistant]);
+  expect(projectGoalUpdates(ordinary).visible).toBe(ordinary);
+  expect(latestGoalUpdate(stored, [])?.goalStatus).toBe("active");
+  const clear: StreamItem = {
+    ...goalUpdate,
+    timestamp: createTimestamp(4),
+    payload: {
+      source: "agent",
+      data: {
+        ...goalUpdate.payload.data,
         metadata: { synthetic: true, source: "omp_goal_updated" },
       },
     },
   };
-  const stored = [user, goalUpdate, assistant];
-  const ordinary = [user, assistant];
-  expect(hideRetiredGoalUpdates(stored)).toEqual(ordinary);
-  expect(stored).toEqual([user, goalUpdate, assistant]);
-  expect(hideRetiredGoalUpdates(ordinary)).toBe(ordinary);
+  expect(latestGoalUpdate(stored, [clear])?.goalStatus).toBeUndefined();
+  expect(latestGoalUpdate([clear], stored)?.goalStatus).toBeUndefined();
 });
 
 describe("buildAgentStreamRenderModel", () => {

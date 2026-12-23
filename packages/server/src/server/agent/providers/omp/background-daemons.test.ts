@@ -313,6 +313,8 @@ describe("OMP passive daemon inspection", () => {
       expect(() => session.tryHandleOutOfBand("/compact")).toThrow("changing lifecycle");
       await expect(compact.run({ emit: () => undefined })).rejects.toThrow("changing lifecycle");
       await expect(session.setFeature("workflow_mode", "chat")).rejects.toThrow("changing lifecycle");
+      await expect(session.setGoalObjective("new work")).rejects.toThrow("changing lifecycle");
+      await expect(session.controlGoal("start")).rejects.toThrow("changing lifecycle");
       releaseChild();
       expect(session.tryHandleOutOfBand("/compact")).not.toBeNull();
     } finally {

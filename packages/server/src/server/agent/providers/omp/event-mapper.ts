@@ -6,6 +6,8 @@ import {
   OmpAutoCompactionStartEventSchema,
   OmpAutoRetryEndEventSchema,
   OmpAutoRetryStartEventSchema,
+  type OmpGoal,
+  OmpGoalUpdatedEventSchema,
   OmpManualCompactionEndEventSchema,
   OmpManualCompactionStartEventSchema,
   OmpNoticeEventSchema,
@@ -26,7 +28,7 @@ export type OmpRuntimeEventMapping =
   | {
       handled: true;
       item: null;
-      logReason?: string;
+      logReason: string;
     };
 
 interface StatusLineNoticeInput {
@@ -45,9 +47,18 @@ export function mapOmpRuntimeEventToTimelineItem(event: unknown): OmpRuntimeEven
   switch (type) {
     case "notice":
       return mapNoticeEvent(event);
-    case "goal_updated":
-      // Native frames (including those sent by older workers) are not Desktop timeline items.
-      return { handled: true, item: null };
+    case "goal_updated": {
+      const parsed = OmpGoalUpdatedEventSchema.safeParse(event);
+      if (!parsed.success) {
+        return { handled: true, item: null, logReason: "malformed_omp_goal_updated" };
+      }
+      const { goal, state } = parsed.data;
+      const current = goal === undefined ? state?.goal : goal;
+      if (current === undefined) {
+        return { handled: true, item: null, logReason: "malformed_omp_goal_updated" };
+      }
+      return { handled: true, item: mapOmpGoalUpdate(current, state?.mode) };
+    }
     case "auto_retry_start":
       return mapAutoRetryStartEvent(event);
     case "auto_retry_end":
@@ -95,6 +106,59 @@ function mapNoticeEvent(event: unknown): OmpRuntimeEventMapping {
       },
     }),
   };
+}
+
+function goalNoticeMetadata(goal: OmpGoal) {
+  return {
+    ...(goal.id ? { goalId: goal.id } : {}),
+    ...(goal.status ? { goalStatus: goal.status } : {}),
+    ...(goal.objective ? { goalObjective: goal.objective } : {}),
+    ...(goal.iterations !== undefined ? { goalIterations: goal.iterations } : {}),
+    ...(goal.maxIterations !== undefined ? { goalMaxIterations: goal.maxIterations } : {}),
+    ...(goal.tokenBudget !== undefined ? { goalTokenBudget: goal.tokenBudget } : {}),
+    ...(goal.tokensUsed !== undefined ? { goalTokensUsed: goal.tokensUsed } : {}),
+    ...(goal.timeUsedSeconds !== undefined ? { goalTimeUsedSeconds: goal.timeUsedSeconds } : {}),
+    ...(goal.timeBudgetSeconds !== undefined
+      ? { goalTimeBudgetSeconds: goal.timeBudgetSeconds }
+      : {}),
+    ...(goal.acceptanceCommand ? { goalAcceptanceCommand: goal.acceptanceCommand } : {}),
+    // Tool metadata merges by callId, so a resumed goal must reset the old stop reason.
+    goalStopReason: goal.stopReason ?? null,
+    ...(goal.createdAt ? { goalCreatedAt: goal.createdAt } : {}),
+    ...(goal.updatedAt ? { goalUpdatedAt: goal.updatedAt } : {}),
+  };
+}
+
+export function mapOmpGoalUpdate(goal: OmpGoal | null, mode?: string): OmpTelemetryToolCallItem {
+  const text = goal
+    ? [
+        goal.objective?.trim() || "OMP goal updated.",
+        goal.status && `Status: ${goal.status}`,
+        goal.stopReason && `Stopped: ${goal.stopReason}`,
+        goal.iterations !== undefined && `Iterations: ${goal.iterations}`,
+        goal.maxIterations !== undefined && `Iteration limit: ${goal.maxIterations}`,
+        goal.tokensUsed !== undefined && `Tokens used: ${goal.tokensUsed}`,
+        goal.tokenBudget !== undefined && `Token budget: ${goal.tokenBudget}`,
+        goal.timeUsedSeconds !== undefined && `Time used: ${goal.timeUsedSeconds}s`,
+        goal.timeBudgetSeconds !== undefined && `Time budget: ${goal.timeBudgetSeconds}s`,
+        goal.acceptanceCommand && `Acceptance command: ${goal.acceptanceCommand}`,
+        mode && `Mode: ${mode}`,
+      ]
+        .filter(Boolean)
+        .join("\n")
+    : "OMP goal cleared.";
+  return buildStatusLineNotice({
+    callId: `omp-goal:${goal?.id ?? hashParts(text)}`,
+    name: "omp_goal_updated",
+    label: goal?.status ? `OMP goal ${goal.status}` : "OMP goal updated",
+    text,
+    icon: "brain",
+    metadata: {
+      synthetic: true,
+      source: "omp_goal_updated",
+      ...(goal && goalNoticeMetadata(goal)),
+    },
+  });
 }
 
 function mapAutoRetryStartEvent(event: unknown): OmpRuntimeEventMapping {

@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next";
 import { getCurrentInterfaceLocale } from "@/i18n/i18next";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { Composer } from "@/composer";
+import { DraftGoalBar } from "@/composer/goal-bar";
 import { assertWorkspaceDirectoryExists } from "@/composer/submit";
 import { ProjectIconView } from "@/components/project-icon-view";
 import { ICON_SIZE } from "@/styles/theme";
@@ -485,6 +486,12 @@ export function WorkspaceSetupDialog() {
       desktopMaxWidth={640}
     >
       <View style={styles.section}>
+        <DraftGoalBar
+          key={draftKey}
+          featureValues={composerState?.featureValues}
+          onSetFeature={composerState?.agentControls.onSetFeature}
+          disabled={pendingAction !== null}
+        />
         <Composer
           agentId={`workspace-setup:${serverId}:${sourceDirectory}`}
           serverId={serverId}

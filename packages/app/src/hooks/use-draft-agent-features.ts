@@ -25,7 +25,7 @@ import {
   applyFeatureValues,
   hasTeamWorkflowOption,
   pruneFeatureValues,
-  retainDraftTeamValues,
+  retainDraftSetupValues,
   retainDraftWorkflowValues,
   resolveFeatureValues,
   resolveWorkflowFeatures,
@@ -71,6 +71,7 @@ function retryDraftTeamFeatures(failureCount: number, error: Error): boolean {
 }
 
 interface DraftAgentFeatureInput {
+  draftKey?: string;
   serverId: string | null | undefined;
   provider: AgentProvider | null;
   cwd: string | null | undefined;
@@ -83,9 +84,8 @@ interface DraftAgentFeatureInput {
   persistPreferences?: boolean;
 }
 
-export function useDraftAgentFeatures(input: DraftAgentFeatureInput): DraftAgentFeaturesResult {
-  const { t, i18n } = useTranslation();
-  const { serverId, provider, modelId, initialFeatureValues } = input;
+function useLocalDraftFeatures(input: DraftAgentFeatureInput) {
+  const { initialFeatureValues } = input;
   const [localFeatureValues, setLocalFeatureValues] = useState<Record<string, unknown>>(() => {
     const inherited = sanitizePersistentAgentFeatureValues(initialFeatureValues ?? {});
     const workflowMode =
@@ -93,6 +93,22 @@ export function useDraftAgentFeatures(input: DraftAgentFeatureInput): DraftAgent
       (initialFeatureValues?.[WORKFLOW_MODE_FEATURE_ID] === "goal" ? "standard" : undefined);
     return workflowMode ? { ...inherited, [WORKFLOW_MODE_FEATURE_ID]: workflowMode } : inherited;
   });
+  // The workspace setup dialog stays mounted when its target changes. A Goal
+  // (including any verification command) belongs only to the originating draft.
+  const [ownerKey, setOwnerKey] = useState(input.draftKey);
+  if (ownerKey !== input.draftKey) {
+    setOwnerKey(input.draftKey);
+    if (localFeatureValues[WORKFLOW_MODE_FEATURE_ID] === "goal") {
+      setLocalFeatureValues(retainDraftSetupValues(localFeatureValues, true, false));
+    }
+  }
+  return [localFeatureValues, setLocalFeatureValues] as const;
+}
+
+export function useDraftAgentFeatures(input: DraftAgentFeatureInput): DraftAgentFeaturesResult {
+  const { t, i18n } = useTranslation();
+  const { serverId, provider, modelId } = input;
+  const [localFeatureValues, setLocalFeatureValues] = useLocalDraftFeatures(input);
   const { preferences, updatePreferences } = useFormPreferences();
   const isOmp = provider === "omp";
   const previousProviderRef = useRef<AgentProvider | null>(provider);
@@ -183,7 +199,7 @@ export function useDraftAgentFeatures(input: DraftAgentFeatureInput): DraftAgent
   const featureValues = useMemo(() => {
     const resolved =
       availableFeaturesRaw === undefined
-        ? retainDraftTeamValues({ ...persistedFeatureValues, ...localFeatureValues }, false)
+        ? retainDraftSetupValues({ ...persistedFeatureValues, ...localFeatureValues }, false, isOmp)
         : resolveFeatureValues({
             features: availableFeatures,
             persistedFeatureValues,
@@ -203,7 +219,7 @@ export function useDraftAgentFeatures(input: DraftAgentFeatureInput): DraftAgent
           : {}),
       };
     }
-    return resolved;
+    return isOmp ? resolved : retainDraftSetupValues(resolved, true, false);
   }, [
     availableFeatures,
     availableFeaturesRaw,
@@ -231,7 +247,11 @@ export function useDraftAgentFeatures(input: DraftAgentFeatureInput): DraftAgent
     if (!changedProvider && !selectedNonCodexLead) return;
     setLocalFeatureValues((current) => {
       const next = changedProvider
-        ? retainDraftWorkflowValues(current, provider === "omp" || provider === "antigravity")
+        ? retainDraftWorkflowValues(
+            current,
+            provider === "omp" || provider === "antigravity",
+            isOmp,
+          )
         : current;
       if (!selectedNonCodexLead || !Object.hasOwn(next, TEAM_SETUP_FEATURE_ID)) return next;
       const setup = TeamSetupSchema.safeParse(next[TEAM_SETUP_FEATURE_ID]).data;
@@ -239,7 +259,7 @@ export function useDraftAgentFeatures(input: DraftAgentFeatureInput): DraftAgent
       delete setup.leadAccountId;
       return { ...next, [TEAM_SETUP_FEATURE_ID]: setup };
     });
-  }, [provider, selectedNonCodexLead]);
+  }, [isOmp, provider, selectedNonCodexLead, setLocalFeatureValues]);
 
   useEffect(() => {
     if (
@@ -249,12 +269,14 @@ export function useDraftAgentFeatures(input: DraftAgentFeatureInput): DraftAgent
     ) {
       return;
     }
-    setLocalFeatureValues((current) => retainDraftTeamValues(current, supportsTeam));
+    setLocalFeatureValues((current) => retainDraftSetupValues(current, supportsTeam, isOmp));
   }, [
     baseFeaturesQuery.isFetching,
     baseFeaturesQuery.isSuccess,
     baseResponse,
+    isOmp,
     localFeatureValues,
+    setLocalFeatureValues,
     supportsTeam,
   ]);
 
@@ -273,6 +295,7 @@ export function useDraftAgentFeatures(input: DraftAgentFeatureInput): DraftAgent
     availableFeatures,
     availableFeaturesRaw,
     localFeatureValues,
+    setLocalFeatureValues,
     activeFullQuery.isSuccess,
     activeFullQuery.isFetching,
   ]);
@@ -293,7 +316,7 @@ export function useDraftAgentFeatures(input: DraftAgentFeatureInput): DraftAgent
   );
   const setFeatureValue = useCallback(
     (featureId: string, value: unknown) => {
-      if (featureId === WORKFLOW_MODE_FEATURE_ID && value === "goal") return;
+      if (featureId === WORKFLOW_MODE_FEATURE_ID && value === "goal" && !isOmp) return;
       if (
         ((featureId === WORKFLOW_MODE_FEATURE_ID && value === "team") ||
           featureId === TEAM_SETUP_FEATURE_ID) &&
@@ -311,9 +334,10 @@ export function useDraftAgentFeatures(input: DraftAgentFeatureInput): DraftAgent
           return current;
         }
         if (Object.is(current[featureId], value)) return current;
-        return retainDraftTeamValues(
+        return retainDraftSetupValues(
           { ...current, [featureId]: value },
           supportsTeam || teamMetadataPending,
+          isOmp,
         );
       });
       if (
@@ -340,7 +364,9 @@ export function useDraftAgentFeatures(input: DraftAgentFeatureInput): DraftAgent
     [
       provider,
       updatePreferences,
+      setLocalFeatureValues,
       input.persistPreferences,
+      isOmp,
       supportsTeam,
       teamMetadataPending,
       features,

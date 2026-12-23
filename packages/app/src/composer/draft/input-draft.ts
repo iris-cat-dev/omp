@@ -245,7 +245,7 @@ export function useAgentInputDraft(input: UseAgentInputDraftInput): AgentInputDr
     };
   }, [draftKey]);
 
-  const composerState = useDraftComposerState(formState, composerOptions);
+  const composerState = useDraftComposerState(formState, composerOptions, draftKey);
 
   return {
     text,
@@ -266,6 +266,7 @@ export function useAgentInputDraft(input: UseAgentInputDraftInput): AgentInputDr
 function useDraftComposerState(
   formState: UseAgentFormStateResult,
   composerOptions: AgentInputDraftComposerOptions | null,
+  draftKey: string,
 ): DraftComposerState | null {
   const persistPreferences = composerOptions?.persistPreferences;
   const lockedWorkingDir = composerOptions?.lockedWorkingDir?.trim() ?? "";
@@ -317,6 +318,7 @@ function useDraftComposerState(
     ensureMetadata: ensureFeatureMetadata,
     teamCapabilityNotice,
   } = useDraftAgentFeatures({
+    draftKey,
     serverId: formState.selectedServerId,
     provider: formState.selectedProvider,
     persistPreferences,

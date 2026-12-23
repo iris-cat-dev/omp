@@ -556,6 +556,50 @@ describe("OMP CLI runtime", () => {
     });
   });
 
+  test("sends reviewed goal starts and only applies limits to creation", async () => {
+    const child = createOmpChild();
+    const commands: Record<string, unknown>[] = [];
+    replyToCommands(child, (command) => {
+      commands.push(withoutRequestId(command));
+      return { goal: null, state: null };
+    });
+    const session = await createRuntime(child).startSession({ cwd: "/workspace/project" });
+    await session.controlGoal(
+      "create",
+      "Ship",
+      {
+        maxIterations: 3,
+        timeBudgetSeconds: 120,
+        tokenBudget: 5000,
+        acceptanceCommand: "npm test",
+      },
+      true,
+    );
+    await session.controlGoal("get");
+    await session.controlGoal("pause");
+    await session.controlGoal("resume");
+    await session.controlGoal("drop");
+    await session.controlGoal("create", "Review");
+    expect(commands).toEqual([
+      {
+        type: "goal",
+        op: "create",
+        objective: "Ship",
+        max_iterations: 3,
+        time_budget_seconds: 120,
+        token_budget: 5000,
+        acceptance_command: "npm test",
+        review_completion: true,
+        defer_continuation: true,
+      },
+      { type: "goal", op: "get" },
+      { type: "goal", op: "pause" },
+      { type: "goal", op: "resume", review_completion: true },
+      { type: "goal", op: "drop" },
+      { type: "goal", op: "create", objective: "Review", review_completion: true },
+    ]);
+  });
+
   test("sends live fast-mode RPC commands and validates their result", async () => {
     const child = createOmpChild();
     const commands: Record<string, unknown>[] = [];

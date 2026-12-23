@@ -102,11 +102,17 @@ Desktop instructs OMP to write tool-call intent labels, including the live worki
 
 ## Workflow and approval modes
 
-**Standard** is the default OMP workflow. Conversations and drafts saved with the former **Enhanced** or **Goal** workflow open in **Standard**, with their conversation history intact. Switching workflows does not change tool approvals.
+**Standard** is the default OMP workflow. Conversations saved with the former **Enhanced** workflow open in **Standard**, with their conversation history intact. Switching workflows does not change tool approvals.
 
-**Standard**, **Chat**, **Plan**, and **Team** have localized hover descriptions. **Chat** (`对话` in Chinese) restricts active OMP tools to read-only file inspection (`read`, `glob`, `grep`), suppresses plugin prompt injections, and restores the full toolset when switching back to another workflow.
+**Standard**, **Chat**, **Plan**, **Goal**, and **Team** have localized hover descriptions. **Chat** (`对话` in Chinese) restricts active OMP tools to read-only file inspection (`read`, `glob`, `grep`), suppresses plugin prompt injections, and restores the full toolset when switching back to another workflow.
 
-For long-running work, choose **Thinking → Persistent** (`持续` in Chinese) in the model controls. It appears only when the selected OMP model reports support, such as Codex GPT‑6.3 Astra. Persistent uses a renewable deadline within the current task; it does not submit another prompt or change tool approval. It is never selected automatically for an old Goal conversation or after switching to a different model.
+Choose **Workflow → Goal** (`目标`) when a task should span multiple turns. Set an objective or send the first ordinary message as the objective. In an existing conversation, saving a draft does not start work: click **Start**. The bar shows the objective, iterations, elapsed time and token usage. **Pause** preserves the goal and its counters; **Resume** continues it. Editing a paused goal or its limits starts a new run on **Start**. Delete or switch workflows to discard the goal, not the conversation.
+
+The end of an assistant reply is not completion. Goal schedules another turn and checks completion evidence against the original request, not optional suggestions. If you specify an **acceptance command**, the agent must run that exact command in the foreground through the normal `bash` tool, in the default directory, after other work. It must exit successfully. Approval and denial rules still apply. Completion restores Standard.
+
+Iteration, time (seconds), and token budgets are optional ceilings, not minimums. One iteration is an agent run, which can include many model and tool calls. A model response can exceed the remaining tokens before usage is reported. Reaching a limit stops the goal; change its limits or delete it before starting again. Manual interruption, blocked tasks, repeated lack of progress, errors, or unavailable or repeatedly failed review can also pause work. Check the reason in the bar before resuming. Reloading a conversation does not restart its saved goal.
+
+**Thinking → Persistent** (`持续`) is independent of Goal. It appears only when the selected OMP model reports support, such as Codex GPT‑6.3 Astra. Persistent uses a renewable deadline within the current task; it does not submit another prompt or change tool approval. Selecting Goal does not change the thinking level.
 
 In iPad browsers, switching workflows leaves the keyboard closed when you aren't typing. When you tap the message field, the composer stays above the docked keyboard.
 
@@ -366,6 +372,8 @@ To use a specific model for one new child, look up the model with `list_models` 
 Model selection is optional; the permission policy is unchanged. When creating an OMP child from another provider such as Antigravity, pass an explicit OMP permission mode, for example `settings: { modeId: "ask" }`.
 
 For a new or existing OMP conversation with a model that supports Persistent, pass `settings.thinkingOptionId: "persistent"` to `create_agent` or `update_agent`. `create_agent` still needs an `initialPrompt`; `update_agent` changes the thinking selection without starting a turn.
+
+For an OMP goal, set `settings.features.workflow_mode` to `"goal"`. An optional `goal_objective` replaces the initial prompt as the target. `goal_limits` accepts `maxIterations`, `timeBudgetSeconds`, `tokenBudget` (positive integers) and `acceptanceCommand` (a nonempty string). For example, `{"features":{"workflow_mode":"goal","goal_limits":{"maxIterations":8,"acceptanceCommand":"npm test"}}}` uses the initial prompt as the objective. `update_agent` saves an objective and its limits without starting a turn.
 
 A new workspace starts without a conversation. `create_workspace` registers a persistent sidebar workspace and instructs the caller to use `create_agent` with that ID so work appears as the workspace's own conversation; it is not intended for disposable Git operations (`git worktree add` in `bash`). Built-in task subagents retain the caller's workspace: editing another worktree changes its files, but does not relocate the conversation.
 

@@ -89,6 +89,7 @@ describe("OMP draft features", () => {
         options: expect.arrayContaining([
           expect.objectContaining({ id: "standard" }),
           expect.objectContaining({ id: "chat" }),
+          expect.objectContaining({ id: "goal" }),
         ]),
       }),
     ]);

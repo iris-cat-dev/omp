@@ -82,7 +82,7 @@ import {
 import {
   type AgentStreamRenderModel,
   buildAgentStreamRenderModel,
-  hideRetiredGoalUpdates,
+  projectGoalUpdates,
 } from "./model";
 import { resolveStreamRenderStrategy } from "./strategy-resolver";
 import { type StreamSegmentRenderers, type StreamViewportHandle } from "./strategy";
@@ -618,14 +618,8 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     const isActive = useRetainedPanelActive();
     const historyInput = isActive ? streamItems : EMPTY_STREAM_HEAD;
     const headInput = isActive ? streamHead : EMPTY_STREAM_HEAD;
-    const effectiveStreamItems = useMemo(
-      () => hideRetiredGoalUpdates(historyInput),
-      [historyInput],
-    );
-    const effectiveStreamHead = useMemo(
-      () => (headInput ? hideRetiredGoalUpdates(headInput) : undefined),
-      [headInput],
-    );
+    const effectiveStreamItems = projectGoalUpdates(historyInput).visible;
+    const effectiveStreamHead = headInput ? projectGoalUpdates(headInput).visible : undefined;
     const effectiveTurnPresentation = useRetainedValue(turnPresentation, isActive);
     const isTurnActive = effectiveTurnPresentation.isActive;
     // Keep retained history outside the 48ms live-head flush path.

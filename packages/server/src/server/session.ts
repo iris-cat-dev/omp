@@ -1077,6 +1077,9 @@ export class Session {
         setProxyPolicy: (agentId, policy) => agentManager.setAgentProxyPolicy(agentId, policy),
         setFeature: (agentId, featureId, value) =>
           agentManager.setAgentFeature(agentId, featureId, value),
+        setGoalObjective: (agentId, objective, limits) =>
+          agentManager.setAgentGoalObjective(agentId, objective, limits),
+        controlGoal: (agentId, action) => agentManager.controlAgentGoal(agentId, action),
         setThinking: (agentId, thinkingOptionId) =>
           agentManager.setAgentThinkingOption(agentId, thinkingOptionId),
       },
@@ -2880,6 +2883,10 @@ export class Session {
         return this.agentConfigSession.handleSetAgentProxyPolicyRequest(msg);
       case "set_agent_feature_request":
         return this.agentConfigSession.handleSetAgentFeatureRequest(msg);
+      case "set_agent_goal_objective_request":
+        return this.agentConfigSession.handleSetAgentGoalObjectiveRequest(msg);
+      case "control_agent_goal_request":
+        return this.agentConfigSession.handleControlAgentGoalRequest(msg);
       case "set_agent_thinking_request":
         return this.agentConfigSession.handleSetAgentThinkingRequest(msg);
       case "agent.config.apply.request":

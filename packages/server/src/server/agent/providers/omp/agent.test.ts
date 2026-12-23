@@ -12,6 +12,7 @@ import { OmpHarness } from "./test-utils/omp-harness.js";
 import type { OmpAgentMessage, OmpRpcSlashCommand, OmpSessionState } from "./rpc-types.js";
 import { OmpRuntimeEventSchema } from "./rpc-types.js";
 import { OmpReadyTimeoutError } from "./cli-runtime.js";
+import { JsonlRpcRequestRejectedError } from "../jsonl-rpc-process.js";
 import { getOmpWorkflowDisplayText } from "./workflow-prompt.js";
 
 const GROUPED_ASK_QUESTIONS = [
@@ -1519,24 +1520,29 @@ describe("OMP agent client and session", () => {
     expect(omp.recordedPrompts()[1]?.message).toContain("now apply the edit");
   });
 
-  test("normalizes a legacy Goal draft to Standard and can still switch from Chat to Plan", async () => {
+  test("starts a saved Goal on the first prompt and drops it before entering Chat or Plan", async () => {
     const omp = new OmpHarness();
     await omp.start({
       modeId: "ask",
-      featureValues: { workflow_mode: "goal", goal_objective: "Old objective" },
+      featureValues: { workflow_mode: "goal", goal_objective: "Ship the feature" },
     });
     expect(omp.features()).toContainEqual(
       expect.objectContaining({
         id: "workflow_mode",
-        value: "standard",
-        options: expect.not.arrayContaining([expect.objectContaining({ id: "goal" })]),
+        value: "goal",
+        options: expect.arrayContaining([{ id: "goal", label: "Goal" }]),
       }),
     );
+    expect(omp.runtime().goalRequests).toEqual([]);
     await omp.runPrompt("finish feature", "working");
-    expect(omp.runtime().state.goal).toBeUndefined();
+    expect(omp.runtime().state.goal?.goal).toMatchObject({
+      objective: "Ship the feature",
+      status: "active",
+    });
     expect(omp.runtime().setThinkingLevelRequests).toEqual([]);
 
     await omp.setFeature("workflow_mode", "chat");
+    expect(omp.runtime().state.goal).toBeNull();
     await omp.runPrompt("just answer a question", "answer");
     expect(omp.recordedPrompts().map((prompt) => prompt.message)).toEqual([
       "finish feature",
@@ -1678,6 +1684,10 @@ describe("OMP agent client and session", () => {
     const omp = new OmpHarness({ teamAvailable: true });
     await omp.start({ modeId: "full" }, createToolCatalog(), context);
     const runtime = omp.runtime();
+    expect(omp.features()[0]).toMatchObject({
+      options: expect.not.arrayContaining([expect.objectContaining({ id: "goal" })]),
+    });
+    await expect(omp.controlGoal("start")).rejects.toThrow("not selected");
     expect(runtime.activeToolRoles).toEqual(["worker"]);
     expect(runtime.activeToolSetRequests).toEqual([["read", "glob", "grep", "ask", "team_list"]]);
     expect(runtime.hostToolSetRequests.flat().map((tool) => tool.name)).toEqual(["team_list"]);
@@ -2587,8 +2597,151 @@ describe("OMP agent client and session", () => {
     ]);
   });
 
+  const goalLimits = {
+    maxIterations: 8,
+    tokenBudget: 12000,
+    timeBudgetSeconds: 90,
+    acceptanceCommand: "npm run check",
+  };
+
+  test("excludes Goal from sandbox and internal drafts and live internal sessions", async () => {
+    const omp = new OmpHarness();
+    const unavailable = {
+      value: "standard",
+      options: expect.not.arrayContaining([expect.objectContaining({ id: "goal" })]),
+    };
+    const sandbox = await omp.listFeatures({ sandbox: { root: profileDirectory } });
+    expect(sandbox[0]).toMatchObject(unavailable);
+    expect((await omp.listFeatures({ internal: true }))[0]).toMatchObject(unavailable);
+    expect(omp.launchCount()).toBe(0);
+    await omp.start({ internal: true });
+    expect(omp.features()[0]).toMatchObject(unavailable);
+    await expect(omp.setFeature("workflow_mode", "goal")).rejects.toThrow("persistent Desktop");
+    expect(omp.runtime().goalRequests).toEqual([]);
+  });
+
+  test("arms the original first prompt once without changing Persistent or replaying user input", async () => {
+    const omp = new OmpHarness({ initialModel: persistentModel, initialThinkingLevel: "high" });
+    await omp.start({
+      model: "openai-codex/codex",
+      thinkingOptionId: "persistent",
+      featureValues: { workflow_mode: "goal", workflow_locale: "zh-CN", goal_limits: goalLimits },
+    });
+    const runtime = omp.runtime();
+    const objective = "完成迁移\n验证现有行为";
+    await omp.requireStartTurn(objective, { clientMessageId: "goal-input" });
+    expect(runtime.goalRequests).toEqual([
+      expect.objectContaining({ op: "get" }),
+      { op: "create", objective, limits: goalLimits, deferContinuation: true },
+    ]);
+    expect(workflowDisplayRequests(omp.recordedPrompts())).toEqual([
+      { message: objective, imageCount: 0 },
+    ]);
+    expect(runtime.promptUserMessageOptions).toEqual([{ clientMessageId: "goal-input" }]);
+    expect(runtime.followUpRequests).toEqual([]);
+    expect(runtime.setThinkingLevelRequests).toEqual(["persistent"]);
+    expect(await omp.runtimeInfo()).toMatchObject({ thinkingOptionId: "persistent" });
+    await omp.interrupt();
+  });
+
+  test.each([false, true])("controls a native goal with a busy session = %s", async (busy) => {
+    const omp = new OmpHarness();
+    await omp.start();
+    if (busy) {
+      await omp.requireStartTurn("existing work");
+      omp.runtime().beginTurn();
+    }
+    await omp.setFeature("workflow_mode", "goal");
+    await omp.updateGoalObjective("  完成 A\n再处理 B  ", goalLimits);
+    const runtime = omp.runtime();
+    expect(runtime.goalRequests).toEqual([]);
+    const active = await omp.controlGoal("start");
+    expect(active).toEqual({
+      id: expect.any(String),
+      objective: "完成 A\n再处理 B",
+      status: "active",
+      ...goalLimits,
+    });
+    expect(runtime.goalRequests.at(-1)).toMatchObject({ op: "create", deferContinuation: false });
+    expect(omp.recordedPrompts().map((prompt) => prompt.message)).toEqual(
+      busy ? ["existing work"] : [],
+    );
+    expect(runtime.followUpRequests).toEqual([]);
+    expect(runtime.abortRequested).toBe(false);
+    await expect(omp.updateGoalObjective("Change objective")).rejects.toThrow("Pause");
+    expect(await omp.controlGoal("pause")).toEqual({ ...active, status: "paused" });
+    expect(await omp.controlGoal("start")).toEqual(active);
+    expect(runtime.goalRequests.at(-1)?.op).toBe("resume");
+    await omp.controlGoal("delete");
+    expect(runtime.state.goal).toBeNull();
+    expect(omp.features()[0]?.value).toBe("standard");
+    await omp.setFeature("workflow_mode", "goal");
+    await expect(omp.controlGoal("start")).rejects.toThrow("objective is required");
+    if (busy) await omp.interrupt();
+  });
+
+  test("keeps saved edits inert until explicit Start replaces the paused goal", async () => {
+    const omp = new OmpHarness();
+    await omp.start();
+    await omp.runPrompt("Earlier question", "Earlier reply");
+    await omp.setFeature("workflow_mode", "goal");
+    await omp.updateGoalObjective("Run the checks", goalLimits);
+    await omp.runPrompt("Discuss only", "Discussion");
+    expect(omp.runtime().goalRequests).toEqual([]);
+    const first = await omp.controlGoal("start");
+    await omp.controlGoal("pause");
+    await omp.updateGoalObjective("Run the checks", { maxIterations: 1 });
+    expect(omp.runtime().state.goal?.goal).toMatchObject({
+      id: first?.id,
+      status: "paused",
+      ...goalLimits,
+    });
+    const second = await omp.controlGoal("start");
+    expect(second?.id).not.toBe(first?.id);
+    expect(second).toMatchObject({ maxIterations: 1, status: "active" });
+    expect(second?.acceptanceCommand).toBeUndefined();
+    expect(
+      omp
+        .runtime()
+        .goalRequests.slice(-3)
+        .map((request) => request.op),
+    ).toEqual(["get", "drop", "create"]);
+    expect(omp.features()[0]?.value).toBe("goal");
+  });
+
+  test("honors a cold switch to Goal but doesn't auto-arm a restored saved draft", async () => {
+    const history = {
+      user: { id: "u1", text: "Earlier question" },
+      assistant: { id: "a1", text: "Earlier reply" },
+    };
+    const cold = new OmpHarness();
+    await cold.resume(history, {
+      featureValues: { workflow_mode: "goal", omp_workflow_resume_from: "standard" },
+    });
+    expect(cold.runtime().goalRequests).toEqual([]);
+    await cold.runPrompt("Fresh goal", "Working");
+    expect(cold.runtime().state.goal?.goal).toMatchObject({
+      objective: "Fresh goal",
+      status: "active",
+    });
+    const restored = new OmpHarness();
+    await restored.resume(history, {
+      featureValues: {
+        workflow_mode: "goal",
+        goal_objective: "Earlier draft",
+        goal_limits: goalLimits,
+      },
+    });
+    await restored.runPrompt("Follow-up", "Reply");
+    expect(restored.runtime().goalRequests).toEqual([]);
+    expect(await restored.controlGoal("start")).toMatchObject({
+      objective: "Earlier draft",
+      ...goalLimits,
+    });
+  });
+
   test("pauses a restored active native goal without losing its journal or rearming it on a prompt", async () => {
-    const goal = { id: "old-goal", objective: "完成迁移", status: "active" };
+    const goal = { id: "old-goal", objective: "完成迁移", status: "active" as const };
     const omp = new OmpHarness({ initialGoal: { enabled: true, goal } });
     await omp.resume(
       {
@@ -2606,10 +2759,15 @@ describe("OMP agent client and session", () => {
     );
 
     expect(omp.features()).toContainEqual(
-      expect.objectContaining({ id: "workflow_mode", value: "standard" }),
+      expect.objectContaining({ id: "workflow_mode", value: "goal" }),
     );
     const paused = { enabled: false, goal: { ...goal, status: "paused" } };
     expect(omp.runtime().state.goal).toMatchObject(paused);
+    expect(omp.timeline()).toContainEqual(
+      expect.objectContaining({
+        metadata: expect.objectContaining({ goalId: goal.id, goalStatus: "paused" }),
+      }),
+    );
     await expect(omp.history()).resolves.toEqual([
       expect.objectContaining({ type: "user_message", text: "Original request" }),
       expect.objectContaining({ type: "assistant_message", text: "Original response" }),
@@ -2618,6 +2776,233 @@ describe("OMP agent client and session", () => {
     await omp.runPrompt("An ordinary Desktop prompt", "An ordinary reply");
     expect(omp.runtime().state.goal).toMatchObject(paused);
     expect(omp.runtime().setThinkingLevelRequests).toEqual([]);
+    expect(await omp.controlGoal("start")).toEqual(goal);
+    expect(omp.runtime().goalRequests.map((request) => request.op)).toEqual([
+      "pause",
+      "get",
+      "resume",
+    ]);
+  });
+
+  test("accepts a disabled budget stop while disarming an old journal on the first prompt", async () => {
+    const goal = {
+      id: "old-goal",
+      objective: "Old objective",
+      status: "budget-limited" as const,
+      tokenBudget: 20,
+      tokensUsed: 20,
+      stopReason: "tokens",
+    };
+    const omp = new OmpHarness({ initialGoal: { enabled: true, goal } });
+    await omp.start({ featureValues: { workflow_mode: "goal" } });
+    const runtime = omp.runtime();
+    const control = runtime.controlGoal.bind(runtime);
+    const requests = vi.spyOn(runtime, "controlGoal").mockImplementation(async (...args) => {
+      if (args[0] !== "pause") return await control(...args);
+      const state = { enabled: false, goal };
+      runtime.emit({ type: "goal_updated", goal, state });
+      return { goal, state };
+    });
+    await omp.runPrompt("An ordinary question", "Answer");
+    expect(requests.mock.calls.map(([op]) => op)).toEqual(["get", "pause"]);
+    expect(runtime.state.goal).toMatchObject({ enabled: false, goal });
+    expect(omp.recordedPrompts()).toEqual([{ message: "An ordinary question", imageCount: 0 }]);
+  });
+
+  test("keeps exhausted native budgets stopped until the user changes the draft", async () => {
+    const omp = new OmpHarness();
+    await omp.start({ featureValues: { workflow_mode: "goal" } });
+    await omp.updateGoalObjective("Run checks", { maxIterations: 1 });
+    const active = await omp.controlGoal("start");
+    omp.runtime().emit({
+      type: "goal_updated",
+      goal: { ...active, status: "budget-limited", iterations: 1, stopReason: "iterations" },
+    });
+    await expect(omp.controlGoal("start")).rejects.toThrow("budget is exhausted");
+    await omp.runPrompt("Explain", "Stopped");
+    expect(omp.runtime().goalRequests.map((request) => request.op)).toEqual([
+      "get",
+      "create",
+      "get",
+    ]);
+    await omp.updateGoalObjective("Run checks", { maxIterations: 3 });
+    expect(await omp.controlGoal("start")).toMatchObject({ status: "active", maxIterations: 3 });
+  });
+
+  test("keeps one Desktop turn across native continuations without a duplicate length retry", async () => {
+    const scheduler = new ManualIdleScheduler();
+    const omp = new OmpHarness({ providerIdleScheduler: scheduler });
+    await omp.start({ featureValues: { workflow_mode: "goal" } });
+    const runtime = omp.runtime();
+    const turnId = await omp.requireStartTurn("Verify the fix");
+    runtime.beginTurn();
+    runtime.acceptPrompt("Verify the fix");
+    const goal = { ...runtime.state.goal?.goal, iterations: 1, tokensUsed: 120 };
+    runtime.emit({ type: "goal_updated", goal });
+    runtime.state.isSettled = false;
+    runtime.finishTurn();
+    await scheduler.waitForWaits(1);
+    expect(omp.completedTurnCount()).toBe(0);
+    runtime.beginTurn();
+    scheduler.retry();
+    runtime.emit({
+      type: "goal_updated",
+      goal: { ...goal, status: "complete", iterations: 2, tokensUsed: 234 },
+    });
+    runtime.state.isSettled = true;
+    runtime.finishTurn({ role: "assistant", content: [], stopReason: "length" });
+    await waitForImmediate();
+    expect(omp.completedTurnCount()).toBe(1);
+    expect(omp.streamEvents().filter((event) => event.type === "turn_started")).toEqual([
+      expect.objectContaining({ turnId }),
+      expect.objectContaining({ turnId }),
+    ]);
+    expect(omp.timeline()).toContainEqual(
+      expect.objectContaining({
+        type: "tool_call",
+        metadata: expect.objectContaining({
+          source: "omp_goal_updated",
+          goalStatus: "complete",
+          goalIterations: 2,
+          goalTokensUsed: 234,
+        }),
+      }),
+    );
+    expect(omp.features()[0]?.value).toBe("standard");
+    expect(runtime.followUpRequests).toEqual([]);
+    expect(omp.recordedPrompts()).toHaveLength(1);
+  });
+
+  test("emits native-only turns after a previous interrupt without replaying a user prompt", async () => {
+    const omp = new OmpHarness();
+    await omp.start();
+    await omp.interruptActiveTurn("Stop");
+    await omp.setFeature("workflow_mode", "goal");
+    await omp.updateGoalObjective("Inspect this repository");
+    const active = await omp.controlGoal("start");
+    const runtime = omp.runtime();
+    runtime.beginTurn();
+    runtime.emit({
+      type: "goal_updated",
+      goal: { ...active, status: "paused", stopReason: "blocked" },
+    });
+    runtime.finishTurn();
+    await waitForImmediate();
+    expect(omp.completedTurnCount()).toBe(1);
+    expect(omp.recordedPrompts().map((prompt) => prompt.message)).toEqual(["Stop"]);
+    expect(omp.features()[0]?.value).toBe("goal");
+    expect(omp.timeline()).toContainEqual(
+      expect.objectContaining({
+        metadata: expect.objectContaining({ goalStatus: "paused", goalStopReason: "blocked" }),
+      }),
+    );
+  });
+
+  test("serializes native start with switching to another workflow", async () => {
+    const omp = new OmpHarness();
+    await omp.start({ featureValues: { workflow_mode: "goal", goal_objective: "Test changes" } });
+    const [first, duplicate] = await Promise.all([
+      omp.controlGoal("start"),
+      omp.controlGoal("start"),
+      omp.setFeature("workflow_mode", "plan"),
+    ]);
+    expect(duplicate).toEqual(first);
+    expect(omp.runtime().goalRequests.map((request) => request.op)).toEqual([
+      "get",
+      "create",
+      "get",
+      "drop",
+    ]);
+    expect(omp.features()[0]?.value).toBe("plan");
+    expect(omp.runtime().state.goal).toBeNull();
+    expect(omp.runtime().planState.enabled).toBe(true);
+  });
+
+  test("rejects an incompatible runtime before starting a goal or sending the user's prompt", async () => {
+    const omp = new OmpHarness();
+    await omp.start({ featureValues: { workflow_mode: "goal", goal_objective: "Test changes" } });
+    omp.runtime().state.goalReviewSupported = false;
+    await omp.runtimeInfo();
+    await expect(omp.controlGoal("start")).rejects.toThrow("completion review");
+    await expect(omp.startTurn("Test changes")).rejects.toThrow("completion review");
+    expect(omp.runtime().goalRequests).toEqual([]);
+    expect(omp.recordedPrompts()).toEqual([]);
+  });
+
+  test("does not let a non-model or rejected prompt leave an armed goal behind", async () => {
+    const omp = new OmpHarness();
+    await omp.start({ featureValues: { workflow_mode: "goal" } });
+    await omp.runPromptWithoutTurn("Handled locally");
+    expect(omp.runtime().state.goal?.goal?.status).toBe("paused");
+    const rejected = new OmpHarness();
+    await rejected.start({ featureValues: { workflow_mode: "goal" } });
+    rejected.runtime().holdNextPrompt();
+    await rejected.requireStartTurn("Not admitted");
+    await rejected.runtime().failHeldPrompt(new Error("Prompt rejected"));
+    expect(rejected.runtime().state.goal?.goal?.status).toBe("paused");
+    expect(rejected.failedTurnCount()).toBe(1);
+  });
+
+  test("cancels prompt admission even if the deferred native create is already in flight", async () => {
+    const omp = new OmpHarness();
+    await omp.start({ featureValues: { workflow_mode: "goal" } });
+    const runtime = omp.runtime();
+    const control = runtime.controlGoal.bind(runtime);
+    const entered = deferred<void>();
+    const release = deferred<void>();
+    vi.spyOn(runtime, "controlGoal").mockImplementation(async (...args) => {
+      if (args[0] === "create") {
+        entered.resolve();
+        await release.promise;
+      }
+      return await control(...args);
+    });
+    const admission = omp.startTurn("Cancel this goal");
+    await entered.promise;
+    await omp.interrupt("replacement");
+    release.resolve();
+    await admission;
+    await waitForImmediate();
+    expect(runtime.state.goal?.goal?.status).toBe("paused");
+    expect(omp.recordedPrompts()).toEqual([]);
+    expect(omp.completedTurnCount()).toBe(0);
+  });
+
+  test("allows retry after definite rejection but not after an ambiguous create", async () => {
+    const omp = new OmpHarness();
+    await omp.start({ featureValues: { workflow_mode: "goal" } });
+    await omp.updateGoalObjective("Test changes");
+    const runtime = omp.runtime();
+    const control = runtime.controlGoal.bind(runtime);
+    let creates = 0;
+    vi.spyOn(runtime, "controlGoal").mockImplementation(async (...args) => {
+      if (args[0] !== "create") return await control(...args);
+      if (++creates === 1) throw new JsonlRpcRequestRejectedError("Goal mode is disabled");
+      throw new Error("Lost create reply");
+    });
+    await expect(omp.controlGoal("start")).rejects.toThrow("Goal mode is disabled");
+    await expect(omp.controlGoal("start")).rejects.toThrow("Lost create reply");
+    await expect(omp.controlGoal("start")).rejects.toThrow("will not be submitted again");
+    expect(creates).toBe(2);
+    expect(omp.recordedPrompts()).toEqual([]);
+  });
+
+  test("keeps a completed journal event authoritative when the create reply is lost", async () => {
+    const omp = new OmpHarness();
+    await omp.start({ featureValues: { workflow_mode: "goal" } });
+    await omp.updateGoalObjective("Test changes");
+    const runtime = omp.runtime();
+    const control = runtime.controlGoal.bind(runtime);
+    vi.spyOn(runtime, "controlGoal").mockImplementation(async (...args) => {
+      const result = await control(...args);
+      if (args[0] !== "create") return result;
+      runtime.emit({ type: "goal_updated", goal: { ...result.goal, status: "complete" } });
+      throw new Error("Lost create reply");
+    });
+    expect(await omp.controlGoal("start")).toMatchObject({ status: "complete" });
+    expect(omp.features()[0]?.value).toBe("standard");
+    await expect(omp.controlGoal("start")).rejects.toThrow("not selected");
+    expect(runtime.goalRequests.filter((request) => request.op === "create")).toHaveLength(1);
   });
 
   test("streams a prompt through completion", async () => {
@@ -3715,7 +4100,7 @@ describe("OMP agent client and session", () => {
     ]);
   });
 
-  test.each(["standard", "plan"])(
+  test.each(["standard", "plan", "goal"])(
     "native extension status remains a command rather than a %s workflow prompt",
     async (workflow) => {
       const omp = new OmpHarness();
@@ -3723,6 +4108,7 @@ describe("OMP agent client and session", () => {
       await omp.start({ featureValues: { workflow_mode: workflow, workflow_locale: "zh-CN" } });
       await omp.runPromptWithoutTurn("/wechat status");
       expect(omp.recordedPrompts().map((prompt) => prompt.message)).toEqual(["/wechat status"]);
+      expect(omp.runtime().goalRequests).toEqual([]);
       expect(omp.completedTurnCount()).toBe(1);
     },
   );
@@ -4191,6 +4577,7 @@ describe("OMP agent client and session", () => {
             { id: "standard", label: "Standard" },
             { id: "chat", label: "Chat" },
             { id: "plan", label: "Plan" },
+            { id: "goal", label: "Goal" },
             ...(teamAvailable ? [{ id: "team", label: "Team" }] : []),
           ],
           value: "standard",
