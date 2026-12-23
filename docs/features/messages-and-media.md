@@ -75,7 +75,7 @@ On mobile Web, long-press an image in chat or fullscreen preview and use the bro
 - On a local Desktop host, existing images, documents, archives, and directories inside the workspace open with the OS. Executables are revealed in the file manager, **not executed**.
 - Local Desktop links to supported audio and video files open in the system's default app for the format, not an in-app preview.
 - Web conversation headings support native `#heading` navigation.
-- Workspace-external changed-file chips are dimmed and show the full path on hover. On local Windows Desktop, click an external `.md`, `.markdown`, or `.txt` file (up to 2 MiB) to open a read-only tab. Right-click to reveal the file in File Explorer or copy its path. Workspace files still open in the workspace panel; remote conversations cannot open paths on the local machine.
+- Workspace-external changed-file chips are dimmed and show the full path on hover. On local Windows Desktop, click a chip to preview a [supported image](workspaces-files-git.md#file-discovery-and-editing) up to 16 MiB or a `.md`, `.markdown`, or `.txt` file up to 2 MiB in a read-only tab. Right-click to reveal the file in File Explorer or copy its path. Workspace files still open in the workspace panel; remote conversations cannot open paths on the local machine.
 
 Unopenable targets appear as plain text, not colored links; clicking reports unsupported-link errors. Failed file/URL opens also show errors. `sandbox:` is not a local path: conversation data provides no authoritative host-attachment mapping, so it cannot open without one. Remote binary files cannot be opened by the local Desktop file manager.
 

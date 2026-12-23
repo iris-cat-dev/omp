@@ -102,7 +102,9 @@ export interface DesktopOpenerBridge {
     path: string;
     locale: string;
   }) => Promise<
-    { bytes: Uint8Array<ArrayBuffer> } | { error: "unsupported" | "tooLarge" } | undefined
+    | { bytes: Uint8Array<ArrayBuffer> }
+    | { error: "unsupported" | "tooLarge" | "imageTooLarge" }
+    | undefined
   >;
   revealPath?: (input: { path: string; workspaceRoot: string }) => Promise<void>;
 }
