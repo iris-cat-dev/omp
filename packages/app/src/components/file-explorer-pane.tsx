@@ -195,7 +195,8 @@ interface TreeRowItemProps {
   onCopyRelativePath: (path: string) => void;
   onRevealEntry?: (entry: ExplorerEntry) => void;
   revealTargetName?: string;
-  onDownloadEntry: (entry: ExplorerEntry) => void;
+  onDownloadEntry?: (file: { fileName: string; path: string }) => void;
+  onSaveAsLocal?: (file: { fileName: string; path: string }) => void;
   onAddToChat?: (path: string) => void;
   onAddDirectoryToChat?: (path: string) => void;
   onNewEntry?: (parentPath: string, kind: "file" | "directory") => void;
@@ -426,6 +427,7 @@ type TreeRowMenuProps = Pick<
   | "onRevealEntry"
   | "revealTargetName"
   | "onDownloadEntry"
+  | "onSaveAsLocal"
   | "onAddToChat"
   | "onAddDirectoryToChat"
   | "onNewEntry"
@@ -445,6 +447,7 @@ function TreeRowMenu({
   onRevealEntry,
   revealTargetName,
   onDownloadEntry,
+  onSaveAsLocal,
   onAddToChat,
   onAddDirectoryToChat,
   onNewEntry,
@@ -475,9 +478,14 @@ function TreeRowMenu({
   const handleReveal = useCallback(() => {
     onRevealEntry?.(entry);
   }, [onRevealEntry, entry]);
-  const handleDownload = useCallback(() => {
-    onDownloadEntry(entry);
-  }, [onDownloadEntry, entry]);
+  const handleDownload = useMemo(
+    () => onDownloadEntry && (() => onDownloadEntry({ fileName: entry.name, path: entry.path })),
+    [onDownloadEntry, entry.name, entry.path],
+  );
+  const handleSaveAsLocal = useMemo(
+    () => onSaveAsLocal && (() => onSaveAsLocal({ fileName: entry.name, path: entry.path })),
+    [onSaveAsLocal, entry.name, entry.path],
+  );
   const handleAddToChat = useCallback(() => {
     if (isDirectory) {
       onAddDirectoryToChat?.(entry.path);
@@ -542,7 +550,8 @@ function TreeRowMenu({
       onCopyRelativePath={handleCopyRelativePath}
       onReveal={!isBatchSelection && onRevealEntry ? handleReveal : undefined}
       revealTargetName={revealTargetName}
-      onDownload={!isBatchSelection ? handleDownload : undefined}
+      onDownload={isBatchSelection ? undefined : handleDownload}
+      onSaveAsLocal={isBatchSelection ? undefined : handleSaveAsLocal}
       onAddToChat={!isBatchSelection && canAddToChat ? handleAddToChat : undefined}
       onNewFile={!isBatchSelection && onNewEntry ? handleNewFile : undefined}
       onNewFolder={!isBatchSelection && onNewEntry ? handleNewFolder : undefined}
@@ -627,6 +636,7 @@ function TreeRowItem({
   onRevealEntry,
   revealTargetName,
   onDownloadEntry,
+  onSaveAsLocal,
   onAddToChat,
   onAddDirectoryToChat,
   onNewEntry,
@@ -813,6 +823,7 @@ function TreeRowItem({
         onRevealEntry={onRevealEntry}
         revealTargetName={revealTargetName}
         onDownloadEntry={onDownloadEntry}
+        onSaveAsLocal={onSaveAsLocal}
         onAddToChat={onAddToChat}
         onAddDirectoryToChat={onAddDirectoryToChat}
         onNewEntry={onNewEntry}
@@ -1100,7 +1111,7 @@ export function FileExplorerPane({
     selectedEntryPathsRef.current = next;
     setSelectedEntryPaths(next);
   }, []);
-  const downloadFile = useFileDownload({
+  const { downloadFile, saveAsLocal } = useFileDownload({
     serverId,
     workspaceId,
     workspaceRoot: normalizedWorkspaceRoot,
@@ -1395,16 +1406,6 @@ export function FileExplorerPane({
       }
     },
     [fileManagerTarget, normalizedWorkspaceRoot, t, toast],
-  );
-
-  const handleDownloadEntry = useCallback(
-    (entry: ExplorerEntry) => {
-      if (entry.kind !== "file") {
-        return;
-      }
-      downloadFile({ fileName: entry.name, path: entry.path });
-    },
-    [downloadFile],
   );
 
   const handleNewEntry = useCallback(
@@ -1981,7 +1982,8 @@ export function FileExplorerPane({
           onCopyRelativePath={handleCopyRelativePath}
           onRevealEntry={fileManagerTarget ? handleRevealEntry : undefined}
           revealTargetName={fileManagerTarget?.label}
-          onDownloadEntry={handleDownloadEntry}
+          onDownloadEntry={downloadFile}
+          onSaveAsLocal={saveAsLocal}
           onAddToChat={onAddToChat}
           onAddDirectoryToChat={onAddDirectoryToChat ? handleAddDirectoryToChat : undefined}
           onNewEntry={fsEntryOpsEnabled ? handleNewEntry : undefined}
@@ -2006,7 +2008,8 @@ export function FileExplorerPane({
       handleCopyPath,
       handleCopyRelativePath,
       handleDeleteEntry,
-      handleDownloadEntry,
+      downloadFile,
+      saveAsLocal,
       handleDraftCommit,
       handleDuplicateEntry,
       handleEditCancel,
@@ -2781,6 +2784,7 @@ function TreeRowDispatcher({
   onRevealEntry,
   revealTargetName,
   onDownloadEntry,
+  onSaveAsLocal,
   onAddToChat,
   onAddDirectoryToChat,
   onNewEntry,
@@ -2807,7 +2811,8 @@ function TreeRowDispatcher({
   onCopyRelativePath: (path: string) => void | Promise<void>;
   onRevealEntry?: (entry: ExplorerEntry) => void;
   revealTargetName?: string;
-  onDownloadEntry: (entry: ExplorerEntry) => void;
+  onDownloadEntry?: TreeRowItemProps["onDownloadEntry"];
+  onSaveAsLocal?: TreeRowItemProps["onSaveAsLocal"];
   onAddToChat?: (path: string) => void;
   onAddDirectoryToChat?: (path: string) => void;
   onNewEntry?: (parentPath: string, kind: "file" | "directory") => void;
@@ -2844,6 +2849,7 @@ function TreeRowDispatcher({
       onRevealEntry={onRevealEntry}
       revealTargetName={revealTargetName}
       onDownloadEntry={onDownloadEntry}
+      onSaveAsLocal={onSaveAsLocal}
       onAddToChat={onAddToChat}
       onAddDirectoryToChat={onAddDirectoryToChat}
       onNewEntry={onNewEntry}

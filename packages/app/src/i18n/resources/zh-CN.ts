@@ -820,6 +820,7 @@ export const zhCN: TranslationResources = {
       copyRelativePath: "复制相对路径",
       revealIn: "在 {{target}} 中显示",
       download: "下载",
+      saveAsLocal: "另存为本地文件",
       addToChat: "添加到聊天",
       moreActions: "更多操作",
       newFile: "新建文件",
@@ -2221,6 +2222,10 @@ export const zhCN: TranslationResources = {
     showApp: "显示 OMP Desktop",
   },
   downloads: {
+    saveLocalSuccess: "已将 {{fileName}} 保存到本地。",
+    saveLocalFailed: "保存到本地失败。",
+    saveLocalTooLarge: "只能另存不超过 50 MiB 的文件。",
+    saveLocalUnsupported: "请将服务端升级到支持原始字节传输的版本。",
     requestTokenFailed: "请求下载 token 失败。",
     hostUnavailable: "下载 Host 不可用。",
     cancelled: "下载已取消。",

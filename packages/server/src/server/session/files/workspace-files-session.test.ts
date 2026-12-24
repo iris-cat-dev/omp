@@ -5,6 +5,7 @@ import {
   mkdirSync,
   realpathSync,
   rmSync,
+  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -61,7 +62,9 @@ function makeSubsystem(
     downloadTokenStore: new DownloadTokenStore({ ttlMs: 60_000 }),
     paseoHome,
     logger: pino({ level: "silent" }),
-    resolveWorkspaceRoot: async () => { throw new Error("No registered workspace"); },
+    resolveWorkspaceRoot: async () => {
+      throw new Error("No registered workspace");
+    },
   });
   return {
     subsystem,
@@ -403,6 +406,66 @@ describe("WorkspaceFilesSession", () => {
       FileTransferOpcode.FileBegin,
       FileTransferOpcode.FileChunk,
       FileTransferOpcode.FileEnd,
+    ]);
+  });
+
+  test("an empty file completes without a chunk", async () => {
+    const cwd = makeDir("workspace-files-empty-");
+    writeFileSync(join(cwd, "empty.bin"), "");
+    const { subsystem, emitted, binary } = makeSubsystem({ hasBinaryChannel: true });
+
+    await subsystem.handleFileExplorerRequest({
+      type: "file_explorer_request",
+      cwd,
+      path: "empty.bin",
+      mode: "file",
+      requestId: "req-empty-file",
+      acceptBinary: true,
+      maxBytes: 50 * 1024 * 1024,
+    });
+
+    expect(emitted).toEqual([]);
+    expect(binary.map((frame) => decodeFileTransferFrame(frame))).toMatchObject([
+      {
+        opcode: FileTransferOpcode.FileBegin,
+        requestId: "req-empty-file",
+        metadata: { size: 0 },
+      },
+      { opcode: FileTransferOpcode.FileEnd, requestId: "req-empty-file" },
+    ]);
+  });
+
+  test("withholds FileEnd on a same-size change after the final chunk", async () => {
+    const cwd = makeDir("workspace-files-revision-");
+    const file = join(cwd, "notes.txt");
+    writeFileSync(file, "before");
+    const { subsystem, emitted, binary } = makeSubsystem({
+      hasBinaryChannel: true,
+      emitBinary: (frame) => {
+        if (decodeFileTransferFrame(frame)?.opcode !== FileTransferOpcode.FileChunk) return;
+        writeFileSync(file, "after!");
+        utimesSync(file, 1, 1);
+      },
+    });
+
+    await subsystem.handleFileExplorerRequest({
+      type: "file_explorer_request",
+      cwd,
+      path: "notes.txt",
+      mode: "file",
+      requestId: "req-revision",
+      acceptBinary: true,
+    });
+
+    expect(binary.map((frame) => decodeFileTransferFrame(frame)?.opcode)).toEqual([
+      FileTransferOpcode.FileBegin,
+      FileTransferOpcode.FileChunk,
+    ]);
+    expect(emitted).toMatchObject([
+      {
+        type: "file_explorer_response",
+        payload: { requestId: "req-revision", error: "File changed during transfer", file: null },
+      },
     ]);
   });
 

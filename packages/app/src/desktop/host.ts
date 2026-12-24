@@ -343,6 +343,11 @@ export interface DesktopPluginsBridge {
 
 export interface DesktopHostBridge {
   platform?: string;
+  beginSaveLocalFile?: (
+    suggestedFileName: string,
+  ) => Promise<{ saveId: string; fileName: string } | null>;
+  commitSaveLocalFile?: (saveId: string, bytes: Uint8Array) => Promise<void>;
+  abortSaveLocalFile?: (saveId: string) => Promise<void>;
   loginShell?: string;
   invoke?: DesktopInvokeBridge["invoke"];
   signBrowserScriptDecision?: (id: string, decision: "approved" | "cancelled") => Promise<string>;

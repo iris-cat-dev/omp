@@ -342,7 +342,8 @@ export const ja: TranslationResources = {
           pause: "一時停止",
           resume: "再開",
           start: "開始",
-          firstPrompt: "メッセージを送信すると開始します。目標が空欄の場合はそのメッセージが目標になります。",
+          firstPrompt:
+            "メッセージを送信すると開始します。目標が空欄の場合はそのメッセージが目標になります。",
           saved: "保存だけでは開始しません。準備ができたら「開始」を押してください。",
           optional: "上限と検証は任意です。不要な項目は空欄にしてください。",
           maxIterations: "最大反復回数",
@@ -350,7 +351,8 @@ export const ja: TranslationResources = {
           tokenBudget: "トークン上限",
           invalid: "上限には有効な範囲の正の整数を入力してください。",
           acceptanceCommand: "検証コマンド",
-          checkHint: "エージェントは通常の権限で、このコマンドをそのまま実行して成功させる必要があります。",
+          checkHint:
+            "エージェントは通常の権限で、このコマンドをそのまま実行して成功させる必要があります。",
           iterations: "反復回数：{{value}}",
           status: {
             active: "実行中",
@@ -709,6 +711,7 @@ export const ja: TranslationResources = {
       copyRelativePath: "相対パスをコピー",
       revealIn: "{{target}}で表示",
       download: "ダウンロード",
+      saveAsLocal: "ローカルファイルとして保存",
       addToChat: "チャットに追加",
       moreActions: "その他のアクション",
       newFile: "新規ファイル",
@@ -2063,6 +2066,10 @@ export const ja: TranslationResources = {
     showApp: "OMP Desktopを表示",
   },
   downloads: {
+    saveLocalSuccess: "{{fileName}} をローカルに保存しました。",
+    saveLocalFailed: "ファイルをローカルに保存できませんでした。",
+    saveLocalTooLarge: "ローカルに保存できるのは 50 MiB 以下のファイルのみです。",
+    saveLocalUnsupported: "サーバーを生のバイト列の転送に対応したバージョンに更新してください。",
     requestTokenFailed: "ダウンロードトークンのリクエストに失敗しました。",
     hostUnavailable: "ダウンロードホストが利用できません。",
     cancelled: "ダウンロードがキャンセルされました。",

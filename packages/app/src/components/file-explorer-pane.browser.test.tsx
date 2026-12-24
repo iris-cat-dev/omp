@@ -45,7 +45,13 @@ const fixture = vi.hoisted(() => ({
   setExpandedPathsForWorkspace: vi.fn(),
   setExplorerSortOption: vi.fn(),
   toggleExplorerShowHiddenFiles: vi.fn(),
-  download: vi.fn(),
+  direct: false,
+  readFileBinary: vi.fn(),
+  requestFileDownloadToken: vi.fn(),
+  beginSaveLocalFile: vi.fn(),
+  commitSaveLocalFile: vi.fn(),
+  abortSaveLocalFile: vi.fn(),
+  toastShow: vi.fn(),
   toastError: vi.fn(),
   shortcutOs: "mac" as "mac" | "non-mac",
   copyText: vi.fn(),
@@ -96,19 +102,34 @@ vi.mock("@/stores/panel-store", () => {
 });
 vi.mock("@/hooks/use-file-explorer-actions", () => ({
   useFileExplorerActions: () => ({
+    client: { readFileBinary: fixture.readFileBinary },
+    requestFileDownloadToken: fixture.requestFileDownloadToken,
     requestDirectoryListing: fixture.requestDirectoryListing,
     moveEntry: fixture.moveEntry,
     selectExplorerEntry: fixture.selectExplorerEntry,
   }),
 }));
-vi.mock("@/hooks/use-file-download", () => ({ useFileDownload: () => fixture.download }));
+vi.mock("@/runtime/host-runtime", () => ({
+  useHosts: () => [
+    {
+      serverId: "server-1",
+      connections: fixture.direct
+        ? [{ type: "relay" }, { type: "directTcp", endpoint: "localhost:6767" }]
+        : [{ type: "relay" }],
+    },
+  ],
+}));
+vi.mock("@/i18n/i18next", () => ({ i18n: { t: (key: string) => key } }));
+vi.mock("expo-file-system", () => ({ File: vi.fn(), Paths: {} }));
+vi.mock("expo-file-system/legacy", () => ({}));
+vi.mock("expo-sharing", () => ({}));
 vi.mock("@/hooks/use-is-local-daemon", () => ({ useIsLocalDaemon: () => fixture.isLocalDaemon }));
 vi.mock("@/workspace/desktop-open-targets", () => ({
   useDesktopOpenTargets: () => ({ targets: [] }),
   openDesktopTarget: vi.fn(),
 }));
 vi.mock("@/contexts/toast-context", () => ({
-  useToast: () => ({ error: fixture.toastError }),
+  useToast: () => ({ error: fixture.toastError, show: fixture.toastShow }),
 }));
 vi.mock("@/utils/confirm-dialog", () => ({ confirmDialog: vi.fn() }));
 vi.mock("@/components/file-explorer-search", () => ({ FileExplorerSearch: () => null }));
@@ -214,6 +235,16 @@ async function renderPane(active = true, workspaceRoot = "/workspace") {
 beforeEach(async () => {
   vi.stubGlobal("React", React);
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  fixture.direct = false;
+  vi.stubGlobal("paseoDesktop", {
+    beginSaveLocalFile: fixture.beginSaveLocalFile.mockResolvedValue({
+      saveId: "save",
+      fileName: "copy.ts",
+    }),
+    commitSaveLocalFile: fixture.commitSaveLocalFile.mockResolvedValue(undefined),
+    abortSaveLocalFile: fixture.abortSaveLocalFile.mockResolvedValue(undefined),
+  });
+  fixture.readFileBinary.mockResolvedValue(new Uint8Array([255, 0, 13, 10]));
   fixture.shortcutOs = "mac";
   fixture.isLocalDaemon = false;
   fixture.revealRequest = null;
@@ -279,6 +310,119 @@ afterEach(async () => {
   container.remove();
   vi.clearAllMocks();
   vi.unstubAllGlobals();
+});
+
+async function openFileActions(name = "source.ts") {
+  await act(async () => userEvent.hover(row(name)));
+  await act(async () => userEvent.click(siblingAction(name, "more")));
+  expect(document.querySelector('[data-testid$="-context-menu"]')).not.toBeNull();
+  return {
+    save: document.querySelector<HTMLElement>('[data-testid$="-save-as-local"]'),
+    download: document.querySelector<HTMLElement>('[data-testid$="-download"]'),
+  };
+}
+
+it("blocks a second save while the first dialog is awaiting confirmation", async () => {
+  const dialog = Promise.withResolvers<null>();
+  fixture.beginSaveLocalFile.mockReturnValueOnce(dialog.promise);
+  try {
+    const first = await openFileActions();
+    await act(async () => userEvent.click(first.save!));
+    const second = await openFileActions("other.ts");
+    await act(async () => userEvent.click(second.save!));
+    expect(fixture.beginSaveLocalFile).toHaveBeenCalledExactlyOnceWith("source.ts");
+    expect(fixture.readFileBinary).not.toHaveBeenCalled();
+  } finally {
+    dialog.resolve(null);
+  }
+});
+
+it("keeps the direct download token flow independent from local save", async () => {
+  fixture.direct = true;
+  fixture.requestFileDownloadToken.mockResolvedValueOnce({ token: "direct" });
+  await renderPane();
+  const link = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+  try {
+    const { download } = await openFileActions();
+    await act(async () => userEvent.click(download!));
+    expect(fixture.requestFileDownloadToken).toHaveBeenCalledExactlyOnceWith("src/source.ts");
+    expect(link.mock.contexts[0]).toMatchObject({
+      href: "http://localhost:6767/api/files/download?token=direct",
+    });
+    expect(fixture.beginSaveLocalFile).not.toHaveBeenCalled();
+  } finally {
+    link.mockRestore();
+  }
+});
+
+describe("saving workspace files locally", () => {
+  it("offers only save on Relay and commits the saved bytes after confirmation", async () => {
+    const { save, download } = await openFileActions();
+    expect(download).toBeNull();
+    await act(async () => userEvent.click(save!));
+    expect(fixture.beginSaveLocalFile).toHaveBeenCalledExactlyOnceWith("source.ts");
+    expect(fixture.readFileBinary).toHaveBeenCalledExactlyOnceWith("/workspace", "src/source.ts");
+    expect(fixture.commitSaveLocalFile).toHaveBeenCalledExactlyOnceWith(
+      "save",
+      new Uint8Array([255, 0, 13, 10]),
+    );
+    expect(fixture.abortSaveLocalFile).not.toHaveBeenCalled();
+    expect(fixture.requestFileDownloadToken).not.toHaveBeenCalled();
+    expect(fixture.toastShow).toHaveBeenCalledWith("downloads.saveLocalSuccess", {
+      variant: "success",
+    });
+  });
+
+  it("does not read or write after cancellation", async () => {
+    fixture.beginSaveLocalFile.mockResolvedValueOnce(null);
+    const { save } = await openFileActions();
+    await act(async () => userEvent.click(save!));
+    expect(fixture.beginSaveLocalFile).toHaveBeenCalledOnce();
+    expect(fixture.readFileBinary).not.toHaveBeenCalled();
+    expect(fixture.commitSaveLocalFile).not.toHaveBeenCalled();
+    expect(fixture.abortSaveLocalFile).not.toHaveBeenCalled();
+    expect(fixture.toastError).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["FILE_TOO_LARGE", "downloads.saveLocalTooLarge"],
+    ["BINARY_TRANSFER_REQUIRED", "downloads.saveLocalUnsupported"],
+    ["disconnected", "downloads.saveLocalFailed"],
+  ])("aborts a failed read: %s", async (reason, key) => {
+    fixture.readFileBinary.mockRejectedValueOnce(new Error(`daemon: ${reason}`));
+    const { save } = await openFileActions();
+    await act(async () => userEvent.click(save!));
+    expect(fixture.abortSaveLocalFile).toHaveBeenCalledExactlyOnceWith("save");
+    expect(fixture.commitSaveLocalFile).not.toHaveBeenCalled();
+    expect(fixture.toastError).toHaveBeenCalledExactlyOnceWith(key);
+  });
+
+  it("aborts a failed commit without reporting success", async () => {
+    fixture.commitSaveLocalFile.mockRejectedValueOnce(new Error("FILE_SAVE_FAILED"));
+    const { save } = await openFileActions();
+    await act(async () => userEvent.click(save!));
+    expect(fixture.abortSaveLocalFile).toHaveBeenCalledExactlyOnceWith("save");
+    expect(fixture.toastError).toHaveBeenCalledExactlyOnceWith("downloads.saveLocalFailed");
+    expect(fixture.toastShow).not.toHaveBeenCalled();
+  });
+
+  it("keeps direct download available alongside save on mixed hosts", async () => {
+    fixture.direct = true;
+    await renderPane();
+    const { save, download } = await openFileActions();
+    expect(download).not.toBeNull();
+    await act(async () => userEvent.click(save!));
+    expect(fixture.commitSaveLocalFile).toHaveBeenCalledOnce();
+    expect(fixture.requestFileDownloadToken).not.toHaveBeenCalled();
+  });
+
+  it("does not offer save for a directory or without the desktop bridge", async () => {
+    expect((await openFileActions("archive")).save).toBeNull();
+    await act(async () => userEvent.keyboard("{Escape}"));
+    vi.stubGlobal("paseoDesktop", undefined);
+    await renderPane();
+    expect(await openFileActions()).toEqual({ save: null, download: null });
+  });
 });
 
 it.each(["试听.WAV", "短片.MP4"])(
@@ -542,6 +686,7 @@ describe("file explorer selection and menus", () => {
     await act(async () => userEvent.click(siblingAction("source.ts", "more")));
     expect(document.body.textContent).toContain("workspace.fileExplorer.actions.selectedCount: 2");
     expect(document.querySelector('[data-testid$="-download"]')).toBeNull();
+    expect(document.querySelector('[data-testid$="-save-as-local"]')).toBeNull();
     expect(fixture.setExpandedPathsForWorkspace).not.toHaveBeenCalled();
     expect(fixture.openFile).not.toHaveBeenCalled();
     await act(async () =>

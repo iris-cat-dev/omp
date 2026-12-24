@@ -234,6 +234,7 @@ import {
   JSON_MESSAGE_CHUNK_OPCODE,
   JsonMessageReassembler,
   TerminalStreamOpcode,
+  type FileBegin,
   type FileTransferFrame,
 } from "@omp-desktop/protocol/binary-frames/index";
 import { isRelayClientWebSocketUrl } from "@omp-desktop/protocol/daemon-endpoints";
@@ -1062,18 +1063,12 @@ interface PendingBinaryFileRead {
   cwd: string;
   path: string;
   maxBytes?: number;
-}
-
-interface BinaryFileTransferState extends PendingBinaryFileRead {
-  mime: string;
-  size: number;
-  encoding: Extract<
-    FileTransferFrame,
-    { opcode: typeof FileTransferOpcode.FileBegin }
-  >["metadata"]["encoding"];
-  modifiedAt: string;
-  revision?: string;
-  chunks: Uint8Array[];
+  transfer?: {
+    metadata: FileBegin["metadata"];
+    received: number;
+    buffer: Uint8Array | Uint8Array[];
+  };
+  result?: FileReadResult;
 }
 
 type RpcWaitResult<T> = { kind: "ok"; value: T } | { kind: "error"; error: DaemonRpcError };
@@ -1147,6 +1142,8 @@ const DEFAULT_LIVENESS_TIMEOUT_MS = 5000;
 const LIVENESS_HEARTBEAT_INTERVAL_MS = 10_000;
 const LIVENESS_HEARTBEAT_TIMEOUT_MS = 15_000;
 const LIVENESS_FAILURE_RECONNECT_THRESHOLD = 2;
+const MAX_BINARY_FILE_BYTES = 50 * 1024 * 1024;
+const FILE_TOO_LARGE_MESSAGE = "File is too large to display";
 
 /** Default timeout for waiting for connection before sending queued messages */
 const DEFAULT_SEND_QUEUE_TIMEOUT_MS = DEFAULT_SESSION_RPC_TIMEOUT_MS;
@@ -1357,8 +1354,6 @@ export class DaemonClient {
   >();
   private readonly terminalStreams = new TerminalStreamRouter();
   private pendingBinaryFileReads = new Map<string, PendingBinaryFileRead>();
-  private activeBinaryFileTransfers = new Map<string, BinaryFileTransferState>();
-  private completedBinaryFileReads = new Map<string, FileReadResult>();
   private logger: Logger;
   private pendingSendQueue: PendingSend[] = [];
   private readonly logConnectionPath: "direct" | "relay";
@@ -5629,23 +5624,40 @@ export class DaemonClient {
     requestId?: string,
     maxBytes?: number,
   ): Promise<FileReadResult> {
-    const result = await this.readFileTransfer({ cwd, path }, requestId, maxBytes);
+    const result = await this.readFileTransfer({ cwd, path }, { requestId, maxBytes });
     if (!result) throw new Error("File unavailable.");
     return result;
   }
 
+  async readFileBinary(
+    cwd: string,
+    path: string,
+    maxBytes = MAX_BINARY_FILE_BYTES,
+  ): Promise<Uint8Array> {
+    if (!Number.isSafeInteger(maxBytes) || maxBytes <= 0) {
+      throw new RangeError("maxBytes must be a positive safe integer.");
+    }
+    const result = await this.readFileTransfer(
+      { cwd, path },
+      { maxBytes: Math.min(maxBytes, MAX_BINARY_FILE_BYTES), binaryOnly: true },
+    );
+    if (!result) throw new Error("BINARY_TRANSFER_REQUIRED");
+    return result.bytes;
+  }
+
   private async readFileTransfer(
     target: { cwd: string; path: string } | WorkspaceFileTarget,
-    requestId?: string,
-    maxBytes?: number,
+    options: { requestId?: string; maxBytes?: number; binaryOnly?: boolean },
   ): Promise<FileReadResult | null> {
+    const { requestId, maxBytes, binaryOnly } = options;
     const resolvedRequestId = this.createRequestId(requestId);
     const scoped = "workspaceId" in target;
-    this.pendingBinaryFileReads.set(resolvedRequestId, {
+    const pending: PendingBinaryFileRead = {
       cwd: scoped ? "" : target.cwd,
       path: target.path,
       maxBytes,
-    });
+    };
+    this.pendingBinaryFileReads.set(resolvedRequestId, pending);
     try {
       const payload = await this.requestFileExplorer(
         target,
@@ -5656,13 +5668,13 @@ export class DaemonClient {
       );
       if (scoped && payload.errorCode === "not_found") return null;
       if (payload.error !== null) {
+        if (binaryOnly && payload.error === FILE_TOO_LARGE_MESSAGE) {
+          throw new Error("FILE_TOO_LARGE");
+        }
         throw new Error(payload.error);
       }
-      const binaryResult = this.completedBinaryFileReads.get(resolvedRequestId);
-      if (binaryResult) {
-        this.completedBinaryFileReads.delete(resolvedRequestId);
-        return binaryResult;
-      }
+      if (pending.result) return pending.result;
+      if (binaryOnly) return null;
       if (!payload.file) {
         throw new Error("File unavailable.");
       }
@@ -5676,7 +5688,6 @@ export class DaemonClient {
       return legacyExplorerFileToBytes(payload.file);
     } finally {
       this.pendingBinaryFileReads.delete(resolvedRequestId);
-      this.activeBinaryFileTransfers.delete(resolvedRequestId);
     }
   }
 
@@ -5697,7 +5708,7 @@ export class DaemonClient {
 
   async readWorkspaceFile(target: WorkspaceFileTarget): Promise<WorkspaceTextFile | null> {
     this.requireWorkspaceFiles();
-    const file = await this.readFileTransfer(target, undefined, MAX_WORKSPACE_FILE_BYTES);
+    const file = await this.readFileTransfer(target, { maxBytes: MAX_WORKSPACE_FILE_BYTES });
     if (!file) return null;
     if (file.kind !== "text") throw new Error("Requested file is not a UTF-8 text file.");
     return {
@@ -8127,6 +8138,20 @@ export class DaemonClient {
       return "handled";
     }
 
+    if (
+      rawBytes[0] === FileTransferOpcode.FileBegin ||
+      rawBytes[0] === FileTransferOpcode.FileEnd
+    ) {
+      // The decoder rejects malformed metadata (including invalid sizes) before returning an ID.
+      // Recover only the length-prefixed ID so this read fails without waiting for an RPC timeout.
+      const length = rawBytes[1];
+      if (length > 0 && length <= rawBytes.byteLength - 2) {
+        const requestId = new TextDecoder().decode(rawBytes.subarray(2, 2 + length));
+        this.finishBinaryFileRead(requestId, "Invalid binary file transfer frame.");
+      }
+      return "handled";
+    }
+
     const frame = decodeTerminalStreamFrame(rawBytes);
     if (!frame) {
       return null;
@@ -8166,77 +8191,75 @@ export class DaemonClient {
   }
 
   private handleFileTransferFrame(frame: FileTransferFrame): void {
+    const { requestId } = frame;
+    const pending = this.pendingBinaryFileReads.get(requestId);
+    if (!pending) return;
+    const { maxBytes, transfer } = pending;
+
     if (frame.opcode === FileTransferOpcode.FileBegin) {
-      const pending = this.pendingBinaryFileReads.get(frame.requestId);
-      if (!pending) {
-        return;
+      const { size } = frame.metadata;
+      if (transfer || !Number.isSafeInteger(size) || size < 0) {
+        return this.finishBinaryFileRead(requestId, "Invalid binary file transfer header.");
       }
-      this.activeBinaryFileTransfers.set(frame.requestId, {
-        ...pending,
-        mime: frame.metadata.mime,
-        size: frame.metadata.size,
-        encoding: frame.metadata.encoding,
-        modifiedAt: frame.metadata.modifiedAt,
-        revision: frame.metadata.revision,
-        chunks: [],
-      });
+      if (maxBytes !== undefined && size > maxBytes) {
+        return this.finishBinaryFileRead(requestId, FILE_TOO_LARGE_MESSAGE);
+      }
+      pending.transfer = {
+        metadata: frame.metadata,
+        received: 0,
+        // Keep unbounded readFile compatible without allocating an arbitrarily large claimed size.
+        buffer: size <= MAX_BINARY_FILE_BYTES ? new Uint8Array(size) : [],
+      };
       return;
     }
 
-    const transfer = this.activeBinaryFileTransfers.get(frame.requestId);
     if (!transfer) {
-      return;
+      return this.finishBinaryFileRead(requestId, "Missing binary file transfer header.");
     }
-
+    const { buffer, received, metadata } = transfer;
     if (frame.opcode === FileTransferOpcode.FileChunk) {
-      // COMPAT(fileReadByteBudget): added in v0.5.0, remove after 2027-02-21 once daemon floor >= v0.5.0.
-      // Old daemons stream despite maxBytes; discard before client-side accumulation.
-      if (transfer.maxBytes && transfer.size > transfer.maxBytes) {
-        return;
+      const next = received + frame.payload.byteLength;
+      if (maxBytes !== undefined && next > maxBytes) {
+        return this.finishBinaryFileRead(requestId, FILE_TOO_LARGE_MESSAGE);
       }
-      transfer.chunks.push(frame.payload);
+      if (next > metadata.size) {
+        return this.finishBinaryFileRead(requestId, "Binary file size mismatch.");
+      }
+      if (buffer instanceof Uint8Array) buffer.set(frame.payload, received);
+      else if (frame.payload.byteLength > 0) buffer.push(frame.payload);
+      transfer.received = next;
       return;
     }
 
-    // COMPAT(fileReadByteBudget): added in v0.5.0, remove after 2027-02-21 once daemon floor >= v0.5.0.
-    if (transfer.maxBytes && transfer.size > transfer.maxBytes) {
-      this.activeBinaryFileTransfers.delete(frame.requestId);
-      this.handleSessionMessage({
-        type: "file_explorer_response",
-        payload: {
-          cwd: transfer.cwd,
-          path: transfer.path,
-          mode: "file",
-          directory: null,
-          file: null,
-          error: "File is too large to display",
-          requestId: frame.requestId,
-        },
-      });
-      return;
+    if (received !== metadata.size) {
+      return this.finishBinaryFileRead(requestId, "Binary file size mismatch.");
     }
+    pending.result = {
+      bytes: buffer instanceof Uint8Array ? buffer : concatByteChunks(buffer, received),
+      mime: metadata.mime,
+      size: received,
+      path: pending.path,
+      kind: binaryFileKind(metadata.mime, metadata.encoding),
+      modifiedAt: metadata.modifiedAt,
+      revision: metadata.revision,
+    };
+    this.finishBinaryFileRead(requestId, null);
+  }
 
-    const bytes = concatByteChunks(transfer.chunks, transfer.size);
-    this.activeBinaryFileTransfers.delete(frame.requestId);
-    this.completedBinaryFileReads.set(frame.requestId, {
-      bytes,
-      mime: transfer.mime,
-      size: transfer.size,
-      path: transfer.path,
-      kind: binaryFileKind(transfer.mime, transfer.encoding),
-      modifiedAt: transfer.modifiedAt,
-      revision: transfer.revision,
-    });
+  private finishBinaryFileRead(requestId: string, error: string | null): void {
+    const pending = this.pendingBinaryFileReads.get(requestId);
+    if (!pending) return;
+    pending.transfer = undefined;
     this.handleSessionMessage({
       type: "file_explorer_response",
       payload: {
-        cwd: transfer.cwd,
-        path: transfer.path,
+        cwd: pending.cwd,
+        path: pending.path,
         mode: "file",
         directory: null,
         file: null,
-        error: null,
-        requestId: frame.requestId,
+        error,
+        requestId,
       },
     });
   }
@@ -8394,6 +8417,15 @@ export class DaemonClient {
     });
   }
 
+  private handleFileSessionMessage(msg: SessionOutboundMessage): void {
+    if (msg.type === "file_explorer_response" || msg.type === "rpc_error") {
+      // Stop accepting frames synchronously, before listeners run or the RPC promise resumes.
+      this.pendingBinaryFileReads.delete(msg.payload.requestId);
+    } else if (msg.type === "fs.file.update") {
+      this.fileSubscriptions.get(msg.payload.subscriptionId)?.onUpdate(msg.payload.version);
+    }
+  }
+
   private handleSessionMessage(msg: SessionOutboundMessage): void {
     const consumerMessage = normalizeProviderSnapshotUpdateMessage(msg);
 
@@ -8431,11 +8463,7 @@ export class DaemonClient {
       this.terminalStreams.removeTerminal(consumerMessage.payload.terminalId);
     }
 
-    if (consumerMessage.type === "fs.file.update") {
-      this.fileSubscriptions
-        .get(consumerMessage.payload.subscriptionId)
-        ?.onUpdate(consumerMessage.payload.version);
-    }
+    this.handleFileSessionMessage(consumerMessage);
 
     if (this.rawMessageListeners.size > 0) {
       for (const handler of this.rawMessageListeners) {

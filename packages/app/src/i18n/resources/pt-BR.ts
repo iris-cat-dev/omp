@@ -341,7 +341,8 @@ export const ptBR: TranslationResources = {
           pause: "Pausar",
           resume: "Retomar",
           start: "Iniciar",
-          firstPrompt: "Envie uma mensagem para iniciar. Se não definir um objetivo, a mensagem será usada.",
+          firstPrompt:
+            "Envie uma mensagem para iniciar. Se não definir um objetivo, a mensagem será usada.",
           saved: "Salvar não inicia a execução. Selecione Iniciar quando quiser começar.",
           optional: "Limites e verificação opcionais. Deixe em branco o que não precisar.",
           maxIterations: "Máx. de iterações",
@@ -349,7 +350,8 @@ export const ptBR: TranslationResources = {
           tokenBudget: "Limite de tokens",
           invalid: "Os limites devem ser números inteiros positivos no intervalo permitido.",
           acceptanceCommand: "Comando de verificação",
-          checkHint: "O agente precisa executar exatamente este comando com sucesso, respeitando as permissões normais.",
+          checkHint:
+            "O agente precisa executar exatamente este comando com sucesso, respeitando as permissões normais.",
           iterations: "Iterações: {{value}}",
           status: {
             active: "Em execução",
@@ -446,7 +448,12 @@ export const ptBR: TranslationResources = {
       title: "Alterações de arquivos da resposta",
       count_one: "{{count}} arquivo",
       count_other: "{{count}} arquivos",
-      status: { added: "Adicionado", modified: "Modificado", deleted: "Excluído", changed: "Alterado" },
+      status: {
+        added: "Adicionado",
+        modified: "Modificado",
+        deleted: "Excluído",
+        changed: "Alterado",
+      },
     },
   },
   agentPanel: {
@@ -708,6 +715,7 @@ export const ptBR: TranslationResources = {
       copyRelativePath: "Copiar caminho relativo",
       revealIn: "Mostrar no {{target}}",
       download: "Baixar",
+      saveAsLocal: "Salvar como arquivo local",
       addToChat: "Adicionar ao chat",
       moreActions: "Mais ações",
       newFile: "Novo arquivo",
@@ -2088,6 +2096,11 @@ export const ptBR: TranslationResources = {
     showApp: "Mostrar OMP Desktop",
   },
   downloads: {
+    saveLocalSuccess: "O arquivo {{fileName}} foi salvo localmente.",
+    saveLocalFailed: "Não foi possível salvar o arquivo localmente.",
+    saveLocalTooLarge: "Só é possível salvar localmente arquivos de até 50 MiB.",
+    saveLocalUnsupported:
+      "Atualize o servidor para uma versão compatível com a transferência de bytes brutos.",
     requestTokenFailed: "Falha ao solicitar token de download.",
     hostUnavailable: "Host de download indisponível.",
     cancelled: "Download cancelado.",

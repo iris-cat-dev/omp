@@ -24,6 +24,8 @@ import { useAppActivelyVisible } from "@/hooks/use-app-visible";
 import { isFileQueryEnabled } from "@/components/file-pane-enabled";
 import { isWeb } from "@/constants/platform";
 import { useAppSettings } from "@/hooks/use-settings";
+import { useSaveLocalFile } from "@/hooks/use-save-local-file";
+import { SaveLocalButton } from "./save-local-button";
 import { useLiveFile } from "./live-file/hook";
 import { useFilePreview } from "./preview-lifecycle/hook";
 import {
@@ -425,6 +427,13 @@ function FilePanePresentation({
   imagePreviewUri: string | null;
   workspaceRoot: string;
 }) {
+  const saveAsLocal = useSaveLocalFile(client);
+  const handleSaveAsLocal = useCallback(() => {
+    if (readTarget) void saveAsLocal?.(readTarget.cwd, readTarget.path, filename);
+  }, [saveAsLocal, readTarget, filename]);
+  const saveAction =
+    saveAsLocal && readTarget ? <SaveLocalButton onPress={handleSaveAsLocal} /> : null;
+
   if (!client && readTarget) {
     return (
       <View style={styles.container} testID="workspace-file-pane">
@@ -454,7 +463,9 @@ function FilePanePresentation({
         location={location}
         navigationRevision={navigationRevision}
         workspaceRoot={workspaceRoot}
-      />
+      >
+        {saveAction}
+      </EditableFilePane>
     );
   }
 
@@ -486,7 +497,9 @@ function FilePanePresentation({
           uri={imagePreviewUri}
           filename={filename}
           size={preview.size}
-        />
+        >
+          {saveAction}
+        </FileImagePreview>
       </View>
     );
   }
@@ -503,6 +516,7 @@ function FilePanePresentation({
           {onEncodingChange ? (
             <PreviewEncodingMenu encoding={encoding} onSelect={onEncodingChange} />
           ) : null}
+          {saveAction}
         </FilePanelBar>
       ) : null}
       <FilePreviewBody
@@ -520,6 +534,7 @@ function FilePanePresentation({
 }
 
 function EditableFilePane({
+  children,
   client,
   cwd,
   path,
@@ -536,6 +551,7 @@ function EditableFilePane({
   location,
   navigationRevision,
 }: {
+  children: React.ReactNode;
   client: DaemonClient;
   cwd: string;
   path: string;
@@ -668,7 +684,9 @@ function EditableFilePane({
         conflict={conflict}
         mode={mode}
         onModeChange={onModeChange}
-      />
+      >
+        {children}
+      </FilePanelBar>
       {showSource ? (
         <FileEditorView
           model={model}

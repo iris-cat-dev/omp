@@ -180,6 +180,21 @@ describe("translation resources", () => {
     expect(en.workspace.fileActions.addToChat).toBe("Add to chat");
   });
 
+  it("distinguishes local saves from downloads and only interpolates the saved name", () => {
+    for (const resource of [ar, en, es, fr, ja, ko, ptBR, ru, zhCN]) {
+      const { fileActions } = resource.workspace;
+      const { saveLocalSuccess, saveLocalFailed, saveLocalTooLarge, saveLocalUnsupported } =
+        resource.downloads;
+      expect(fileActions.saveAsLocal).not.toBe(fileActions.download);
+      expect(fileActions.saveAsLocal).not.toContain("{{");
+      expect(saveLocalSuccess.match(/\{\{[^}]+\}\}/g)).toEqual(["{{fileName}}"]);
+      expect(saveLocalTooLarge).toContain("50 MiB");
+      for (const message of [saveLocalFailed, saveLocalTooLarge, saveLocalUnsupported]) {
+        expect(message).not.toContain("{{");
+      }
+    }
+  });
+
   it("keeps local connection fallback errors translated", () => {
     expect(findUntranslatedConnectionErrors()).toEqual([]);
   });
@@ -668,5 +683,4 @@ describe("translation resources", () => {
     expect(en.startup.logs.unavailable).toBe("No daemon logs available.");
     expect(en.startup.logs.loadFailed).toBe("Unable to load daemon logs: {{message}}");
   });
-
 });

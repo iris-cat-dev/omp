@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdtempSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
@@ -7,6 +7,7 @@ import {
   decodeFileTransferFrame,
   FileTransferOpcode,
 } from "@omp-desktop/protocol/binary-frames/index";
+import { DaemonClient } from "../../../client/src/daemon-client.js";
 import { createTestPaseoDaemon, type TestPaseoDaemon } from "./test-utils/paseo-daemon.js";
 import { WSOutboundMessageSchema, type WSOutboundMessage } from "./messages.js";
 
@@ -86,6 +87,45 @@ test(
     expect(source.readyState).toBe(WebSocket.OPEN);
     expect(unrelated.readyState).toBe(WebSocket.OPEN);
     expect(unrelatedBinaryFrames).toBe(0);
+  },
+  TEST_TIMEOUT_MS,
+);
+
+test(
+  "binary reads preserve original bytes and enforce the inclusive 50 MiB limit over WebSocket",
+  async () => {
+    daemon = await createTestPaseoDaemon({ mcpEnabled: false, pluginsEnabled: false });
+    const client = new DaemonClient({
+      url: `ws://127.0.0.1:${daemon.port}/ws`,
+      clientId: "binary-file-reader",
+      reconnect: { enabled: false },
+    });
+    const cwd = daemon.paseoHome;
+    const maxBytes = 50 * 1024 * 1024;
+    const markdown = Buffer.from("\uFEFF# 你好\r\n\r\n正文\r\n");
+    writeFileSync(join(cwd, "说明.md"), markdown);
+    writeFileSync(join(cwd, "empty.bin"), "");
+    const binary = join(cwd, "boundary.bin");
+    writeFileSync(binary, Buffer.from([0xff, 0, 0x80]));
+    truncateSync(binary, maxBytes - 1);
+    appendFileSync(binary, Buffer.from([0xfe]));
+
+    try {
+      await client.connect();
+      expect(Buffer.compare(await client.readFileBinary(cwd, "说明.md"), markdown)).toBe(0);
+      const bytes = await client.readFileBinary(cwd, "boundary.bin", maxBytes);
+      expect(bytes.byteLength).toBe(maxBytes);
+      expect(Array.from(bytes.subarray(0, 3))).toEqual([0xff, 0, 0x80]);
+      expect(bytes.at(-1)).toBe(0xfe);
+
+      appendFileSync(binary, Buffer.from([0]));
+      await expect(client.readFileBinary(cwd, "boundary.bin", maxBytes)).rejects.toThrow(
+        "FILE_TOO_LARGE",
+      );
+      await expect(client.readFileBinary(cwd, "empty.bin")).resolves.toEqual(new Uint8Array());
+    } finally {
+      await client.close();
+    }
   },
   TEST_TIMEOUT_MS,
 );

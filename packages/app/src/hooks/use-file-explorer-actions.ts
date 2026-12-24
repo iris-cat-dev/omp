@@ -540,6 +540,7 @@ export function useFileExplorerActions(params: { serverId: string } & FileExplor
   );
 
   return {
+    client,
     workspaceStateKey,
     requestDirectoryListing,
     requestFilePreview,

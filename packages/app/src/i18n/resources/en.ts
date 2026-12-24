@@ -831,6 +831,7 @@ export const en = {
       copyRelativePath: "Copy relative path",
       revealIn: "Reveal in {{target}}",
       download: "Download",
+      saveAsLocal: "Save as local file",
       addToChat: "Add to chat",
       moreActions: "More actions",
       newFile: "New file",
@@ -2266,6 +2267,10 @@ export const en = {
     showApp: "Show OMP Desktop",
   },
   downloads: {
+    saveLocalSuccess: "Saved {{fileName}} locally.",
+    saveLocalFailed: "Could not save the file locally.",
+    saveLocalTooLarge: "Only files up to 50 MiB can be saved locally.",
+    saveLocalUnsupported: "Update the server to a version that supports raw byte transfers.",
     requestTokenFailed: "Failed to request download token.",
     hostUnavailable: "Download host is unavailable.",
     cancelled: "Download was cancelled.",

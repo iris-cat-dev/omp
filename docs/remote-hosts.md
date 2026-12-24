@@ -67,6 +67,14 @@ Saved **Files** and **Changes** panels recover automatically after the host's wo
 
 An empty Changes panel displaying **No uncommitted changes** means the selected checkout is clean. A missing-directory message means the panel could not resolve its workspace.
 
+## 另存为本地文件
+
+在 omp-desktop 的远程工作区中，右键单个文件，或打开文件预览，在文件操作中选择 **另存为本地文件**（Save as local file）。也可以从 Git 工作区变更中选择仍存在的文件。在本机保存对话框中选择位置和文件名；取消对话框不会发起本次传输。
+
+确认后，客户端通过当前连接重新读取远程磁盘上的文件，保留原始字节，包括文本编码和换行符。保存的是完整文件，不是 Markdown 渲染结果、Git 差异或尚未保存的编辑内容。若要包含编辑内容，请先保存到远程主机。
+
+仅有 Relay 连接也能另存，无需直连地址或额外开放端口。每次可保存一个不超过 **50 MiB** 的文件。若提示服务端不支持原始字节传输，请更新远程服务端；通过 SSH 管理的主机可使用 **Update via SSH**。
+
 ## Supported hosts and prerequisites
 
 SSH provisioning supports macOS x64/arm64 and glibc Linux x64/arm64, independently of the Desktop machine's platform. Remote Windows and musl Linux (such as Alpine) are unsupported. Desktop reads the exact release and archive checksums from its embedded manifest and downloads only the archive for the detected host.

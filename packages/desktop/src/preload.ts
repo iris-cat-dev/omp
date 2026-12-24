@@ -187,6 +187,20 @@ contextBridge.exposeInMainWorld("paseoDesktop", {
       setBadgeCount: (count?: number) => ipcRenderer.invoke("paseo:window:setBadgeCount", count),
     }),
   },
+  beginSaveLocalFile: (suggestedFileName: string) =>
+    ipcRenderer.invoke("omp:local-file-save:begin", suggestedFileName) as Promise<{
+      saveId: string;
+      fileName: string;
+    } | null>,
+  commitSaveLocalFile: async (saveId: string, bytes: Uint8Array): Promise<void> => {
+    if (!(bytes instanceof Uint8Array)) throw new Error("INVALID_FILE_BYTES");
+    if (bytes.byteLength > 50 * 1024 * 1024) throw new Error("FILE_TOO_LARGE");
+    // Structured clone otherwise sends the entire backing store, including unrelated bytes.
+    const payload = bytes.byteLength === bytes.buffer.byteLength ? bytes : bytes.slice();
+    await ipcRenderer.invoke("omp:local-file-save:commit", saveId, payload);
+  },
+  abortSaveLocalFile: (saveId: string) =>
+    ipcRenderer.invoke("omp:local-file-save:abort", saveId) as Promise<void>,
   dialog: {
     ask: (message: string, options?: Record<string, unknown>) =>
       ipcRenderer.invoke("paseo:dialog:ask", message, options),

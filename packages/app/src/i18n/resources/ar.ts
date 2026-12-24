@@ -704,6 +704,7 @@ export const ar: TranslationResources = {
       copyRelativePath: "نسخ المسار النسبي",
       revealIn: "إظهار في {{target}}",
       download: "تحميل",
+      saveAsLocal: "حفظ كملف محلي",
       addToChat: "إضافة إلى الدردشة",
       moreActions: "المزيد من الإجراءات",
       newFile: "ملف جديد",
@@ -2042,6 +2043,10 @@ export const ar: TranslationResources = {
     showApp: "إظهار OMP Desktop",
   },
   downloads: {
+    saveLocalSuccess: "تم حفظ {{fileName}} محليًا.",
+    saveLocalFailed: "تعذّر حفظ الملف محليًا.",
+    saveLocalTooLarge: "لا يمكن حفظ ملفات يزيد حجمها عن 50 MiB محليًا.",
+    saveLocalUnsupported: "حدّث الخادم إلى إصدار يدعم نقل البايتات الخام.",
     requestTokenFailed: "فشل طلب رمز التنزيل.",
     hostUnavailable: "مضيف التنزيل غير متاح.",
     cancelled: "تم إلغاء التنزيل.",

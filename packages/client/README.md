@@ -76,6 +76,8 @@ The client needs a WebSocket implementation. Modern browsers and Node.js 22 prov
 
 Use a WebSocket URL ending in `/ws`, such as `ws://127.0.0.1:6767/ws`. Pass `password` when the daemon requires authentication.
 
+The internal `DaemonClient.readFileBinary(cwd, path, maxBytes?)` reads the original bytes over the current session, including any BOM and line endings. It returns a `Uint8Array` and buffers at most 50 MiB per read. A positive integer `maxBytes` can lower that limit. Oversized files fail with `FILE_TOO_LARGE`; a host that returns legacy inline content instead of binary frames fails with `BINARY_TRANSFER_REQUIRED`. Use `readFile` when legacy preview content is acceptable.
+
 ## Stability
 
 The high-level API exported from `@omp-desktop/client` is the supported SDK surface. The SDK and daemon remain protocol-compatible across versions, but newly added capabilities can require a newer daemon.
