@@ -14,12 +14,18 @@ import { useDraftAgentFeatures, type DraftAgentFeaturesResult } from "./use-draf
 const state = vi.hoisted(() => ({
   entries: [] as ProviderSnapshotEntry[],
   hostSupportsTeam: false,
+  hostSupportsWorkerSpeed: false,
   hostSupportsDraftFeatureScopes: true,
   saved: {} as Record<string, unknown>,
   listProviderFeatures: vi.fn(),
 }));
 vi.mock("@/runtime/host-runtime", () => ({
-  useHostRuntimeClient: () => ({ listProviderFeatures: state.listProviderFeatures }),
+  useHostRuntimeClient: () => ({
+    listProviderFeatures: state.listProviderFeatures,
+    getLastServerInfoMessage: () => ({
+      features: { ompTeamWorkerSpeed: state.hostSupportsWorkerSpeed },
+    }),
+  }),
   useHostRuntimeIsConnected: () => true,
 }));
 vi.mock("@/runtime/host-features", () => ({
@@ -113,6 +119,7 @@ beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   state.saved = {};
   state.hostSupportsTeam = false;
+  state.hostSupportsWorkerSpeed = false;
   state.hostSupportsDraftFeatureScopes = true;
   state.listProviderFeatures.mockReset();
   state.listProviderFeatures.mockResolvedValue({ features: [] });
@@ -282,6 +289,44 @@ it("drops only the draft Lead's account pin when its model leaves Codex", async 
   await render("anthropic/claude-opus-4-6");
   await render(codex);
   expect(result.featureValues?.[TEAM_SETUP_FEATURE_ID]).toEqual(setup);
+});
+
+it("filters inherited speeds when a draft changes lead model and all speeds on a legacy host", async () => {
+  state.hostSupportsTeam = true;
+  state.hostSupportsWorkerSpeed = true;
+  const workflow: AgentFeature = {
+    id: "workflow_mode",
+    label: "Workflow",
+    type: "select",
+    value: "standard",
+    options: ["standard", "team"].map((id) => ({ id, label: id })),
+  };
+  state.listProviderFeatures.mockResolvedValue({ features: [workflow] });
+  setModels([catalogModel("priority", [speed]), catalogModel("limited", [legacy])]);
+  const setup = defaultTeamSetup();
+  setup.workers[0]!.speed = "ultrafast";
+  setup.workers.push({
+    id: crypto.randomUUID(),
+    name: "Pinned",
+    modelId: "priority",
+    speed: "fast",
+  });
+  await render("priority");
+  act(() => {
+    result.setFeatureValue("workflow_mode", "team");
+    result.setFeatureValue(TEAM_SETUP_FEATURE_ID, setup);
+  });
+  expect(result.featureValues?.[TEAM_SETUP_FEATURE_ID]).toEqual(setup);
+  await render("limited");
+  expect(result.featureValues?.[TEAM_SETUP_FEATURE_ID]).not.toHaveProperty("workers.0.speed");
+  expect(result.featureValues?.[TEAM_SETUP_FEATURE_ID]).toHaveProperty("workers.1.speed", "fast");
+  state.hostSupportsWorkerSpeed = false;
+  await render("limited");
+  expect(result.featureValues?.[TEAM_SETUP_FEATURE_ID]).toHaveProperty(
+    "workers.1.modelId",
+    "priority",
+  );
+  expect(result.featureValues?.[TEAM_SETUP_FEATURE_ID]).not.toHaveProperty("workers.1.speed");
 });
 
 describe("draft catalog speed controls", () => {

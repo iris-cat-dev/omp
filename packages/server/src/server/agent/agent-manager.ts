@@ -38,6 +38,7 @@ import {
 import {
   isTeamCodexModel,
   TEAM_SETUP_FEATURE_ID,
+  TEAM_WORKER_FAST_MODE,
   TEAM_WORKER_LABEL,
   TeamSetupSchema,
 } from "@omp-desktop/protocol/agent-team";
@@ -1040,6 +1041,11 @@ export class AgentManager {
                 cwd: lead.cwd,
                 modeId: "full",
                 model: worker.modelId!,
+                ...(worker.requestedSpeed && {
+                  featureValues: {
+                    [OMP_FAST_MODE_FEATURE_ID]: TEAM_WORKER_FAST_MODE[worker.requestedSpeed],
+                  },
+                }),
                 ...(worker.thinkingOptionId ? { thinkingOptionId: worker.thinkingOptionId } : {}),
                 proxyPolicy: lead.config?.proxyPolicy,
               };
@@ -1061,6 +1067,15 @@ export class AgentManager {
             });
         if (workerProvider === "omp" && agent.runtimeInfo?.model !== worker.modelId)
           throw new Error(`Worker did not start with its assigned model: ${worker.modelId}`);
+        if (worker.requestedSpeed) {
+          if (workerProvider !== "omp" || !worker.modelId || !agent.session?.verifyTeamWorkerSpeed)
+            throw new Error(`Cannot verify Worker speed: ${worker.requestedSpeed}`);
+          await agent.session.verifyTeamWorkerSpeed(
+            worker.modelId,
+            TEAM_WORKER_FAST_MODE[worker.requestedSpeed],
+          );
+          return worker.requestedSpeed;
+        }
       },
       streamWorker: (ticket, assignment, brief) =>
         this.streamAgent(ticket.workerId, assignment, {
@@ -1896,6 +1911,7 @@ export class AgentManager {
     if (!teamSelected && features && Object.hasOwn(features, TEAM_SETUP_FEATURE_ID)) {
       throw new Error("Initial Team setup requires the Team workflow");
     }
+    let storedConfig: AgentSessionConfig;
     if (teamSelected) {
       if (
         options.sourceKind !== "user" ||
@@ -1922,13 +1938,19 @@ export class AgentManager {
       ) {
         throw new Error("A Team lead Codex account requires an explicit OMP Codex model");
       }
-      await this.teamService.configure(resolvedAgentId, setup);
       const featureValues = { ...features };
       delete featureValues[TEAM_SETUP_FEATURE_ID];
-      config = { ...config, featureValues };
+      // Validate inherited Worker speeds against the same resolved model we launch.
+      storedConfig = await this.normalizeConfig({ ...config, featureValues }, { env: options.env });
+      await this.teamService.configure(resolvedAgentId, setup, {
+        provider: config.provider,
+        modelId: storedConfig.model ?? null,
+        thinkingOptionId: storedConfig.thinkingOptionId ?? null,
+      });
+    } else {
+      storedConfig = await this.normalizeConfig(config, { env: options.env });
     }
     await this.deleteAgentState(resolvedAgentId);
-    const storedConfig = await this.normalizeConfig(config, { env: options.env });
     this.requireEnabledProvider(storedConfig.provider);
     const client = await this.requireAvailableClient({
       provider: storedConfig.provider,
@@ -7844,6 +7866,13 @@ export class AgentManager {
           config.model !== worker.modelId)
       )
         throw new Error(TEAM_WORKER_MANAGED);
+      if (worker?.requestedSpeed) {
+        // Restore the assignment, not a cached presentation value from the session.
+        config.featureValues = {
+          ...config.featureValues,
+          [OMP_FAST_MODE_FEATURE_ID]: TEAM_WORKER_FAST_MODE[worker.requestedSpeed],
+        };
+      }
       const teamState = teamSelected ? await this.teamService.store.read(agentId) : null;
       if (teamSelected && !teamState) throw new Error("Team configuration not found");
       const accountId =

@@ -7,6 +7,7 @@ import {
   type TeamRequest,
   type TeamSetup,
   type TeamView,
+  type TeamWorkerProvider,
 } from "@omp-desktop/protocol/agent-team";
 import type { SessionOutboundMessage } from "../../messages.js";
 import { TeamSession } from "../../session/team/team-session.js";
@@ -40,6 +41,18 @@ const unavailable = {
   int: 99,
 } satisfies OmpModel;
 const models: OmpModel[] = [standard, routineSecond, complex, routineFirst, unscored, unavailable];
+const tieredCodex = {
+  provider: "openai-codex",
+  id: "tiered",
+  api: "openai-codex-responses",
+  serviceTiers: ["priority", "ultrafast"],
+} satisfies OmpModel;
+const fastOnlyCodex = {
+  ...tieredCodex,
+  id: "fast-only",
+  serviceTiers: ["priority"],
+  int: 30,
+} satisfies OmpModel;
 const manualProfile = { id: randomUUID(), name: "Verifier", modelId: modelId(unscored) };
 const manualSetup: TeamSetup = {
   workers: [{ id: manualProfile.id, name: "Worker", modelId: modelId(standard) }],
@@ -59,7 +72,12 @@ function assignment(key: string, overrides: Partial<TeamAssignment> = {}): TeamA
   } as TeamAssignment;
 }
 
-type Dispatched = { workerId: string; modelId: string };
+interface Dispatched {
+  workerId: string;
+  provider: TeamWorkerProvider;
+  modelId: string | null;
+}
+
 async function dispatch(turn: NativeTurn, ...assignments: TeamAssignment[]): Promise<Dispatched[]> {
   return (await hostResult<{ assignments: Dispatched[] }>(turn, "team_dispatch", { assignments }))
     .assignments;
@@ -69,6 +87,10 @@ function worker(view: TeamView, id: string) {
   const row = view.cycle?.workers.find((candidate) => candidate.id === id);
   if (!row) throw new Error(`Worker ${id} is missing from Team ${view.leadId}`);
   return row;
+}
+
+function allWorkersRunning({ cycle }: TeamView): boolean {
+  return !!cycle?.workers.length && cycle.workers.every(({ phase }) => phase === "running");
 }
 
 async function startSummaryWorker(fixture: TeamFixture, key: string) {
@@ -157,6 +179,340 @@ describe("OMP Team over the Desktop daemon", () => {
       );
       const leadId = await fixture.createLead(setup);
       expect((await runtime.turn(leadId)).desktopTeamAccountId).toBeNull();
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  test.each([undefined, "default"])(
+    "resolves the OMP lead model before validating inherited speed (model: %s)",
+    async (model) => {
+      const fixture = await createTeamFixture([fastOnlyCodex]);
+      const { client, runtime, cwd } = fixture;
+      try {
+        const setup: TeamSetup = {
+          ...manualSetup,
+          workers: [{ ...manualProfile, modelId: null, speed: "fast" }],
+        };
+        const lead = await client.createAgent({
+          provider: "omp",
+          cwd,
+          ...(model !== undefined && { model }),
+          initialPrompt: "Coordinate the sample notes.",
+          featureValues: { workflow_mode: "team", team_setup: setup },
+        });
+        await getTeam(client, { op: "watch", leadId: lead.id });
+        const [inherited] = await dispatch(await runtime.turn(lead.id), assignment("inherited"));
+        const running = await waitForTeam(client, lead.id, allWorkersRunning);
+        expect(worker(running, inherited!.workerId)).toMatchObject({
+          modelId: modelId(fastOnlyCodex),
+          modelSelection: "inherit",
+          effectiveSpeed: "fast",
+        });
+      } finally {
+        await fixture.close();
+      }
+    },
+  );
+
+  test("isolates Fast, Ultrafast, Standard and unset speeds in one dispatch", async () => {
+    const fixture = await createTeamFixture([tieredCodex], { ultrafastAvailable: true });
+    const { client, runtime } = fixture;
+    try {
+      expect(client.getLastServerInfoMessage()?.features?.ompTeamWorkerSpeed).toBe(true);
+      const profile = { ...manualProfile, modelId: modelId(tieredCodex), speed: "fast" } as const;
+      const native = { id: randomUUID(), name: "Native", modelId: modelId(tieredCodex) };
+      const leadId = await fixture.createLead({ ...manualSetup, workers: [profile, native] });
+      const lead = await runtime.turn(leadId);
+      // A boolean Fast preference would preserve this tier instead of switching to priority.
+      runtime.setInitialFastModeTier("ultrafast");
+      const override = assignment("accelerated", { speed: "ultrafast" });
+      const batch = await dispatch(
+        lead,
+        assignment("profile-default"),
+        override,
+        assignment("opt-out", { speed: "standard" }),
+        assignment("native", { profileId: native.id }),
+      );
+      const running = await waitForTeam(client, leadId, allWorkersRunning);
+      expect(lead.session.state.fastModeActive).toBe(false);
+      const turns = await Promise.all(batch.map(({ workerId }) => runtime.turn(workerId)));
+      expect(
+        turns.map(({ fastModeTier, fastModeActive }) => [fastModeTier, fastModeActive]),
+      ).toEqual([
+        ["priority", true],
+        ["ultrafast", true],
+        [null, false],
+        ["ultrafast", true],
+      ]);
+      expect(
+        batch.map(({ workerId }) => {
+          const row = worker(running, workerId);
+          return [row.requestedSpeed, row.effectiveSpeed];
+        }),
+      ).toEqual([
+        ["fast", "fast"],
+        ["ultrafast", "ultrafast"],
+        ["standard", "standard"],
+        [undefined, undefined],
+      ]);
+      const workerId = batch[1]!.workerId;
+      expect(await hostResult(lead, "team_list", { workerId })).toMatchObject({
+        profiles: [profile, native],
+        workers: [{ id: workerId, requestedSpeed: "ultrafast", effectiveSpeed: "ultrafast" }],
+      });
+      await expect(client.setAgentFeature(workerId, "fast_mode", "off")).rejects.toThrow(
+        /controlled by its Team|Team Worker/i,
+      );
+      await hostReject(
+        turns[0]!,
+        "team_dispatch",
+        {
+          assignments: [assignment("delegate", { files: [], readOnly: true, speed: "ultrafast" })],
+        },
+        /speed/i,
+      );
+      expect(await dispatch(lead, override)).toEqual([batch[1]]);
+      await hostReject(
+        lead,
+        "team_dispatch",
+        { assignments: [{ ...override, speed: "fast" }] },
+        /already used with different input/i,
+      );
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  test("rejects the whole batch when a routed model lacks the requested speed", async () => {
+    const ultraOnly = { ...tieredCodex, id: "ultra-only", serviceTiers: ["ultrafast"], int: 80 };
+    const fixture = await createTeamFixture([fastOnlyCodex, ultraOnly, standard], {
+      ultrafastAvailable: true,
+    });
+    const { client, runtime } = fixture;
+    try {
+      const inherited = randomUUID();
+      const agy = randomUUID();
+      const unsupported = randomUUID();
+      const leadId = await fixture.createLead({
+        workers: [
+          { ...manualProfile, modelId: modelId(fastOnlyCodex) },
+          { id: randomUUID(), name: "Complex", modelId: modelId(ultraOnly), speed: "ultrafast" },
+          { id: inherited, name: "Lead model", modelId: null, speed: "fast" },
+          { id: agy, name: "Agy", provider: "antigravity", modelId: null },
+          { id: unsupported, name: "No tiers", modelId: modelId(standard) },
+        ],
+        modelRouting: "score",
+      });
+      const lead = await runtime.turn(leadId);
+      const first = assignment("first", { profileId: inherited });
+      const scored = assignment("scored", { profileId: "auto", difficulty: "complex" });
+      const rejectBatch = async (invalid: TeamAssignment, error: RegExp) => {
+        await hostReject(lead, "team_dispatch", { assignments: [first, invalid] }, error);
+        expect((await getTeam(client, { op: "get", leadId })).cycle?.workers).toEqual([]);
+      };
+      await rejectBatch({ ...scored, speed: "fast" }, /scored.*ultra-only.*speed fast/i);
+      await rejectBatch(
+        assignment("inherited", { profileId: inherited, speed: "ultrafast" }),
+        /inherited.*fast-only.*ultrafast/i,
+      );
+      await rejectBatch(
+        assignment("external", { profileId: agy, speed: "fast" }),
+        /external.*antigravity.*fast/i,
+      );
+      await rejectBatch(
+        assignment("unsupported", { profileId: unsupported, speed: "standard" }),
+        /unsupported.*fixture\/medium.*standard/i,
+      );
+
+      runtime.setInitialFastModeTier(null);
+      const [fromLead, fromScore, external] = await dispatch(
+        lead,
+        first,
+        scored,
+        assignment("external", { profileId: agy }),
+      );
+      const running = await waitForTeam(client, leadId, allWorkersRunning);
+      expect(worker(running, fromLead!.workerId)).toMatchObject({
+        modelId: modelId(fastOnlyCodex),
+        modelSelection: "inherit",
+        effectiveSpeed: "fast",
+      });
+      expect(worker(running, fromScore!.workerId)).toMatchObject({
+        modelId: modelId(ultraOnly),
+        modelSelection: { kind: "score", difficulty: "complex", score: 80 },
+        effectiveSpeed: "ultrafast",
+      });
+      expect((await runtime.turn(fromLead!.workerId)).fastModeTier).toBe("priority");
+      expect((await runtime.turn(fromScore!.workerId)).fastModeTier).toBe("ultrafast");
+      const agyTurn = await fixture.antigravity.turn(external!.workerId);
+      expect(agyTurn.config.featureValues?.fast_mode).toBeUndefined();
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  test("revalidates speed-only edits without changing the saved profile on rejection", async () => {
+    const fixture = await createTeamFixture([fastOnlyCodex], { ultrafastAvailable: true });
+    const { client, runtime } = fixture;
+    try {
+      const profile = { ...manualProfile, modelId: modelId(fastOnlyCodex) };
+      const setup: TeamSetup = { ...manualSetup, workers: [{ ...profile, speed: "fast" }] };
+      const leadId = await fixture.createLead(setup);
+      const lead = await runtime.turn(leadId);
+      await hostResult(lead, "team_finish", { summary: "Ready for configuration." });
+      await lead.finish("Ready for configuration.");
+      const completed = await waitForTeam(
+        client,
+        leadId,
+        ({ cycle }) => cycle?.phase === "completed",
+      );
+      const update = { op: "setup", leadId, expectedRevision: completed.revision } as const;
+      await expect(
+        getTeam(client, {
+          ...update,
+          setup: { ...setup, workers: [{ ...profile, speed: "ultrafast" }] },
+        }),
+      ).rejects.toThrow(/Verifier.*fast-only.*ultrafast/i);
+      expect((await getTeam(client, { op: "get", leadId })).setup).toEqual(setup);
+      const saved = await getTeam(client, {
+        ...update,
+        setup: { ...setup, workers: [{ ...profile, speed: "standard" }] },
+      });
+      expect(saved.setup.workers[0]!.speed).toBe("standard");
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  test("Reviewers using an ordinary profile take only explicitly assigned speeds", async () => {
+    const fixture = await createTeamFixture([tieredCodex], { ultrafastAvailable: true });
+    const { client, runtime } = fixture;
+    try {
+      const leadId = await fixture.createLead({
+        ...manualSetup,
+        workers: [{ ...manualProfile, modelId: modelId(tieredCodex), speed: "fast" }],
+      });
+      const lead = await runtime.turn(leadId);
+      const [implicit, explicit] = await dispatch(
+        lead,
+        assignment("audit", { role: "reviewer", reviewFocus: "Scope", files: [] }),
+        assignment("verify", {
+          role: "reviewer",
+          reviewFocus: "Correctness",
+          files: [],
+          speed: "ultrafast",
+        }),
+      );
+      const running = await waitForTeam(client, leadId, allWorkersRunning);
+      expect((await runtime.turn(implicit!.workerId)).fastModeActive).toBe(false);
+      expect((await runtime.turn(explicit!.workerId)).fastModeTier).toBe("ultrafast");
+      expect(worker(running, implicit!.workerId)).not.toHaveProperty("requestedSpeed");
+      expect(worker(running, implicit!.workerId)).not.toHaveProperty("effectiveSpeed");
+      expect(worker(running, explicit!.workerId)).toMatchObject({
+        requestedSpeed: "ultrafast",
+        effectiveSpeed: "ultrafast",
+      });
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  test("blocks a live follow-up when the native tier is no longer active", async () => {
+    const fixture = await createTeamFixture([tieredCodex], { ultrafastAvailable: true });
+    const { client, runtime } = fixture;
+    try {
+      const leadId = await fixture.createLead({
+        ...manualSetup,
+        workers: [{ ...manualProfile, modelId: modelId(tieredCodex) }],
+      });
+      const lead = await runtime.turn(leadId);
+      const [{ workerId }] = await dispatch(lead, assignment("implement", { speed: "ultrafast" }));
+      const running = await waitForTeam(client, leadId, allWorkersRunning);
+      expect(worker(running, workerId).effectiveSpeed).toBe("ultrafast");
+      const first = await runtime.turn(workerId);
+      await first.finish("Implemented.");
+      await waitForTeam(client, leadId, (view) => worker(view, workerId).phase === "completed");
+
+      // The saved preference and tier are unchanged. Only a fresh native read detects the loss.
+      first.session.state = { ...first.session.state, fastModeActive: false };
+      await hostResult(lead, "team_followup", {
+        workerId,
+        key: "verify",
+        assignment: "Verify the implementation.",
+      });
+      const failed = await waitForTeam(
+        client,
+        leadId,
+        (view) => worker(view, workerId).phase === "failed",
+      );
+      expect(worker(failed, workerId)).toMatchObject({
+        requestedSpeed: "ultrafast",
+        error: expect.stringMatching(/ultrafast/i),
+      });
+      expect(worker(failed, workerId)).not.toHaveProperty("effectiveSpeed");
+      expect(runtime.turns.filter(({ agentId }) => agentId === workerId)).toEqual([first]);
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  test("retains speed on follow-up and verifies it before each resumed prompt", async () => {
+    const fixture = await createTeamFixture([tieredCodex], { ultrafastAvailable: true });
+    try {
+      const leadId = await fixture.createLead({
+        ...manualSetup,
+        workers: [{ ...manualProfile, modelId: modelId(tieredCodex), speed: "ultrafast" }],
+      });
+      const lead = await fixture.runtime.turn(leadId);
+      const [fast, ultra] = await dispatch(
+        lead,
+        assignment("override", { speed: "fast" }),
+        assignment("profile"),
+      );
+      const workerId = fast!.workerId;
+      await waitForTeam(fixture.client, leadId, allWorkersRunning);
+      const first = await fixture.runtime.turn(workerId);
+      expect((await fixture.runtime.turn(ultra!.workerId)).fastModeTier).toBe("ultrafast");
+      await first.finish("Delivered.");
+      await waitForTeam(
+        fixture.client,
+        leadId,
+        (view) => worker(view, workerId).phase === "completed",
+      );
+      const followup = { workerId, key: "verify", assignment: "Check the delivery." };
+      await hostReject(lead, "team_followup", { ...followup, speed: "standard" }, /speed/i);
+      await hostResult(lead, "team_followup", followup);
+      const second = await fixture.runtime.turn(workerId, 2);
+      expect(second.session).toBe(first.session);
+      expect(second.fastModeTier).toBe("priority");
+      await waitForTeam(fixture.client, leadId, allWorkersRunning);
+
+      await fixture.restart([{ ...tieredCodex, serviceTiers: ["priority"] }]);
+      const { client, runtime } = fixture;
+      runtime.setInitialFastModeTier(null);
+      const restored = await getTeam(client, { op: "watch", leadId });
+      expect(restored.setup.workers[0]!.speed).toBe("ultrafast");
+      expect(worker(restored, workerId).requestedSpeed).toBe("fast");
+      expect(worker(restored, ultra!.workerId).effectiveSpeed).toBe("ultrafast");
+      await getTeam(client, { op: "resume", leadId });
+      const resumed = await runtime.turn(workerId);
+      expect(resumed.launch.session).toBe(first.session.state.sessionFile);
+      expect(resumed.fastModeTier).toBe("priority");
+      const settled = await waitForTeam(
+        client,
+        leadId,
+        (view) =>
+          worker(view, workerId).phase === "running" &&
+          worker(view, ultra!.workerId).phase === "failed",
+      );
+      expect(worker(settled, workerId).effectiveSpeed).toBe("fast");
+      expect(worker(settled, ultra!.workerId)).toMatchObject({
+        requestedSpeed: "ultrafast",
+        error: expect.stringMatching(/ultrafast/i),
+      });
+      expect(worker(settled, ultra!.workerId)).not.toHaveProperty("effectiveSpeed");
+      expect(runtime.turns.some(({ agentId }) => agentId === ultra!.workerId)).toBe(false);
     } finally {
       await fixture.close();
     }
@@ -609,14 +965,15 @@ describe("OMP Team over the Desktop daemon", () => {
         const reply = await hostCall(lead, "team_dispatch", { assignments: [args] });
         expect(reply.isError).toBe(true);
         const item = reply.result.content[0];
-        if (item?.type !== "text") throw new Error("Expected a tool validation error");
+        if (item?.type !== "text" || typeof item.text !== "string")
+          throw new Error("Expected a tool validation error");
         expect(JSON.parse(item.text)).toMatchObject([{ path: ["assignments", 0, field], message }]);
       }
 
       // Strict providers use null for unused optional fields. The corrected request
       // can reuse the rejected key, and a replay with omitted fields returns it.
       const recovered = await hostResult(lead, "team_dispatch", {
-        assignments: [{ ...candidate, role: null, reviewFocus: null }],
+        assignments: [{ ...candidate, role: null, reviewFocus: null, speed: null }],
       });
       expect(await hostResult(lead, "team_dispatch", { assignments: [candidate] })).toEqual(
         recovered,
@@ -1377,11 +1734,7 @@ describe("OMP Team over the Desktop daemon", () => {
       expect(runtime.turns.map(({ agentId }) => agentId).sort()).toEqual(
         [leadId, first!.workerId, second!.workerId].sort(),
       );
-      const beforeLeadSettled = await waitForTeam(
-        client,
-        leadId,
-        (view) => view.cycle?.workers.every(({ phase }) => phase === "running") === true,
-      );
+      const beforeLeadSettled = await waitForTeam(client, leadId, allWorkersRunning);
 
       const leadTools = lead.session.hostToolSetRequests.flat().map(({ name }) => name);
       expect(leadTools).toContain("team_list");
@@ -2294,7 +2647,9 @@ describe("OMP Team over the Desktop daemon", () => {
       // Worker finishes and cycle completes on cycle #1 (still the original cycle).
       await workerTurn.finish("Done with worker-1.");
       const finalReview = await runtime.turn(leadId, 4);
-      await hostResult(finalReview, "team_finish", { summary: "Completed with user collaboration." });
+      await hostResult(finalReview, "team_finish", {
+        summary: "Completed with user collaboration.",
+      });
       await finalReview.finish("Completed with user collaboration.");
       const completed = await waitForTeam(
         client,
@@ -2502,11 +2857,13 @@ describe("OMP Team over the Desktop daemon", () => {
       await fixture.close();
     }
 
-    const fixture2 = await createTeamFixture(models);
+    const fixture2 = await createTeamFixture([...models, tieredCodex], {
+      ultrafastAvailable: true,
+    });
     try {
       const agyProfileId = "00000000-0000-4000-8000-0000000000d1";
       const agyProfile2Id = "00000000-0000-4000-8000-0000000000d2";
-      const dedicatedReviewer = modelId(complex);
+      const dedicatedReviewer = modelId(tieredCodex);
       const leadId = await fixture2.createLead({
         reviewerModelId: dedicatedReviewer,
         reviewerThinkingOptionId: "high",
@@ -2536,6 +2893,7 @@ describe("OMP Team over the Desktop daemon", () => {
           profileId: agyProfile2Id,
           role: "reviewer",
           reviewFocus: "security",
+          speed: "ultrafast",
           files: [],
           readOnly: true,
         }),
@@ -2543,6 +2901,12 @@ describe("OMP Team over the Desktop daemon", () => {
       expect(impl?.provider).toBe("antigravity");
       expect(rev1).toMatchObject({ provider: "omp", modelId: dedicatedReviewer });
       expect(rev2).toMatchObject({ provider: "omp", modelId: dedicatedReviewer });
+      const queued = await getTeam(fixture2.client, { op: "get", leadId });
+      expect(worker(queued, rev2!.workerId)).toMatchObject({
+        phase: "queued",
+        requestedSpeed: "ultrafast",
+      });
+      expect(worker(queued, rev2!.workerId)).not.toHaveProperty("effectiveSpeed");
       await lead.finish("Dispatched agy impl and two dedicated OMP reviewers.");
 
       const agyTurn = await fixture2.antigravity.turn(impl!.workerId);
@@ -2552,6 +2916,8 @@ describe("OMP Team over the Desktop daemon", () => {
         fixture2.runtime.turn(rev1!.workerId),
         fixture2.runtime.turn(rev2!.workerId),
       ]);
+      expect(rev1Turn.fastModeActive).toBe(false);
+      expect(rev2Turn.fastModeTier).toBe("ultrafast");
       const reviewerLaunches = fixture2.runtime.recordedLaunches.filter(
         (launch) => launch.model === dedicatedReviewer,
       );
@@ -2568,7 +2934,9 @@ describe("OMP Team over the Desktop daemon", () => {
       await rev2Turn.finish("Security passed.");
 
       const finalTurn = await fixture2.runtime.turn(leadId, 2);
-      await hostResult(finalTurn, "team_finish", { summary: "Agy implementation passed both dedicated reviews." });
+      await hostResult(finalTurn, "team_finish", {
+        summary: "Agy implementation passed both dedicated reviews.",
+      });
       await finalTurn.finish("Done.");
       const done = await waitForTeam(
         fixture2.client,

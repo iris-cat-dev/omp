@@ -14,9 +14,9 @@ import {
   resolveOmpBackgroundJobsExtensionPath,
   resolveOmpImageSettingsExtensionPath,
   resolveOmpServiceTierExtensionPath,
-  OMP_SERVICE_TIER_TOKEN_ENV,
   startOmpRpcSession,
 } from "./cli-runtime.js";
+import { OMP_SERVICE_TIER_TOKEN_ENV } from "./service-tier-extension.js";
 import { resolveOmpRuntimeHelperPath } from "./sdk-host-command.js";
 import {
   assertOmpNativeImageSettings,
@@ -151,7 +151,8 @@ export class OmpSdkRuntime implements OmpRuntime {
     }
     const installation = await resolveOmpSdkInstallation(runtimeSettings, env);
     const command = await resolveOmpSdkHostCommand();
-    const serviceTierToken = randomUUID();
+    const serviceTierToken =
+      input.desktopTeamWorker && !input.enableTeamWorkerSpeed ? "" : randomUUID();
     const launch: OmpRuntimeLaunch = {
       cwd: input.cwd,
       argv: [...command],
@@ -174,7 +175,8 @@ export class OmpSdkRuntime implements OmpRuntime {
       input,
       this.options.localModelBridge,
     );
-    const extensions = input.sandbox ? [] : [resolveOmpServiceTierExtensionPath()];
+    const extensions =
+      input.sandbox || input.desktopTeamWorker ? [] : [resolveOmpServiceTierExtensionPath()];
     const credentialManagement = input.providerApiKeyManagement && !input.sandbox;
     if (credentialManagement) {
       extensions.push(resolveOmpRuntimeHelperPath("provider-api-key-extension", import.meta.url));
@@ -289,8 +291,7 @@ export class OmpSdkRuntime implements OmpRuntime {
       });
       if (
         enableNativeBtw &&
-        (runtimeSettings?.ompSdkPath !== undefined ||
-          input.env?.[OMP_SDK_ROOT_ENV] === undefined)
+        (runtimeSettings?.ompSdkPath !== undefined || input.env?.[OMP_SDK_ROOT_ENV] === undefined)
       ) {
         // A session-specific SDK override cannot change the provider's cold capability.
         this.configuredBtwSupport = !!session.btw;
@@ -394,6 +395,7 @@ export class OmpSdkRuntime implements OmpRuntime {
       desktopPluginPrompts: !input.sandbox && !input.desktopTeamWorker,
       desktopPlanMode: !input.sandbox && !input.noSession && !input.desktopTeamWorker,
       desktopTeamWorker: input.desktopTeamWorker,
+      enableTeamWorkerSpeed: input.enableTeamWorkerSpeed || undefined,
       desktopTeamAccountId: input.desktopTeamAccountId,
       thinkingOptionId: input.thinkingOptionId,
       session: input.session,

@@ -223,10 +223,8 @@ describe("native OMP service tier control", () => {
 
   test("does not claim that missing APIs, thrown setters, or ignored updates succeeded", () => {
     const { api, tiers } = createNative();
-    expect(readNativeServiceTier({ on: vi.fn() }, model).available).toBe(false);
-    expect(() => applyNativeServiceTier({ on: vi.fn() }, model, model, "ultrafast")).toThrow(
-      "unavailable",
-    );
+    expect(readNativeServiceTier({}, model).available).toBe(false);
+    expect(() => applyNativeServiceTier({}, model, model, "ultrafast")).toThrow("unavailable");
     vi.mocked(api.setServiceTier!).mockImplementationOnce(() => {
       throw new Error("Native failure");
     });

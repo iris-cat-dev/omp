@@ -11,8 +11,10 @@ import {
   isTeamCodexModel,
   TEAM_SETUP_FEATURE_ID,
   TeamSetupSchema,
+  teamWorkerSpeedOptions,
 } from "@omp-desktop/protocol/agent-team";
 import { FAST_MODE_FEATURE_ID } from "@/agent-controls/policy";
+import { compatibleWorkerSpeeds, supportsWorkerSpeed } from "@/team/worker-speed";
 import { useHostFeature } from "@/runtime/host-features";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { mergeProviderPreferences, useFormPreferences } from "./use-form-preferences";
@@ -135,6 +137,7 @@ export function useDraftAgentFeatures(input: DraftAgentFeatureInput): DraftAgent
   const ompBaseModel = isOmp ? (selectedModel?.id ?? modelId?.trim() ?? null) : null;
   const codexAccountModel = isTeamCodexModel("omp", ompBaseModel) ? ompBaseModel : null;
   const {
+    client,
     isConnected,
     hostCanTeam,
     baseResponse,
@@ -310,10 +313,23 @@ export function useDraftAgentFeatures(input: DraftAgentFeatureInput): DraftAgent
         : featureValues,
     [featureValues, i18n.language, i18n.resolvedLanguage, isOmp],
   );
-  const effectiveFeatureValues = resolveEffectiveDraftFeatureValues(
-    provider,
-    localizedFeatureValues,
-  );
+  // Drafts can change host or lead model without reopening the Team editor.
+  const speedSupported = supportsWorkerSpeed(client);
+  const effectiveFeatureValues = useMemo(() => {
+    const values = resolveEffectiveDraftFeatureValues(provider, localizedFeatureValues);
+    if (!values?.[TEAM_SETUP_FEATURE_ID]) return values;
+    const setup = TeamSetupSchema.safeParse(values[TEAM_SETUP_FEATURE_ID]).data;
+    if (!setup) return values;
+    const leadOptions = teamWorkerSpeedOptions(provider ?? undefined, selectedModel?.metadata);
+    const omp = providerEntries?.find((entry) => entry.provider === "omp");
+    const compatible = compatibleWorkerSpeeds(setup, (worker) => {
+      if (!speedSupported || worker.provider === "antigravity") return undefined;
+      if (worker.modelId === null) return leadOptions;
+      const model = omp?.models?.find(({ id }) => id === worker.modelId);
+      return teamWorkerSpeedOptions("omp", model?.metadata);
+    });
+    return compatible === setup ? values : { ...values, [TEAM_SETUP_FEATURE_ID]: compatible };
+  }, [localizedFeatureValues, provider, providerEntries, selectedModel, speedSupported]);
   const setFeatureValue = useCallback(
     (featureId: string, value: unknown) => {
       if (featureId === WORKFLOW_MODE_FEATURE_ID && value === "goal" && !isOmp) return;
@@ -598,6 +614,7 @@ function useDraftFeatureQueries(
   }, [refetchAccounts, refetchBase, refetchModel]);
   const activeFullQuery = needsModelProbe ? featuresQuery : baseFeaturesQuery;
   return {
+    client,
     isConnected,
     hostCanTeam,
     baseResponse,

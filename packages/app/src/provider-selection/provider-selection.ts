@@ -1,3 +1,4 @@
+import { teamWorkerSpeedOptions, type TeamWorkerSpeed } from "@omp-desktop/protocol/agent-team";
 import type {
   AgentMode,
   AgentModelDefinition,
@@ -34,6 +35,7 @@ export interface ProviderSelectionModelRow {
   contextWindowMaxTokens?: number;
   intelligenceScore?: number;
   thinkingOptions?: AgentModelDefinition["thinkingOptions"];
+  speedOptions?: readonly TeamWorkerSpeed[];
 }
 
 function buildModelRowKey(provider: string, modelId: string): string {
@@ -75,6 +77,7 @@ function buildModelRows(
       typeof model.metadata?.providerName === "string"
         ? model.metadata.providerName.trim() || undefined
         : undefined;
+    const speedOptions = teamWorkerSpeedOptions(provider, model.metadata);
     return {
       favoriteKey: buildModelRowKey(provider, model.id),
       provider,
@@ -97,6 +100,7 @@ function buildModelRows(
         ? { intelligenceScore: model.intelligenceScore }
         : {}),
       ...(model.thinkingOptions?.length ? { thinkingOptions: model.thinkingOptions } : {}),
+      ...(speedOptions.length ? { speedOptions } : {}),
     };
   });
 }

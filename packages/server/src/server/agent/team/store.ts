@@ -18,6 +18,7 @@ import {
   TeamReviewReportSchema,
   TeamWorkerPhaseSchema,
   TeamWorkerProviderSchema,
+  TeamWorkerSpeedSchema,
   type TeamPresetLibrary,
   type TeamSetup,
 } from "@omp-desktop/protocol/agent-team";
@@ -33,6 +34,8 @@ const workerSchema = z
     modelId: z.string().min(1).nullable(),
     accountId: TeamAccountIdSchema.optional(),
     thinkingOptionId: z.string().min(1).max(80).nullable().optional(),
+    requestedSpeed: TeamWorkerSpeedSchema.optional(),
+    effectiveSpeed: TeamWorkerSpeedSchema.optional(),
     modelSelection: TeamModelSelectionSchema,
     name: z.string(),
     assignment: z.string(),

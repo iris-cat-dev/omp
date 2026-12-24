@@ -1852,6 +1852,7 @@ export class PaseoWebSocketServer {
               ompTeamTaskAssignments: true,
               ompTeamCollaboration: true,
               ompTeamExternalWorkers: true,
+              ompTeamWorkerSpeed: true,
             }
           : {}),
         // COMPAT(workspaceTextSearch): added 2026-09-08, remove gate after 2027-03-08.

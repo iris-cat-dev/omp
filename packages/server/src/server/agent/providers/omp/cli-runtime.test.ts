@@ -24,7 +24,10 @@ import type { OmpRuntimeLaunch, OmpRuntimeRetirement } from "./runtime.js";
 import type { ProviderRuntimeSettings } from "../../provider-launch-config.js";
 import { streamOmpHistory } from "./history.js";
 import { ompHistoryRuntimeSettings } from "./test-utils/history-sdk.js";
-import desktopServiceTier, { type NativeServiceTierApi } from "./service-tier-extension.js";
+import desktopServiceTier, {
+  createServiceTierBridge,
+  type NativeServiceTierApi,
+} from "./service-tier-extension.js";
 
 import { JsonlRpcProcess } from "../jsonl-rpc-process.js";
 type OmpChild = ChildProcessWithoutNullStreams & {
@@ -908,6 +911,95 @@ describe("OMP CLI runtime", () => {
     } finally {
       await session.close();
     }
+  });
+
+  describe("native tier control without slash commands", () => {
+    async function open(desktopTeam?: "worker" | "lead-capable") {
+      const child = createOmpChild();
+      const model = {
+        provider: "openai-codex",
+        id: "gpt-6.1-sol",
+        api: "openai-codex-responses",
+        serviceTiers: ["priority", "ultrafast"],
+      };
+      const tiers: Record<string, string | undefined> = {};
+      replyToCommands(child, (command) =>
+        command.type === "get_available_commands"
+          ? { commands: [] }
+          : {
+              model,
+              desktopTeamWorker: true,
+              approvalMode: "yolo",
+              isStreaming: false,
+              isCompacting: false,
+              sessionId: "worker-tier",
+              fastModeEnabled: !!tiers.openai,
+              fastModeActive: !!tiers.openai,
+              messageCount: 0,
+              queuedMessageCount: 0,
+            },
+      );
+      const serviceTierToken = "private-worker-tier";
+      const session = await startOmpRpcSession({
+        launch: { cwd: "/workspace/project", argv: ["omp"] },
+        desktopTeam,
+        serviceTierToken,
+        logger: pino({ level: "silent" }),
+        spawnProcess: () => child,
+      });
+      vi.stubEnv("OMP_DESKTOP_SERVICE_TIER_TOKEN", serviceTierToken);
+      const bridge = createServiceTierBridge({
+        getServiceTiers: () => tiers,
+        setServiceTier: (family, tier) => {
+          tiers[family] = tier;
+        },
+      });
+      const output = vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
+        child.stdout.write(String(chunk));
+        return true;
+      });
+      try {
+        await bridge.start({ model });
+      } finally {
+        output.mockRestore();
+        vi.unstubAllEnvs();
+      }
+      return { session, model, tiers, bridge };
+    }
+
+    test("an SDK Worker writes and reads Ultra only for its advertised model", async () => {
+      const { session, model, bridge } = await open("worker");
+      try {
+        expect(await session.getCommands()).toEqual([]);
+        expect(await session.getState()).toMatchObject({ ultrafastSupported: true });
+        await session.setFastModeTier("ultrafast", model);
+        expect(await session.getState()).toMatchObject({
+          fastModeTier: "ultrafast",
+          fastModeActive: true,
+        });
+        model.serviceTiers = ["priority"];
+        expect(await session.getState()).toMatchObject({ ultrafastSupported: false });
+        await expect(session.setFastModeTier("ultrafast", model)).rejects.toThrow(/unavailable/);
+      } finally {
+        bridge.stop();
+        await session.close();
+      }
+    });
+
+    test.each([undefined, "lead-capable"] as const)(
+      "a claimed Worker flag cannot enable Ultra on an untrusted role (%s)",
+      async (role) => {
+        const { session, model, tiers, bridge } = await open(role);
+        try {
+          expect(await session.getState()).toMatchObject({ ultrafastSupported: false });
+          await expect(session.setFastModeTier("ultrafast", model)).rejects.toThrow(/native/);
+          expect(tiers.openai).toBeUndefined();
+        } finally {
+          bridge.stop();
+          await session.close();
+        }
+      },
+    );
   });
 
   test.each(["openai-responses", "openai-completions"])(
