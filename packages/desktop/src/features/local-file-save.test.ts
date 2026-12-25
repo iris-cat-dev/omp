@@ -1,6 +1,17 @@
 import { EventEmitter } from "node:events";
 import type * as FsPromises from "node:fs/promises";
-import { mkdtemp, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import {
+  link,
+  lstat,
+  mkdtemp,
+  readdir,
+  readFile,
+  rename,
+  rm,
+  symlink,
+  utimes,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -19,7 +30,7 @@ vi.mock("electron", () => ({
 vi.mock("electron-log/main", () => ({ default: { warn: vi.fn() } }));
 vi.mock("node:fs/promises", async (original) => {
   const fs = await original<typeof FsPromises>();
-  return { ...fs, rename: vi.fn(fs.rename) };
+  return { ...fs, link: vi.fn(fs.link), lstat: vi.fn(fs.lstat), rename: vi.fn(fs.rename) };
 });
 
 const windows: EventEmitter[] = [];
@@ -99,6 +110,91 @@ describe("local file save", () => {
     }
   });
 
+  it("does not overwrite a file that appeared after the dialog", async () => {
+    const owner = caller();
+    const { saveId } = await owner.begin();
+    await writeFile(target, "created elsewhere");
+    await expect(owner.commit(saveId, Uint8Array.of(1))).rejects.toThrow(/^FILE_SAVE_CONFLICT$/);
+    expect(await readFile(target, "utf8")).toBe("created elsewhere");
+    expect(await readdir(directory)).toEqual(["原文.md"]);
+  });
+
+  it.each(["edited", "replaced"])("preserves a file %s after the dialog", async (change) => {
+    const owner = caller();
+    await writeFile(target, "original");
+    const timestamp = new Date("2000-01-01T00:00:00Z");
+    await utimes(target, timestamp, timestamp);
+    const { saveId } = await owner.begin();
+    if (change === "edited") {
+      await writeFile(target, "modified");
+    } else {
+      const replacement = join(directory, "replacement");
+      await writeFile(replacement, "modified");
+      await utimes(replacement, timestamp, timestamp);
+      await rename(replacement, target);
+    }
+    await expect(owner.commit(saveId, Uint8Array.of(1))).rejects.toThrow(/^FILE_SAVE_CONFLICT$/);
+    expect(await readFile(target, "utf8")).toBe("modified");
+    expect(await readdir(directory)).toEqual(["原文.md"]);
+  });
+
+  it("does not recreate a file removed after the dialog", async () => {
+    const owner = caller();
+    await writeFile(target, "original");
+    const { saveId } = await owner.begin();
+    await rm(target);
+    await expect(owner.commit(saveId, Uint8Array.of(1))).rejects.toThrow(/^FILE_SAVE_CONFLICT$/);
+    expect(await readdir(directory)).toEqual([]);
+  });
+
+  it.skipIf(process.platform === "win32")("does not follow a selected symlink", async () => {
+    const original = join(directory, "original");
+    await writeFile(original, "original");
+    await symlink(original, target);
+    await expect(caller().begin()).rejects.toThrow(/^FILE_SAVE_CONFLICT$/);
+    expect((await lstat(target)).isSymbolicLink()).toBe(true);
+    expect(await readFile(original, "utf8")).toBe("original");
+  });
+
+  it("does not let two windows both replace the same version", async () => {
+    const first = caller();
+    const second = caller();
+    await writeFile(target, "original");
+    const firstChoice = await first.begin();
+    const secondChoice = await second.begin();
+    const started = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const fs = await vi.importActual<typeof FsPromises>("node:fs/promises");
+    vi.mocked(rename).mockImplementationOnce(async (source, destination) => {
+      started.resolve();
+      await resume.promise;
+      await fs.rename(source, destination);
+    });
+    const pending = first.commit(firstChoice.saveId, Uint8Array.of(1));
+    await started.promise;
+    try {
+      await expect(second.commit(secondChoice.saveId, Uint8Array.of(2))).rejects.toThrow(
+        /^FILE_SAVE_CONFLICT$/,
+      );
+      expect(await readFile(target, "utf8")).toBe("original");
+    } finally {
+      resume.resolve();
+      await pending;
+    }
+    expect(await readFile(target)).toEqual(Buffer.of(1));
+    expect(await readdir(directory)).toEqual(["原文.md"]);
+  });
+
+  it("redacts snapshot errors and fails closed if hard links are unsupported", async () => {
+    const owner = caller();
+    vi.mocked(lstat).mockRejectedValueOnce(new Error(`EACCES: ${target}`));
+    await expect(owner.begin()).rejects.toThrow(/^FILE_SAVE_FAILED$/);
+    const { saveId } = await owner.begin();
+    vi.mocked(link).mockRejectedValueOnce(new Error(`ENOTSUP: ${target}`));
+    await expect(owner.commit(saveId, Uint8Array.of(1))).rejects.toThrow(/^FILE_SAVE_FAILED$/);
+    expect(await readdir(directory)).toEqual([]);
+  });
+
   it("preserves the original and removes the temporary file if replacement fails", async () => {
     const owner = caller();
     await writeFile(target, "original");
@@ -128,6 +224,7 @@ describe("local file save", () => {
     await other.abort(saveId);
     await owner.commit(saveId, Uint8Array.of(1));
     expect(await readFile(target)).toEqual(Buffer.of(1));
+    expect(await readdir(directory)).toEqual(["原文.md"]);
   });
 
   it("invalidates pending dialogs and completed choices on navigation", async () => {

@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { open, rename, unlink } from "node:fs/promises";
+import type { BigIntStats } from "node:fs";
+import { link, lstat, open, rename, unlink } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { types } from "node:util";
 import { app, dialog, ipcMain, type IpcMainInvokeEvent, type WebContents } from "electron";
@@ -24,20 +25,79 @@ function suggestedName(input: unknown): string {
   return name;
 }
 
-async function writeAtomically(target: string, bytes: Uint8Array): Promise<void> {
-  const temporary = join(dirname(target), `.omp-${randomUUID()}.tmp`);
+interface SaveDestination {
+  id: string;
+  path: string;
+  original: BigIntStats | null;
+  expires: number;
+}
+
+class SaveConflict extends Error {}
+
+function throwSaveError(error: unknown): never {
+  // Native filesystem errors include the private destination path.
+  throw new Error(error instanceof SaveConflict ? "FILE_SAVE_CONFLICT" : "FILE_SAVE_FAILED");
+}
+
+async function snapshot(path: string): Promise<BigIntStats | null> {
+  const info = await lstat(path, { bigint: true }).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  });
+  if (info && !info.isFile()) throw new SaveConflict();
+  return info;
+}
+
+// Guard check + rename across windows, including aliases of the same file.
+const replacing = new Set<string>();
+
+async function replaceUnchanged(temporary: string, path: string, original: BigIntStats) {
+  const identity = `${original.dev}:${original.ino}`;
+  if (replacing.has(identity)) throw new SaveConflict();
+  replacing.add(identity);
+  try {
+    const current = await snapshot(path);
+    if (
+      !current ||
+      current.dev !== original.dev ||
+      current.ino !== original.ino ||
+      current.ctimeNs !== original.ctimeNs ||
+      current.mtimeNs !== original.mtimeNs ||
+      current.size !== original.size
+    )
+      throw new SaveConflict();
+    // Never unlink the destination, even when Windows refuses to replace a locked file.
+    await rename(temporary, path);
+  } finally {
+    replacing.delete(identity);
+  }
+}
+
+async function writeAtomically(
+  { path, original }: SaveDestination,
+  bytes: Uint8Array,
+): Promise<void> {
+  const temporary = join(dirname(path), `.omp-${randomUUID()}.tmp`);
   const file = await open(temporary, "wx", 0o600);
+  let renamed = false;
   try {
     try {
       await file.writeFile(Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength));
     } finally {
       await file.close();
     }
-    // Never unlink the destination, even when Windows refuses to replace a locked file.
-    await rename(temporary, target);
-  } catch (error) {
-    await unlink(temporary);
-    throw error;
+    if (original) {
+      await replaceUnchanged(temporary, path, original);
+      renamed = true;
+    } else {
+      // Publish only if still absent. A rename fallback could overwrite a newly created file.
+      await link(temporary, path).catch((error: NodeJS.ErrnoException) => {
+        if (error.code === "EEXIST") throw new SaveConflict();
+        throw error;
+      });
+    }
+  } finally {
+    if (!renamed) await unlink(temporary);
   }
 }
 
@@ -57,7 +117,7 @@ function callerWindow({ sender, senderFrame }: IpcMainInvokeEvent) {
 interface SaveRequest {
   frame: Electron.WebFrameMain;
   documentVersion: number;
-  destination?: { id: string; path: string; expires: number };
+  destination?: SaveDestination;
   release: () => void;
 }
 
@@ -97,18 +157,24 @@ export function registerLocalFileSaveHandlers(): void {
           : name;
       const result = await dialog.showSaveDialog(parent, { defaultPath });
       if (result.canceled || !result.filePath) return null;
-      if (
-        active.get(sender) !== request ||
-        callerWindow(event) !== parent ||
-        sender.mainFrame !== request.frame ||
-        getMainWindowDocumentVersion(parent) !== documentVersion
-      )
-        throw new Error("INVALID_SAVE_SENDER");
+      const assertCurrent = () => {
+        if (
+          active.get(sender) !== request ||
+          callerWindow(event) !== parent ||
+          sender.mainFrame !== request.frame ||
+          getMainWindowDocumentVersion(parent) !== documentVersion
+        )
+          throw new Error("INVALID_SAVE_SENDER");
+      };
+      assertCurrent();
+      const original = await snapshot(result.filePath).catch(throwSaveError);
+      assertCurrent();
       const saveId = randomUUID();
       timer = setTimeout(release, SAVE_TIMEOUT_MS);
       request.destination = {
         id: saveId,
         path: result.filePath,
+        original,
         expires: Date.now() + SAVE_TIMEOUT_MS,
       };
       return { saveId, fileName: basename(result.filePath) };
@@ -117,7 +183,7 @@ export function registerLocalFileSaveHandlers(): void {
     }
   });
 
-  function consume(event: IpcMainInvokeEvent, saveId: unknown): string | undefined {
+  function consume(event: IpcMainInvokeEvent, saveId: unknown): SaveDestination | undefined {
     const parent = callerWindow(event);
     const request = active.get(event.sender);
     const destination = request?.destination;
@@ -129,7 +195,7 @@ export function registerLocalFileSaveHandlers(): void {
       Date.now() >= destination.expires
     )
       return;
-    return destination.path;
+    return destination;
   }
 
   ipcMain.handle("omp:local-file-save:abort", (event, saveId: unknown) => {
@@ -141,11 +207,6 @@ export function registerLocalFileSaveHandlers(): void {
     if (!types.isUint8Array(bytes) || !types.isArrayBuffer(bytes.buffer))
       throw new Error("INVALID_FILE_BYTES");
     if (bytes.byteLength > MAX_SAVE_BYTES) throw new Error("FILE_TOO_LARGE");
-    try {
-      await writeAtomically(target, bytes);
-    } catch {
-      // Native filesystem errors include the private destination path.
-      throw new Error("FILE_SAVE_FAILED");
-    }
+    await writeAtomically(target, bytes).catch(throwSaveError);
   });
 }

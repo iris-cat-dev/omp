@@ -2879,6 +2879,13 @@ test("listDirectory sends a list file explorer request and returns directory ent
               size: 12,
               modifiedAt: "2026-05-02T00:00:00.000Z",
             },
+            {
+              name: "index.ts ",
+              path: "src/index.ts",
+              kind: "file",
+              size: 12,
+              modifiedAt: "2026-05-02T00:00:00.000Z",
+            },
           ],
         },
         file: null,
@@ -3157,6 +3164,14 @@ function lastFileTransfer(mock: {
   };
 }
 
+test("legacy hosts cannot silently substitute a trimmed sibling during save", async () => {
+  const { client, mock } = await connectFileReader();
+  await expect(client.readFileBinary("/tmp", " notes.md")).rejects.toThrow(
+    "EXACT_FILE_PATH_REQUIRED",
+  );
+  expect(mock.sent).toEqual([]);
+});
+
 test("readFile rejects truncated binary transfers instead of padding them with zeros", async () => {
   const { client, mock } = await connectFileReader();
   const response = client.readFile("/tmp", "short.bin");
@@ -3185,6 +3200,80 @@ test("readFileBinary preserves split UTF-8 BOM, CRLF and arbitrary bytes across 
   text.end();
   await expect(binaryRead).resolves.toEqual(binary);
   await expect(textRead).resolves.toEqual(markdown);
+});
+
+test("readFileBinary renews its idle timeout on the header and each accepted chunk", async () => {
+  useHeartbeatClock();
+  const { client, mock } = await connectFileReader();
+  const baselineTimers = vi.getTimerCount();
+  const response = client.readFileBinary("/tmp", "slow.bin");
+  const transfer = lastFileTransfer(mock);
+  await vi.advanceTimersByTimeAsync(45_000);
+  transfer.begin(2);
+  await vi.advanceTimersByTimeAsync(45_000);
+  transfer.chunk(Uint8Array.of(1));
+  await vi.advanceTimersByTimeAsync(45_000);
+  transfer.chunk(Uint8Array.of(2));
+  await vi.advanceTimersByTimeAsync(45_000);
+  transfer.end();
+  await expect(response).resolves.toEqual(Uint8Array.of(1, 2));
+  expect(vi.getTimerCount()).toBe(baselineTimers);
+});
+
+test("readFileBinary times out after a minute without progress despite empty chunks", async () => {
+  useHeartbeatClock();
+  const { client, mock } = await connectFileReader();
+  const baselineTimers = vi.getTimerCount();
+  const rejected = vi.fn();
+  void client.readFileBinary("/tmp", "stalled.bin").catch(rejected);
+  const transfer = lastFileTransfer(mock);
+  transfer.begin(2);
+  await vi.advanceTimersByTimeAsync(30_000);
+  transfer.chunk(Uint8Array.of(1));
+  await vi.advanceTimersByTimeAsync(59_999);
+  transfer.chunk(new Uint8Array());
+  expect(rejected).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(rejected).toHaveBeenCalledWith(
+    expect.objectContaining({ message: expect.stringMatching(/timeout/i) }),
+  );
+  expect(vi.getTimerCount()).toBe(baselineTimers);
+});
+
+test("readFileBinary stops after nine minutes even with continuous progress", async () => {
+  useHeartbeatClock();
+  const { client, mock } = await connectFileReader();
+  const baselineTimers = vi.getTimerCount();
+  const rejected = vi.fn();
+  void client.readFileBinary("/tmp", "trickle.bin").catch(rejected);
+  const transfer = lastFileTransfer(mock);
+  transfer.begin(18);
+  for (let i = 0; i < 17; i++) {
+    await vi.advanceTimersByTimeAsync(30_000);
+    transfer.chunk(Uint8Array.of(i));
+  }
+  await vi.advanceTimersByTimeAsync(29_999);
+  expect(rejected).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(rejected).toHaveBeenCalledWith(
+    expect.objectContaining({ message: expect.stringMatching(/timeout/i) }),
+  );
+  expect(vi.getTimerCount()).toBe(baselineTimers);
+});
+
+test("readFile retains the fixed preview timeout even with binary progress", async () => {
+  useHeartbeatClock();
+  const { client, mock } = await connectFileReader();
+  const rejected = vi.fn();
+  void client.readFile("/tmp", "preview.bin").catch(rejected);
+  const transfer = lastFileTransfer(mock);
+  transfer.begin(2);
+  await vi.advanceTimersByTimeAsync(30_000);
+  transfer.chunk(Uint8Array.of(1));
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(rejected).toHaveBeenCalledWith(
+    expect.objectContaining({ message: expect.stringMatching(/timeout/i) }),
+  );
 });
 
 test("readFileBinary accepts an empty binary transfer without a chunk", async () => {

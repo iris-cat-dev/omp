@@ -33,6 +33,16 @@ describe("normalizeWorkspaceFileLocation", () => {
     });
   });
 
+  it("keeps a file distinct from its trimmed sibling when opening a tab", () => {
+    const path = " notes.md ";
+    const location = normalizeWorkspaceFileLocation({ path });
+    expect(location?.path).toBe(path);
+    expect(resolveWorkspaceFilePaths({ path, workspaceRoot: "/repo" })).toEqual({
+      relativePath: path,
+      absolutePath: "/repo/ notes.md ",
+    });
+  });
+
   it("rejects empty paths", () => {
     expect(normalizeWorkspaceFileLocation({ path: " " })).toBeNull();
   });

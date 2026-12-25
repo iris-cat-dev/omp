@@ -78,6 +78,8 @@ Use a WebSocket URL ending in `/ws`, such as `ws://127.0.0.1:6767/ws`. Pass `pas
 
 The internal `DaemonClient.readFileBinary(cwd, path, maxBytes?)` reads the original bytes over the current session, including any BOM and line endings. It returns a `Uint8Array` and buffers at most 50 MiB per read. A positive integer `maxBytes` can lower that limit. Oversized files fail with `FILE_TOO_LARGE`; a host that returns legacy inline content instead of binary frames fails with `BINARY_TRANSFER_REQUIRED`. Use `readFile` when legacy preview content is acceptable.
 
+Binary saves time out after 60 seconds without a valid header or non-empty chunk, or after nine minutes in total. This does not extend preview or other RPC deadlines. Explorer paths retain leading and trailing whitespace. For hosts without `exactFileExplorerPaths`, ambiguous reads fail with `EXACT_FILE_PATH_REQUIRED` and directory entries whose path names a different file are omitted.
+
 ## Stability
 
 The high-level API exported from `@omp-desktop/client` is the supported SDK surface. The SDK and daemon remain protocol-compatible across versions, but newly added capabilities can require a newer daemon.

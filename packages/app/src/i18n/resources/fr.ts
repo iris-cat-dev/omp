@@ -2099,11 +2099,12 @@ export const fr: TranslationResources = {
     showApp: "Afficher OMP Desktop",
   },
   downloads: {
+    saveLocalPending: "Enregistrement d’un fichier sur votre appareil…",
+    saveLocalConflict: "La destination a changé. Choisissez à nouveau où enregistrer le fichier.",
     saveLocalSuccess: "Le fichier {{fileName}} a été enregistré localement.",
     saveLocalFailed: "Impossible d’enregistrer le fichier localement.",
     saveLocalTooLarge: "Seuls les fichiers de 50 MiB ou moins peuvent être enregistrés localement.",
-    saveLocalUnsupported:
-      "Mettez à jour le serveur vers une version prenant en charge le transfert d’octets bruts.",
+    saveLocalUnsupported: "Mettez à jour le serveur pour enregistrer ce fichier en toute sécurité.",
     requestTokenFailed: "Échec de la demande du jeton de téléchargement.",
     hostUnavailable: "L'hôte de téléchargement n'est pas disponible.",
     cancelled: "Le téléchargement a été annulé.",

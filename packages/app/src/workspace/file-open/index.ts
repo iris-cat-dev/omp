@@ -22,8 +22,8 @@ export function normalizeWorkspaceFileLocation(
     return null;
   }
 
-  const path = location.path.trim().replace(/\\/g, "/");
-  if (!path) {
+  const path = location.path.replace(/\\/g, "/");
+  if (!path.trim()) {
     return null;
   }
 
@@ -145,9 +145,9 @@ export function resolveWorkspaceFilePaths(input: {
   path: string;
   workspaceRoot: string;
 }): ResolvedWorkspaceFilePaths | null {
-  const filePath = input.path.trim().replace(/\\/g, "/");
+  const filePath = input.path.replace(/\\/g, "/");
   const workspaceRoot = normalizeAbsolutePath(input.workspaceRoot.trim().replace(/\\/g, "/"));
-  if (!filePath || !workspaceRoot) {
+  if (!filePath.trim() || !workspaceRoot) {
     return null;
   }
   const prefix = workspaceRoot.endsWith("/") ? workspaceRoot : `${workspaceRoot}/`;

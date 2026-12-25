@@ -2043,10 +2043,12 @@ export const ar: TranslationResources = {
     showApp: "إظهار OMP Desktop",
   },
   downloads: {
+    saveLocalPending: "جارٍ حفظ ملف على جهازك…",
+    saveLocalConflict: "تغيّر الملف الوجهة. اختر موقع الحفظ من جديد.",
     saveLocalSuccess: "تم حفظ {{fileName}} محليًا.",
     saveLocalFailed: "تعذّر حفظ الملف محليًا.",
     saveLocalTooLarge: "لا يمكن حفظ ملفات يزيد حجمها عن 50 MiB محليًا.",
-    saveLocalUnsupported: "حدّث الخادم إلى إصدار يدعم نقل البايتات الخام.",
+    saveLocalUnsupported: "حدّث الخادم لحفظ هذا الملف بأمان.",
     requestTokenFailed: "فشل طلب رمز التنزيل.",
     hostUnavailable: "مضيف التنزيل غير متاح.",
     cancelled: "تم إلغاء التنزيل.",

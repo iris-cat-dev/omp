@@ -1063,6 +1063,7 @@ interface PendingBinaryFileRead {
   cwd: string;
   path: string;
   maxBytes?: number;
+  resetIdleTimeout?: () => void;
   transfer?: {
     metadata: FileBegin["metadata"];
     received: number;
@@ -1143,6 +1144,9 @@ const LIVENESS_HEARTBEAT_INTERVAL_MS = 10_000;
 const LIVENESS_HEARTBEAT_TIMEOUT_MS = 15_000;
 const LIVENESS_FAILURE_RECONNECT_THRESHOLD = 2;
 const MAX_BINARY_FILE_BYTES = 50 * 1024 * 1024;
+const BINARY_FILE_IDLE_TIMEOUT_MS = 60_000;
+// Leave time to commit the download within the desktop's ten-minute save grant.
+const BINARY_FILE_READ_TIMEOUT_MS = 9 * 60_000;
 const FILE_TOO_LARGE_MESSAGE = "File is too large to display";
 
 /** Default timeout for waiting for connection before sending queued messages */
@@ -5579,9 +5583,16 @@ export class DaemonClient {
     target: { cwd: string; path: string } | WorkspaceFileTarget,
     mode: "list" | "file",
     requestId?: string,
-    acceptBinary = false,
-    maxBytes?: number,
+    read?: { maxBytes?: number; timeout?: number },
   ): Promise<FileExplorerPayload> {
+    // Older daemons trim the path and can silently read a different sibling.
+    if (
+      "cwd" in target &&
+      target.path !== target.path.trim() &&
+      !this.lastServerInfoMessage?.features?.exactFileExplorerPaths
+    ) {
+      throw new Error("EXACT_FILE_PATH_REQUIRED");
+    }
     const location =
       "workspaceId" in target
         ? {
@@ -5596,10 +5607,11 @@ export class DaemonClient {
       message: {
         ...location,
         mode,
-        ...(acceptBinary ? { acceptBinary: true } : {}),
-        ...(maxBytes ? { maxBytes } : {}),
+        ...(read ? { acceptBinary: true } : {}),
+        ...(read?.maxBytes ? { maxBytes: read.maxBytes } : {}),
       },
       responseType: "file_explorer_response",
+      timeout: read?.timeout,
     });
   }
 
@@ -5614,6 +5626,14 @@ export class DaemonClient {
     }
     if (!payload.directory) {
       throw new Error("Directory listing unavailable.");
+    }
+    if (!this.lastServerInfoMessage?.features?.exactFileExplorerPaths) {
+      // Legacy listings can expose two different names with the very same path.
+      // Never offer actions on an entry whose path names a different file.
+      const entries = payload.directory.entries.filter(
+        (entry) => entry.name === entry.path.slice(entry.path.lastIndexOf("/") + 1),
+      );
+      return { ...payload.directory, entries };
     }
     return payload.directory;
   }
@@ -5657,15 +5677,25 @@ export class DaemonClient {
       path: target.path,
       maxBytes,
     };
+    let idleTimer: ReturnType<typeof setTimeout> | undefined;
+    if (binaryOnly) {
+      const onIdle = () =>
+        this.rejectWaitersForRequestId(
+          resolvedRequestId,
+          new Error(`Timeout waiting for binary file data (${BINARY_FILE_IDLE_TIMEOUT_MS}ms)`),
+        );
+      pending.resetIdleTimeout = () => {
+        clearTimeout(idleTimer);
+        idleTimer = setTimeout(onIdle, BINARY_FILE_IDLE_TIMEOUT_MS);
+      };
+      pending.resetIdleTimeout();
+    }
     this.pendingBinaryFileReads.set(resolvedRequestId, pending);
     try {
-      const payload = await this.requestFileExplorer(
-        target,
-        "file",
-        resolvedRequestId,
-        true,
+      const payload = await this.requestFileExplorer(target, "file", resolvedRequestId, {
         maxBytes,
-      );
+        timeout: binaryOnly ? BINARY_FILE_READ_TIMEOUT_MS : undefined,
+      });
       if (scoped && payload.errorCode === "not_found") return null;
       if (payload.error !== null) {
         if (binaryOnly && payload.error === FILE_TOO_LARGE_MESSAGE) {
@@ -5687,6 +5717,7 @@ export class DaemonClient {
       }
       return legacyExplorerFileToBytes(payload.file);
     } finally {
+      clearTimeout(idleTimer);
       this.pendingBinaryFileReads.delete(resolvedRequestId);
     }
   }
@@ -8210,6 +8241,7 @@ export class DaemonClient {
         // Keep unbounded readFile compatible without allocating an arbitrarily large claimed size.
         buffer: size <= MAX_BINARY_FILE_BYTES ? new Uint8Array(size) : [],
       };
+      pending.resetIdleTimeout?.();
       return;
     }
 
@@ -8218,6 +8250,7 @@ export class DaemonClient {
     }
     const { buffer, received, metadata } = transfer;
     if (frame.opcode === FileTransferOpcode.FileChunk) {
+      if (frame.payload.byteLength === 0) return;
       const next = received + frame.payload.byteLength;
       if (maxBytes !== undefined && next > maxBytes) {
         return this.finishBinaryFileRead(requestId, FILE_TOO_LARGE_MESSAGE);
@@ -8226,8 +8259,9 @@ export class DaemonClient {
         return this.finishBinaryFileRead(requestId, "Binary file size mismatch.");
       }
       if (buffer instanceof Uint8Array) buffer.set(frame.payload, received);
-      else if (frame.payload.byteLength > 0) buffer.push(frame.payload);
+      else buffer.push(frame.payload);
       transfer.received = next;
+      pending.resetIdleTimeout?.();
       return;
     }
 

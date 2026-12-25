@@ -2056,10 +2056,12 @@ export const ko: TranslationResources = {
     showApp: "OMP Desktop 표시",
   },
   downloads: {
+    saveLocalPending: "파일을 기기에 저장하는 중…",
+    saveLocalConflict: "대상 파일이 변경되었습니다. 저장 위치를 다시 선택하세요.",
     saveLocalSuccess: "{{fileName}} 파일을 로컬에 저장했습니다.",
     saveLocalFailed: "파일을 로컬에 저장하지 못했습니다.",
     saveLocalTooLarge: "50 MiB 이하의 파일만 로컬에 저장할 수 있습니다.",
-    saveLocalUnsupported: "원본 바이트 전송을 지원하는 버전으로 서버를 업데이트하세요.",
+    saveLocalUnsupported: "이 파일을 안전하게 저장하려면 서버를 업데이트하세요.",
     requestTokenFailed: "다운로드 토큰을 요청하지 못했습니다.",
     hostUnavailable: "다운로드 호스트를 사용할 수 없습니다.",
     cancelled: "다운로드가 취소되었습니다.",

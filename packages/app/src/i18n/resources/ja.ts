@@ -2066,10 +2066,12 @@ export const ja: TranslationResources = {
     showApp: "OMP Desktopを表示",
   },
   downloads: {
+    saveLocalPending: "ファイルをローカルに保存しています…",
+    saveLocalConflict: "保存先のファイルが変更されました。保存先を再度選択してください。",
     saveLocalSuccess: "{{fileName}} をローカルに保存しました。",
     saveLocalFailed: "ファイルをローカルに保存できませんでした。",
     saveLocalTooLarge: "ローカルに保存できるのは 50 MiB 以下のファイルのみです。",
-    saveLocalUnsupported: "サーバーを生のバイト列の転送に対応したバージョンに更新してください。",
+    saveLocalUnsupported: "このファイルを安全に保存するには、サーバーを更新してください。",
     requestTokenFailed: "ダウンロードトークンのリクエストに失敗しました。",
     hostUnavailable: "ダウンロードホストが利用できません。",
     cancelled: "ダウンロードがキャンセルされました。",

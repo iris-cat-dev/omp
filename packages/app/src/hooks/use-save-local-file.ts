@@ -10,7 +10,13 @@ let saving = false;
 function saveErrorKey(error: unknown) {
   const message = error instanceof Error ? error.message : String(error);
   if (message.includes("FILE_TOO_LARGE")) return "downloads.saveLocalTooLarge";
-  if (message.includes("BINARY_TRANSFER_REQUIRED")) return "downloads.saveLocalUnsupported";
+  if (message.includes("FILE_SAVE_CONFLICT")) return "downloads.saveLocalConflict";
+  if (
+    message.includes("BINARY_TRANSFER_REQUIRED") ||
+    message.includes("EXACT_FILE_PATH_REQUIRED")
+  ) {
+    return "downloads.saveLocalUnsupported";
+  }
   return "downloads.saveLocalFailed";
 }
 
@@ -24,13 +30,17 @@ export function useSaveLocalFile(client: DaemonClient | null | undefined) {
       return undefined;
     }
     return async (cwd: string, path: string, fileName: string) => {
-      if (saving) return;
+      if (saving) {
+        toast.show(t("downloads.saveLocalPending"), { variant: "info" });
+        return;
+      }
       saving = true;
       try {
         const target = await beginSaveLocalFile(fileName);
         if (!target) return;
         let committed = false;
         try {
+          toast.show(t("downloads.saveLocalPending"), { variant: "info", durationMs: null });
           // Never serialize the editor draft or preview: read the saved file after confirmation.
           const bytes = await client.readFileBinary(cwd, path);
           await commitSaveLocalFile(target.saveId, bytes);

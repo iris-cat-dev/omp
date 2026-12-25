@@ -2096,11 +2096,12 @@ export const ptBR: TranslationResources = {
     showApp: "Mostrar OMP Desktop",
   },
   downloads: {
+    saveLocalPending: "Salvando um arquivo no dispositivo…",
+    saveLocalConflict: "O destino mudou. Escolha novamente onde salvar o arquivo.",
     saveLocalSuccess: "O arquivo {{fileName}} foi salvo localmente.",
     saveLocalFailed: "Não foi possível salvar o arquivo localmente.",
     saveLocalTooLarge: "Só é possível salvar localmente arquivos de até 50 MiB.",
-    saveLocalUnsupported:
-      "Atualize o servidor para uma versão compatível com a transferência de bytes brutos.",
+    saveLocalUnsupported: "Atualize o servidor para salvar este arquivo com segurança.",
     requestTokenFailed: "Falha ao solicitar token de download.",
     hostUnavailable: "Host de download indisponível.",
     cancelled: "Download cancelado.",

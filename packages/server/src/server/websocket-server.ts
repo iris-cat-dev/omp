@@ -1971,6 +1971,7 @@ export class PaseoWebSocketServer {
         fsEntryOps: true,
         fsDirectoryWatch: true,
         scopedWorkspaceFiles: true,
+        exactFileExplorerPaths: true,
         // COMPAT(fsEntryMove): added in v0.3.2, remove gate after 2027-03-10.
         fsEntryMove: true,
         // COMPAT(fsEntryDuplicate): added in v0.3.0, remove gate after 2027-02-09.

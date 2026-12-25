@@ -2267,10 +2267,12 @@ export const en = {
     showApp: "Show OMP Desktop",
   },
   downloads: {
+    saveLocalPending: "Saving a file to your device…",
+    saveLocalConflict: "The destination changed. Choose where to save the file again.",
     saveLocalSuccess: "Saved {{fileName}} locally.",
     saveLocalFailed: "Could not save the file locally.",
     saveLocalTooLarge: "Only files up to 50 MiB can be saved locally.",
-    saveLocalUnsupported: "Update the server to a version that supports raw byte transfers.",
+    saveLocalUnsupported: "Update the server to save this file safely.",
     requestTokenFailed: "Failed to request download token.",
     hostUnavailable: "Download host is unavailable.",
     cancelled: "Download was cancelled.",

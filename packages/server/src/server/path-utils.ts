@@ -20,11 +20,13 @@ export function expandUserPath(value: string): string {
 }
 
 export function resolvePathFromBase(baseCwd: string, requestedPath: string): string {
-  const trimmed = requestedPath.trim();
-  if (hasHomePrefix(trimmed) || isAbsolute(trimmed)) {
-    return expandUserPath(trimmed);
-  }
-  return resolve(baseCwd, trimmed);
+  return resolveFilePathFromBase(baseCwd, requestedPath.trim());
+}
+
+// Explorer entries come from the filesystem, not a user input field.
+export function resolveFilePathFromBase(baseCwd: string, filePath: string): string {
+  if (hasHomePrefix(filePath)) return resolve(homedir(), filePath.slice(2));
+  return isAbsolute(filePath) ? resolve(filePath) : resolve(baseCwd, filePath);
 }
 
 export function isSameOrDescendantPath(basePath: string, candidatePath: string): boolean {

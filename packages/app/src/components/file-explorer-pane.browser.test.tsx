@@ -387,6 +387,7 @@ describe("saving workspace files locally", () => {
   it.each([
     ["FILE_TOO_LARGE", "downloads.saveLocalTooLarge"],
     ["BINARY_TRANSFER_REQUIRED", "downloads.saveLocalUnsupported"],
+    ["EXACT_FILE_PATH_REQUIRED", "downloads.saveLocalUnsupported"],
     ["disconnected", "downloads.saveLocalFailed"],
   ])("aborts a failed read: %s", async (reason, key) => {
     fixture.readFileBinary.mockRejectedValueOnce(new Error(`daemon: ${reason}`));
@@ -397,13 +398,19 @@ describe("saving workspace files locally", () => {
     expect(fixture.toastError).toHaveBeenCalledExactlyOnceWith(key);
   });
 
-  it("aborts a failed commit without reporting success", async () => {
-    fixture.commitSaveLocalFile.mockRejectedValueOnce(new Error("FILE_SAVE_FAILED"));
+  it.each([
+    ["FILE_SAVE_FAILED", "downloads.saveLocalFailed"],
+    ["FILE_SAVE_CONFLICT", "downloads.saveLocalConflict"],
+  ])("aborts a failed commit without reporting success: %s", async (error, key) => {
+    fixture.commitSaveLocalFile.mockRejectedValueOnce(new Error(`Error invoking IPC: ${error}`));
     const { save } = await openFileActions();
     await act(async () => userEvent.click(save!));
     expect(fixture.abortSaveLocalFile).toHaveBeenCalledExactlyOnceWith("save");
-    expect(fixture.toastError).toHaveBeenCalledExactlyOnceWith("downloads.saveLocalFailed");
-    expect(fixture.toastShow).not.toHaveBeenCalled();
+    expect(fixture.toastError).toHaveBeenCalledExactlyOnceWith(key);
+    expect(fixture.toastShow).not.toHaveBeenCalledWith(
+      "downloads.saveLocalSuccess",
+      expect.anything(),
+    );
   });
 
   it("keeps direct download available alongside save on mixed hosts", async () => {

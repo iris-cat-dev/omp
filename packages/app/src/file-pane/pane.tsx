@@ -70,14 +70,6 @@ interface FilePreviewBodyProps {
 
 type TextExplorerFile = ExplorerFile & { kind: "text" };
 
-function trimNonEmpty(value: string | null | undefined): string | null {
-  if (typeof value !== "string") {
-    return null;
-  }
-  const trimmed = value.trim();
-  return trimmed.length > 0 ? trimmed : null;
-}
-
 function formatFileSize({ size }: { size: number }): string {
   if (size < 1024) {
     return `${size} B`;
@@ -248,16 +240,13 @@ export function FilePane({
     (state) => state.sessions[serverId]?.serverInfo?.features?.workspaceFileEditing === true,
   );
   const normalizedWorkspaceRoot = useMemo(() => workspaceRoot.trim(), [workspaceRoot]);
-  const normalizedFilePath = useMemo(() => trimNonEmpty(location.path), [location.path]);
   const readTarget = useMemo(
     () =>
-      normalizedFilePath
-        ? resolveFilePreviewReadTarget({
-            path: normalizedFilePath,
-            workspaceRoot: normalizedWorkspaceRoot,
-          })
-        : null,
-    [normalizedFilePath, normalizedWorkspaceRoot],
+      resolveFilePreviewReadTarget({
+        path: location.path,
+        workspaceRoot: normalizedWorkspaceRoot,
+      }),
+    [location.path, normalizedWorkspaceRoot],
   );
 
   // Re-read the file when this pane becomes visible again (#445). `isActive`

@@ -2222,10 +2222,12 @@ export const zhCN: TranslationResources = {
     showApp: "显示 OMP Desktop",
   },
   downloads: {
+    saveLocalPending: "正在将文件保存到本地…",
+    saveLocalConflict: "目标文件已变动，请重新选择保存位置。",
     saveLocalSuccess: "已将 {{fileName}} 保存到本地。",
     saveLocalFailed: "保存到本地失败。",
     saveLocalTooLarge: "只能另存不超过 50 MiB 的文件。",
-    saveLocalUnsupported: "请将服务端升级到支持原始字节传输的版本。",
+    saveLocalUnsupported: "请升级远程服务端后再另存此文件。",
     requestTokenFailed: "请求下载 token 失败。",
     hostUnavailable: "下载 Host 不可用。",
     cancelled: "下载已取消。",

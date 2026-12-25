@@ -91,6 +91,38 @@ test(
   TEST_TIMEOUT_MS,
 );
 
+test.skipIf(process.platform === "win32")(
+  "listing and saving keep sibling files with leading or trailing spaces distinct",
+  async () => {
+    daemon = await createTestPaseoDaemon({ mcpEnabled: false, pluginsEnabled: false });
+    const client = new DaemonClient({
+      url: `ws://127.0.0.1:${daemon.port}/ws`,
+      clientId: "exact-file-reader",
+      reconnect: { enabled: false },
+    });
+    const cwd = mkdtempSync(join(tmpdir(), "paseo-exact-file-"));
+    temporaryDirectories.push(cwd);
+    const files: Record<string, string> = {
+      "notes.md": "plain",
+      " notes.md": "leading",
+      "notes.md ": "trailing",
+    };
+    for (const [name, contents] of Object.entries(files)) writeFileSync(join(cwd, name), contents);
+    try {
+      await client.connect();
+      const { entries } = await client.listDirectory(cwd, ".");
+      expect(entries.map((entry) => entry.name).sort()).toEqual(Object.keys(files).sort());
+      for (const entry of entries) {
+        const bytes = await client.readFileBinary(cwd, entry.path);
+        expect(Buffer.from(bytes).toString()).toBe(files[entry.name]);
+      }
+    } finally {
+      await client.close();
+    }
+  },
+  TEST_TIMEOUT_MS,
+);
+
 test(
   "binary reads preserve original bytes and enforce the inclusive 50 MiB limit over WebSocket",
   async () => {
