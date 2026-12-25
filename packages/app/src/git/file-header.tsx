@@ -44,6 +44,7 @@ export interface FileHeaderProps {
   onReveal?: (path: string) => void;
   revealTargetName?: string;
   onDownload?: (path: string) => void;
+  onSaveAsLocal?: (path: string) => void;
   onDuplicate?: (path: string) => void;
   onRevert?: (path: string, oldPath?: string) => void;
   onHeaderHeightChange?: (path: string, height: number) => void;
@@ -161,6 +162,7 @@ function FileHeaderMenu({
   onReveal,
   revealTargetName,
   onDownload,
+  onSaveAsLocal,
   onDuplicate,
   onRevert,
   testID,
@@ -174,6 +176,7 @@ function FileHeaderMenu({
   );
   const reveal = useCallback(() => onReveal?.(file.path), [file.path, onReveal]);
   const download = useCallback(() => onDownload?.(file.path), [file.path, onDownload]);
+  const saveAsLocal = useCallback(() => onSaveAsLocal?.(file.path), [file.path, onSaveAsLocal]);
   const duplicate = useCallback(() => onDuplicate?.(file.path), [file.path, onDuplicate]);
   const revert = useCallback(
     () => onRevert?.(file.path, file.oldPath),
@@ -189,6 +192,7 @@ function FileHeaderMenu({
       onReveal={onReveal ? reveal : undefined}
       revealTargetName={revealTargetName}
       onDownload={onDownload ? download : undefined}
+      onSaveAsLocal={onSaveAsLocal ? saveAsLocal : undefined}
       onAddToChat={onAddToChat ? addToChat : undefined}
       onDuplicate={!file.isDeleted && onDuplicate ? duplicate : undefined}
       onRevert={onRevert ? revert : undefined}

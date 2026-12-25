@@ -1,6 +1,7 @@
 import { useCallback, useMemo } from "react";
 import { useHosts } from "@/runtime/host-runtime";
-import { useDownloadStore } from "@/stores/download-store";
+import { getDirectDownloadConnection, useDownloadStore } from "@/stores/download-store";
+import { useSaveLocalFile } from "@/hooks/use-save-local-file";
 import { useFileExplorerActions } from "@/hooks/use-file-explorer-actions";
 
 interface UseFileDownloadParams {
@@ -9,17 +10,12 @@ interface UseFileDownloadParams {
   workspaceRoot: string;
 }
 
-/**
- * Returns a stable callback that downloads a single workspace file by its
- * workspace-relative path. Shared by the file explorer tree and the git diff
- * pane so both surfaces download through the same host token + download-store
- * pipeline instead of duplicating the plumbing.
- */
-export function useFileDownload({
-  serverId,
-  workspaceId,
-  workspaceRoot,
-}: UseFileDownloadParams): (input: { fileName: string; path: string }) => void {
+interface WorkspaceFile {
+  fileName: string;
+  path: string;
+}
+
+export function useFileDownload({ serverId, workspaceId, workspaceRoot }: UseFileDownloadParams) {
   const daemons = useHosts();
   const daemonProfile = useMemo(
     () => daemons.find((daemon) => daemon.serverId === serverId),
@@ -30,15 +26,22 @@ export function useFileDownload({
     () => workspaceId?.trim() || normalizedWorkspaceRoot,
     [normalizedWorkspaceRoot, workspaceId],
   );
-  const { requestFileDownloadToken } = useFileExplorerActions({
+  const { client, requestFileDownloadToken } = useFileExplorerActions({
     serverId,
     workspaceId,
     workspaceRoot: normalizedWorkspaceRoot,
   });
   const startDownload = useDownloadStore((state) => state.startDownload);
 
-  return useCallback(
-    ({ fileName, path }) => {
+  const save = useSaveLocalFile(client);
+  const saveAsLocal = useCallback(
+    ({ fileName, path }: WorkspaceFile) => {
+      void save?.(normalizedWorkspaceRoot, path, fileName);
+    },
+    [normalizedWorkspaceRoot, save],
+  );
+  const downloadFile = useCallback(
+    ({ fileName, path }: WorkspaceFile) => {
       if (!workspaceScopeId) {
         return;
       }
@@ -53,4 +56,8 @@ export function useFileDownload({
     },
     [daemonProfile, requestFileDownloadToken, serverId, startDownload, workspaceScopeId],
   );
+  return {
+    downloadFile: getDirectDownloadConnection(daemonProfile) ? downloadFile : undefined,
+    saveAsLocal: save && normalizedWorkspaceRoot ? saveAsLocal : undefined,
+  };
 }

@@ -55,6 +55,7 @@ import {
 } from "./window/renderer-loss-recovery.js";
 import { setupDarwinCompositorWatchdog } from "./window/compositor-watchdog/index.js";
 import { registerDialogHandlers } from "./features/dialogs.js";
+import { registerLocalFileSaveHandlers } from "./features/local-file-save.js";
 import {
   registerNotificationHandlers,
   ensureNotificationCenterRegistration,
@@ -917,6 +918,7 @@ async function bootstrap(): Promise<void> {
   registerDaemonManager({ prepareForAppUpdate: prepareDesktopToQuit, localPlugins });
   registerWindowManager();
   registerDialogHandlers();
+  registerLocalFileSaveHandlers();
   registerNotificationHandlers();
   registerOpenerHandlers({
     getLocalDaemonServerId: async () => {

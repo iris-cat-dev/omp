@@ -46,11 +46,13 @@ export function FileImagePreview({
   filename,
   size,
   showTreeToggle,
+  children,
 }: {
   uri: string | null;
   filename: string;
   size: number;
   showTreeToggle?: boolean;
+  children?: ReactNode;
 }) {
   const { t } = useTranslation();
   const [view, dispatch] = useReducer(lightboxViewReducer, INITIAL_IMAGE_VIEW);
@@ -202,6 +204,7 @@ export function FileImagePreview({
     <>
       <FilePanelBar size={size} showTreeToggle={showTreeToggle}>
         {actions}
+        {children}
       </FilePanelBar>
       <View
         ref={viewportRef}

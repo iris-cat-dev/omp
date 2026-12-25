@@ -4666,6 +4666,7 @@ export const ServerInfoStatusPayloadSchema = z
         fsEntryOps: z.boolean().optional(),
         fsDirectoryWatch: z.boolean().optional(),
         scopedWorkspaceFiles: z.boolean().optional(),
+        exactFileExplorerPaths: z.boolean().optional(),
         // COMPAT(fsEntryMove): added in v0.3.2, remove gate after 2027-03-10.
         fsEntryMove: z.boolean().optional(),
         // COMPAT(fsEntryDuplicate): added in v0.3.0, remove gate after 2027-02-09.
