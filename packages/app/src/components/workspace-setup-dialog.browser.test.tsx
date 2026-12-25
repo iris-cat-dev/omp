@@ -707,7 +707,7 @@ describe("WorkspaceSetupDialog accepted draft snapshots", () => {
     });
   });
 
-  it("creates a Team in the new project with the edited Worker configuration", async () => {
+  it("keeps the Team leader name in the setup without locking the new conversation title", async () => {
     teamSupport.enabled = true;
     useSessionStore.setState(({ sessions }) => ({
       sessions: {
@@ -725,23 +725,26 @@ describe("WorkspaceSetupDialog accepted draft snapshots", () => {
     await page.getByTestId("agent-feature-workflow_mode").click();
     await page.getByTestId("agent-workflow-team").click();
     await page.getByTestId("team-setup-trigger").click();
+    await page.getByTestId("team-setup-lead-name").fill("Architect");
     await page.getByRole("textbox", { name: "Name for worker profile 1" }).fill("Research");
     await page.getByRole("button", { name: "Apply to this conversation" }).click();
     await expect
       .element(page.getByTestId("team-setup-footer").getByRole("status"))
       .toHaveTextContent("Applied to this conversation.");
     await act(async () => {
-      edit("Start the Team");
+      edit("Investigate checkout failures");
       enter();
     });
-    expect(client.createAgent.mock.lastCall?.[0]).toMatchObject({
+    const request = client.createAgent.mock.lastCall?.[0];
+    expect(request).toMatchObject({
       workspaceId: workspace.id,
       featureValues: {
         workflow_mode: "team",
-        [TEAM_SETUP_FEATURE_ID]: { workers: [{ name: "Research" }] },
+        [TEAM_SETUP_FEATURE_ID]: { leadName: "Architect", workers: [{ name: "Research" }] },
       },
-      initialPrompt: "Start the Team",
+      initialPrompt: "Investigate checkout failures",
     });
+    expect(request?.title).toBeUndefined();
     expect(useWorkspaceSetupStore.getState().pendingWorkspaceSetup).toBeNull();
   });
 

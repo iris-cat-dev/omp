@@ -195,7 +195,6 @@ function presentTeamMember(session: SessionState, agent: Agent): TeamMemberPrese
     startedAt: turn.isActive ? turn.startedAt : null,
     canOpen: !session.agentHistoryUnavailable.has(agent.id),
     provider: agent.provider === "antigravity" ? "antigravity" : "omp",
-    name: agent.title ?? null,
   };
 }
 
@@ -1402,7 +1401,6 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
     [teamMembers],
   );
   const leadProvider = effectiveAgent.provider === "antigravity" ? "antigravity" : "omp";
-  const leadTitle = liveWorkers.get(agentId)?.name ?? null;
   const leadModelId = effectiveAgent.runtimeInfo?.model ?? effectiveAgent.model ?? null;
   const leadThinkingOptionId =
     effectiveAgent.runtimeInfo?.thinkingOptionId ?? effectiveAgent.thinkingOptionId ?? null;
@@ -1439,15 +1437,6 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
     },
     [agentId, client, leadModelId, leadProvider, leadThinkingOptionId, toastApi],
   );
-  const handleRenameLead = useCallback(
-    async (name: string) => {
-      if (!client) return;
-      const trimmed = name.trim();
-      if (!trimmed) return;
-      await client.updateAgent(agentId, { name: trimmed });
-    },
-    [agentId, client],
-  );
   const teamSetup = useMemo<LiveTeamSetup | undefined>(
     () =>
       teamSupported && canBeTeamLead
@@ -1461,9 +1450,7 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
             leadProvider,
             leadModelId,
             leadThinkingOptionId,
-            leadName: leadTitle,
             onSelectLeadModel: handleSelectLeadModel,
-            onRenameLead: handleRenameLead,
             antigravityModels,
             liveAntigravityModels,
             antigravityAvailable,
@@ -1476,9 +1463,7 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
       antigravityModels,
       canBeTeamLead,
       client,
-      leadTitle,
       handleOpenTeamSetup,
-      handleRenameLead,
       handleSelectLeadModel,
       leadModelId,
       leadProvider,
@@ -1538,7 +1523,6 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
     startedAt: null,
     canOpen: false,
     provider: leadProvider,
-    name: leadTitle,
   };
   const teamTrack: TeamTrackProps | null = showTeamTrack
     ? {

@@ -12,12 +12,13 @@ import { ICON_SIZE } from "@/styles/theme";
 import { useToast } from "@/contexts/toast-context";
 import { useAgentInputDraft } from "@/composer/draft/input-draft";
 import { useDraftTeamSetup } from "@/composer/draft/use-draft-team-setup";
-import { areAttachmentsEqual, resolveDraftTeamCreation } from "@/composer/draft/input-draft-core";
+import { areAttachmentsEqual } from "@/composer/draft/input-draft-core";
 import { resolveAntigravityCreateError } from "@/provider-selection/provider-selection";
 import { useDraftStore } from "@/stores/draft-store";
 import { useProjectIcon } from "@/projects/icons";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { assertLocalModelBridgeReady } from "@/runtime/local-model-bridge-runtime";
+import { buildWorkspaceDraftAgentConfig } from "@/screens/workspace/workspace-draft-agent-config";
 import { normalizeWorkspaceDescriptor, useSessionStore } from "@/stores/session-store";
 import { useWorkspaceSetupStore, type PendingWorkspaceSetup } from "@/stores/workspace-setup-store";
 import { normalizeAgentSnapshot } from "@/utils/agent-snapshots";
@@ -87,18 +88,6 @@ function buildChatDraftComposerArgs({
   };
 }
 
-function resolveDraftModelAndThinking(composerState: {
-  effectiveModelId: string | null;
-  effectiveThinkingOptionId: string | null;
-}): { model?: string; thinkingOptionId?: string } {
-  return {
-    ...(composerState.effectiveModelId ? { model: composerState.effectiveModelId } : {}),
-    ...(composerState.effectiveThinkingOptionId
-      ? { thinkingOptionId: composerState.effectiveThinkingOptionId }
-      : {}),
-  };
-}
-
 function buildCreateAgentOptions({
   composerState,
   text,
@@ -131,23 +120,17 @@ function buildCreateAgentOptions({
   const reconciledMode = modeOptionIds.includes(composerState.selectedMode)
     ? composerState.selectedMode
     : (modeOptionIds[0] ?? "");
-  const { model: resolvedModel, thinkingOptionId: resolvedThinking } =
-    resolveDraftModelAndThinking(composerState);
-  const { featureValues, title } = resolveDraftTeamCreation(
-    composerState.featureValues,
-    provider,
-    resolvedModel,
-  );
   return {
-    provider,
-    cwd: workspaceDirectory,
+    ...buildWorkspaceDraftAgentConfig({
+      provider,
+      cwd: workspaceDirectory,
+      modeId: reconciledMode,
+      model: composerState.effectiveModelId ?? undefined,
+      thinkingOptionId: composerState.effectiveThinkingOptionId ?? undefined,
+      featureValues: composerState.featureValues,
+    }),
     workspaceId,
     locale: getCurrentInterfaceLocale(),
-    ...(reconciledMode !== "" ? { modeId: reconciledMode } : {}),
-    ...(resolvedModel ? { model: resolvedModel } : {}),
-    ...(resolvedThinking ? { thinkingOptionId: resolvedThinking } : {}),
-    ...(title ? { title } : {}),
-    ...(featureValues && Object.keys(featureValues).length > 0 ? { featureValues } : {}),
     ...(text.trim() ? { initialPrompt: text.trim() } : {}),
     ...(encodedImages && encodedImages.length > 0 ? { images: encodedImages } : {}),
     ...(attachments.length > 0 ? { attachments } : {}),

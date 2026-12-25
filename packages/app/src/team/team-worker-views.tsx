@@ -28,7 +28,6 @@ export interface TeamMemberPresentation {
   startedAt: Date | null;
   canOpen: boolean;
   provider?: "omp" | "antigravity";
-  name?: string | null;
 }
 
 const ThemedCheckCircle2 = withUnistyles(CheckCircle2);

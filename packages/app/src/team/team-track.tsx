@@ -158,12 +158,11 @@ function resolveTrackLabels(input: {
 }
 
 function activitySummary(t: TFunction, props: TeamTrackProps) {
-  const { latestMessage, view, lead, workbenchOpen, unread, notesChanged } = props;
+  const { latestMessage, view, workbenchOpen, unread, notesChanged } = props;
   const sender = latestMessage?.senderId;
   let senderLabel;
   if (sender === TEAM_USER_SENDER_ID) senderLabel = t("teamTrack.you");
-  else if (sender === view?.leadId)
-    senderLabel = view?.setup.leadName || lead.name || t("teamTrack.lead");
+  else if (sender === view?.leadId) senderLabel = view?.setup.leadName || t("teamTrack.lead");
   else senderLabel = view?.cycle?.workers.find((worker) => worker.id === sender)?.name;
   const preview =
     !workbenchOpen && latestMessage
