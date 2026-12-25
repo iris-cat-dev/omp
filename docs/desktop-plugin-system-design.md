@@ -193,7 +193,9 @@ SDK 只为 API 命名空间与所属激活的资源句柄加调用 guard；普�
 
 每轮 `filterModels()` 的返回值按 `LocalModelCatalogSchema` 校验，同一 `provider/id` 只保留首项，不允许恢复已隐藏的模型或修改 `provider`、`id`、`api`。裁剪后的能力和限额传入下轮过滤、远端目录与 `authorizeRequest()`。`onCancel(reason, info)` 的 `info.dispatched` 以本机 `requestLocalModel()` 成功返回为界：准入期间取消、请求校验失败或同步派发抛错为 `false`，派发后即使尚未收到首帧也为 `true`。计费插件不能根据首帧缺失推断请求未派发。
 
-本机 `omp.localModelBridge.protection.v1` 只持久化 `defaultProtectAll` 与 `protectedServerIds`。各窗口通过 Web Locks 串行更新保护记录，在写入前读取最新值，并通过 `storage` 事件同步变更。受保护主机没有活跃策略时直接挂载空目录，不等待本机模型源打开，也不回退到远端模型。配置损坏时即使插件已启用也保持锁定，须在本机「主机设置 → 模型来源」选择「解除受控锁定」。解除全局保护下的一台主机时，合并最新持久化目录和当前窗口中的其他已知主机并保留其保护，新主机不再自动受保护。主机目录读取或校验失败时保留原锁定。
+保护范围只持久化 `defaultProtectAll` 与 `protectedServerIds`，不保存活跃策略。Desktop 以主进程的 `userData/local-model-bridge-protection.json` 为准；文件尚不存在时读取旧的 `localStorage` 记录 `omp.localModelBridge.protection.v1`，首次成功写入后不再从旧记录合并。主进程串行校验修订号并原子替换文件，提交后向各主窗口广播。其他窗口先提交时，当前窗口基于最新记录重新计算补丁或解锁范围。写入失败会拒绝调用，不发布未提交的变更。独立 Web 端仍使用 Web Locks 串行更新旧键，通过 `storage` 事件同步；缺少安全锁时拒绝写入。
+
+桌面端在读取保护记录期间暂不开放本机模型。受保护主机没有活跃策略时直接挂载空目录，不等待本机模型源打开，也不回退到远端模型。配置损坏时即使插件已启用也保持锁定，须在本机「主机设置 → 模型来源」选择「解除受控锁定」。解除全局保护下的一台主机时，合并最新持久化目录和当前窗口中的其他已知主机并保留其保护，新主机不再自动受保护。主机目录读取或校验失败时保留原锁定。
 
 Desktop management 模式保留受限创作能力：`agents.events` 允许 provider 数据和 `host.info()`，`agents.create` 允许新建工作区及在该新工作区内创建会话。既有工作区／会话的读取和修改仍禁止；daemon management 的限制不变。公开 `omp.agents.list()` 保留协议的可选 `sync` 目录修订，用于完成读取后的 freshness 与 generation 再验证。
 

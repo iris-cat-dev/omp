@@ -1,6 +1,11 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { LocalModelStreamFrameSchema } from "@omp-desktop/protocol/local-models";
-import type { LocalModel, LocalModelInferenceRequest } from "@omp-desktop/protocol/local-models";
+import type {
+  LocalModel,
+  LocalModelInferenceRequest,
+  LocalModelProtectionSnapshot,
+} from "@omp-desktop/protocol/local-models";
+import type { DesktopHostBridge } from "@/desktop/host";
 import {
   buildPolicyRejectionFrames,
   LocalModelBridgePolicyRegistry,
@@ -31,6 +36,92 @@ function memoryStorage(raw: string | null = null) {
     },
   };
 }
+
+describe("desktop model protection without Web Locks", () => {
+  function openWindow(
+    localModelProtection: NonNullable<DesktopHostBridge["localModelProtection"]>,
+    localStorage = memoryStorage(),
+  ) {
+    vi.stubGlobal("window", { localStorage, paseoDesktop: { localModelProtection } });
+    vi.stubGlobal("navigator", {});
+    return new LocalModelBridgePolicyRegistry();
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("keeps models locked during startup and ignores replies older than a host change", async () => {
+    const initial = Promise.withResolvers<LocalModelProtectionSnapshot>();
+    let notify!: (snapshot: LocalModelProtectionSnapshot) => void;
+    const registry = openWindow({
+      read: () => initial.promise,
+      write: vi.fn(),
+      onChanged(listener) {
+        notify = listener;
+        return () => {};
+      },
+    });
+    expect(await registry.authorizeRequest(input)).toMatchObject({ allowed: false });
+    notify({
+      revision: 1,
+      raw: JSON.stringify({ defaultProtectAll: false, protectedServerIds: ["host"] }),
+    });
+    initial.resolve({ revision: 0, raw: null });
+    await registry.ready;
+    expect(registry.lockState("host")).toBe("host");
+    expect(registry.lockState("other")).toBeNull();
+  });
+
+  it("rebases a plugin patch on a concurrent window's protection, not the legacy copy", async () => {
+    const legacy = memoryStorage(
+      JSON.stringify({ defaultProtectAll: false, protectedServerIds: ["old"] }),
+    );
+    const latest = {
+      revision: 1,
+      raw: JSON.stringify({ defaultProtectAll: false, protectedServerIds: ["new"] }),
+    };
+    const registry = openWindow(
+      {
+        read: async () => ({ revision: 0, raw: null }),
+        async write({ expectedRevision, protection }) {
+          if (expectedRevision === 0) return { committed: false, snapshot: latest };
+          return { committed: true, snapshot: { revision: 2, raw: JSON.stringify(protection) } };
+        },
+        onChanged: vi.fn(),
+      },
+      legacy,
+    );
+    await registry.ready;
+    expect(registry.lockState("old")).toBe("host");
+    expect(await registry.setProtectionState({ defaultProtectAll: true })).toEqual({
+      defaultProtectAll: true,
+      protectedServerIds: ["new"],
+      activePolicyIds: [],
+    });
+  });
+
+  it("does not release a protected host or notify listeners after a rejected write", async () => {
+    const registry = openWindow({
+      read: async () => ({
+        revision: 1,
+        raw: JSON.stringify({ defaultProtectAll: false, protectedServerIds: ["host"] }),
+      }),
+      write: async () => {
+        throw new Error("disk full");
+      },
+      onChanged: vi.fn(),
+    });
+    await registry.ready;
+    const changed = vi.fn();
+    registry.subscribe(changed);
+    await expect(registry.setProtectionState({ protectedServerIds: [] })).rejects.toThrow(
+      "disk full",
+    );
+    expect(changed).not.toHaveBeenCalled();
+    expect(await registry.authorizeRequest(input)).toMatchObject({ allowed: false });
+  });
+});
 
 describe("local model bridge protection", () => {
   it("keeps protection but not live policies across a restart", async () => {
@@ -71,11 +162,11 @@ describe("local model bridge protection", () => {
     expect(other.getProtectionState().protectedServerIds).toEqual(["host"]);
     const changed: boolean[] = [];
     owner.subscribe((affected) => changed.push(affected("other")));
-    owner.refreshProtection();
+    await owner.refreshProtection();
     expect(owner.lockState("other")).toBe("all");
     expect(changed).toEqual([true]);
     await owner.unlockHost("host", async () => ["host", "other"]);
-    other.refreshProtection();
+    await other.refreshProtection();
     expect(other.lockState("host")).toBeNull();
     expect(other.lockState("other")).toBe("host");
   });
@@ -97,11 +188,11 @@ describe("local model bridge protection", () => {
     const registry = new LocalModelBridgePolicyRegistry(storage);
     registry.registerPolicy("quota", { id: "guard", filterModels: ({ models: subset }) => subset });
     storage.setItem(storageKey, "{");
-    registry.refreshProtection();
+    await registry.refreshProtection();
     expect(registry.lockState("host")).toBe("corrupted");
     const other = new LocalModelBridgePolicyRegistry(storage);
     await other.unlockHost("host", async () => ["host"]);
-    registry.refreshProtection();
+    await registry.refreshProtection();
     expect(registry.lockState("host")).toBeNull();
   });
 
