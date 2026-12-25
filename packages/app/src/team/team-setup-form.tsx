@@ -32,6 +32,7 @@ import {
   type TeamSetup,
   type TeamView,
   type TeamWorkerProvider,
+  type TeamWorkerSpeed,
 } from "@omp-desktop/protocol/agent-team";
 import type { AgentModelDefinition } from "@omp-desktop/protocol/agent-types";
 import { AgentControlTrigger } from "@/composer/agent-controls/control";
@@ -66,6 +67,11 @@ import {
   type TeamAccountOption,
   type TeamModelSelectionValue,
 } from "./team-model-dropdown";
+import {
+  compatibleWorkerSpeeds,
+  supportsWorkerSpeed,
+  type WorkerSpeedOptions,
+} from "./worker-speed";
 
 export interface LiveTeamSetup {
   client: DaemonClient | null;
@@ -77,9 +83,7 @@ export interface LiveTeamSetup {
   leadProvider?: TeamWorkerProvider;
   leadModelId?: string | null;
   leadThinkingOptionId?: string | null;
-  leadName?: string | null;
   onSelectLeadModel?: (selection: TeamModelSelectionValue) => void | Promise<void>;
-  onRenameLead?: (name: string) => void | Promise<void>;
   liveAntigravityModels?: AgentModelDefinition[] | null;
   antigravityModels?: AgentModelDefinition[] | null;
   antigravityAvailable?: boolean;
@@ -97,7 +101,6 @@ export interface DraftTeamSetup {
   leadProvider?: TeamWorkerProvider;
   leadModelId?: string | null;
   leadThinkingOptionId?: string | null;
-  leadName?: string | null;
   onSelectLeadModel?: (selection: TeamModelSelectionValue) => void | Promise<void>;
   antigravityModels?: AgentModelDefinition[] | null;
   antigravityAvailable?: boolean;
@@ -261,6 +264,7 @@ function InlineCountControl({
 function TeamWorkerRow({
   worker,
   index,
+  speedOptions,
   ompRows,
   modelRows,
   accountOptions,
@@ -277,6 +281,7 @@ function TeamWorkerRow({
 }: {
   worker: TeamProfile;
   index: number;
+  speedOptions?: WorkerSpeedOptions;
   ompRows: readonly ProviderSelectionModelRow[];
   modelRows: ReadonlyMap<string, ProviderSelectionModelRow>;
   accountOptions?: readonly TeamAccountOption[];
@@ -324,9 +329,19 @@ function TeamWorkerRow({
         modelId: next.modelId,
         ...(next.thinkingOptionId ? { thinkingOptionId: next.thinkingOptionId } : {}),
         ...(next.accountId ? { accountId: next.accountId } : {}),
+        ...(worker.speed ? { speed: worker.speed } : {}),
       });
     },
-    [onChange, worker.id, worker.name],
+    [onChange, worker.id, worker.name, worker.speed],
+  );
+  const handleSpeedSelect = useCallback(
+    (speed?: TeamWorkerSpeed) => {
+      const next = { ...worker };
+      if (speed) next.speed = speed;
+      else delete next.speed;
+      onChange(next);
+    },
+    [onChange, worker],
   );
   const handleRemove = useCallback(() => onRemove(worker.id), [onRemove, worker.id]);
 
@@ -353,6 +368,9 @@ function TeamWorkerRow({
         <View style={styles.modelCol}>
           <TeamModelDropdown
             value={modelValue}
+            speed={worker.speed}
+            speedOptions={speedOptions?.(worker)}
+            onSelectSpeed={speedOptions ? handleSpeedSelect : undefined}
             ompRows={ompRows}
             modelRows={modelRows}
             accountOptions={accountOptions}
@@ -441,7 +459,34 @@ export function TeamSetupEditor({
     original: TeamSetup;
     revision: number | null;
   } | null>(null);
-  const setup = edited?.setup ?? baseline;
+  const catalog = providers.find(({ id }) => id === "omp");
+  const { ompRows, modelRows } = useMemo(() => {
+    const rows = catalog
+      ? getProviderModelRows(catalog).filter(({ modelId }) => Boolean(modelId))
+      : [];
+    return {
+      ompRows: rows,
+      modelRows: new Map(rows.map((row) => [row.modelId, row])),
+    };
+  }, [catalog]);
+  const modelCatalogReady =
+    catalog?.modelSelection.kind === "models" && !catalog.modelSelection.error;
+  const speedSupported = supportsWorkerSpeed(client);
+  const speedOptions = useMemo<WorkerSpeedOptions | undefined>(() => {
+    if (!speedSupported) return undefined;
+    return (worker) => {
+      if (worker.provider === "antigravity") return [];
+      if (worker.modelId === null && source.leadProvider === "antigravity") return [];
+      if (!modelCatalogReady) return undefined;
+      const modelId = worker.modelId ?? source.leadModelId;
+      const row = modelId ? modelRows.get(modelId) : undefined;
+      return row ? (row.speedOptions ?? []) : undefined;
+    };
+  }, [modelCatalogReady, modelRows, source.leadModelId, source.leadProvider, speedSupported]);
+  const setup = useMemo(
+    () => compatibleWorkerSpeeds(edited?.setup ?? baseline, speedOptions),
+    [baseline, edited, speedOptions],
+  );
   const inputBaseline = edited?.original ?? baseline;
   const [workerInputVersion, setWorkerInputVersion] = useState(0);
   const [rulesExpanded, setRulesExpanded] = useState(false);
@@ -521,18 +566,6 @@ export function TeamSetupEditor({
       })
     : undefined;
 
-  const catalog = providers.find(({ id }) => id === "omp");
-  const { ompRows, modelRows } = useMemo(() => {
-    const rows = catalog
-      ? getProviderModelRows(catalog).filter(({ modelId }) => Boolean(modelId))
-      : [];
-    return {
-      ompRows: rows,
-      modelRows: new Map(rows.map((row) => [row.modelId, row])),
-    };
-  }, [catalog]);
-  const modelCatalogReady =
-    catalog?.modelSelection.kind === "models" && !catalog.modelSelection.error;
   const noScoredCandidates =
     modelCatalogReady &&
     setup.modelRouting === "score" &&
@@ -575,12 +608,12 @@ export function TeamSetupEditor({
       setEdited((previous) => ({
         original: previous?.original ?? baseline,
         revision: previous ? previous.revision : (current?.revision ?? null),
-        setup: next,
+        setup: compatibleWorkerSpeeds(next, speedOptions),
       }));
       setError(null);
       setApplied(false);
     },
-    [baseline, canEdit, current?.revision],
+    [baseline, canEdit, current?.revision, speedOptions],
   );
   const selectPreset = useCallback(
     (id: string) => {
@@ -795,9 +828,6 @@ export function TeamSetupEditor({
             expectedRevision: edited?.revision ?? current.revision,
           });
           if (result.kind !== "team" || !result.team) throw new Error(t("teamTrack.unavailable"));
-          if (live.onRenameLead && next.leadName && next.leadName !== baseline.leadName) {
-            await live.onRenameLead(next.leadName);
-          }
           onConfirmed?.(result.team);
           live.onRefresh();
         }
@@ -848,7 +878,7 @@ export function TeamSetupEditor({
           op: "savePreset",
           ...(preset ? { id: preset.id } : {}),
           name: name.data,
-          setup: next,
+          setup: supportsWorkerSpeed(client) ? next : compatibleWorkerSpeeds(next),
           expectedRevision: library.revision,
         });
         const saved = result.presets.find(
@@ -940,8 +970,8 @@ export function TeamSetupEditor({
           <ThemedCrown size={15} uniProps={leadIconProps} />
           <View style={styles.workerNameWrap}>
             <FormTextInput
-              initialValue={setup.leadName ?? source.leadName ?? ""}
-              resetKey={`${workerInputVersion}:${inputBaseline.leadName ?? source.leadName ?? ""}`}
+              initialValue={setup.leadName ?? ""}
+              resetKey={`${workerInputVersion}:${inputBaseline.leadName ?? ""}`}
               onChangeText={handleLeadNameChange}
               placeholder={t("teamTrack.lead")}
               maxLength={80}
@@ -1062,6 +1092,7 @@ export function TeamSetupEditor({
             key={worker.id}
             worker={worker}
             index={index}
+            speedOptions={speedOptions}
             nameResetKey={`${workerInputVersion}:${inputBaseline.workers.find(({ id }) => id === worker.id)?.name ?? ""}`}
             ompRows={ompRows}
             modelRows={modelRows}

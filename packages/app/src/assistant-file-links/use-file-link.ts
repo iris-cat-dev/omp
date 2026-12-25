@@ -37,13 +37,6 @@ export interface AssistantFileLinkActions {
   canResolveFile(source: AssistantFileLinkSource): boolean;
 }
 
-type AssistantFileLinkQueryKey = readonly [
-  "assistantFileLink",
-  string | null,
-  string | null,
-  string,
-];
-
 const DISABLED_QUERY_KEY = ["assistantFileLink", null, null, ""] as const;
 
 export function useFileLink(source: AssistantFileLinkSource): UseFileLinkResult {
@@ -57,47 +50,18 @@ export function useFileLink(source: AssistantFileLinkSource): UseFileLinkResult 
   const workspaceRoot = activeConfig.workspaceRoot;
   const serverId = activeConfig.serverId;
   const localDaemon = context.localDaemon;
-  const canOpen = useMemo(
-    () => canOpenAssistantFileLink(stableSource, workspaceRoot, localDaemon),
-    [stableSource, workspaceRoot, localDaemon],
-  );
+  const { turnFiles, getDirectorySuggestions } = context;
   const resolution = useMemo(
-    () =>
-      classifyForResolution(stableSource, {
-        workspaceRoot,
-      }),
-    [stableSource, workspaceRoot],
+    () => classifyForResolution(stableSource, { workspaceRoot, turnFiles }),
+    [stableSource, workspaceRoot, turnFiles],
   );
-  const queryKey = useMemo(
-    () =>
-      resolution.kind === "needsLookup"
-        ? assistantFileLinkQueryKey({
-            serverId,
-            workspaceRoot,
-            ambiguousQuery: resolution.ambiguousQuery,
-          })
-        : DISABLED_QUERY_KEY,
-    [resolution, serverId, workspaceRoot],
+  const canOpen = canOpenAssistantFileLink(resolution, workspaceRoot, localDaemon);
+  const lookup = useMemo(
+    () => assistantFileLinkQuery(resolution, serverId, workspaceRoot, getDirectorySuggestions),
+    [resolution, serverId, workspaceRoot, getDirectorySuggestions],
   );
 
-  const query = useQuery({
-    queryKey,
-    queryFn: () => {
-      if (resolution.kind !== "needsLookup") {
-        throw new Error("Assistant file link lookup requested for a sync link.");
-      }
-      return fetchDaemonResolution({
-        ambiguousQuery: resolution.ambiguousQuery,
-        token: resolution.token,
-        target: resolution.target,
-        workspaceRoot,
-        getDirectorySuggestions: context.getDirectorySuggestions,
-      });
-    },
-    enabled: false,
-    retry: 0,
-    staleTime: Infinity,
-  });
+  const query = useQuery({ ...lookup, enabled: false });
 
   const open = useStableEvent(
     (nextSource: AssistantFileLinkSource, disposition: OpenFileDisposition) => {
@@ -119,19 +83,7 @@ export function useFileLink(source: AssistantFileLinkSource): UseFileLinkResult 
       return;
     }
 
-    void queryClient.prefetchQuery({
-      queryKey,
-      queryFn: () =>
-        fetchDaemonResolution({
-          ambiguousQuery: resolution.ambiguousQuery,
-          token: resolution.token,
-          target: resolution.target,
-          workspaceRoot,
-          getDirectorySuggestions: context.getDirectorySuggestions,
-        }),
-      retry: 0,
-      staleTime: Infinity,
-    });
+    void queryClient.prefetchQuery(lookup);
   });
 
   const onPress = useStableEvent(() => {
@@ -175,19 +127,7 @@ export function useFileLink(source: AssistantFileLinkSource): UseFileLinkResult 
       try {
         let fileTarget: InlinePathTarget | null = null;
         if (resolution.kind === "needsLookup") {
-          fileTarget = await queryClient.fetchQuery({
-            queryKey,
-            queryFn: () =>
-              fetchDaemonResolution({
-                ambiguousQuery: resolution.ambiguousQuery,
-                token: resolution.token,
-                target: resolution.target,
-                workspaceRoot: capturedRoot,
-                getDirectorySuggestions: context.getDirectorySuggestions,
-              }),
-            retry: 0,
-            staleTime: Infinity,
-          });
+          fileTarget = await queryClient.fetchQuery(lookup);
         } else if (resolution.value.kind === "file") {
           fileTarget = resolution.value.target;
         }
@@ -205,6 +145,7 @@ export function useFileLink(source: AssistantFileLinkSource): UseFileLinkResult 
           revealLabel: t("workspace.fileActions.revealIn", { target: fileManagerTarget.label }),
           copyPath:
             canOpen &&
+            !fileTarget.externalTurnFile &&
             !(getDesktopHost()?.opener?.openWindowsChatPath && isSystemAssistantPath(fileTarget))
               ? undefined
               : { path: fileTarget.path, label: t("workspace.fileActions.copyPath") },
@@ -246,7 +187,10 @@ export function useAssistantFileLinkActions(): AssistantFileLinkActions {
   const canOpen = useCallback(
     (source: AssistantFileLinkSource) =>
       canOpenAssistantFileLink(
-        source,
+        classifyForResolution(source, {
+          workspaceRoot: context.configRef.current.workspaceRoot,
+          turnFiles: context.turnFiles,
+        }),
         context.configRef.current.workspaceRoot,
         context.localDaemon,
       ),
@@ -270,10 +214,11 @@ function openAssistantFileLink(input: {
   formatOpenFailedMessage: (token: string, reason: string) => string;
   formatUnsupportedMessage: (token: string) => string;
 }): void {
-  const { configRef, localDaemon, getDirectorySuggestions } = input.getContext();
+  const { configRef, localDaemon, getDirectorySuggestions, turnFiles } = input.getContext();
   const capturedConfig = configRef.current;
   const capturedResolution = classifyForResolution(input.source, {
     workspaceRoot: capturedConfig.workspaceRoot,
+    turnFiles,
   });
   const reportError = (reason: string) => {
     const current = configRef.current;
@@ -288,7 +233,7 @@ function openAssistantFileLink(input: {
     });
   };
 
-  if (!canOpenAssistantFileLink(input.source, capturedConfig.workspaceRoot, localDaemon)) {
+  if (!canOpenAssistantFileLink(capturedResolution, capturedConfig.workspaceRoot, localDaemon)) {
     capturedConfig.toast?.show(input.formatUnsupportedMessage(input.source.href), {
       variant: "error",
       testID: "assistant-file-link-unsupported-toast",
@@ -309,27 +254,16 @@ function openAssistantFileLink(input: {
     return;
   }
 
-  const capturedQueryKey = assistantFileLinkQueryKey({
-    serverId: capturedConfig.serverId,
-    workspaceRoot: capturedConfig.workspaceRoot,
-    ambiguousQuery: capturedResolution.ambiguousQuery,
-  });
-
   const run = async () => {
     try {
-      const target = await input.queryClient.fetchQuery({
-        queryKey: capturedQueryKey,
-        queryFn: () =>
-          fetchDaemonResolution({
-            ambiguousQuery: capturedResolution.ambiguousQuery,
-            token: capturedResolution.token,
-            target: capturedResolution.target,
-            workspaceRoot: capturedConfig.workspaceRoot,
-            getDirectorySuggestions,
-          }),
-        retry: 0,
-        staleTime: Infinity,
-      });
+      const target = await input.queryClient.fetchQuery(
+        assistantFileLinkQuery(
+          capturedResolution,
+          capturedConfig.serverId,
+          capturedConfig.workspaceRoot,
+          getDirectorySuggestions,
+        ),
+      );
       await dispatchFileTarget({
         target,
         disposition: input.disposition,
@@ -355,11 +289,10 @@ function openAssistantFileLink(input: {
 }
 
 function canOpenAssistantFileLink(
-  source: AssistantFileLinkSource,
+  resolution: AssistantFileLinkResolution,
   workspaceRoot: string | undefined,
   localDaemon: boolean,
 ): boolean {
-  const resolution = classifyForResolution(source, { workspaceRoot });
   let target: InlinePathTarget;
   if (resolution.kind === "needsLookup") {
     target = resolution.target;
@@ -372,6 +305,7 @@ function canOpenAssistantFileLink(
   if (!localDaemon || !workspaceRoot?.trim()) return false;
   const opener = getDesktopHost()?.opener;
   if (opener?.openWindowsChatPath && /^[A-Za-z]:[\\/]/.test(target.path)) return true;
+  if (target.externalTurnFile) return Boolean(opener?.revealPath);
   const root = workspaceRoot?.replace(/\\/g, "/").replace(/\/+$/, "");
   const path = target.path.replace(/\\/g, "/");
   const normalizeCase = (value: string) => (/^[A-Za-z]:/.test(value) ? value.toLowerCase() : value);
@@ -396,17 +330,33 @@ function useStableSource(source: AssistantFileLinkSource): AssistantFileLinkSour
   );
 }
 
-function assistantFileLinkQueryKey(input: {
-  serverId?: string;
-  workspaceRoot?: string;
-  ambiguousQuery: string;
-}): AssistantFileLinkQueryKey {
-  return [
-    "assistantFileLink",
-    input.serverId ?? null,
-    input.workspaceRoot ?? null,
-    input.ambiguousQuery,
-  ];
+function assistantFileLinkQuery(
+  resolution: AssistantFileLinkResolution,
+  serverId: string | undefined,
+  workspaceRoot: string | undefined,
+  getDirectorySuggestions: AssistantFileLinkResolverContextValue["getDirectorySuggestions"],
+) {
+  return {
+    queryKey:
+      resolution.kind === "needsLookup"
+        ? ([
+            "assistantFileLink",
+            serverId,
+            workspaceRoot,
+            resolution.ambiguousQuery,
+            resolution.shellCwd,
+            resolution.token,
+          ] as const)
+        : DISABLED_QUERY_KEY,
+    queryFn: () => {
+      if (resolution.kind !== "needsLookup") {
+        throw new Error("Assistant file link lookup requested for a sync link.");
+      }
+      return fetchDaemonResolution({ ...resolution, workspaceRoot, getDirectorySuggestions });
+    },
+    retry: 0,
+    staleTime: Infinity,
+  };
 }
 
 async function dispatchResolvedLink(input: {
@@ -461,6 +411,12 @@ async function dispatchFileTarget(input: {
       await opener.openWindowsChatPath({
         path: input.target.path,
         locale: getCurrentInterfaceLocale(),
+      });
+    } else if (input.target.externalTurnFile && opener?.revealPath) {
+      // A tool result identifies the file, but never grants launch permission outside this root.
+      await opener.revealPath({
+        path: input.target.path,
+        workspaceRoot: input.capturedWorkspaceRoot,
       });
     } else if (opener?.openPath) {
       await opener.openPath({

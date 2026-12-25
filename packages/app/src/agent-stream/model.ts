@@ -47,9 +47,19 @@ const EMPTY_AUXILIARY: StreamRenderAuxiliary = {
   turnFooter: null,
 };
 
-// Legacy host timelines can contain synthetic Goal status rows. Project those
-// out of the UI without changing the stored timeline or ordinary messages.
-export function hideRetiredGoalUpdates(items: StreamItem[]): StreamItem[] {
+// The Goal bar and the timeline share a projection of each immutable stream segment.
+// Keep clear/drop events in the projection so earlier active rows cannot resurface.
+interface GoalProjection {
+  visible: StreamItem[];
+  latest?: { timestamp: number; metadata: Record<string, unknown> };
+}
+
+const goalProjections = new WeakMap<StreamItem[], GoalProjection>();
+
+export function projectGoalUpdates(items: StreamItem[]): GoalProjection {
+  const cached = goalProjections.get(items);
+  if (cached) return cached;
+  let latest: GoalProjection["latest"];
   let visible: StreamItem[] | undefined;
   for (let i = 0; i < items.length; i++) {
     const item = items[i]!;
@@ -59,11 +69,25 @@ export function hideRetiredGoalUpdates(items: StreamItem[]): StreamItem[] {
       item.payload.data.metadata?.source === "omp_goal_updated"
     ) {
       visible ??= items.slice(0, i);
+      const metadata = item.payload.data.metadata;
+      const updatedAt =
+        typeof metadata.goalUpdatedAt === "string" ? Date.parse(metadata.goalUpdatedAt) : NaN;
+      const timestamp = Number.isFinite(updatedAt) ? updatedAt : item.timestamp.getTime();
+      if (!latest || timestamp >= latest.timestamp) latest = { timestamp, metadata };
     } else {
       visible?.push(item);
     }
   }
-  return visible ?? items;
+  const projection = { visible: visible ?? items, latest };
+  goalProjections.set(items, projection);
+  return projection;
+}
+
+export function latestGoalUpdate(tail?: StreamItem[], head?: StreamItem[]) {
+  const history = tail && projectGoalUpdates(tail).latest;
+  const live = head && projectGoalUpdates(head).latest;
+  if (!live || (history && history.timestamp > live.timestamp)) return history?.metadata;
+  return live.metadata;
 }
 
 const historyWindowCache = new WeakMap<StreamItem[], Map<string, StreamItem[]>>();

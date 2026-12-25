@@ -14,12 +14,18 @@ import { useDraftAgentFeatures, type DraftAgentFeaturesResult } from "./use-draf
 const state = vi.hoisted(() => ({
   entries: [] as ProviderSnapshotEntry[],
   hostSupportsTeam: false,
+  hostSupportsWorkerSpeed: false,
   hostSupportsDraftFeatureScopes: true,
   saved: {} as Record<string, unknown>,
   listProviderFeatures: vi.fn(),
 }));
 vi.mock("@/runtime/host-runtime", () => ({
-  useHostRuntimeClient: () => ({ listProviderFeatures: state.listProviderFeatures }),
+  useHostRuntimeClient: () => ({
+    listProviderFeatures: state.listProviderFeatures,
+    getLastServerInfoMessage: () => ({
+      features: { ompTeamWorkerSpeed: state.hostSupportsWorkerSpeed },
+    }),
+  }),
   useHostRuntimeIsConnected: () => true,
 }));
 vi.mock("@/runtime/host-features", () => ({
@@ -64,11 +70,13 @@ let queryClient: QueryClient;
 let result: DraftAgentFeaturesResult;
 function Probe(props: {
   modelId: string;
+  draftKey?: string;
   initialFeatureValues?: Record<string, unknown>;
   initialWorkflowMode?: "chat";
   allowTeam?: boolean;
 }) {
   result = useDraftAgentFeatures({
+    draftKey: props.draftKey,
     serverId: "draft-host",
     provider: "omp",
     cwd: "/workspace",
@@ -87,12 +95,14 @@ async function render(
   initialFeatureValues?: Record<string, unknown>,
   initialWorkflowMode?: "chat",
   allowTeam?: boolean,
+  draftKey?: string,
 ) {
   await act(async () => {
     root.render(
       <QueryClientProvider client={queryClient}>
         <Probe
           modelId={modelId}
+          draftKey={draftKey}
           initialFeatureValues={initialFeatureValues}
           initialWorkflowMode={initialWorkflowMode}
           allowTeam={allowTeam}
@@ -109,6 +119,7 @@ beforeEach(() => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   state.saved = {};
   state.hostSupportsTeam = false;
+  state.hostSupportsWorkerSpeed = false;
   state.hostSupportsDraftFeatureScopes = true;
   state.listProviderFeatures.mockReset();
   state.listProviderFeatures.mockResolvedValue({ features: [] });
@@ -138,6 +149,26 @@ it("starts an explicitly configured Chat draft without carrying over the source 
   expect(result.featureValues?.goal_objective).toBeUndefined();
 });
 
+it("does not carry a verification command into a new target of the same composer", async () => {
+  const workflow: AgentFeature = {
+    id: "workflow_mode",
+    label: "Workflow",
+    type: "select",
+    value: "standard",
+    options: ["standard", "goal"].map((id) => ({ id, label: id })),
+  };
+  state.listProviderFeatures.mockResolvedValue({ features: [workflow] });
+  await render("supported", undefined, undefined, true, "first");
+  act(() => {
+    result.setFeatureValue("workflow_mode", "goal");
+    result.setFeatureValue("goal_limits", { acceptanceCommand: "bun test" });
+  });
+  expect(result.featureValues?.goal_limits).toEqual({ acceptanceCommand: "bun test" });
+  await render("supported", undefined, undefined, true, "second");
+  expect(result.featureValues?.workflow_mode).toBeUndefined();
+  expect(result.featureValues?.goal_limits).toBeUndefined();
+});
+
 it("opens an inherited Goal draft as Standard without selecting Persistent", async () => {
   setModels([
     catalogModel("cached", [
@@ -153,13 +184,33 @@ it("opens an inherited Goal draft as Standard without selecting Persistent", asy
   await render("cached", {
     workflow_mode: "goal",
     goal_objective: "Old objective",
+    goal_limits: { tokenBudget: 1000 },
     goal_status: "active",
   });
   expect(result.features.find((feature) => feature.id === "workflow_mode")?.value).toBe("standard");
   expect(result.featureValues).toMatchObject({ workflow_mode: "standard" });
   expect(result.featureValues).not.toHaveProperty("goal_objective");
+  expect(result.featureValues).not.toHaveProperty("goal_limits");
   expect(result.featureValues).not.toHaveProperty("goal_status");
   expect(result.featureValues).not.toHaveProperty("thinking");
+
+  act(() => {
+    result.setFeatureValue("workflow_mode", "goal");
+    result.setFeatureValue("goal_objective", "New objective");
+    result.setFeatureValue("goal_limits", { maxIterations: 4 });
+  });
+  expect(result.featureValues).toMatchObject({
+    workflow_mode: "goal",
+    goal_objective: "New objective",
+    goal_limits: { maxIterations: 4 },
+  });
+  expect(result.featureValues).not.toHaveProperty("thinking");
+  act(() => {
+    result.setFeatureValue("workflow_mode", "standard");
+    result.setFeatureValue("workflow_mode", "goal");
+  });
+  expect(result.featureValues).not.toHaveProperty("goal_objective");
+  expect(result.featureValues).not.toHaveProperty("goal_limits");
 });
 
 it("opens an inherited OMP draft on Standard when the cached workflow predates the merge", async () => {
@@ -177,7 +228,7 @@ it("opens an inherited OMP draft on Standard when the cached workflow predates t
     {
       ...workflow,
       value: "standard",
-      options: workflow.options.filter(({ id }) => id !== "enhanced" && id !== "goal"),
+      options: workflow.options.filter(({ id }) => id !== "enhanced"),
     },
   ]);
   expect(result.featureValues?.workflow_mode).toBeUndefined();
@@ -238,6 +289,51 @@ it("drops only the draft Lead's account pin when its model leaves Codex", async 
   await render("anthropic/claude-opus-4-6");
   await render(codex);
   expect(result.featureValues?.[TEAM_SETUP_FEATURE_ID]).toEqual(setup);
+});
+
+it("filters inherited speeds when a draft changes lead model and all speeds on a legacy host", async () => {
+  state.hostSupportsTeam = true;
+  state.hostSupportsWorkerSpeed = true;
+  const workflow: AgentFeature = {
+    id: "workflow_mode",
+    label: "Workflow",
+    type: "select",
+    value: "standard",
+    options: ["standard", "team"].map((id) => ({ id, label: id })),
+  };
+  state.listProviderFeatures.mockResolvedValue({ features: [workflow] });
+  setModels([catalogModel("priority", [speed]), catalogModel("limited", [legacy])]);
+  const setup = defaultTeamSetup();
+  setup.workers[0]!.speed = "ultrafast";
+  setup.workers.push({
+    id: crypto.randomUUID(),
+    name: "Pinned",
+    modelId: "priority",
+    speed: "fast",
+  });
+  await render("priority");
+  act(() => {
+    result.setFeatureValue("workflow_mode", "team");
+    result.setFeatureValue(TEAM_SETUP_FEATURE_ID, setup);
+  });
+  expect(result.featureValues?.[TEAM_SETUP_FEATURE_ID]).toEqual(setup);
+  const ready = state.entries;
+  for (const status of ["loading", "error"] as const) {
+    state.entries = [{ provider: "omp", status, enabled: true }];
+    await render("priority");
+    expect(result.featureValues?.[TEAM_SETUP_FEATURE_ID]).toEqual(setup);
+  }
+  state.entries = ready;
+  await render("limited");
+  expect(result.featureValues?.[TEAM_SETUP_FEATURE_ID]).not.toHaveProperty("workers.0.speed");
+  expect(result.featureValues?.[TEAM_SETUP_FEATURE_ID]).toHaveProperty("workers.1.speed", "fast");
+  state.hostSupportsWorkerSpeed = false;
+  await render("limited");
+  expect(result.featureValues?.[TEAM_SETUP_FEATURE_ID]).toHaveProperty(
+    "workers.1.modelId",
+    "priority",
+  );
+  expect(result.featureValues?.[TEAM_SETUP_FEATURE_ID]).not.toHaveProperty("workers.1.speed");
 });
 
 describe("draft catalog speed controls", () => {
@@ -458,7 +554,7 @@ describe("decoupled draft Team workflow and model speed readiness", () => {
     state.listProviderFeatures.mockReturnValue(pendingBase.promise);
 
     await renderProvider("omp", model);
-    expect(workflowOptions()).toEqual(["standard", "chat", "plan"]);
+    expect(workflowOptions()).toEqual(["standard", "chat", "plan", "goal"]);
     expect(selectedSpeed()).toMatchObject({ type: "select", value: "off" });
     expect(result.metadataStatus).toBe("ready");
     expect(result.isLoading).toBe(true);
@@ -525,7 +621,7 @@ describe("decoupled draft Team workflow and model speed readiness", () => {
 
     // A host-wide Team flag alone is not enough to enable Team for OMP.
     await renderProvider("omp", "openai-codex/gpt-6.2-sol");
-    await vi.waitFor(() => expect(workflowOptions()).toEqual(["standard", "chat", "plan"]));
+    await vi.waitFor(() => expect(workflowOptions()).toEqual(["standard", "chat", "plan", "goal"]));
     expect(result.featureValues?.workflow_mode).toBeUndefined();
     expect(result.featureValues?.[TEAM_SETUP_FEATURE_ID]).toBeUndefined();
 

@@ -7,6 +7,7 @@ import { createTestLogger } from "../../../../test-utils/test-logger.js";
 import type { AgentSession, AgentSessionConfig } from "../../agent-sdk-types.js";
 import { OmpAgentClient } from "./agent.js";
 import { FakeOmp } from "./test-utils/fake-omp.js";
+import { ompHistoryRuntimeSettings } from "./test-utils/history-sdk.js";
 
 const tempDirs: string[] = [];
 const sessions: AgentSession[] = [];
@@ -38,6 +39,8 @@ async function fixture(args?: string[]) {
     runtime,
     oauthAccounts: [],
     runtimeSettings: {
+      ...ompHistoryRuntimeSettings,
+      ompBackend: "cli",
       command: args ? { mode: "append", args } : undefined,
       env: { OMP_PROFILE: "default", PI_CODING_AGENT_DIR: agentDir, PI_CONFIG_FILES: "" },
     },
@@ -46,10 +49,16 @@ async function fixture(args?: string[]) {
     options: {
       modeId?: string;
       storedModeId?: string;
+      featureValues?: AgentSessionConfig["featureValues"];
       env?: Record<string, string>;
     } = {},
   ) => {
-    const config: AgentSessionConfig = { provider: "omp", cwd, modeId: options.modeId };
+    const config: AgentSessionConfig = {
+      provider: "omp",
+      cwd,
+      modeId: options.modeId,
+      featureValues: options.featureValues,
+    };
     const imported = await client.importSession(
       { providerHandleId, cwd },
       {
@@ -65,6 +74,30 @@ async function fixture(args?: string[]) {
 }
 
 describe("OMP imported approval mode", () => {
+  test("never inherits another conversation's goal draft or starts an imported journal", async () => {
+    const { runtime, importSession } = await fixture();
+    runtime.initialGoal = {
+      enabled: true,
+      goal: { id: "old-goal", status: "active", objective: "Imported objective" },
+    };
+    const imported = await importSession({
+      featureValues: {
+        workflow_mode: "goal",
+        omp_workflow_resume_from: "goal",
+        goal_objective: "Unrelated draft",
+        goal_limits: { maxIterations: 1 },
+        goal_status: "active",
+        workflow_locale: "en",
+      },
+    });
+    expect(imported.config.featureValues).toEqual({
+      workflow_mode: "standard",
+      workflow_locale: "en",
+    });
+    expect(runtime.latestSession().goalRequests.map((request) => request.op)).toEqual(["pause"]);
+    expect(runtime.latestSession().prompts).toEqual([]);
+  });
+
   test.each([
     ["always-ask", "ask"],
     ["write", "ask"],

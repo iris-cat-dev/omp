@@ -25,6 +25,7 @@ import {
   AgentPromptContextSchema,
   type AgentPromptContext,
 } from "@omp-desktop/protocol/prompt-context";
+import type { AgentGoalLimits } from "@omp-desktop/protocol/messages";
 import type { Logger } from "pino";
 import type { PluginAgentPromptSelection } from "@omp-desktop/plugin/server";
 
@@ -52,7 +53,11 @@ import { resolveOmpBuiltinToolArgsForLaunch } from "./provider-config.js";
 import { LOCAL_MODEL_PROVIDER } from "@omp-desktop/protocol/local-models";
 import type { LocalModelBridge } from "../../../local-model-bridge.js";
 import { withTimeout } from "../../../../utils/promise-timeout.js";
-import { isOmpUltrafastModel } from "./service-tier-extension.js";
+import {
+  isOmpUltrafastModel,
+  nativeFastModeTier,
+  OMP_SERVICE_TIER_TOKEN_ENV,
+} from "./service-tier-extension.js";
 import {
   prepareOmpImageSettingsLaunch,
   OMP_IMAGE_SETTINGS_TOKEN_ENV,
@@ -118,7 +123,6 @@ const DEFAULT_COMMANDS_RPC_NAME = "get_available_commands";
 /** Allow cold OMP starts the same 30-second budget as other control-plane RPCs. */
 const OMP_READY_TIMEOUT_MS = JSONL_RPC_DEFAULT_TIMEOUT_MS;
 const OMP_CODEX_CATALOG_PRELOAD_URL_ENV = "OMP_DESKTOP_CODEX_CATALOG_PRELOAD_URL";
-export const OMP_SERVICE_TIER_TOKEN_ENV = "OMP_DESKTOP_SERVICE_TIER_TOKEN";
 const OMP_SERVICE_TIER_TIMEOUT_MS = 5_000;
 const OMP_BACKGROUND_JOBS_COMMAND_PATTERN = /^desktop-background-jobs-[0-9a-f-]+$/;
 const OMP_CODEX_CATALOG_PRELOAD_BRIDGE =
@@ -909,8 +913,28 @@ class OmpCliRuntimeSession implements OmpRuntimeSession {
     };
   }
 
-  async pauseGoal() {
-    return OmpGoalResultSchema.parse(await this.request({ type: "goal", op: "pause" }));
+  async controlGoal(
+    op: "get" | "create" | "resume" | "pause" | "drop",
+    objective?: string,
+    limits?: AgentGoalLimits,
+    deferContinuation?: boolean,
+  ) {
+    const result = await this.request({
+      type: "goal",
+      op,
+      ...(op === "create" || op === "resume" ? { review_completion: true } : {}),
+      ...(op === "create"
+        ? {
+            objective,
+            max_iterations: limits?.maxIterations,
+            time_budget_seconds: limits?.timeBudgetSeconds,
+            token_budget: limits?.tokenBudget,
+            acceptance_command: limits?.acceptanceCommand,
+            defer_continuation: deferContinuation || undefined,
+          }
+        : {}),
+    });
+    return OmpGoalResultSchema.parse(result);
   }
 
   async getState(): Promise<OmpSessionState> {
@@ -925,9 +949,10 @@ class OmpCliRuntimeSession implements OmpRuntimeSession {
         ...(native.available && native.openaiFamily ? { fastModeTier: native.tier } : {}),
         ultrafastSupported:
           native.available &&
+          native.openaiFamily &&
           native.ultrafastAvailable &&
           isOmpUltrafastModel(state.model ?? undefined) &&
-          (await this.supportsUltrafastCommand()),
+          (this.desktopTeam === "worker" || (await this.supportsUltrafastCommand())),
       };
     });
   }
@@ -1089,17 +1114,19 @@ class OmpCliRuntimeSession implements OmpRuntimeSession {
     model: { provider: string; id: string },
   ): Promise<OmpFastModeResult> {
     return this.runModelControl(async () => {
-      if (!(await this.supportsUltrafastCommand())) {
+      // SDK Workers have no slash commands. Only their trusted launch role
+      // permits using the private native bridge without a builtin /fast ultra.
+      if (this.desktopTeam !== "worker" && !(await this.supportsUltrafastCommand())) {
         throw new Error("OMP Ultrafast requires a native /fast ultra command");
       }
       const native = await this.requestServiceTier({
         value,
         model: { provider: model.provider, id: model.id },
       });
-      const selectedTier = value === "on" ? "priority" : value;
-      const tier = selectedTier === "off" ? null : selectedTier;
+      const tier = nativeFastModeTier(value);
       if (
         !native.available ||
+        !native.openaiFamily ||
         !native.ultrafastAvailable ||
         native.model?.provider !== model.provider ||
         native.model.id !== model.id ||

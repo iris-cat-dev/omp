@@ -1,5 +1,8 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { Logger } from "pino";
 import type { ProviderRuntimeSettings } from "../../provider-launch-config.js";
 import { createProviderEnv } from "../../provider-launch-config.js";
@@ -11,9 +14,9 @@ import {
   resolveOmpBackgroundJobsExtensionPath,
   resolveOmpImageSettingsExtensionPath,
   resolveOmpServiceTierExtensionPath,
-  OMP_SERVICE_TIER_TOKEN_ENV,
   startOmpRpcSession,
 } from "./cli-runtime.js";
+import { OMP_SERVICE_TIER_TOKEN_ENV } from "./service-tier-extension.js";
 import { resolveOmpRuntimeHelperPath } from "./sdk-host-command.js";
 import {
   assertOmpNativeImageSettings,
@@ -129,13 +132,14 @@ export class OmpSdkRuntime implements OmpRuntime {
     if (major < 24) throw new Error("OMP SDK backend requires Node.js 24 or newer");
     const runtimeSettings = this.options.runtimeSettings;
     const env = this.createSdkSessionEnv(runtimeSettings, input);
-    const enableDesktopTeamWorkflow =
+    const desktopConversation =
       !input.sandbox &&
       !input.noSession &&
       !input.providerApiKeyManagement &&
       !input.localModelGateway &&
-      input.protocolMode === "rpc-ui" &&
-      supportsOmpDesktopTeamSdk(runtimeSettings, env);
+      input.protocolMode === "rpc-ui";
+    const enableDesktopTeamWorkflow =
+      desktopConversation && supportsOmpDesktopTeamSdk(runtimeSettings, env);
     if (input.desktopTeamWorker && (!enableDesktopTeamWorkflow || input.modeId !== "full")) {
       throw new Error(OMP_SDK_TEAM_WORKER_REQUIRED);
     }
@@ -147,7 +151,8 @@ export class OmpSdkRuntime implements OmpRuntime {
     }
     const installation = await resolveOmpSdkInstallation(runtimeSettings, env);
     const command = await resolveOmpSdkHostCommand();
-    const serviceTierToken = randomUUID();
+    const serviceTierToken =
+      input.desktopTeamWorker && !input.enableTeamWorkerSpeed ? "" : randomUUID();
     const launch: OmpRuntimeLaunch = {
       cwd: input.cwd,
       argv: [...command],
@@ -170,7 +175,8 @@ export class OmpSdkRuntime implements OmpRuntime {
       input,
       this.options.localModelBridge,
     );
-    const extensions = input.sandbox ? [] : [resolveOmpServiceTierExtensionPath()];
+    const extensions =
+      input.sandbox || input.desktopTeamWorker ? [] : [resolveOmpServiceTierExtensionPath()];
     const credentialManagement = input.providerApiKeyManagement && !input.sandbox;
     if (credentialManagement) {
       extensions.push(resolveOmpRuntimeHelperPath("provider-api-key-extension", import.meta.url));
@@ -183,13 +189,22 @@ export class OmpSdkRuntime implements OmpRuntime {
     if (configureImageSettings) assertOmpNativeImageSettings(installation.version);
     const imageLaunch = configureImageSettings ? await prepareOmpImageSettingsOverlay() : undefined;
     let modelSource: OmpLocalModelGatewaySource | undefined;
+    let goalConfigDir: string | undefined;
     let cleanupPromise: Promise<void> | undefined;
     const cleanup = (): Promise<void> =>
       (cleanupPromise ??= Promise.all([
         imageLaunch?.cleanup(),
+        goalConfigDir ? rm(goalConfigDir, { recursive: true, force: true }) : undefined,
         modelSource?.close(),
       ]).then(() => undefined));
     try {
+      let goalConfig: string | undefined;
+      if (desktopConversation && !input.desktopTeamWorker && input.enableGoalContinuation) {
+        // Scope auto-continuation to this host, leaving goal.enabled and tool policy untouched.
+        goalConfigDir = await mkdtemp(join(tmpdir(), "omp-desktop-goal-"));
+        goalConfig = join(goalConfigDir, "config.yml");
+        await writeFile(goalConfig, "goal:\n  continuationModes: [interactive, rpc]\n");
+      }
       if (input.sandbox && !enabled) {
         modelSource = await startOmpLocalModelGateway(
           (sourceInput) =>
@@ -220,6 +235,7 @@ export class OmpSdkRuntime implements OmpRuntime {
         extensions,
         runtimeSettings,
         imageLaunch,
+        goalConfig,
       );
       input.signal?.throwIfAborted();
       input.onActivity?.("prepareMs", performance.now() - preparationStartedAt);
@@ -275,8 +291,7 @@ export class OmpSdkRuntime implements OmpRuntime {
       });
       if (
         enableNativeBtw &&
-        (runtimeSettings?.ompSdkPath !== undefined ||
-          input.env?.[OMP_SDK_ROOT_ENV] === undefined)
+        (runtimeSettings?.ompSdkPath !== undefined || input.env?.[OMP_SDK_ROOT_ENV] === undefined)
       ) {
         // A session-specific SDK override cannot change the provider's cold capability.
         this.configuredBtwSupport = !!session.btw;
@@ -349,6 +364,7 @@ export class OmpSdkRuntime implements OmpRuntime {
     extensions: string[],
     runtimeSettings: ProviderRuntimeSettings | undefined,
     imageLaunch: { configPath: string; token: string } | undefined,
+    goalConfig: string | undefined,
   ): string[] {
     if (imageLaunch && !input.sandbox) extensions.push(resolveOmpImageSettingsExtensionPath());
     const denied = [
@@ -379,6 +395,7 @@ export class OmpSdkRuntime implements OmpRuntime {
       desktopPluginPrompts: !input.sandbox && !input.desktopTeamWorker,
       desktopPlanMode: !input.sandbox && !input.noSession && !input.desktopTeamWorker,
       desktopTeamWorker: input.desktopTeamWorker,
+      enableTeamWorkerSpeed: input.enableTeamWorkerSpeed || undefined,
       desktopTeamAccountId: input.desktopTeamAccountId,
       thinkingOptionId: input.thinkingOptionId,
       session: input.session,
@@ -394,6 +411,7 @@ export class OmpSdkRuntime implements OmpRuntime {
       extensions: input.sandbox ? [] : extensions,
       disallowedTools: input.localModelGateway ? [] : denied,
       configFiles: [
+        ...(goalConfig ? [goalConfig] : []),
         ...(!input.sandbox && imageLaunch ? [imageLaunch.configPath] : []),
       ],
     });

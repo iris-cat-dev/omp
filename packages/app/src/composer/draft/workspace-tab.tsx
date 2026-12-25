@@ -17,12 +17,12 @@ import { useContainerWidthBelow } from "@/hooks/use-container-width";
 import { useToast } from "@/contexts/toast-context";
 import invariant from "tiny-invariant";
 import { Composer } from "@/composer";
+import { DraftGoalBar } from "@/composer/goal-bar";
 import { ComposerImportPill } from "@/composer/draft/import-pill";
 import { COMPOSER_PILL_CLEARANCE } from "@/composer/pill-styles";
 import { AgentStreamView } from "@/agent-stream/view";
 import { composerWorkspaceAttachment } from "@/composer/attachments/workspace";
 import { useAgentInputDraft } from "@/composer/draft/input-draft";
-import { resolveDraftTeamCreation } from "@/composer/draft/input-draft-core";
 import { useDraftTeamSetup } from "@/composer/draft/use-draft-team-setup";
 import type { CreateAgentInitialValues } from "@/hooks/use-agent-form-state";
 import { useDraftAgentCreateFlow, type DraftCreateAttempt } from "@/composer/draft/create-flow";
@@ -210,11 +210,6 @@ async function submitDraftCreateRequest(input: {
     selectedMode: composerState.selectedMode,
   });
   const resolvedModel = autoSubmitConfig?.model ?? (composerState.effectiveModelId || undefined);
-  const { featureValues, title } = resolveDraftTeamCreation(
-    autoSubmitConfig?.featureValues ?? composerState.featureValues,
-    provider,
-    resolvedModel,
-  );
   const resolvedThinking =
     autoSubmitConfig?.thinkingOptionId ?? (composerState.effectiveThinkingOptionId || undefined);
   const config = buildWorkspaceDraftAgentConfig({
@@ -223,8 +218,7 @@ async function submitDraftCreateRequest(input: {
     ...modeIdOverride,
     model: resolvedModel,
     thinkingOptionId: resolvedThinking,
-    title,
-    featureValues,
+    featureValues: autoSubmitConfig?.featureValues ?? composerState.featureValues,
   });
   const imagesData = await encodeImages(images);
   const attachmentsArray = Array.isArray(attachments) ? attachments : undefined;
@@ -801,6 +795,12 @@ export function WorkspaceDraftAgentTab({
               </View>
             </View>
           ) : null}
+          <DraftGoalBar
+            key={draftStoreKey}
+            featureValues={composerState.featureValues}
+            onSetFeature={draftOnSetFeature}
+            disabled={isSubmitting}
+          />
           <Composer
             agentId={tabId}
             serverId={serverId}

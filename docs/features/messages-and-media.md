@@ -72,6 +72,8 @@ On mobile Web, long-press an image in chat or fullscreen preview and use the bro
 
 - HTTP(S) links open externally.
 - Text/source links open in the workspace file panel. Ordinary local Desktop `.html` / `.htm` links open in the selected external browser; explicit source-line links still open internally at that line.
+- Workspace files keep relative paths. If a relative link uniquely matches a file written or edited outside the workspace earlier in the same turn, Desktop uses its absolute path. For build outputs such as `dist/release.zip`, Desktop checks the workspace first, then looks for the exact path in the build directory if successful commands identify a single external directory.
+- On local macOS and Linux Desktop, clicking an external archive identified this way reveals it in the file manager instead of launching it.
 - On a local Desktop host, existing images, documents, archives, and directories inside the workspace open with the OS. Executables are revealed in the file manager, **not executed**.
 - Local Desktop links to supported audio and video files open in the system's default app for the format, not an in-app preview.
 - Web conversation headings support native `#heading` navigation.

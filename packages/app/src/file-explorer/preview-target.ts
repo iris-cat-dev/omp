@@ -61,8 +61,8 @@ export function resolveFilePreviewReadTarget(input: {
   path: string;
   workspaceRoot?: string;
 }): FilePreviewReadTarget | null {
-  const previewPath = input.path.trim();
-  if (!previewPath) {
+  const previewPath = input.path;
+  if (!previewPath.trim()) {
     return null;
   }
 

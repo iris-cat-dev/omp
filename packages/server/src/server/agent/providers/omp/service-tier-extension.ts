@@ -1,8 +1,9 @@
 import { createServer } from "node:http";
+import type { OmpFastModeSelection } from "./rpc-types.js";
 
-const TOKEN_ENV = "OMP_DESKTOP_SERVICE_TIER_TOKEN";
+export const OMP_SERVICE_TIER_TOKEN_ENV = "OMP_DESKTOP_SERVICE_TIER_TOKEN";
 
-interface ServiceTierModel {
+export interface ServiceTierModel {
   provider: string;
   id: string;
   api?: string;
@@ -10,14 +11,16 @@ interface ServiceTierModel {
   identity?: { class?: string };
   serviceTiers?: readonly string[];
 }
-export interface NativeServiceTierApi {
+interface NativeServiceTierControls {
+  getServiceTiers?(): Readonly<Record<string, string | undefined>>;
+  setServiceTier?(family: "openai", tier: "priority" | "ultrafast" | undefined): void;
+}
+export interface NativeServiceTierApi extends NativeServiceTierControls {
   on(
     event: "session_start",
     handler: (event: unknown, context: { model?: ServiceTierModel }) => Promise<void>,
   ): void;
   on(event: "session_shutdown", handler: () => void): void;
-  getServiceTiers?(): Readonly<Record<string, string | undefined>>;
-  setServiceTier?(family: "openai", tier: "priority" | "ultrafast" | undefined): void;
 }
 export interface NativeServiceTierSnapshot {
   available: boolean;
@@ -61,7 +64,7 @@ export function isOmpUltrafastModel(model: ServiceTierModel | undefined): boolea
 
 /** Read the native session override, not the boolean Fast RPC's lossy projection. */
 export function readNativeServiceTier(
-  pi: NativeServiceTierApi,
+  pi: NativeServiceTierControls,
   model: ServiceTierModel | undefined,
 ): NativeServiceTierSnapshot {
   const available =
@@ -77,11 +80,18 @@ export function readNativeServiceTier(
   };
 }
 
+export function nativeFastModeTier(
+  selection: OmpFastModeSelection,
+): "priority" | "ultrafast" | null {
+  if (selection === "off") return null;
+  return selection === "on" ? "priority" : "ultrafast";
+}
+
 export function applyNativeServiceTier(
-  pi: NativeServiceTierApi,
+  pi: NativeServiceTierControls,
   model: ServiceTierModel | undefined,
   expectedModel: { provider: string; id: string },
-  value: "off" | "on" | "ultrafast",
+  value: OmpFastModeSelection,
 ): NativeServiceTierSnapshot {
   const before = readNativeServiceTier(pi, model);
   if (!model || model.provider !== expectedModel.provider || model.id !== expectedModel.id) {
@@ -103,22 +113,26 @@ export function applyNativeServiceTier(
   }
   // Validation, the single native mutation, and readback are synchronous. No
   // user turn or model switch can interleave an off -> ultra intermediate tier.
-  let tier: "priority" | "ultrafast" | undefined;
-  if (value !== "off") tier = value === "on" ? "priority" : "ultrafast";
-  pi.setServiceTier!("openai", tier);
+  const expectedTier = nativeFastModeTier(value);
+  pi.setServiceTier!("openai", expectedTier ?? undefined);
   const after = readNativeServiceTier(pi, model);
-  const expectedTier = tier ?? null;
   if (after.tier !== expectedTier) throw new Error("OMP did not apply the requested service tier");
   return after;
 }
 
 /** Private control plane only: never registers a prompt, tool, or user message. */
 export default function desktopServiceTier(pi: NativeServiceTierApi): void {
-  const token = process.env[TOKEN_ENV];
-  delete process.env[TOKEN_ENV];
+  const bridge = createServiceTierBridge(pi);
+  pi.on("session_start", (_event, context) => bridge.start(context));
+  pi.on("session_shutdown", bridge.stop);
+}
+
+export function createServiceTierBridge(pi: NativeServiceTierControls) {
+  const token = process.env[OMP_SERVICE_TIER_TOKEN_ENV];
+  delete process.env[OMP_SERVICE_TIER_TOKEN_ENV];
   if (!token) throw new Error("Desktop service tier control token is unavailable");
   let stop: (() => void) | undefined;
-  pi.on("session_start", async (_event, context) => {
+  const start = async (context: { readonly model?: ServiceTierModel }) => {
     stop?.();
     const server = createServer((request, response) => {
       response.setHeader("Content-Type", "application/json");
@@ -192,6 +206,6 @@ export default function desktopServiceTier(pi: NativeServiceTierApi): void {
     process.stdout.write(
       `${JSON.stringify({ type: "desktop_service_tier_ready", port: address.port })}\n`,
     );
-  });
-  pi.on("session_shutdown", () => stop?.());
+  };
+  return { start, stop: () => stop?.() };
 }

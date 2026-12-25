@@ -254,6 +254,42 @@ describe("OMP tool call mapper", () => {
     ).toMatchObject({ type: "edit", fileChanges: [] });
   });
 
+  test("keeps the build directory on replay and resolves edits against their reported cwd", () => {
+    const history = new OmpHistoryMapper("omp")
+      .mapMessages([
+        {
+          role: "assistant",
+          content: [
+            {
+              type: "toolCall",
+              id: "build",
+              name: "bash",
+              arguments: { command: "make package", cwd: "../project-b", timeout: null },
+            },
+          ],
+        },
+        { role: "toolResult", toolName: "bash", toolCallId: "build", content: [] },
+      ])
+      .at(-1);
+    if (history?.type !== "timeline") throw new Error("Expected reconstructed build result");
+    expect(AgentTimelineItemPayloadSchema.parse(history.item)).toMatchObject({
+      status: "completed",
+      detail: { type: "shell", cwd: "../project-b" },
+    });
+
+    const edit = mapOmpToolDetail(
+      parseToolArgs("edit", { input: "[old.ts#0000]\nMV src/new.ts" }),
+      parseToolResult({
+        details: { cwd: "/project-b", path: "src/new.ts", sourcePath: "old.ts", op: "update" },
+      }),
+    );
+    expect(edit).toMatchObject({
+      fileChanges: [
+        { kind: "renamed", sourcePath: "/project-b/old.ts", path: "/project-b/src/new.ts" },
+      ],
+    });
+  });
+
   test("only reports confirmed filesystem writes without guessing creation or xdev effects", () => {
     const tool = parseToolArgs("write", { path: "./some-alias", content: "requested content" });
     const context = { toolCallId: "write", toolCallStatus: "completed" as const };

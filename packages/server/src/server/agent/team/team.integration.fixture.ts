@@ -30,14 +30,15 @@ import type {
   AgentStreamEvent,
   ProviderCatalog,
 } from "../agent-sdk-types.js";
-import type { OmpAgentMessage, OmpModel } from "../providers/omp/rpc-types.js";
+import type { OmpAgentMessage, OmpModel, OmpSessionState } from "../providers/omp/rpc-types.js";
 import type { OmpStartSessionInput } from "../providers/omp/runtime.js";
+import { isOmpUltrafastModel } from "../providers/omp/service-tier-extension.js";
 import { FakeOmp, type FakeOmpSession } from "../providers/omp/test-utils/fake-omp.js";
 import { ompHistoryRuntimeSettings } from "../providers/omp/test-utils/history-sdk.js";
 
 const eventDeadline = () => AbortSignal.timeout(8_000);
 
-export interface NativeTurn {
+export interface NativeTurn extends Pick<OmpSessionState, "fastModeTier" | "fastModeActive"> {
   agentId: string;
   prompt: string;
   session: FakeOmpSession;
@@ -82,6 +83,12 @@ export class ScriptedOmp extends FakeOmp {
     if (input.model) {
       session.state.model =
         this.catalog.find((model) => modelId(model) === input.model) ?? session.state.model;
+      // FakeOmp initially sees only provider/id, before this catalog supplies service tiers.
+      session.state.ultrafastSupported =
+        session.nativeUltrafastSupported && isOmpUltrafastModel(session.state.model ?? undefined);
+      if (session.state.fastModeTier === "ultrafast") {
+        session.state.fastModeActive = session.state.ultrafastSupported;
+      }
     }
     Object.assign(session, {
       async setDesktopTeamAccount(id: number | null) {
@@ -124,6 +131,7 @@ export class ScriptedOmp extends FakeOmp {
         this.nextPromptError = null;
         throw error;
       }
+      const { fastModeTier, fastModeActive } = session.state;
       const ack = await nativePrompt(prompt, images, options);
       const entryId = randomUUID();
       await append({ role: "user", content: prompt }, entryId);
@@ -148,6 +156,8 @@ export class ScriptedOmp extends FakeOmp {
         session,
         launch: { model: input.model, session: input.session },
         desktopTeamAccountId,
+        fastModeTier,
+        fastModeActive,
         stream,
         finish: async (text) => {
           if (text === undefined) {
@@ -244,7 +254,9 @@ class ScriptedAntigravitySession implements AgentSession {
   async respondToPermission(requestId: string, response: AgentPermissionResponse): Promise<void> {
     const entry = this.pending.get(requestId);
     if (!entry) throw new Error("This Antigravity approval is no longer pending.");
-    const action = entry.request.actions?.find((candidate) => candidate.id === response.selectedActionId);
+    const action = entry.request.actions?.find(
+      (candidate) => candidate.id === response.selectedActionId,
+    );
     if (response.behavior === "allow" && !action) {
       throw new Error("Choose an Antigravity approval option.");
     }
@@ -265,9 +277,15 @@ class ScriptedAntigravitySession implements AgentSession {
     return await this.turn!.done.promise;
   }
 
-  async startTurn(prompt: AgentPromptInput, _options?: AgentRunOptions): Promise<{ turnId: string }> {
+  async startTurn(
+    prompt: AgentPromptInput,
+    _options?: AgentRunOptions,
+  ): Promise<{ turnId: string }> {
     const turnId = randomUUID();
-    const text = typeof prompt === "string" ? prompt : prompt.map((p) => (p.type === "text" ? p.text : "")).join("");
+    const text =
+      typeof prompt === "string"
+        ? prompt
+        : prompt.map((p) => (p.type === "text" ? p.text : "")).join("");
     const done = Promise.withResolvers<AgentRunResult>();
     const responses: Array<{ requestId: string; response: AgentPermissionResponse }> = [];
     this.turn = { id: turnId, done, responses };
@@ -320,7 +338,12 @@ class ScriptedAntigravitySession implements AgentSession {
     if (!this.turn) return;
     const active = this.turn;
     this.turn = undefined;
-    this.emit({ type: "turn_canceled", provider: this.provider, turnId: active.id, reason: "Canceled" });
+    this.emit({
+      type: "turn_canceled",
+      provider: this.provider,
+      turnId: active.id,
+      reason: "Canceled",
+    });
     active.done.resolve({ sessionId: this.id, finalText: "", timeline: [] });
   }
 
@@ -337,7 +360,6 @@ class ScriptedAntigravitySession implements AgentSession {
   describePersistence(): AgentPersistenceHandle {
     return { provider: this.provider, sessionId: this.id, metadata: { cwd: this.config.cwd } };
   }
-
 
   async getAvailableModes() {
     return [];
@@ -447,6 +469,7 @@ export async function createTeamFixture(
     deferWorkerPromptEcho?: boolean;
     antigravityAvailable?: boolean;
     teamAccountsAvailable?: boolean;
+    ultrafastAvailable?: boolean;
   },
 ): Promise<TeamFixture> {
   const root = await mkdtemp(join(tmpdir(), "desktop-team-e2e-"));
@@ -465,6 +488,7 @@ export async function createTeamFixture(
     const runtime = new ScriptedOmp(nativeDir, catalog, options?.deferWorkerPromptEcho);
     runtime.supportsDesktopTeamWorkflow = teamAvailable;
     runtime.supportsDesktopTeamAccountSelection = options?.teamAccountsAvailable === true;
+    runtime.setUltrafastSupported(options?.ultrafastAvailable === true);
     const antigravity = new ScriptedAntigravityClient(options?.antigravityAvailable ?? true);
     const context = await createDaemonTestContext({
       paseoHomeRoot: root,

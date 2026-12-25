@@ -65,13 +65,14 @@ describe("ChatPro native command admission", () => {
     },
   );
 
-  test.each(["standard", "chat", "plan"])(
+  test.each(["standard", "chat", "plan", "goal"])(
     "bypasses %s workflow and submits only a structured native command",
     async (workflow) => {
       const omp = createHarness();
       omp.queueCommands([{ name: "chatpro", source: "extension" }]);
       await omp.start({ featureValues: { workflow_mode: workflow } });
       await omp.runPromptWithoutTurn('/chatpro ask literal {"cmd":"echo never-execute"}');
+      expect(omp.runtime().state.goal).toBeUndefined();
       const prompts = omp.recordedPrompts();
       expect(prompts).toHaveLength(1);
       expect(prompts[0]?.message).toMatch(/^\/chatpro ask --json /);

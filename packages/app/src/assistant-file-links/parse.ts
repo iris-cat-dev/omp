@@ -14,6 +14,8 @@ export interface InlinePathTarget {
   path: string;
   lineStart?: number;
   lineEnd?: number;
+  /** A target outside the conversation workspace identified by this reply's tools. */
+  externalTurnFile?: true;
 }
 
 const FILE_PROTOCOL = "file:";
@@ -326,7 +328,11 @@ export function classifyAssistantFileLink(
     return null;
   }
 
-  if (isAmbiguousWorkspaceCandidate(trimmed, target, options.workspaceRoot)) {
+  // An encoded directory separator still makes this a path, not a bare filename.
+  if (
+    !(options.urlEncoded && /%2f|%5c/i.test(trimmed)) &&
+    isAmbiguousWorkspaceCandidate(trimmed, target, options.workspaceRoot)
+  ) {
     return {
       kind: "ambiguousFileCandidate",
       target,
@@ -337,6 +343,10 @@ export function classifyAssistantFileLink(
     kind: "directFile",
     target,
   };
+}
+
+export function decodeAssistantHrefPath(value: string): string {
+  return value.replace(/(?:%[0-9A-Fa-f]{2})+/g, (encoded) => safeDecodeURIComponent(encoded));
 }
 
 function parseEncodedAssistantFileHref(
@@ -351,9 +361,7 @@ function parseEncodedAssistantFileHref(
   const fragmentLines = parseLineFragment(fragment);
   if (!fragmentLines || beforeHash.includes("?")) return null;
   const inline = parseInlinePathToken(beforeHash);
-  const decoded = (inline?.path ?? beforeHash).replace(/(?:%[0-9A-Fa-f]{2})+/g, (encoded) =>
-    safeDecodeURIComponent(encoded),
-  );
+  const decoded = decodeAssistantHrefPath(inline?.path ?? beforeHash);
   const path = normalizePathToken(decoded);
   if (!path) return null;
   const lines = fragment

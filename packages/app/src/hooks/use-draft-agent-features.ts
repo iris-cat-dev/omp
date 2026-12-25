@@ -11,8 +11,10 @@ import {
   isTeamCodexModel,
   TEAM_SETUP_FEATURE_ID,
   TeamSetupSchema,
+  teamWorkerSpeedOptions,
 } from "@omp-desktop/protocol/agent-team";
 import { FAST_MODE_FEATURE_ID } from "@/agent-controls/policy";
+import { compatibleWorkerSpeeds, supportsWorkerSpeed } from "@/team/worker-speed";
 import { useHostFeature } from "@/runtime/host-features";
 import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { mergeProviderPreferences, useFormPreferences } from "./use-form-preferences";
@@ -25,7 +27,7 @@ import {
   applyFeatureValues,
   hasTeamWorkflowOption,
   pruneFeatureValues,
-  retainDraftTeamValues,
+  retainDraftSetupValues,
   retainDraftWorkflowValues,
   resolveFeatureValues,
   resolveWorkflowFeatures,
@@ -71,6 +73,7 @@ function retryDraftTeamFeatures(failureCount: number, error: Error): boolean {
 }
 
 interface DraftAgentFeatureInput {
+  draftKey?: string;
   serverId: string | null | undefined;
   provider: AgentProvider | null;
   cwd: string | null | undefined;
@@ -83,9 +86,8 @@ interface DraftAgentFeatureInput {
   persistPreferences?: boolean;
 }
 
-export function useDraftAgentFeatures(input: DraftAgentFeatureInput): DraftAgentFeaturesResult {
-  const { t, i18n } = useTranslation();
-  const { serverId, provider, modelId, initialFeatureValues } = input;
+function useLocalDraftFeatures(input: DraftAgentFeatureInput) {
+  const { initialFeatureValues } = input;
   const [localFeatureValues, setLocalFeatureValues] = useState<Record<string, unknown>>(() => {
     const inherited = sanitizePersistentAgentFeatureValues(initialFeatureValues ?? {});
     const workflowMode =
@@ -93,6 +95,22 @@ export function useDraftAgentFeatures(input: DraftAgentFeatureInput): DraftAgent
       (initialFeatureValues?.[WORKFLOW_MODE_FEATURE_ID] === "goal" ? "standard" : undefined);
     return workflowMode ? { ...inherited, [WORKFLOW_MODE_FEATURE_ID]: workflowMode } : inherited;
   });
+  // The workspace setup dialog stays mounted when its target changes. A Goal
+  // (including any verification command) belongs only to the originating draft.
+  const [ownerKey, setOwnerKey] = useState(input.draftKey);
+  if (ownerKey !== input.draftKey) {
+    setOwnerKey(input.draftKey);
+    if (localFeatureValues[WORKFLOW_MODE_FEATURE_ID] === "goal") {
+      setLocalFeatureValues(retainDraftSetupValues(localFeatureValues, true, false));
+    }
+  }
+  return [localFeatureValues, setLocalFeatureValues] as const;
+}
+
+export function useDraftAgentFeatures(input: DraftAgentFeatureInput): DraftAgentFeaturesResult {
+  const { t, i18n } = useTranslation();
+  const { serverId, provider, modelId } = input;
+  const [localFeatureValues, setLocalFeatureValues] = useLocalDraftFeatures(input);
   const { preferences, updatePreferences } = useFormPreferences();
   const isOmp = provider === "omp";
   const previousProviderRef = useRef<AgentProvider | null>(provider);
@@ -119,6 +137,7 @@ export function useDraftAgentFeatures(input: DraftAgentFeatureInput): DraftAgent
   const ompBaseModel = isOmp ? (selectedModel?.id ?? modelId?.trim() ?? null) : null;
   const codexAccountModel = isTeamCodexModel("omp", ompBaseModel) ? ompBaseModel : null;
   const {
+    client,
     isConnected,
     hostCanTeam,
     baseResponse,
@@ -183,7 +202,7 @@ export function useDraftAgentFeatures(input: DraftAgentFeatureInput): DraftAgent
   const featureValues = useMemo(() => {
     const resolved =
       availableFeaturesRaw === undefined
-        ? retainDraftTeamValues({ ...persistedFeatureValues, ...localFeatureValues }, false)
+        ? retainDraftSetupValues({ ...persistedFeatureValues, ...localFeatureValues }, false, isOmp)
         : resolveFeatureValues({
             features: availableFeatures,
             persistedFeatureValues,
@@ -203,7 +222,7 @@ export function useDraftAgentFeatures(input: DraftAgentFeatureInput): DraftAgent
           : {}),
       };
     }
-    return resolved;
+    return isOmp ? resolved : retainDraftSetupValues(resolved, true, false);
   }, [
     availableFeatures,
     availableFeaturesRaw,
@@ -231,7 +250,11 @@ export function useDraftAgentFeatures(input: DraftAgentFeatureInput): DraftAgent
     if (!changedProvider && !selectedNonCodexLead) return;
     setLocalFeatureValues((current) => {
       const next = changedProvider
-        ? retainDraftWorkflowValues(current, provider === "omp" || provider === "antigravity")
+        ? retainDraftWorkflowValues(
+            current,
+            provider === "omp" || provider === "antigravity",
+            isOmp,
+          )
         : current;
       if (!selectedNonCodexLead || !Object.hasOwn(next, TEAM_SETUP_FEATURE_ID)) return next;
       const setup = TeamSetupSchema.safeParse(next[TEAM_SETUP_FEATURE_ID]).data;
@@ -239,7 +262,7 @@ export function useDraftAgentFeatures(input: DraftAgentFeatureInput): DraftAgent
       delete setup.leadAccountId;
       return { ...next, [TEAM_SETUP_FEATURE_ID]: setup };
     });
-  }, [provider, selectedNonCodexLead]);
+  }, [isOmp, provider, selectedNonCodexLead, setLocalFeatureValues]);
 
   useEffect(() => {
     if (
@@ -249,12 +272,14 @@ export function useDraftAgentFeatures(input: DraftAgentFeatureInput): DraftAgent
     ) {
       return;
     }
-    setLocalFeatureValues((current) => retainDraftTeamValues(current, supportsTeam));
+    setLocalFeatureValues((current) => retainDraftSetupValues(current, supportsTeam, isOmp));
   }, [
     baseFeaturesQuery.isFetching,
     baseFeaturesQuery.isSuccess,
     baseResponse,
+    isOmp,
     localFeatureValues,
+    setLocalFeatureValues,
     supportsTeam,
   ]);
 
@@ -273,6 +298,7 @@ export function useDraftAgentFeatures(input: DraftAgentFeatureInput): DraftAgent
     availableFeatures,
     availableFeaturesRaw,
     localFeatureValues,
+    setLocalFeatureValues,
     activeFullQuery.isSuccess,
     activeFullQuery.isFetching,
   ]);
@@ -287,13 +313,29 @@ export function useDraftAgentFeatures(input: DraftAgentFeatureInput): DraftAgent
         : featureValues,
     [featureValues, i18n.language, i18n.resolvedLanguage, isOmp],
   );
-  const effectiveFeatureValues = resolveEffectiveDraftFeatureValues(
-    provider,
-    localizedFeatureValues,
-  );
+  // Drafts can change host or lead model without reopening the Team editor.
+  const speedSupported = supportsWorkerSpeed(client);
+  const effectiveFeatureValues = useMemo(() => {
+    const values = resolveEffectiveDraftFeatureValues(provider, localizedFeatureValues);
+    if (!values?.[TEAM_SETUP_FEATURE_ID]) return values;
+    const setup = TeamSetupSchema.safeParse(values[TEAM_SETUP_FEATURE_ID]).data;
+    if (!setup) return values;
+    const omp = providerEntries?.find((entry) => entry.provider === "omp");
+    const compatible = compatibleWorkerSpeeds(setup, (worker) => {
+      if (!speedSupported || worker.provider === "antigravity") return [];
+      if (worker.modelId === null && provider === "antigravity") return [];
+      if (omp?.status !== "ready") return undefined;
+      const model =
+        worker.modelId === null
+          ? selectedModel
+          : omp.models?.find(({ id }) => id === worker.modelId);
+      return model ? teamWorkerSpeedOptions("omp", model.metadata) : undefined;
+    });
+    return compatible === setup ? values : { ...values, [TEAM_SETUP_FEATURE_ID]: compatible };
+  }, [localizedFeatureValues, provider, providerEntries, selectedModel, speedSupported]);
   const setFeatureValue = useCallback(
     (featureId: string, value: unknown) => {
-      if (featureId === WORKFLOW_MODE_FEATURE_ID && value === "goal") return;
+      if (featureId === WORKFLOW_MODE_FEATURE_ID && value === "goal" && !isOmp) return;
       if (
         ((featureId === WORKFLOW_MODE_FEATURE_ID && value === "team") ||
           featureId === TEAM_SETUP_FEATURE_ID) &&
@@ -311,9 +353,10 @@ export function useDraftAgentFeatures(input: DraftAgentFeatureInput): DraftAgent
           return current;
         }
         if (Object.is(current[featureId], value)) return current;
-        return retainDraftTeamValues(
+        return retainDraftSetupValues(
           { ...current, [featureId]: value },
           supportsTeam || teamMetadataPending,
+          isOmp,
         );
       });
       if (
@@ -340,7 +383,9 @@ export function useDraftAgentFeatures(input: DraftAgentFeatureInput): DraftAgent
     [
       provider,
       updatePreferences,
+      setLocalFeatureValues,
       input.persistPreferences,
+      isOmp,
       supportsTeam,
       teamMetadataPending,
       features,
@@ -572,6 +617,7 @@ function useDraftFeatureQueries(
   }, [refetchAccounts, refetchBase, refetchModel]);
   const activeFullQuery = needsModelProbe ? featuresQuery : baseFeaturesQuery;
   return {
+    client,
     isConnected,
     hostCanTeam,
     baseResponse,

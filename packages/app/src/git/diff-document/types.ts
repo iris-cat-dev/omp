@@ -29,6 +29,7 @@ export interface WorkingDiffMode {
   onReveal?: (path: string) => void;
   revealTargetName?: string;
   onDownload?: (path: string) => void;
+  onSaveAsLocal?: (path: string) => void;
   onDuplicate?: (path: string) => void;
   onRevert?: (path: string, oldPath?: string) => void;
 }

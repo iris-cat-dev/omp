@@ -18,6 +18,7 @@ import {
   MessageSquarePlus,
   MoreVertical,
   Pencil,
+  Save,
   Trash2,
   Undo2,
   type LucideIcon,
@@ -160,6 +161,7 @@ interface FileActionsContextMenuContentProps {
   onReveal?: () => void;
   revealTargetName?: string;
   onDownload?: () => void;
+  onSaveAsLocal?: () => void;
   onAddToChat?: () => void;
   onNewFile?: () => void;
   onNewFolder?: () => void;
@@ -186,6 +188,7 @@ export function FileActionsContextMenuContent({
   onReveal,
   revealTargetName,
   onDownload,
+  onSaveAsLocal,
   onAddToChat,
   onNewFile,
   onNewFolder,
@@ -273,6 +276,14 @@ export function FileActionsContextMenuContent({
             onSelect: onReveal,
           }
         : null,
+      availableFile && onSaveAsLocal
+        ? {
+            key: "save-as-local",
+            label: t("workspace.fileActions.saveAsLocal"),
+            icon: Save,
+            onSelect: onSaveAsLocal,
+          }
+        : null,
       availableFile && onDownload
         ? {
             key: "download",
@@ -326,6 +337,7 @@ export function FileActionsContextMenuContent({
     onCopyRelativePath,
     onDelete,
     onDownload,
+    onSaveAsLocal,
     onDuplicate,
     onNewFile,
     onNewFolder,

@@ -1,10 +1,12 @@
 import {
   classifyAssistantFileLink,
+  decodeAssistantHrefPath,
   isFileLookingAssistantToken,
   type AssistantFileLinkClassification,
   type InlinePathTarget,
 } from "./parse";
 import { i18n } from "@/i18n/i18next";
+import { isAbsolutePath } from "@/utils/path";
 
 export interface AssistantFileLinkSource {
   href: string;
@@ -15,8 +17,15 @@ export interface AssistantFileLinkSource {
   sourceType?: "inline-code";
 }
 
+export interface TurnFileLinks {
+  /** Workspace-relative for local changes, absolute for files outside the workspace. */
+  paths: readonly string[];
+  shellCwd?: string;
+}
+
 export interface AssistantFileLinkContext {
   workspaceRoot?: string;
+  turnFiles?: TurnFileLinks;
 }
 
 export interface DirectorySuggestionEntry {
@@ -50,6 +59,7 @@ export type AssistantFileLinkResolution =
       ambiguousQuery: string;
       token: string;
       target: InlinePathTarget;
+      shellCwd?: string;
     };
 
 export interface FetchDaemonResolutionInput {
@@ -57,6 +67,7 @@ export interface FetchDaemonResolutionInput {
   token: string;
   target: InlinePathTarget;
   workspaceRoot?: string;
+  shellCwd?: string;
   getDirectorySuggestions: GetDirectorySuggestions;
 }
 
@@ -72,6 +83,7 @@ export async function fetchDaemonResolution({
   token,
   target,
   workspaceRoot,
+  shellCwd,
   getDirectorySuggestions,
 }: FetchDaemonResolutionInput): Promise<InlinePathTarget> {
   const trimmedRoot = workspaceRoot?.trim();
@@ -79,29 +91,72 @@ export async function fetchDaemonResolution({
     throw new UnresolvedFileLinkError(token);
   }
 
-  let suggestions: DirectorySuggestionResult;
-  try {
-    suggestions = await getDirectorySuggestions({
+  async function lookup(cwd: string) {
+    const suggestions = await getDirectorySuggestions({
       query: ambiguousQuery,
-      cwd: trimmedRoot,
+      cwd,
       includeFiles: true,
       includeDirectories: false,
       matchMode: "suffix",
       limit: 1,
     });
+    if (suggestions.error) throw new UnresolvedFileLinkError(token);
+    return suggestions.entries.find((entry) => entry.kind === "file");
+  }
+
+  try {
+    const match = await lookup(trimmedRoot);
+    if (shellCwd && match?.path.replace(/\\/g, "/") !== ambiguousQuery) {
+      // Unlike a committed edit, a build cwd is only a hint. Require an exact
+      // path there, not another file returned by the daemon's suffix search.
+      const output = await lookup(shellCwd);
+      if (output && output.path.replace(/\\/g, "/") === ambiguousQuery) {
+        return {
+          ...target,
+          path: joinWorkspacePath(shellCwd, output.path),
+          externalTurnFile: true,
+        };
+      }
+    }
+    if (match) return { ...target, path: joinWorkspacePath(trimmedRoot, match.path) };
   } catch {
     throw new UnresolvedFileLinkError(token);
   }
+  throw new UnresolvedFileLinkError(token);
+}
 
-  const match = suggestions.entries.find((entry) => entry.kind === "file");
-  if (!match || suggestions.error) {
-    throw new UnresolvedFileLinkError(token);
+function resolveTurnFile(
+  target: InlinePathTarget,
+  token: string,
+  workspaceRoot: string,
+  turn: TurnFileLinks,
+): { path?: string; shellCwd?: string } | undefined {
+  const root = workspaceRoot.replace(/\\/g, "/").replace(/\/+$/, "");
+  const prefix = `${root}/`;
+  if (!target.path.startsWith(prefix)) {
+    if (
+      turn.paths.includes(target.path) ||
+      (turn.shellCwd && target.path.startsWith(`${turn.shellCwd}/`))
+    ) {
+      return { path: target.path };
+    }
+    return;
   }
-
-  return {
-    ...target,
-    path: joinWorkspacePath(trimmedRoot, match.path),
-  };
+  if (isAbsoluteInlineCodeToken(token) || token.endsWith("/")) return;
+  const relative = target.path.slice(prefix.length);
+  if (!relative) return;
+  const windows = /^[A-Za-z]:/.test(root);
+  const key = windows ? relative.toLowerCase() : relative;
+  let path: string | undefined;
+  for (const candidate of turn.paths) {
+    const value = windows ? candidate.toLowerCase() : candidate;
+    if (value !== key && !value.endsWith(`/${key}`)) continue;
+    // A local change or multiple matching destinations make rebasing unsafe.
+    if (!isAbsolutePath(candidate) || path) return;
+    path = candidate;
+  }
+  if (path) return { path };
+  if (turn.shellCwd && relative.includes("/")) return { shellCwd: turn.shellCwd };
 }
 
 export function classifyForResolution(
@@ -113,9 +168,10 @@ export function classifyForResolution(
     return { kind: "resolved", value: { kind: "ignored" } };
   }
 
+  const urlEncoded = source.sourceType !== "inline-code" && !isLinkifiedSource(source);
   const classification = classifyAssistantFileLink(token, {
     workspaceRoot: context.workspaceRoot,
-    urlEncoded: source.sourceType !== "inline-code" && !isLinkifiedSource(source),
+    urlEncoded,
   });
   if (!classification) {
     return { kind: "resolved", value: { kind: "ignored" } };
@@ -123,8 +179,27 @@ export function classifyForResolution(
   if (classification.kind === "external") {
     return { kind: "resolved", value: { kind: "external", url: classification.raw } };
   }
+  const workspaceRoot = context.workspaceRoot?.trim();
+  const turnFile =
+    workspaceRoot && context.turnFiles
+      ? resolveTurnFile(
+          classification.target,
+          urlEncoded ? decodeAssistantHrefPath(token) : token,
+          workspaceRoot,
+          context.turnFiles,
+        )
+      : undefined;
+  if (turnFile?.path) {
+    const target = {
+      ...classification.target,
+      path: turnFile.path,
+      externalTurnFile: true as const,
+    };
+    return { kind: "resolved", value: { kind: "file", target } };
+  }
   if (
     classification.kind === "directFile" &&
+    !turnFile?.shellCwd &&
     !shouldResolveDirectFileThroughSuggestions({
       context,
       source,
@@ -135,7 +210,6 @@ export function classifyForResolution(
     return { kind: "resolved", value: { kind: "file", target: classification.target } };
   }
 
-  const workspaceRoot = context.workspaceRoot?.trim();
   if (!workspaceRoot) {
     return { kind: "resolved", value: { kind: "ignored" } };
   }
@@ -145,6 +219,7 @@ export function classifyForResolution(
     ambiguousQuery: getAmbiguousSuggestionQuery(classification.target, workspaceRoot),
     token,
     target: classification.target,
+    ...(turnFile?.shellCwd ? { shellCwd: turnFile.shellCwd } : {}),
   };
 }
 
@@ -199,11 +274,8 @@ export function shouldResolveDirectFileThroughSuggestions(input: {
 }
 
 function isAbsoluteInlineCodeToken(token: string): boolean {
-  return (
-    token.startsWith("/") ||
-    token.toLowerCase().startsWith("file://") ||
-    /^[A-Za-z]:[\\/]/.test(token)
-  );
+  const value = token.replace(/^['"`]/, "");
+  return isAbsolutePath(value) || value.startsWith("\\") || /^file:/i.test(value);
 }
 
 function isLinkifiedSource(source: AssistantFileLinkSource): boolean {

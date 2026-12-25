@@ -2879,6 +2879,13 @@ test("listDirectory sends a list file explorer request and returns directory ent
               size: 12,
               modifiedAt: "2026-05-02T00:00:00.000Z",
             },
+            {
+              name: "index.ts ",
+              path: "src/index.ts",
+              kind: "file",
+              size: 12,
+              modifiedAt: "2026-05-02T00:00:00.000Z",
+            },
           ],
         },
         file: null,
@@ -3088,6 +3095,269 @@ test("readFile drops an old daemon's over-budget binary chunks and reports the r
   );
 
   await expect(responsePromise).rejects.toThrow("File is too large to display");
+});
+
+async function connectFileReader() {
+  const mock = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "binary-file-reader",
+    logger: createMockLogger(),
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+  const connected = client.connect();
+  mock.triggerOpen();
+  await connected;
+  return { client, mock };
+}
+
+function lastFileTransfer(mock: {
+  sent: Array<string | Uint8Array | ArrayBuffer>;
+  triggerMessage(data: unknown): void;
+}) {
+  const request = parseSentFrame(mock.sent.at(-1));
+  const requestId = z.string().parse(request.requestId);
+  return {
+    request,
+    begin(size: number, encoding: "binary" | "utf-8" = "binary") {
+      mock.triggerMessage(
+        encodeFileTransferFrame({
+          opcode: FileTransferOpcode.FileBegin,
+          requestId,
+          metadata: {
+            mime: encoding === "binary" ? "application/octet-stream" : "text/markdown",
+            size,
+            encoding,
+            modifiedAt: "2026-05-02T00:00:00.000Z",
+          },
+        }),
+      );
+    },
+    chunk(payload: Uint8Array) {
+      mock.triggerMessage(
+        encodeFileTransferFrame({ opcode: FileTransferOpcode.FileChunk, requestId, payload }),
+      );
+    },
+    end() {
+      mock.triggerMessage(
+        encodeFileTransferFrame({ opcode: FileTransferOpcode.FileEnd, requestId }),
+      );
+    },
+    reply(error: string | null, file: Record<string, unknown> | null = null) {
+      mock.triggerMessage(
+        wrapSessionMessage({
+          type: "file_explorer_response",
+          payload: {
+            cwd: request.cwd,
+            path: request.path,
+            mode: "file",
+            directory: null,
+            file,
+            error,
+            requestId,
+          },
+        }),
+      );
+    },
+  };
+}
+
+test("legacy hosts cannot silently substitute a trimmed sibling during save", async () => {
+  const { client, mock } = await connectFileReader();
+  await expect(client.readFileBinary("/tmp", " notes.md")).rejects.toThrow(
+    "EXACT_FILE_PATH_REQUIRED",
+  );
+  expect(mock.sent).toEqual([]);
+});
+
+test("readFile rejects truncated binary transfers instead of padding them with zeros", async () => {
+  const { client, mock } = await connectFileReader();
+  const response = client.readFile("/tmp", "short.bin");
+  const transfer = lastFileTransfer(mock);
+  transfer.begin(4);
+  transfer.chunk(Uint8Array.of(1, 2, 3));
+  transfer.end();
+  await expect(response).rejects.toThrow(/size mismatch/i);
+});
+
+test("readFileBinary preserves split UTF-8 BOM, CRLF and arbitrary bytes across interleaved reads", async () => {
+  const { client, mock } = await connectFileReader();
+  const markdown = new TextEncoder().encode("\uFEFF# 标题\r\n");
+  const binary = Uint8Array.of(0, 0xff, 0xc0, 0x80, 0x0d, 0xfe);
+  const textRead = client.readFileBinary("/tmp", "说明.md");
+  const text = lastFileTransfer(mock);
+  const binaryRead = client.readFileBinary("/tmp", "bytes.bin", binary.length);
+  const bytes = lastFileTransfer(mock);
+  text.begin(markdown.length, "utf-8");
+  bytes.begin(binary.length);
+  text.chunk(markdown.subarray(0, 2));
+  bytes.chunk(binary.subarray(0, 3));
+  text.chunk(markdown.subarray(2));
+  bytes.chunk(binary.subarray(3));
+  bytes.end();
+  text.end();
+  await expect(binaryRead).resolves.toEqual(binary);
+  await expect(textRead).resolves.toEqual(markdown);
+});
+
+test("readFileBinary renews its idle timeout on the header and each accepted chunk", async () => {
+  useHeartbeatClock();
+  const { client, mock } = await connectFileReader();
+  const baselineTimers = vi.getTimerCount();
+  const response = client.readFileBinary("/tmp", "slow.bin");
+  const transfer = lastFileTransfer(mock);
+  await vi.advanceTimersByTimeAsync(45_000);
+  transfer.begin(2);
+  await vi.advanceTimersByTimeAsync(45_000);
+  transfer.chunk(Uint8Array.of(1));
+  await vi.advanceTimersByTimeAsync(45_000);
+  transfer.chunk(Uint8Array.of(2));
+  await vi.advanceTimersByTimeAsync(45_000);
+  transfer.end();
+  await expect(response).resolves.toEqual(Uint8Array.of(1, 2));
+  expect(vi.getTimerCount()).toBe(baselineTimers);
+});
+
+test("readFileBinary times out after a minute without progress despite empty chunks", async () => {
+  useHeartbeatClock();
+  const { client, mock } = await connectFileReader();
+  const baselineTimers = vi.getTimerCount();
+  const rejected = vi.fn();
+  void client.readFileBinary("/tmp", "stalled.bin").catch(rejected);
+  const transfer = lastFileTransfer(mock);
+  transfer.begin(2);
+  await vi.advanceTimersByTimeAsync(30_000);
+  transfer.chunk(Uint8Array.of(1));
+  await vi.advanceTimersByTimeAsync(59_999);
+  transfer.chunk(new Uint8Array());
+  expect(rejected).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(rejected).toHaveBeenCalledWith(
+    expect.objectContaining({ message: expect.stringMatching(/timeout/i) }),
+  );
+  expect(vi.getTimerCount()).toBe(baselineTimers);
+});
+
+test("readFileBinary stops after nine minutes even with continuous progress", async () => {
+  useHeartbeatClock();
+  const { client, mock } = await connectFileReader();
+  const baselineTimers = vi.getTimerCount();
+  const rejected = vi.fn();
+  void client.readFileBinary("/tmp", "trickle.bin").catch(rejected);
+  const transfer = lastFileTransfer(mock);
+  transfer.begin(18);
+  for (let i = 0; i < 17; i++) {
+    await vi.advanceTimersByTimeAsync(30_000);
+    transfer.chunk(Uint8Array.of(i));
+  }
+  await vi.advanceTimersByTimeAsync(29_999);
+  expect(rejected).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(rejected).toHaveBeenCalledWith(
+    expect.objectContaining({ message: expect.stringMatching(/timeout/i) }),
+  );
+  expect(vi.getTimerCount()).toBe(baselineTimers);
+});
+
+test("readFile retains the fixed preview timeout even with binary progress", async () => {
+  useHeartbeatClock();
+  const { client, mock } = await connectFileReader();
+  const rejected = vi.fn();
+  void client.readFile("/tmp", "preview.bin").catch(rejected);
+  const transfer = lastFileTransfer(mock);
+  transfer.begin(2);
+  await vi.advanceTimersByTimeAsync(30_000);
+  transfer.chunk(Uint8Array.of(1));
+  await vi.advanceTimersByTimeAsync(30_000);
+  expect(rejected).toHaveBeenCalledWith(
+    expect.objectContaining({ message: expect.stringMatching(/timeout/i) }),
+  );
+});
+
+test("readFileBinary accepts an empty binary transfer without a chunk", async () => {
+  const { client, mock } = await connectFileReader();
+  const response = client.readFileBinary("/tmp", "empty");
+  const transfer = lastFileTransfer(mock);
+  transfer.begin(0, "utf-8");
+  transfer.end();
+  await expect(response).resolves.toEqual(new Uint8Array());
+});
+
+test.each([-1, 1.5, Number.MAX_SAFE_INTEGER + 1])(
+  "readFileBinary rejects invalid declared size %s without waiting for another frame",
+  async (size) => {
+    const { client, mock } = await connectFileReader();
+    const response = client.readFileBinary("/tmp", "invalid");
+    lastFileTransfer(mock).begin(size);
+    await expect(response).rejects.toThrow(/invalid|validation/i);
+  },
+);
+
+test.each([undefined, 64 * 1024 * 1024, 3])(
+  "readFileBinary enforces the smaller of the hard limit and %s at FileBegin",
+  async (maxBytes) => {
+    const { client, mock } = await connectFileReader();
+    const response = client.readFileBinary("/tmp", "large", maxBytes);
+    const transfer = lastFileTransfer(mock);
+    const limit = Math.min(maxBytes ?? Infinity, 50 * 1024 * 1024);
+    expect(transfer.request.maxBytes).toBe(limit);
+    transfer.begin(limit + 1);
+    await expect(response).rejects.toThrow("FILE_TOO_LARGE");
+  },
+);
+
+test.each([
+  { limit: 3, error: /FILE_TOO_LARGE/ },
+  { limit: 4, error: /size mismatch/i },
+])("readFileBinary rejects excess chunks before end ($limit)", async ({ limit, error }) => {
+  const { client, mock } = await connectFileReader();
+  const response = client.readFileBinary("/tmp", "overrun", limit);
+  const transfer = lastFileTransfer(mock);
+  transfer.begin(3);
+  transfer.chunk(Uint8Array.of(1, 2));
+  transfer.chunk(Uint8Array.of(3, 4));
+  await expect(response).rejects.toThrow(error);
+
+  const late = vi.fn();
+  client.on("file_explorer_response", late);
+  transfer.end();
+  transfer.begin(0);
+  transfer.end();
+  expect(late).not.toHaveBeenCalled();
+});
+
+test("readFileBinary reports server size errors and discards incomplete transfers", async () => {
+  const { client, mock } = await connectFileReader();
+  const oversized = client.readFileBinary("/tmp", "large");
+  lastFileTransfer(mock).reply("File is too large to display");
+  await expect(oversized).rejects.toThrow("FILE_TOO_LARGE");
+
+  const changed = client.readFileBinary("/tmp", "changed");
+  const transfer = lastFileTransfer(mock);
+  transfer.begin(1);
+  transfer.chunk(Uint8Array.of(7));
+  transfer.reply("File changed during transfer");
+  const late = vi.fn();
+  client.on("file_explorer_response", late);
+  transfer.end();
+  expect(late).not.toHaveBeenCalled();
+  await expect(changed).rejects.toThrow("File changed during transfer");
+});
+
+test.each(["utf-8", "base64"])("readFileBinary refuses legacy %s responses", async (encoding) => {
+  const { client, mock } = await connectFileReader();
+  const response = client.readFileBinary("/tmp", "legacy");
+  lastFileTransfer(mock).reply(null, {
+    path: "legacy",
+    kind: encoding === "utf-8" ? "text" : "image",
+    encoding,
+    content: encoding === "utf-8" ? "hello" : "aGVsbG8=",
+    size: 5,
+    modifiedAt: "2026-05-02T00:00:00.000Z",
+  });
+  await expect(response).rejects.toThrow("BINARY_TRANSFER_REQUIRED");
 });
 
 test("uploadFile sends metadata request and file bytes as binary chunks", async () => {

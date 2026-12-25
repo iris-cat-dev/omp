@@ -17,6 +17,7 @@ import type { OmpDesktopToolCapabilities } from "@omp-desktop/protocol/messages"
 import type { DaemonConfigStore } from "../../daemon-config-store.js";
 import {
   AgentFeatureSchema,
+  AgentGoalLimitsSchema,
   AgentPermissionRequestPayloadSchema,
   AgentListItemPayloadSchema,
   AgentPermissionResponseSchema,
@@ -24,6 +25,7 @@ import {
   WorkspaceScriptPayloadSchema,
 } from "../../messages.js";
 import type { AgentListItemPayload } from "../../messages.js";
+import { ensureUnarchivedAgentLoaded } from "../agent-loading.js";
 import {
   buildStoredAgentPayload,
   toAgentListItemPayload,
@@ -65,7 +67,6 @@ import { withOmpCatalogSpeed } from "../providers/omp/agent.js";
 import {
   OMP_WORKFLOW_FEATURE_ID,
   OMP_WORKFLOW_RESUME_FROM,
-  stripRetiredOmpGoalDraft,
 } from "../providers/omp/workflow-config.js";
 import {
   archiveAgentCommand,
@@ -667,10 +668,11 @@ export function createPaseoToolCatalog(options: PaseoToolHostDependencies): Pase
     );
   const AgentFeatureValuesInputSchema = z
     .object({
-      workflow_mode: z
-        .string()
-        .optional()
-        .describe("OMP workflow selection."),
+      workflow_mode: z.string().optional().describe("OMP workflow selection, including goal."),
+      goal_objective: z.string().trim().min(1).optional().describe("Objective for Goal mode."),
+      goal_limits: AgentGoalLimitsSchema.optional().describe(
+        "Optional Goal iteration, time (seconds), token and acceptance command constraints.",
+      ),
     })
     .passthrough()
     .describe("Provider-specific feature values.");
@@ -2205,7 +2207,8 @@ export function createPaseoToolCatalog(options: PaseoToolHostDependencies): Pase
     "update_agent",
     {
       title: "Update agent",
-      description: "Update an agent name, labels, and/or runtime settings.",
+      description:
+        "Update an agent name, labels, and/or runtime settings. Set features.workflow_mode to 'goal' and goal_objective to save a goal without starting a turn.",
       inputSchema: {
         agentId: z.string(),
         name: z.string().optional(),
@@ -2219,7 +2222,8 @@ export function createPaseoToolCatalog(options: PaseoToolHostDependencies): Pase
       },
     },
     async ({ agentId, name, labels, settings }) => {
-      const features = stripRetiredOmpGoalDraft(settings?.features ?? {});
+      const { goal_objective, goal_limits, ...features } = settings?.features ?? {};
+      if (goal_limits && !goal_objective) throw new Error("goal_limits requires goal_objective");
       if (
         features[OMP_WORKFLOW_FEATURE_ID] === "team" ||
         Object.hasOwn(features, TEAM_SETUP_FEATURE_ID) ||
@@ -2227,6 +2231,9 @@ export function createPaseoToolCatalog(options: PaseoToolHostDependencies): Pase
         Object.hasOwn(labels ?? {}, TEAM_WORKER_LABEL)
       ) {
         throw new Error("update_agent cannot change Team workflow or membership");
+      }
+      if (goal_objective) {
+        await ensureUnarchivedAgentLoaded(agentId, { agentManager, agentStorage, logger: childLogger });
       }
       if (settings?.modeId !== undefined) {
         await agentManager.setAgentMode(agentId, settings.modeId);
@@ -2239,6 +2246,9 @@ export function createPaseoToolCatalog(options: PaseoToolHostDependencies): Pase
       }
       for (const [featureId, value] of Object.entries(features)) {
         await agentManager.setAgentFeature(agentId, featureId, value);
+      }
+      if (goal_objective) {
+        await agentManager.setAgentGoalObjective(agentId, goal_objective, goal_limits);
       }
 
       await updateAgentCommand({ agentManager }, { agentId, name, labels });

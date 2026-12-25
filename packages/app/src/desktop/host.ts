@@ -12,6 +12,11 @@ import type {
   PluginClientTrustInstallation,
   PluginClientTrustRequest,
 } from "@omp-desktop/protocol/plugin-client-trust";
+import type {
+  LocalModelProtectionResult,
+  LocalModelProtectionSnapshot,
+  LocalModelProtectionWrite,
+} from "@omp-desktop/protocol/local-models";
 
 export type DesktopNotificationPermission = "granted" | "denied" | "default";
 
@@ -345,6 +350,11 @@ export interface DesktopPluginsBridge {
 
 export interface DesktopHostBridge {
   platform?: string;
+  beginSaveLocalFile?: (
+    suggestedFileName: string,
+  ) => Promise<{ saveId: string; fileName: string } | null>;
+  commitSaveLocalFile?: (saveId: string, bytes: Uint8Array) => Promise<void>;
+  abortSaveLocalFile?: (saveId: string) => Promise<void>;
   loginShell?: string;
   invoke?: DesktopInvokeBridge["invoke"];
   signBrowserScriptDecision?: (id: string, decision: "approved" | "cancelled") => Promise<string>;
@@ -355,6 +365,11 @@ export interface DesktopHostBridge {
   pluginClientTrust?: {
     access(request: PluginClientTrustRequest): Promise<boolean | null>;
     onChanged(handler: (installation: PluginClientTrustInstallation) => void): () => void;
+  };
+  localModelProtection?: {
+    read(): Promise<LocalModelProtectionSnapshot>;
+    write(request: LocalModelProtectionWrite): Promise<LocalModelProtectionResult>;
+    onChanged(handler: (snapshot: LocalModelProtectionSnapshot) => void): () => void;
   };
   screenshot?: { capture: () => Promise<VisualFeedbackImage | null> };
   events?: DesktopEventsBridge;

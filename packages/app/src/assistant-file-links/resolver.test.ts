@@ -52,6 +52,31 @@ const unavailableSuggestions: GetDirectorySuggestions = async () => {
 };
 
 describe("classifyForResolution", () => {
+  it.each([
+    { href: "src/a.ts", paths: ["src/a.ts", "/other/src/a.ts"] },
+    { href: "src/a.ts", paths: ["/other/src/a.ts", "/third/src/a.ts"] },
+    { href: "src/a.ts", paths: ["/other/notsrc/a.ts"] },
+    { href: "/repo/src/a.ts", paths: ["/other/src/a.ts"] },
+    { href: "%2Frepo%2Fsrc%2Fa.ts", paths: ["/other/src/a.ts"] },
+  ])("does not redirect explicit or ambiguous references: $href, $paths", ({ href, paths }) => {
+    expect(
+      classifyForResolution({ href }, { workspaceRoot: "/repo", turnFiles: { paths } }),
+    ).toMatchObject({
+      kind: "resolved",
+      value: { kind: "file", target: { path: "/repo/src/a.ts" } },
+    });
+  });
+
+  it("resolves Windows output paths case-insensitively while preserving actual spelling", () => {
+    const path = "D:/ProjectB/Dist/Package.zip";
+    expect(
+      classifyForResolution(
+        { href: "dist\\package.zip", sourceType: "inline-code" },
+        { workspaceRoot: "C:\\ProjectA", turnFiles: { paths: [path] } },
+      ),
+    ).toMatchObject({ kind: "resolved", value: { kind: "file", target: { path } } });
+  });
+
   it("returns the directFile target synchronously", () => {
     const result = classifyForResolution({ href: "src/components/message.tsx#L33" }, CONTEXT);
 
@@ -224,6 +249,23 @@ describe("classifyForResolution", () => {
 });
 
 describe("fetchDaemonResolution", () => {
+  it("never substitutes a suffix-only match from another project's tree", async () => {
+    const relative = "dist/output.zip";
+    await expect(
+      fetchDaemonResolution({
+        target: { path: `/repo/${relative}`, raw: relative },
+        token: relative,
+        ambiguousQuery: relative,
+        workspaceRoot: "/repo",
+        shellCwd: "/other",
+        getDirectorySuggestions: async ({ cwd }) =>
+          resolvedSuggestions(
+            cwd === "/other" ? [{ kind: "file", path: `unrelated/${relative}` }] : [],
+          ),
+      }),
+    ).rejects.toBeInstanceOf(UnresolvedFileLinkError);
+  });
+
   it("resolves daemon suggestions into workspace file targets", async () => {
     const { getDirectorySuggestions, searches } = suggestionsFromMap({
       "file.ts": [{ path: "packages/app/src/file.ts", kind: "file" }],

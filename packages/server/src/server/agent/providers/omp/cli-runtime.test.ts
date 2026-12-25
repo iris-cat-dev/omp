@@ -24,7 +24,10 @@ import type { OmpRuntimeLaunch, OmpRuntimeRetirement } from "./runtime.js";
 import type { ProviderRuntimeSettings } from "../../provider-launch-config.js";
 import { streamOmpHistory } from "./history.js";
 import { ompHistoryRuntimeSettings } from "./test-utils/history-sdk.js";
-import desktopServiceTier, { type NativeServiceTierApi } from "./service-tier-extension.js";
+import desktopServiceTier, {
+  createServiceTierBridge,
+  type NativeServiceTierApi,
+} from "./service-tier-extension.js";
 
 import { JsonlRpcProcess } from "../jsonl-rpc-process.js";
 type OmpChild = ChildProcessWithoutNullStreams & {
@@ -556,6 +559,50 @@ describe("OMP CLI runtime", () => {
     });
   });
 
+  test("sends reviewed goal starts and only applies limits to creation", async () => {
+    const child = createOmpChild();
+    const commands: Record<string, unknown>[] = [];
+    replyToCommands(child, (command) => {
+      commands.push(withoutRequestId(command));
+      return { goal: null, state: null };
+    });
+    const session = await createRuntime(child).startSession({ cwd: "/workspace/project" });
+    await session.controlGoal(
+      "create",
+      "Ship",
+      {
+        maxIterations: 3,
+        timeBudgetSeconds: 120,
+        tokenBudget: 5000,
+        acceptanceCommand: "npm test",
+      },
+      true,
+    );
+    await session.controlGoal("get");
+    await session.controlGoal("pause");
+    await session.controlGoal("resume");
+    await session.controlGoal("drop");
+    await session.controlGoal("create", "Review");
+    expect(commands).toEqual([
+      {
+        type: "goal",
+        op: "create",
+        objective: "Ship",
+        max_iterations: 3,
+        time_budget_seconds: 120,
+        token_budget: 5000,
+        acceptance_command: "npm test",
+        review_completion: true,
+        defer_continuation: true,
+      },
+      { type: "goal", op: "get" },
+      { type: "goal", op: "pause" },
+      { type: "goal", op: "resume", review_completion: true },
+      { type: "goal", op: "drop" },
+      { type: "goal", op: "create", objective: "Review", review_completion: true },
+    ]);
+  });
+
   test("sends live fast-mode RPC commands and validates their result", async () => {
     const child = createOmpChild();
     const commands: Record<string, unknown>[] = [];
@@ -864,6 +911,95 @@ describe("OMP CLI runtime", () => {
     } finally {
       await session.close();
     }
+  });
+
+  describe("native tier control without slash commands", () => {
+    async function open(desktopTeam?: "worker" | "lead-capable") {
+      const child = createOmpChild();
+      const model = {
+        provider: "openai-codex",
+        id: "gpt-6.1-sol",
+        api: "openai-codex-responses",
+        serviceTiers: ["priority", "ultrafast"],
+      };
+      const tiers: Record<string, string | undefined> = {};
+      replyToCommands(child, (command) =>
+        command.type === "get_available_commands"
+          ? { commands: [] }
+          : {
+              model,
+              desktopTeamWorker: true,
+              approvalMode: "yolo",
+              isStreaming: false,
+              isCompacting: false,
+              sessionId: "worker-tier",
+              fastModeEnabled: !!tiers.openai,
+              fastModeActive: !!tiers.openai,
+              messageCount: 0,
+              queuedMessageCount: 0,
+            },
+      );
+      const serviceTierToken = "private-worker-tier";
+      const session = await startOmpRpcSession({
+        launch: { cwd: "/workspace/project", argv: ["omp"] },
+        desktopTeam,
+        serviceTierToken,
+        logger: pino({ level: "silent" }),
+        spawnProcess: () => child,
+      });
+      vi.stubEnv("OMP_DESKTOP_SERVICE_TIER_TOKEN", serviceTierToken);
+      const bridge = createServiceTierBridge({
+        getServiceTiers: () => tiers,
+        setServiceTier: (family, tier) => {
+          tiers[family] = tier;
+        },
+      });
+      const output = vi.spyOn(process.stdout, "write").mockImplementation((chunk) => {
+        child.stdout.write(String(chunk));
+        return true;
+      });
+      try {
+        await bridge.start({ model });
+      } finally {
+        output.mockRestore();
+        vi.unstubAllEnvs();
+      }
+      return { session, model, tiers, bridge };
+    }
+
+    test("an SDK Worker writes and reads Ultra only for its advertised model", async () => {
+      const { session, model, bridge } = await open("worker");
+      try {
+        expect(await session.getCommands()).toEqual([]);
+        expect(await session.getState()).toMatchObject({ ultrafastSupported: true });
+        await session.setFastModeTier("ultrafast", model);
+        expect(await session.getState()).toMatchObject({
+          fastModeTier: "ultrafast",
+          fastModeActive: true,
+        });
+        model.serviceTiers = ["priority"];
+        expect(await session.getState()).toMatchObject({ ultrafastSupported: false });
+        await expect(session.setFastModeTier("ultrafast", model)).rejects.toThrow(/unavailable/);
+      } finally {
+        bridge.stop();
+        await session.close();
+      }
+    });
+
+    test.each([undefined, "lead-capable"] as const)(
+      "a claimed Worker flag cannot enable Ultra on an untrusted role (%s)",
+      async (role) => {
+        const { session, model, tiers, bridge } = await open(role);
+        try {
+          expect(await session.getState()).toMatchObject({ ultrafastSupported: false });
+          await expect(session.setFastModeTier("ultrafast", model)).rejects.toThrow(/native/);
+          expect(tiers.openai).toBeUndefined();
+        } finally {
+          bridge.stop();
+          await session.close();
+        }
+      },
+    );
   });
 
   test.each(["openai-responses", "openai-completions"])(

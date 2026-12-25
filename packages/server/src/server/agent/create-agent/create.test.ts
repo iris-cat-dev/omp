@@ -627,7 +627,7 @@ test.each([
 );
 
 test.each(["at creation", "after creation"])(
-  "maps a parent agent's legacy workflow settings to Standard %s",
+  "saves an OMP child goal %s and only starts it with the initial prompt",
   async (when) => {
     const workdir = mkdtempSync(join(tmpdir(), "create-agent-goal-test-"));
     const storage = new AgentStorage(join(workdir, "agents"), logger);
@@ -662,7 +662,7 @@ test.each(["at creation", "after creation"])(
       const firstPrompt = "Inspect the repository before implementation";
       const features = {
         goal_objective: "完成迁移\n验证旧数据仍可读取",
-        goal_status: "active",
+        goal_limits: { maxIterations: 3, timeBudgetSeconds: 600, tokenBudget: 5000 },
         workflow_mode: "goal",
       };
       const sessionFile = join(workdir, "child.jsonl");
@@ -698,9 +698,16 @@ test.each(["at creation", "after creation"])(
       }
       await agentManager.flush();
       const saved = await storage.get(childId);
-      expect(saved?.config?.featureValues).toEqual({ workflow_mode: "standard" });
+      expect(saved?.config?.featureValues).toMatchObject(features);
       expect(saved?.config?.thinkingOptionId).toBeUndefined();
-      expect(childRuntime.state.goal).toBeUndefined();
+      if (when === "at creation") {
+        expect(childRuntime.state.goal?.goal).toMatchObject({
+          objective: features.goal_objective,
+          status: "active",
+        });
+      } else {
+        expect(childRuntime.state.goal?.enabled).not.toBe(true);
+      }
       expect(childRuntime.setThinkingLevelRequests).toEqual([]);
     } finally {
       await removeRealAgentManagerWorkdir({ agentManager, storage, workdir });

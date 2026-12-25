@@ -9,6 +9,7 @@ import type { DaemonClient } from "@omp-desktop/client/internal/daemon-client";
 import type { ProviderSnapshotEntry } from "@omp-desktop/protocol/agent-types";
 import {
   defaultTeamSetup,
+  type TeamPresetLibrary,
   type TeamRequest,
   type TeamResult,
   type TeamSetup,
@@ -342,3 +343,201 @@ it.each(["live", "draft"] as const)(
     expect(savedSetup?.workers[0]?.thinkingOptionId).toBeUndefined();
   },
 );
+
+const speedModel = "openai-codex/priority";
+const limitedModel = "openai-codex/limited";
+
+function renderWorkerSetup(supported = true, loading = false) {
+  const providers = buildSelectableProviderSelectorProviders(
+    [
+      {
+        provider: "omp",
+        enabled: true,
+        status: "ready",
+        models: [
+          {
+            provider: "omp",
+            id: speedModel,
+            label: "Priority",
+            thinkingOptions: [{ id: "high", label: "High" }],
+            metadata: {
+              draftFeatures: [
+                {
+                  type: "select",
+                  id: "fast_mode",
+                  options: ["off", "on", "ultrafast"].map((id) => ({ id })),
+                },
+              ],
+            },
+          },
+          {
+            provider: "omp",
+            id: limitedModel,
+            label: "Limited",
+            metadata: { draftFeatures: [{ type: "toggle", id: "fast_mode" }] },
+          },
+          { provider: "omp", id: "openai-codex/gpt-5.4", label: "No metadata" },
+        ],
+      },
+    ],
+    { forNewConversation: true },
+  );
+  const setup = defaultTeamSetup();
+  if (!supported) setup.workers[0]!.speed = "fast";
+  if (loading) setup.workers[0]!.speed = "standard";
+  const view: TeamView = { leadId: LEAD_ID, revision: 1, setup, cycle: null, availableCycles: [] };
+  let library: TeamPresetLibrary = { kind: "presets", revision: 0, presets: [] };
+  let saved: TeamSetup | undefined;
+  const client = {
+    getLastServerInfoMessage: () => ({ features: { ompTeamWorkerSpeed: supported } }),
+    async requestAgentTeam(request: TeamRequest): Promise<TeamResult> {
+      if (request.op === "presets") return library;
+      if (request.op === "savePreset") {
+        library = {
+          kind: "presets",
+          revision: 1,
+          presets: [{ id: LEAD_ID, name: request.name, setup: request.setup }],
+        };
+        return library;
+      }
+      if (request.op !== "setup") throw new Error(`Unexpected operation: ${request.op}`);
+      saved = request.setup;
+      return { kind: "team", team: { ...view, revision: view.revision + 1, setup: saved } };
+    },
+  } as unknown as DaemonClient;
+  const source = (): TeamSetupSource => ({
+    client,
+    view,
+    ready: true,
+    serverId: "speed-host",
+    leadModelId: speedModel,
+    onRefresh: () => {},
+    externalWorkersSupported: true,
+    antigravityAvailable: true,
+  });
+  render(
+    <QueryClientProvider client={new QueryClient()}>
+      <ComposerKeyboardScopeProvider isActiveComposer>
+        <TeamSetupControl
+          showLabel={false}
+          source={source()}
+          providers={loading ? [] : providers}
+        />
+      </ComposerKeyboardScopeProvider>
+    </QueryClientProvider>,
+  );
+  return {
+    saved: () => saved?.workers[0],
+    preset: () => library.presets[0]?.setup.workers[0],
+    trigger: page.getByTestId("team-setup-trigger"),
+    speed: page.getByTestId("team-setup-worker-model-0-speed"),
+    apply: page.getByTestId("team-setup-apply"),
+  };
+}
+
+it("keeps explicit Standard through unrelated edits before the catalog loads", async () => {
+  const { trigger, speed, saved, apply } = renderWorkerSetup(true, true);
+  await trigger.click();
+  await expect.element(speed).toHaveTextContent(i18n.t("teamSetup.speed.standard"));
+  await expect.element(speed).toHaveAttribute("aria-disabled", "true");
+  await page.getByTestId("team-setup-worker-name-0").fill("Renamed");
+  await apply.click();
+  await expect.poll(saved).toMatchObject({ name: "Renamed", speed: "standard" });
+});
+
+it("saves an inherited model's speed, reopens it and restores the saved preset", async () => {
+  const { trigger, speed, saved, preset, apply } = renderWorkerSetup();
+  await trigger.click();
+  await expect.element(page.getByTestId("team-setup-lead-model-speed")).not.toBeInTheDocument();
+  await expect.element(page.getByTestId("team-setup-reviewer-model-speed")).not.toBeInTheDocument();
+  await expect.element(speed).toHaveTextContent(i18n.t("teamSetup.speed.default"));
+  await speed.click();
+  await expect.element(page.getByText(i18n.t("teamSetup.speed.description"))).toBeVisible();
+  await page.getByTestId("team-speed-fast").click();
+  await page.getByTestId("team-setup-rules-toggle").click();
+  await page.getByTestId("team-setup-save-as").click();
+  await page.getByTestId("team-setup-preset-name").fill("Priority team");
+  await page.getByTestId("team-setup-save-preset").click();
+  await expect.poll(preset).toMatchObject({ modelId: null, speed: "fast" });
+  await speed.click();
+  await page.getByTestId("team-speed-ultrafast").click();
+  await apply.click();
+  await expect.poll(saved).toMatchObject({ modelId: null, speed: "ultrafast" });
+  await page.getByRole("dialog").getByRole("button", { name: "Close" }).click();
+  await trigger.click();
+  await expect.element(speed).toHaveTextContent(i18n.t("teamSetup.speed.ultrafast"));
+  await page.getByTestId("team-setup-rules-toggle").click();
+  await page.getByTestId("team-setup-presets").click();
+  await page.getByText("Priority team", { exact: true }).click();
+  await expect.element(speed).toHaveTextContent(i18n.t("teamSetup.speed.fast"));
+  await speed.click();
+  await page.getByTestId("team-speed-default").click();
+  await apply.click();
+  await expect.poll(saved).not.toHaveProperty("speed");
+});
+
+it("retains compatible speed through thinking changes and clears unsupported model or engine tiers", async () => {
+  const { trigger, speed, saved, apply } = renderWorkerSetup();
+  const worker = page.getByTestId("team-setup-worker-model-0");
+  const provider = page.getByTestId("team-setup-worker-model-0-provider");
+  await trigger.click();
+  await provider.click();
+  await page.getByRole("menuitem", { name: "OMP" }).click();
+  await worker.click();
+  await page.getByTestId(`team-model-option-${speedModel}`).click();
+  await speed.click();
+  await page.getByTestId("team-speed-ultrafast").click();
+  await page.getByTestId("team-setup-worker-model-0-thinking").click();
+  await page.getByRole("menuitem", { name: "High" }).click();
+  await expect.element(speed).toHaveTextContent(i18n.t("teamSetup.speed.ultrafast"));
+  await worker.click();
+  await page.getByTestId(`team-model-option-${limitedModel}`).click();
+  await expect.element(speed).toHaveTextContent(i18n.t("teamSetup.speed.default"));
+  await speed.click();
+  await expect
+    .element(page.getByTestId("team-speed-ultrafast"))
+    .toHaveAttribute("aria-disabled", "true");
+  await page.getByTestId("team-speed-standard").click();
+  await apply.click();
+  await expect.poll(saved).toMatchObject({ modelId: limitedModel, speed: "standard" });
+  await worker.click();
+  await page.getByTestId("team-model-option-openai-codex/gpt-5.4").click();
+  await speed.click();
+  await expect
+    .element(page.getByTestId("team-speed-fast"))
+    .toHaveAttribute("aria-disabled", "true");
+  await userEvent.keyboard("{Escape}");
+  await provider.click();
+  await page.getByTestId("team-setup-worker-model-0-inherit").click();
+  await speed.click();
+  await page.getByTestId("team-speed-fast").click();
+  await provider.click();
+  await page.getByRole("menuitem", { name: "Antigravity CLI (agy)" }).click();
+  await expect.element(speed).toHaveTextContent(i18n.t("teamSetup.speed.default"));
+  await speed.click();
+  for (const tier of ["standard", "fast", "ultrafast"]) {
+    await expect
+      .element(page.getByTestId(`team-speed-${tier}`))
+      .toHaveAttribute("aria-disabled", "true");
+  }
+  await userEvent.keyboard("{Escape}");
+  await apply.click();
+  await expect.poll(saved).toMatchObject({ provider: "antigravity" });
+  expect(saved()).not.toHaveProperty("speed");
+});
+
+it("strips stored worker speed from setup and preset requests to legacy hosts", async () => {
+  const { trigger, speed, saved, preset, apply } = renderWorkerSetup(false);
+  await trigger.click();
+  await expect.element(speed).not.toBeInTheDocument();
+  await page.getByTestId("team-setup-worker-name-0").fill("Legacy");
+  await page.getByTestId("team-setup-rules-toggle").click();
+  await page.getByTestId("team-setup-save-as").click();
+  await page.getByTestId("team-setup-preset-name").fill("Legacy preset");
+  await page.getByTestId("team-setup-save-preset").click();
+  await expect.poll(preset).toMatchObject({ name: "Legacy" });
+  expect(preset()).not.toHaveProperty("speed");
+  await apply.click();
+  await expect.poll(saved).toMatchObject({ name: "Legacy" });
+  expect(saved()).not.toHaveProperty("speed");
+});

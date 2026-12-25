@@ -44,6 +44,7 @@ export const DocumentFileHeader = memo(function DocumentFileHeader({
       onReveal={working?.onReveal}
       revealTargetName={working?.revealTargetName}
       onDownload={working?.onDownload}
+      onSaveAsLocal={working?.onSaveAsLocal}
       onDuplicate={working?.onDuplicate}
       onRevert={working?.onRevert}
       testID={`diff-file-${file.fileIndex}`}
@@ -68,6 +69,7 @@ function documentFileHeaderPropsEqual(
     previous.mode.onReveal === next.mode.onReveal &&
     previous.mode.revealTargetName === next.mode.revealTargetName &&
     previous.mode.onDownload === next.mode.onDownload &&
+    previous.mode.onSaveAsLocal === next.mode.onSaveAsLocal &&
     previous.mode.onDuplicate === next.mode.onDuplicate &&
     previous.mode.onRevert === next.mode.onRevert
   );

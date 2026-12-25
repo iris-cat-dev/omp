@@ -11,7 +11,8 @@ import { isSystemInjectedEnvelope } from "../../agent-prompt.js";
 import { resolveOmpSdkInstallation } from "./sdk-installation.js";
 import { normalizeProviderReplayTimestamp } from "../../provider-history-timestamps.js";
 import { OmpHistoryMapper, type OmpCapturedUserMessageEntry, type OmpHistoryIdentityState } from "./message-history.js";
-import { OmpAgentMessageSchema, type OmpAgentMessage } from "./rpc-types.js";
+import { OmpAgentMessageSchema, OmpGoalSchema, type OmpAgentMessage } from "./rpc-types.js";
+import { mapOmpGoalUpdate } from "./event-mapper.js";
 import type { OmpRuntimeSession } from "./runtime.js";
 import type { OmpSubagentSnapshot } from "./subagent-rpc.js";
 import { OMP_HISTORY_MAPPER_HOOKS } from "./history-hooks.js";
@@ -119,6 +120,7 @@ interface ColdHistoryCatalog {
   identity: OmpHistoryIdentityState;
   toolCalls: Array<[string, string]>;
   subagentMessages?: OmpAgentMessage[];
+  goalOpen: boolean;
 }
 interface OmpSubagentDiscoveryCatalog {
   generation: string;
@@ -127,7 +129,7 @@ interface OmpSubagentDiscoveryCatalog {
   branchChecksums: string[];
   messages: OmpAgentMessage[];
 }
-const coldHistoryProjectionKey = (provider: AgentProvider): string => `desktop-timeline-v5:${provider}`;
+const coldHistoryProjectionKey = (provider: AgentProvider): string => `desktop-timeline-v6:${provider}`;
 const subagentDiscoveryProjectionKey = "desktop-subagent-discovery-v1";
 const coldJournals = new Map<string, OmpIndexedJournal>();
 const coldJournalModules = new Map<string, Promise<{ IndexedSessionJournal: { open(file: string): Promise<OmpIndexedJournal> } }>>();
@@ -222,10 +224,35 @@ export function getOmpColdHistoryStats(sessionFile: string): OmpColdHistoryStats
   return undefined;
 }
 
-function coldHistoryEvents(entry: OmpSessionEntry, message: OmpAgentMessage | null, mapper: OmpHistoryMapper, provider: AgentProvider, nativeHeaderMs: number | null): AgentStreamEvent[] {
+function readSupplementalItem(
+  entry: OmpSessionEntry,
+  replay?: { goalOpen: boolean },
+): AgentTimelineItem | null {
+  if (entry.type !== "mode_change") {
+    const artifact = readOmpPlanReview(entry);
+    return artifact ? mapOmpPlanReview(artifact) : readLocalSubmission(entry);
+  }
+  if (entry.mode === "goal" || entry.mode === "goal_paused") {
+    const parsed = OmpGoalSchema.safeParse(recordOf(entry.data)?.goal);
+    if (!parsed.success || !parsed.data.id || !parsed.data.status || !parsed.data.objective) {
+      return null;
+    }
+    const goal = parsed.data;
+    if (replay) replay.goalOpen = goal.status !== "complete" && goal.status !== "dropped";
+    return mapOmpGoalUpdate(goal);
+  }
+  // Older SDKs journaled only `none` on drop. Only index that reset after a
+  // nonterminal goal; sparse page hydration then reads just the indexed entry.
+  if (entry.mode === "none" && (!replay || replay.goalOpen)) {
+    if (replay) replay.goalOpen = false;
+    return mapOmpGoalUpdate(null);
+  }
+  return null;
+}
+
+function coldHistoryEvents(entry: OmpSessionEntry, message: OmpAgentMessage | null, mapper: OmpHistoryMapper, provider: AgentProvider, nativeHeaderMs: number | null, replay?: { goalOpen: boolean }): AgentStreamEvent[] {
   const timestamp = normalizeProviderReplayTimestamp(entry.timestamp);
-  const artifact = readOmpPlanReview(entry);
-  const supplementalItem = artifact ? mapOmpPlanReview(artifact) : readLocalSubmission(entry);
+  const supplementalItem = readSupplementalItem(entry, replay);
   if (supplementalItem) return [{ type: "timeline", provider, item: supplementalItem, ...(timestamp ? { timestamp } : {}) }];
   if (entry.type === "compaction") return [{ type: "timeline", provider, item: { type: "compaction", status: "completed", ...(typeof entry.tokensBefore === "number" ? { preTokens: entry.tokensBefore } : {}) }, ...(timestamp ? { timestamp } : {}) }];
   if (!message) return [];
@@ -291,6 +318,7 @@ export async function readOmpHistoryPage(input: OmpHistoryPageInput): Promise<Ag
     const dependencies = new Map<string, string>(incremental?.toolCalls);
     const sources: ColdHistorySource[] = incremental ? incremental.sources.slice() : [];
     const subagentMessages = incremental?.subagentMessages?.slice() ?? [];
+    const replay = { goalOpen: incremental?.goalOpen ?? false };
     let userIndex = incremental?.identity.userIndex ?? 0;
     let assistantIndex = incremental?.identity.assistantIndex ?? 0;
     let turnStart = 0;
@@ -334,7 +362,7 @@ export async function readOmpHistoryPage(input: OmpHistoryPageInput): Promise<Ag
           mapper.restoreHistoryPosition(beforeUser, beforeAssistant, false);
         }
       }
-      const events = coldHistoryEvents(entry, message, mapper, input.provider, nativeHeaderMs);
+      const events = coldHistoryEvents(entry, message, mapper, input.provider, nativeHeaderMs, replay);
       for (let eventIndex = 0; eventIndex < events.length; eventIndex++) {
         const event = events[eventIndex]!;
         if (event.type !== "timeline") continue;
@@ -344,7 +372,7 @@ export async function readOmpHistoryPage(input: OmpHistoryPageInput): Promise<Ag
         });
       }
     }
-    catalog = { generation: journal.generation, sourceSize: journal.sourceSize, branchIds: branch.map((ref) => ref.id), branchChecksums: branch.map((ref) => ref.checksum), sources, identity: mapper.getHistoryIdentityState(), toolCalls: [...dependencies], subagentMessages };
+    catalog = { generation: journal.generation, sourceSize: journal.sourceSize, branchIds: branch.map((ref) => ref.id), branchChecksums: branch.map((ref) => ref.checksum), sources, identity: mapper.getHistoryIdentityState(), toolCalls: [...dependencies], subagentMessages, goalOpen: replay.goalOpen };
     journal.setProjection(projectionKey, catalog);
     await journal.save();
   }
@@ -516,10 +544,10 @@ async function* streamOmpHistoryEntries(
     mapToolDetail: (toolCall, result, context) =>
       mapOmpToolDetail(toolCall, result, { ...context, imageOutputDir }),
   });
+  const replay = { goalOpen: false };
   for (const entry of entries) {
     const timestamp = normalizeProviderReplayTimestamp(entry.timestamp);
-    const artifact = readOmpPlanReview(entry);
-    const supplementalItem = artifact ? mapOmpPlanReview(artifact) : readLocalSubmission(entry);
+    const supplementalItem = readSupplementalItem(entry, replay);
     if (supplementalItem) {
       yield { type: "timeline", provider: input.provider, item: supplementalItem, ...(timestamp ? { timestamp } : {}) };
       continue;

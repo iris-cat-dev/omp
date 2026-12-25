@@ -84,14 +84,14 @@ export const useDownloadStore = create<DownloadState>()((set, get) => ({
     }));
 
     try {
-      const tokenResponse = await requestFileDownloadToken(path);
-      if (tokenResponse.error || !tokenResponse.token) {
-        throw new Error(tokenResponse.error ?? i18n.t("downloads.requestTokenFailed"));
-      }
-
       const downloadTarget = resolveDaemonDownloadTarget(daemonProfile);
       if (!downloadTarget.baseUrl) {
         throw new Error(i18n.t("downloads.hostUnavailable"));
+      }
+
+      const tokenResponse = await requestFileDownloadToken(path);
+      if (tokenResponse.error || !tokenResponse.token) {
+        throw new Error(tokenResponse.error ?? i18n.t("downloads.requestTokenFailed"));
       }
 
       const resolvedFileName = tokenResponse.fileName ?? fileName;
@@ -244,8 +244,12 @@ interface DownloadTarget {
   authCredentials: { username: string; password: string } | null;
 }
 
+export function getDirectDownloadConnection(daemon?: HostProfile) {
+  return daemon?.connections.find((conn) => conn.type === "directTcp");
+}
+
 function resolveDaemonDownloadTarget(daemon?: HostProfile): DownloadTarget {
-  const connection = daemon?.connections.find((conn) => conn.type === "directTcp") ?? null;
+  const connection = getDirectDownloadConnection(daemon);
   if (!connection) {
     return { baseUrl: null, authHeader: null, authCredentials: null };
   }

@@ -55,6 +55,7 @@ import {
 } from "./window/renderer-loss-recovery.js";
 import { setupDarwinCompositorWatchdog } from "./window/compositor-watchdog/index.js";
 import { registerDialogHandlers } from "./features/dialogs.js";
+import { registerLocalFileSaveHandlers } from "./features/local-file-save.js";
 import {
   registerNotificationHandlers,
   ensureNotificationCenterRegistration,
@@ -111,6 +112,7 @@ import {
 } from "./window/main-windows.js";
 import { registerLocalPluginHost } from "./plugins/local-runtime-host.js";
 import { registerPluginClientTrustIpc } from "./plugins/client-trust-ipc.js";
+import { registerLocalModelProtectionIpc } from "./features/local-model-protection.js";
 import {
   getPluginNativeTrayItems,
   onPluginNativeTrayItemsChanged,
@@ -917,6 +919,7 @@ async function bootstrap(): Promise<void> {
   registerDaemonManager({ prepareForAppUpdate: prepareDesktopToQuit, localPlugins });
   registerWindowManager();
   registerDialogHandlers();
+  registerLocalFileSaveHandlers();
   registerNotificationHandlers();
   registerOpenerHandlers({
     getLocalDaemonServerId: async () => {
@@ -928,6 +931,7 @@ async function bootstrap(): Promise<void> {
   registerRemoteSshHandlers();
   registerScreenshotHandler();
   registerPluginClientTrustIpc(getInitialWindowUrl());
+  registerLocalModelProtectionIpc(getInitialWindowUrl());
   registerBrowserScriptApprovalIpc(getInitialWindowUrl());
 
   // In-app "Open in new window": opens a window that lands on the given project

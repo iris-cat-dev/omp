@@ -1,3 +1,4 @@
+import type { AgentGoalLimits } from "@omp-desktop/protocol/messages";
 import type {
   OmpRuntime,
   OmpRuntimeLaunch,
@@ -18,6 +19,7 @@ import type {
   OmpFastModeResult,
   OmpFastModeSelection,
   OmpLoginProvider,
+  OmpGoal,
   OmpGoalResult,
   OmpModel,
   OmpPlanReview,
@@ -99,6 +101,11 @@ export class FakeOmp implements OmpRuntime {
       ...session.state,
       model: this.initialModel ?? getRequestedModel(input),
       goal: this.initialGoal,
+      goalReviewSupported:
+        input.enableGoalContinuation === true &&
+        !input.sandbox &&
+        !input.noSession &&
+        !input.desktopTeamWorker,
       thinkingLevel: this.initialThinkingLevel,
       ...(input.desktopTeamWorker &&
       this.supportsDesktopTeamWorkflow &&
@@ -190,12 +197,36 @@ export class FakeOmp implements OmpRuntime {
 }
 
 export class FakeOmpSession implements OmpRuntimeSession {
-  async pauseGoal(): Promise<OmpGoalResult> {
+  private goalSequence = 0;
+  readonly goalRequests: Array<{
+    op: Parameters<OmpRuntimeSession["controlGoal"]>[0];
+    objective?: string;
+    limits?: AgentGoalLimits;
+    deferContinuation?: boolean;
+  }> = [];
+
+  async controlGoal(
+    op: "get" | "create" | "resume" | "pause" | "drop",
+    objective?: string,
+    limits?: AgentGoalLimits,
+    deferContinuation?: boolean,
+  ): Promise<OmpGoalResult> {
+    this.goalRequests.push({ op, objective, limits, deferContinuation });
     const previous = this.state.goal?.goal;
-    if (!previous) return { goal: null, state: null };
-    const goal = { ...previous, status: "paused" };
-    const state = { enabled: false, mode: "active", goal };
-    this.state.goal = state;
+    if (op === "get") return { goal: previous ?? null, state: this.state.goal ?? null };
+    if (op === "drop") {
+      this.state.goal = null;
+      if (previous) this.emit({ type: "goal_updated", goal: { ...previous, status: "dropped" } });
+      return { goal: null, state: null };
+    }
+    if (op === "create" && previous) throw new Error("A goal already exists");
+    const goal: OmpGoal | undefined =
+      op === "create"
+        ? { id: `native-goal-${++this.goalSequence}`, objective, status: "active", ...limits }
+        : previous && { ...previous, status: op === "pause" ? "paused" : "active" };
+    if (!goal) return { goal: null, state: null };
+    if (op === "resume") delete goal.stopReason;
+    const state = { enabled: goal.status === "active", mode: "active", goal };
     this.emit({ type: "goal_updated", goal, state });
     return { goal, state };
   }
@@ -730,6 +761,14 @@ export class FakeOmpSession implements OmpRuntimeSession {
   }
 
   emit(event: OmpRuntimeEvent): void {
+    if (event.type === "goal_updated") {
+      const goal = event.goal === undefined ? event.state?.goal : event.goal;
+      if (goal === null || goal?.status === "dropped" || goal?.status === "complete") {
+        this.state.goal = null;
+      } else if (goal) {
+        this.state.goal = { enabled: goal.status === "active", mode: "active", ...event.state, goal };
+      }
+    }
     for (const subscriber of this.subscribers) {
       subscriber(event);
     }

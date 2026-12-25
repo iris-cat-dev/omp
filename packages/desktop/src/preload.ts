@@ -11,6 +11,11 @@ import type {
   PluginClientTrustInstallation,
   PluginClientTrustRequest,
 } from "@omp-desktop/protocol/plugin-client-trust";
+import type {
+  LocalModelProtectionResult,
+  LocalModelProtectionSnapshot,
+  LocalModelProtectionWrite,
+} from "@omp-desktop/protocol/local-models";
 import type { RendererTimings } from "./diagnostics/rendering-diagnostics.js";
 
 // This preload runs in Electron's sandbox and is tsc-compiled (not bundled), so it MUST
@@ -117,6 +122,25 @@ contextBridge.exposeInMainWorld("paseoDesktop", {
       return () => ipcRenderer.removeListener("omp:plugin-client-trust-changed", listener);
     },
   },
+  localModelProtection: {
+    read: () =>
+      ipcRenderer.invoke(
+        "omp:local-model-protection:read",
+      ) as Promise<LocalModelProtectionSnapshot>,
+    write: (request: LocalModelProtectionWrite) =>
+      ipcRenderer.invoke(
+        "omp:local-model-protection:write",
+        request,
+      ) as Promise<LocalModelProtectionResult>,
+    onChanged: (handler: (snapshot: LocalModelProtectionSnapshot) => void) => {
+      const listener = (
+        _event: Electron.IpcRendererEvent,
+        snapshot: LocalModelProtectionSnapshot,
+      ) => handler(snapshot);
+      ipcRenderer.on("omp:local-model-protection:changed", listener);
+      return () => ipcRenderer.removeListener("omp:local-model-protection:changed", listener);
+    },
+  },
   screenshot:
     process.platform === "darwin" || process.platform === "win32"
       ? {
@@ -187,6 +211,20 @@ contextBridge.exposeInMainWorld("paseoDesktop", {
       setBadgeCount: (count?: number) => ipcRenderer.invoke("paseo:window:setBadgeCount", count),
     }),
   },
+  beginSaveLocalFile: (suggestedFileName: string) =>
+    ipcRenderer.invoke("omp:local-file-save:begin", suggestedFileName) as Promise<{
+      saveId: string;
+      fileName: string;
+    } | null>,
+  commitSaveLocalFile: async (saveId: string, bytes: Uint8Array): Promise<void> => {
+    if (!(bytes instanceof Uint8Array)) throw new Error("INVALID_FILE_BYTES");
+    if (bytes.byteLength > 50 * 1024 * 1024) throw new Error("FILE_TOO_LARGE");
+    // Structured clone otherwise sends the entire backing store, including unrelated bytes.
+    const payload = bytes.byteLength === bytes.buffer.byteLength ? bytes : bytes.slice();
+    await ipcRenderer.invoke("omp:local-file-save:commit", saveId, payload);
+  },
+  abortSaveLocalFile: (saveId: string) =>
+    ipcRenderer.invoke("omp:local-file-save:abort", saveId) as Promise<void>,
   dialog: {
     ask: (message: string, options?: Record<string, unknown>) =>
       ipcRenderer.invoke("paseo:dialog:ask", message, options),

@@ -10,6 +10,7 @@ import { AgentStorage } from "../../agent-storage.js";
 import { OmpAgentClient, type StoredOmpOAuthAccount } from "./agent.js";
 import type { OmpStartSessionInput } from "./runtime.js";
 import { FakeOmp } from "./test-utils/fake-omp.js";
+import { createToolCatalog } from "./test-utils/omp-harness.js";
 
 let directory: string;
 let binary: string;
@@ -89,6 +90,7 @@ describe("OMP draft features", () => {
         options: expect.arrayContaining([
           expect.objectContaining({ id: "standard" }),
           expect.objectContaining({ id: "chat" }),
+          expect.objectContaining({ id: "goal" }),
         ]),
       }),
     ]);
@@ -253,6 +255,151 @@ describe("OMP session startup speed", () => {
       await registry.flush();
     }
   });
+});
+
+describe("OMP Team Worker startup speed", () => {
+  function setupWorker(runtime = new FakeOmp()) {
+    runtime.supportsDesktopTeamWorkflow = true;
+    runtime.setInitialModel(ultraModel);
+    runtime.setUltrafastSupported(true);
+    const { client, config } = setup(runtime);
+    config.modeId = "full";
+    const launch = {
+      desktopTeam: {
+        available: true,
+        worker: { readOnly: true },
+        tools: createToolCatalog("team_list"),
+      },
+    };
+    return { client, runtime, config, launch };
+  }
+
+  it.each([
+    { failure: "lost write response", reported: undefined },
+    {
+      failure: "lost response writing an already Standard tier",
+      reported: undefined,
+      standard: true,
+    },
+    { failure: "inactive tier", reported: { fastModeActive: false } },
+    { failure: "missing enabled state", reported: { fastModeEnabled: undefined } },
+    { failure: "missing native tier", reported: { fastModeTier: undefined } },
+    { failure: "priority instead of Ultra", reported: { fastModeTier: "priority" } },
+    { failure: "changed model", reported: { model: { ...ultraModel, id: "fallback" } } },
+  ])("rejects activation before the first prompt on $failure", async ({ reported, standard }) => {
+    class FailedWorkerRuntime extends FakeOmp {
+      override async startSession(input: OmpStartSessionInput) {
+        const session = await super.startSession(input);
+        const apply = session.setFastModeTier.bind(session);
+        session.setFastModeTier = async (...args) => {
+          const receipt = await apply(...args);
+          if (!reported) throw new Error("Lost native tier response");
+          Object.assign(session.state, reported);
+          return receipt;
+        };
+        return session;
+      }
+    }
+    const { client, runtime, config, launch } = setupWorker(new FailedWorkerRuntime());
+    if (standard) {
+      config.featureValues = { fast_mode: "off" };
+      runtime.setInitialFastModeTier(null);
+    }
+    await expect(client.createSession(config, launch)).rejects.toThrow(/Worker|Lost native tier/);
+    expect(runtime.latestSession().closed).toBe(true);
+    expect(runtime.latestSession().prompts).toEqual([]);
+  });
+
+  it.each(["auto", "default", "priority", "ultrafast", "flex", "scale"])(
+    "checks the native %s tier after disabling Fast on a priority-only Worker",
+    async (tier) => {
+      class NativeTierRuntime extends FakeOmp {
+        override async startSession(input: OmpStartSessionInput) {
+          const session = await super.startSession(input);
+          const setFastMode = session.setFastMode.bind(session);
+          session.setFastMode = async (enabled) => {
+            const result = await setFastMode(enabled);
+            // The native toggle can leave an inherited service tier intact.
+            session.state.fastModeTier = tier;
+            return { ...result, tier };
+          };
+          return session;
+        }
+      }
+      const { client, runtime, config, launch } = setupWorker(new NativeTierRuntime());
+      runtime.setInitialModel({ ...ultraModel, serviceTiers: ["priority"] });
+      runtime.setUltrafastSupported(false);
+      config.featureValues = { fast_mode: "off" };
+      const opening = client.createSession(config, launch);
+      if (tier === "auto" || tier === "default") {
+        const session = await opening;
+        try {
+          expect(runtime.latestSession().state).toMatchObject({
+            fastModeEnabled: false,
+            fastModeActive: false,
+            fastModeTier: tier,
+          });
+          runtime.latestSession().state.fastModeActive = true;
+          await expect(session.verifyTeamWorkerSpeed!(config.model!, "off")).rejects.toThrow(
+            /Worker speed/,
+          );
+        } finally {
+          await session.close();
+        }
+      } else {
+        await expect(opening).rejects.toThrow(/Worker speed/);
+        expect(runtime.latestSession().prompts).toEqual([]);
+      }
+      expect(runtime.latestSession().setFastModeRequests).toEqual([false]);
+    },
+  );
+
+  it("refuses Fast when a Worker model offers only Standard and Ultrafast", async () => {
+    const { client, runtime, config, launch } = setupWorker();
+    runtime.setInitialModel({ ...ultraModel, serviceTiers: ["ultrafast"] });
+    config.featureValues = { fast_mode: "on" };
+    await expect(client.createSession(config, launch)).rejects.toThrow(/unavailable/);
+    expect(runtime.latestSession().setFastModeTierRequests).toEqual([]);
+    expect(runtime.latestSession().setFastModeRequests).toEqual([]);
+    expect(runtime.latestSession().prompts).toEqual([]);
+  });
+
+  it.each([
+    { selection: "on", tier: "priority" },
+    { selection: "off", tier: null },
+  ] as const)(
+    "restores $selection over a saved Ultra without changing history reads",
+    async ({ selection, tier }) => {
+      const { client, runtime, config, launch } = setupWorker();
+      runtime.setInitialFastModeTier("ultrafast");
+      config.featureValues = { fast_mode: selection };
+      const nativeHandle = join(directory, "session.jsonl");
+      const handle = { provider: "omp", sessionId: "omp-session-1", nativeHandle } as const;
+      await writeFile(
+        nativeHandle,
+        JSON.stringify({ type: "session", id: handle.sessionId, cwd: directory }) + "\n",
+      );
+      const history = await client.resumeSession(handle, config, launch, { purpose: "history" });
+      expect(runtime.latestSession().state.fastModeTier).toBe("ultrafast");
+      expect(runtime.latestSession().setFastModeTierRequests).toEqual([]);
+      await history.close();
+
+      const session = await client.resumeSession(handle, config, launch);
+      try {
+        const worker = runtime.latestSession();
+        expect(worker.state.fastModeTier).toBe(tier);
+        await session.verifyTeamWorkerSpeed!(config.model!, selection);
+        worker.state.fastModeTier = "ultrafast";
+        await expect(session.verifyTeamWorkerSpeed!(config.model!, selection)).rejects.toThrow(
+          /Worker speed/,
+        );
+        expect(worker.state.fastModeTier).toBe("ultrafast");
+        expect(worker.prompts).toEqual([]);
+      } finally {
+        await session.close();
+      }
+    },
+  );
 });
 
 describe("OMP draft commands", () => {

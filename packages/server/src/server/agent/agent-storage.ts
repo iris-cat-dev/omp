@@ -1,6 +1,7 @@
 import { promises as fs, type Dirent } from "node:fs";
 import path from "node:path";
 import { z } from "zod";
+import { TEAM_WORKER_LABEL } from "@omp-desktop/protocol/agent-team";
 import { ProxyPolicySchema } from "@omp-desktop/protocol/provider-config";
 import type { Logger } from "pino";
 
@@ -117,19 +118,35 @@ export interface AgentAttentionClearResult {
   record: StoredAgentRecord;
   clearedAttention: Pick<StoredAgentRecord, "attentionReason" | "attentionTimestamp"> | null;
 }
-export function parseStoredAgentRecord(value: unknown): StoredAgentRecord {
-  const record = STORED_AGENT_SCHEMA.parse(value);
-  if (record.provider === "omp") {
-    if (record.config?.featureValues) {
-      record.config.featureValues = migrateOmpWorkflowValues(record.config.featureValues);
-    }
-    const workflow = record.features?.find(({ id }) => id === OMP_WORKFLOW_FEATURE_ID);
-    if (workflow?.type === "select") {
-      if (isRetiredOmpWorkflow(workflow.value)) workflow.value = "standard";
-      if (isRetiredOmpWorkflow(workflow.effectiveValue)) workflow.effectiveValue = "standard";
-      workflow.options = workflow.options.filter(({ id }) => !isRetiredOmpWorkflow(id));
+
+function migrateStoredOmpWorkflow(record: StoredAgentRecord) {
+  if (record.config?.featureValues) {
+    record.config.featureValues = migrateOmpWorkflowValues(record.config.featureValues);
+  }
+  const workflow = record.features?.find(({ id }) => id === OMP_WORKFLOW_FEATURE_ID);
+  if (workflow?.type === "select") {
+    if (isRetiredOmpWorkflow(workflow.value)) workflow.value = "standard";
+    if (isRetiredOmpWorkflow(workflow.effectiveValue)) workflow.effectiveValue = "standard";
+    workflow.options = workflow.options.filter(({ id }) => !isRetiredOmpWorkflow(id));
+    // Before Goal returned, saved catalogs omitted it even for normal SDK conversations.
+    if (
+      !record.internal &&
+      !record.config?.sandbox &&
+      !record.labels?.[TEAM_WORKER_LABEL] &&
+      !workflow.options.some(({ id }) => id === "goal")
+    ) {
+      const teamIndex = workflow.options.findIndex(({ id }) => id === "team");
+      workflow.options.splice(teamIndex < 0 ? workflow.options.length : teamIndex, 0, {
+        id: "goal",
+        label: "Goal",
+      });
     }
   }
+}
+
+export function parseStoredAgentRecord(value: unknown): StoredAgentRecord {
+  const record = STORED_AGENT_SCHEMA.parse(value);
+  if (record.provider === "omp") migrateStoredOmpWorkflow(record);
   if (record.provider === "omp" || record.persistence?.provider === "omp") {
     if (record.lastModeId === "write") record.lastModeId = "ask";
     if (record.config?.modeId === "write") record.config.modeId = "ask";
@@ -235,15 +252,17 @@ export class AgentStorage {
     mutate: (existing: StoredAgentRecord | null) => StoredAgentRecord,
   ): Promise<void> {
     const prev = this.pendingWrites.get(agentId) ?? Promise.resolve();
-    const next = prev.catch(() => undefined).then(async () => {
-      if (this.deleting.has(agentId)) {
-        return undefined;
-      }
+    const next = prev
+      .catch(() => undefined)
+      .then(async () => {
+        if (this.deleting.has(agentId)) {
+          return undefined;
+        }
 
-      const record = mutate(this.cache.get(agentId) ?? null);
-      await this.writeRecord(record);
-      return undefined;
-    });
+        const record = mutate(this.cache.get(agentId) ?? null);
+        await this.writeRecord(record);
+        return undefined;
+      });
 
     const tracked = next.finally(() => {
       if (this.pendingWrites.get(agentId) === tracked) {

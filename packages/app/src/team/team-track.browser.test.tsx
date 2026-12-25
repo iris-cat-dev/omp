@@ -126,6 +126,7 @@ it("keeps the roster and collaboration together while inspecting workers, browsi
 
   const ompWorker = makeWorker(1, "GPT Worker", "queued", {
     assignment: queuedAssignment,
+    requestedSpeed: "fast",
     files: ["packages/server/src/team/"],
   });
   const agyWorker = makeWorker(2, "Antigravity Worker", "completed", {
@@ -138,6 +139,8 @@ it("keeps the roster and collaboration together while inspecting workers, browsi
   });
   const pastWorker = makeWorker(3, "Past Worker", "completed", {
     assignment: "Past round assignment text.",
+    requestedSpeed: "fast",
+    effectiveSpeed: "ultrafast",
     summary: "Past round finished.",
   });
 
@@ -438,23 +441,25 @@ it("keeps the roster and collaboration together while inspecting workers, browsi
       .element(page.getByTestId(`team-worker-select-${agyWorker.id}`))
       .toBeInTheDocument();
     await expect.element(page.getByTestId("team-channel-message-input")).toBeVisible();
-    await expect
-      .element(page.getByTestId(`team-worker-detail-${ompWorker.id}`))
-      .toBeInTheDocument();
+    const queuedDetail = page.getByTestId(`team-worker-detail-${ompWorker.id}`);
+    await expect.element(queuedDetail).toBeInTheDocument();
+    await expect.element(queuedDetail).not.toHaveTextContent(/Speed|Fast/);
     await expect
       .element(page.getByTestId("team-worker-detail-assignment"))
       .toHaveTextContent("Include the literal <retry> marker & the final outcome.");
 
     await page.getByTestId(`team-worker-select-${ompWorker.id}`).click();
-    await expect
-      .element(page.getByTestId(`team-worker-detail-${ompWorker.id}`))
-      .not.toBeInTheDocument();
+    await expect.element(queuedDetail).not.toBeInTheDocument();
     await page.getByTestId("team-workbench-history-toggle").click();
     await page.getByTestId("team-history-cycle-1").click();
     await expect
       .element(page.getByTestId(`team-worker-select-${pastWorker.id}`))
       .toBeInTheDocument();
     await expect.element(page.getByTestId("team-channel-message-input")).not.toBeInTheDocument();
+    await page.getByTestId(`team-worker-select-${pastWorker.id}`).click();
+    const pastDetail = page.getByTestId(`team-worker-detail-${pastWorker.id}`);
+    await expect.element(pastDetail).toHaveTextContent("Speed: Ultrafast");
+    await expect.element(pastDetail).not.toHaveTextContent("Fast");
     await page.getByTestId("team-workbench-history-toggle").click();
     await page.getByTestId("team-history-cycle-2").click();
     await expect
@@ -711,6 +716,7 @@ function createCompactTeamFixture() {
   const waitingWorker = makeWorker(1, "Waiting Worker", "running", { approvalStage: "human" });
   const doneWorker = makeWorker(2, "Finished Worker", "completed");
   const archivedWorker = makeWorker(3, "Archived Worker", "completed", {
+    effectiveSpeed: "fast",
     summary: "Archived worker output",
   });
   const view: TeamView = {
@@ -863,6 +869,9 @@ it("opens the compact overview for progress, approval, and archived worker trans
     await page.getByTestId("team-history-cycle-1").click();
     await expect.element(approval).not.toBeInTheDocument();
     await page.getByTestId(`team-worker-select-${archivedWorker.id}`).click();
+    await expect
+      .element(page.getByTestId(`team-worker-detail-${archivedWorker.id}`))
+      .toHaveTextContent("Speed: Fast");
     await expect
       .element(page.getByTestId("team-worker-detail-summary"))
       .toHaveTextContent("Archived worker output");

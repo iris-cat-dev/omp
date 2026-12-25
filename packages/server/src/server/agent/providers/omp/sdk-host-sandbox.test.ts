@@ -144,14 +144,24 @@ describe("mandatory Desktop SDK Team Worker capability", () => {
     },
   );
 
-  it("forwards the trusted Worker field to the actual supported entrypoint", async () => {
-    configureWorker(true, 1);
-    await expect(runOmpSdkHost()).rejects.toThrow("Reached SDK startup");
-    expect(mocks.start).toHaveBeenCalledWith(
-      expect.objectContaining({
-        desktopTeamWorker: { readOnly: true },
+  it("refuses a Worker speed bridge on a lead or ordinary SDK launch", async () => {
+    vi.stubEnv(
+      OMP_SDK_LAUNCH_ENV,
+      JSON.stringify({
+        cwd: process.cwd(),
+        protocolMode: "rpc-ui",
+        desktopPlanMode: true,
+        enableTeamWorkerSpeed: true,
       }),
     );
+    await expect(runOmpSdkHost()).rejects.toThrow(/Team Worker/);
+    expect(mocks.start).not.toHaveBeenCalled();
+  });
+
+  it("starts unassigned Workers without the speed API despite an ambient tier token", async () => {
+    configureWorker(true, 1);
+    vi.stubEnv("OMP_DESKTOP_SERVICE_TIER_TOKEN", "ambient-token-is-not-an-assignment");
+    await expect(runOmpSdkHost()).rejects.toThrow("Reached SDK startup");
   });
 });
 

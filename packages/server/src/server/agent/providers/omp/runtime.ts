@@ -4,7 +4,7 @@ import type {
 } from "@omp-desktop/protocol/background-processes";
 import type { RuntimeResource } from "@omp-desktop/protocol/runtime-resources";
 import type { AgentPromptContext } from "@omp-desktop/protocol/prompt-context";
-import type { AgentSandbox } from "@omp-desktop/protocol/messages";
+import type { AgentGoalLimits, AgentSandbox } from "@omp-desktop/protocol/messages";
 import type { AgentBtwRecord } from "@omp-desktop/protocol/agent-btw";
 import type {
   OmpAbortAndRestoreQueueResult,
@@ -76,10 +76,14 @@ export interface OmpStartSessionInput {
   protocolMode?: "rpc" | "rpc-ui";
   /** Enable native side-question RPC for conversation sessions, not provider probes. */
   enableBtw?: boolean;
+  /** Only user-facing Desktop conversations may opt into automatic Goal turns. */
+  enableGoalContinuation?: boolean;
   /** Enable the private credential IPC only on an SDK management session. */
   providerApiKeyManagement?: true;
   /** Private Desktop worker launch. Never translate this into CLI arguments. */
   desktopTeamWorker?: { readOnly: boolean };
+  /** Managed Workers do not load extensions. Only explicit speed assignments need this bridge. */
+  enableTeamWorkerSpeed?: boolean;
   desktopTeamAccountId?: number;
   model?: string;
   thinkingOptionId?: string;
@@ -130,7 +134,12 @@ export interface OmpRuntimeSession {
   plan?: OmpPlanControl;
   readonly btw?: OmpBtwControls;
   predictNextMessage?(): Promise<string | null>;
-  pauseGoal(): Promise<OmpGoalResult>;
+  controlGoal(
+    op: "get" | "create" | "resume" | "pause" | "drop",
+    objective?: string,
+    limits?: AgentGoalLimits,
+    deferContinuation?: boolean,
+  ): Promise<OmpGoalResult>;
   prompt(
     message: string,
     images?: Array<{ type: "image"; data: string; mimeType: string }>,

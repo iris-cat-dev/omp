@@ -30,6 +30,7 @@ import { FileDropZone } from "@/components/file-drop/file-drop-zone";
 import { QuotedSelectionContextMenu } from "@/components/quoted-selection-context-menu";
 import { useRetainedPanelActive } from "@/components/retained-panel";
 import { Composer } from "@/composer";
+import { LiveGoalBar } from "@/composer/live-goal-bar";
 import type { ComposerSendStatus } from "@/composer/types";
 import { resolveLiveAntigravityModels } from "@/composer/agent-controls/utils";
 import { useWorkspaceHasBranch } from "@/composer/workspace-branch";
@@ -194,7 +195,6 @@ function presentTeamMember(session: SessionState, agent: Agent): TeamMemberPrese
     startedAt: turn.isActive ? turn.startedAt : null,
     canOpen: !session.agentHistoryUnavailable.has(agent.id),
     provider: agent.provider === "antigravity" ? "antigravity" : "omp",
-    name: agent.title ?? null,
   };
 }
 
@@ -1277,6 +1277,10 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
     (agentState.provider === "omp" || agentState.provider === "antigravity") &&
     !agentState.parentAgentId &&
     !isTeamWorker;
+  const goalSelected = agentState.features?.some(
+    (feature) =>
+      feature.type === "select" && feature.id === "workflow_mode" && feature.value === "goal",
+  ) === true;
   const teamSelected =
     canBeTeamLead &&
     agentState.features?.some(
@@ -1397,7 +1401,6 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
     [teamMembers],
   );
   const leadProvider = effectiveAgent.provider === "antigravity" ? "antigravity" : "omp";
-  const leadTitle = liveWorkers.get(agentId)?.name ?? null;
   const leadModelId = effectiveAgent.runtimeInfo?.model ?? effectiveAgent.model ?? null;
   const leadThinkingOptionId =
     effectiveAgent.runtimeInfo?.thinkingOptionId ?? effectiveAgent.thinkingOptionId ?? null;
@@ -1434,15 +1437,6 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
     },
     [agentId, client, leadModelId, leadProvider, leadThinkingOptionId, toastApi],
   );
-  const handleRenameLead = useCallback(
-    async (name: string) => {
-      if (!client) return;
-      const trimmed = name.trim();
-      if (!trimmed) return;
-      await client.updateAgent(agentId, { name: trimmed });
-    },
-    [agentId, client],
-  );
   const teamSetup = useMemo<LiveTeamSetup | undefined>(
     () =>
       teamSupported && canBeTeamLead
@@ -1456,9 +1450,7 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
             leadProvider,
             leadModelId,
             leadThinkingOptionId,
-            leadName: leadTitle,
             onSelectLeadModel: handleSelectLeadModel,
-            onRenameLead: handleRenameLead,
             antigravityModels,
             liveAntigravityModels,
             antigravityAvailable,
@@ -1471,9 +1463,7 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
       antigravityModels,
       canBeTeamLead,
       client,
-      leadTitle,
       handleOpenTeamSetup,
-      handleRenameLead,
       handleSelectLeadModel,
       leadModelId,
       leadProvider,
@@ -1533,7 +1523,6 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
     startedAt: null,
     canOpen: false,
     provider: leadProvider,
-    name: leadTitle,
   };
   const teamTrack: TeamTrackProps | null = showTeamTrack
     ? {
@@ -1958,6 +1947,15 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
 
           <View style={styles.composerRail}>
             <View style={styles.composerStack}>
+              {hasActiveComposer && agentState.provider === "omp" ? (
+                <LiveGoalBar
+                  key={`${serverId}:${agentId}`}
+                  serverId={serverId}
+                  agentId={agentId}
+                  client={isHostConnected ? client : null}
+                  selected={goalSelected}
+                />
+              ) : null}
               {isTeamWorker && approvalStage ? (
                 <View
                   style={styles.historyUnavailableContainer}

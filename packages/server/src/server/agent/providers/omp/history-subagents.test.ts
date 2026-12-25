@@ -162,9 +162,9 @@ describe("native persisted subagent recovery", () => {
       if (order === "legacy-catalog") {
         const journal = await openOmpIndexedJournal(parent, ompHistoryRuntimeSettings);
         const oldCatalog =
-          journal.getProjection<Record<string, unknown>>("desktop-timeline-v4:omp")!;
+          journal.getProjection<Record<string, unknown>>("desktop-timeline-v6:omp")!;
         delete oldCatalog.subagentMessages;
-        journal.setProjection("desktop-timeline-v4:omp", oldCatalog);
+        journal.setProjection("desktop-timeline-v6:omp", oldCatalog);
         await journal.save();
         const beforeUpgrade = getOmpColdHistoryStats(parent)!;
         await readOmpHistoryPage(pageInput);

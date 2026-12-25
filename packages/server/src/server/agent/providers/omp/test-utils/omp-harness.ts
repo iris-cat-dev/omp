@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setImmediate as waitForImmediate } from "node:timers/promises";
 import pino from "pino";
+import type { AgentGoalLimits } from "@omp-desktop/protocol/messages";
 
 import type {
   AgentLaunchContext,
@@ -75,6 +76,23 @@ async function writeOmpHistory(history: OmpResumeHistory): Promise<string> {
   ];
   await writeFile(sessionFile, entries.map((entry) => JSON.stringify(entry)).join("\n"), "utf8");
   return sessionFile;
+}
+
+export function createToolCatalog(name = "create_agent"): PaseoToolCatalog {
+  return {
+    tools: new Map([
+      [
+        name,
+        {
+          name,
+          description: "Create a Paseo agent.",
+          handler: async () => ({ content: [] }),
+        },
+      ],
+    ]),
+    getTool: () => undefined,
+    executeTool: async () => ({ content: [] }),
+  };
 }
 
 export class OmpHarness {
@@ -649,6 +667,14 @@ export class OmpHarness {
 
   emitCredentialChanged(provider: string, credentialId: number): void {
     this.omp.latestSession().emit({ type: "credential_changed", provider, credentialId });
+  }
+
+  async updateGoalObjective(objective: string, limits?: AgentGoalLimits): Promise<void> {
+    await this.requireSession().setGoalObjective(objective, limits);
+  }
+
+  controlGoal(action: "start" | "pause" | "delete") {
+    return this.requireSession().controlGoal(action);
   }
 
   async rewind(messageId: string, restoredPrompt: string): Promise<void> {

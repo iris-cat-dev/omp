@@ -1,4 +1,5 @@
 import type { ToolFileChange } from "@omp-desktop/protocol/agent-types";
+import type { TurnFileLinks } from "@/assistant-file-links/resolver";
 import { isAgentToolCallItem, type AgentToolCallData, type StreamItem } from "@/types/stream";
 import { isAbsolutePath } from "@/utils/path";
 import { continuesTurn } from "./turn-membership";
@@ -25,7 +26,49 @@ export function collectTurnFileChanges(
   startIndex: number,
   workspaceRoot?: string | null,
 ): TurnFileChange[] {
-  if (!items[startIndex]) return [];
+  return collectTurnFiles(items, startIndex, workspaceRoot, items.length).changes;
+}
+
+/** Only preceding tools can describe a reply. Use the ungrouped chronological timeline. */
+export function collectTurnFileLinks(
+  items: readonly StreamItem[],
+  messageId: string,
+  workspaceRoot: string,
+): TurnFileLinks | undefined {
+  const index = items.findLastIndex((item) => item.id === messageId);
+  if (index <= 0 || !workspaceRoot) return;
+  const { changes, shellCwd } = collectTurnFiles(items, index, workspaceRoot, index);
+  if (!shellCwd && !changes.some((change) => isAbsolutePath(change.path))) return;
+  const paths = changes.filter((change) => change.kind !== "deleted").map((change) => change.path);
+  return { paths, shellCwd };
+}
+
+function mergeShellCwd(
+  current: string | null | undefined,
+  { detail, status }: AgentToolCallData,
+  workspace: string | null,
+): string | null | undefined {
+  if (
+    !workspace ||
+    detail.type !== "shell" ||
+    !detail.cwd ||
+    status !== "completed" ||
+    (detail.exitCode != null && detail.exitCode !== 0)
+  )
+    return current;
+  const cwd = canonicalChangePath(detail.cwd, workspace)?.path;
+  if (!cwd || !isAbsolutePath(cwd)) return current;
+  // A cwd is a lookup hint, not evidence of a write. Never pick between projects.
+  return current === undefined || current === cwd ? cwd : null;
+}
+
+function collectTurnFiles(
+  items: readonly StreamItem[],
+  startIndex: number,
+  workspaceRoot: string | null | undefined,
+  end: number,
+): { changes: TurnFileChange[]; shellCwd?: string } {
+  if (!items[startIndex]) return { changes: [] };
   let turnStart = startIndex;
   while (turnStart > 0 && continuesTurn(items[turnStart - 1], items[turnStart])) {
     turnStart -= 1;
@@ -34,10 +77,12 @@ export function collectTurnFileChanges(
   const root = workspaceRoot ? normalizeChangePath(workspaceRoot) : null;
   const workspace = root && isAbsolutePath(root) ? root : null;
   const byPath = new Map<string, NetFileChange>();
-  for (let index = turnStart; index < items.length; index += 1) {
+  let shellCwd: string | null | undefined;
+  for (let index = turnStart; index < end; index += 1) {
     const item = items[index];
     if (index > turnStart && !continuesTurn(items[index - 1], item)) break;
     if (!item || !isAgentToolCallItem(item)) continue;
+    shellCwd = mergeShellCwd(shellCwd, item.payload.data, workspace);
     const changes = confirmedToolFileChanges(item.payload.data);
     if (!changes) continue;
     for (const change of changes) {
@@ -58,7 +103,7 @@ export function collectTurnFileChanges(
     }
   }
 
-  return summarizeFileChanges(byPath.values());
+  return { changes: summarizeFileChanges(byPath.values()), shellCwd: shellCwd ?? undefined };
 
   function record(
     target: { key: string; path: string },

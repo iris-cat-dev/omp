@@ -796,7 +796,7 @@ function TeamLiveView({
     () => new Map(workers.map((worker) => [worker.id, worker.name])),
     [workers],
   );
-  const leadDisplayName = shown?.setup.leadName || lead?.name || t("teamTrack.lead");
+  const leadDisplayName = shown?.setup.leadName || t("teamTrack.lead");
   return (
     <>
       {pendingApprovals.length > 0 ? (

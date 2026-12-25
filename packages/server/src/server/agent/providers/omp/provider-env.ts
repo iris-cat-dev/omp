@@ -17,7 +17,7 @@ export async function prepareOmpProviderEnv(input: {
   env?: Record<string, string>;
 }): Promise<Record<string, string>> {
   const overlayPath = join(input.configDir, OMP_DESKTOP_CONFIG_FILENAME);
-  await writeFileAtomic(overlayPath, "bashInterceptor:\n  enabled: true\ngoal:\n  enabled: false\n");
+  await writeFileAtomic(overlayPath, "bashInterceptor:\n  enabled: true\n");
   return {
     ...input.env,
     PI_CONFIG_FILES: appendConfigOverlay(

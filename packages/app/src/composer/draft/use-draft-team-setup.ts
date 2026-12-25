@@ -72,7 +72,6 @@ export function useDraftTeamSetup({
       leadProvider,
       leadModelId,
       leadThinkingOptionId,
-      leadName: setup?.leadName ?? null,
       onSelectLeadModel,
       antigravityModels: models,
       antigravityAvailable: Boolean(

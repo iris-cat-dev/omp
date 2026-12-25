@@ -7,8 +7,8 @@ const TRANSIENT_FEATURE_IDS: Record<string, true> = {
   workflow_mode: true,
   workflow_locale: true,
   oauth_account_credential: true,
-  // Strip the retired Goal settings when reading preferences written by older hosts.
   goal_objective: true,
+  goal_limits: true,
   goal_status: true,
   model: true,
   thinking: true,

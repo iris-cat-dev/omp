@@ -430,6 +430,7 @@ describe("production draft Speed readiness", () => {
     expect(workflow?.type === "select" && workflow.options.map(({ id }) => id)).toEqual([
       "standard",
       "chat",
+      "goal",
       "team",
     ]);
     act(() => draft.setFeatureValue("workflow_mode", "team"));

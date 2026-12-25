@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { i18n } from "@/i18n/i18next";
 import {
   formatAgentFeatureLabel,
+  formatAgentFeatureOptionDescription,
   formatAgentFeatureOptionLabel,
   formatAgentModeLabel,
   formatThinkingOptionLabel,
@@ -62,6 +63,10 @@ describe("localized agent control labels", () => {
           label: "Chat",
         }),
       ).toBe("对话");
+      expect(formatAgentFeatureOptionLabel("workflow_mode", { id: "goal" })).toBe("目标");
+      expect(formatAgentFeatureOptionDescription("workflow_mode", { id: "goal" })).toBe(
+        i18n.t("agentControls.features.workflow.goalDescription"),
+      );
     } finally {
       await i18n.changeLanguage("en");
     }

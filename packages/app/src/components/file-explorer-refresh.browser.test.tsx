@@ -19,7 +19,11 @@ vi.mock("@react-native-async-storage/async-storage", () => ({
   default: { getItem: async () => null, setItem: async () => {}, removeItem: async () => {} },
 }));
 vi.mock("expo-clipboard", () => ({ setStringAsync: vi.fn() }));
-vi.mock("@/hooks/use-file-download", () => ({ useFileDownload: () => vi.fn() }));
+vi.mock("@/assistant-image/timeline-assets", () => ({
+  persistTimelineImageAssets: vi.fn(),
+  retainTimelineImageAssets: vi.fn(),
+}));
+vi.mock("@/hooks/use-file-download", () => ({ useFileDownload: () => ({}) }));
 vi.mock("@/hooks/use-is-local-daemon", () => ({ useIsLocalDaemon: () => false }));
 vi.mock("@/workspace/desktop-open-targets", () => ({
   useDesktopOpenTargets: () => ({ targets: [] }),

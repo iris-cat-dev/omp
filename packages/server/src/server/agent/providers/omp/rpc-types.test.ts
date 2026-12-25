@@ -21,6 +21,31 @@ test("accepts Persistent in native thinking updates and state readback", () => {
   expect(OmpSessionStateSchema.parse(state)).toEqual(state);
 });
 
+test("normalizes goal timestamps on native state and nested child updates", () => {
+  const goal = { id: "old-goal", createdAt: 1720000000000, status: "paused" };
+  const expected = { ...goal, createdAt: new Date(goal.createdAt).toISOString() };
+  const event = { type: "goal_updated", goal };
+  const frame = { type: "subagent_event", payload: { id: "child", event } };
+  expect(OmpRuntimeEventSchema.parse(frame)).toEqual({
+    ...frame,
+    payload: { id: "child", event: { ...event, goal: expected } },
+  });
+  const state = {
+    sessionId: "session",
+    isStreaming: false,
+    isSettled: false,
+    isCompacting: false,
+    messageCount: 1,
+    queuedMessageCount: 0,
+    goalReviewSupported: true,
+    goal: { enabled: false, goal },
+  };
+  expect(OmpSessionStateSchema.parse(state)).toEqual({
+    ...state,
+    goal: { enabled: false, goal: expected },
+  });
+});
+
 describe("OMP native child event schemas", () => {
   test.each([
     { type: "toolcall_start", contentIndex: 0 },
@@ -48,7 +73,6 @@ describe("OMP native child event schemas", () => {
     { type: "cache_warming_end" },
     { type: "model_changed" },
     { type: "thinking_level_changed", thinkingLevel: "high" },
-    { type: "goal_updated", goal: { id: "old-goal", createdAt: 1720000000000, status: "paused" } },
     { type: "notice", level: "warning", message: "child notice" },
     { type: "queue_update", steering: [], followUp: [], liveSteered: 0 },
     { type: "irc_message", message: { role: "custom", customType: "irc", content: "hello" } },
