@@ -83,9 +83,7 @@ export interface LiveTeamSetup {
   leadProvider?: TeamWorkerProvider;
   leadModelId?: string | null;
   leadThinkingOptionId?: string | null;
-  leadName?: string | null;
   onSelectLeadModel?: (selection: TeamModelSelectionValue) => void | Promise<void>;
-  onRenameLead?: (name: string) => void | Promise<void>;
   liveAntigravityModels?: AgentModelDefinition[] | null;
   antigravityModels?: AgentModelDefinition[] | null;
   antigravityAvailable?: boolean;
@@ -103,7 +101,6 @@ export interface DraftTeamSetup {
   leadProvider?: TeamWorkerProvider;
   leadModelId?: string | null;
   leadThinkingOptionId?: string | null;
-  leadName?: string | null;
   onSelectLeadModel?: (selection: TeamModelSelectionValue) => void | Promise<void>;
   antigravityModels?: AgentModelDefinition[] | null;
   antigravityAvailable?: boolean;
@@ -831,9 +828,6 @@ export function TeamSetupEditor({
             expectedRevision: edited?.revision ?? current.revision,
           });
           if (result.kind !== "team" || !result.team) throw new Error(t("teamTrack.unavailable"));
-          if (live.onRenameLead && next.leadName && next.leadName !== baseline.leadName) {
-            await live.onRenameLead(next.leadName);
-          }
           onConfirmed?.(result.team);
           live.onRefresh();
         }
@@ -976,8 +970,8 @@ export function TeamSetupEditor({
           <ThemedCrown size={15} uniProps={leadIconProps} />
           <View style={styles.workerNameWrap}>
             <FormTextInput
-              initialValue={setup.leadName ?? source.leadName ?? ""}
-              resetKey={`${workerInputVersion}:${inputBaseline.leadName ?? source.leadName ?? ""}`}
+              initialValue={setup.leadName ?? ""}
+              resetKey={`${workerInputVersion}:${inputBaseline.leadName ?? ""}`}
               onChangeText={handleLeadNameChange}
               placeholder={t("teamTrack.lead")}
               maxLength={80}
