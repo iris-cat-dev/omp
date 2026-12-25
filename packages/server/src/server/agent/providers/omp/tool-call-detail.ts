@@ -1,3 +1,4 @@
+import { posix, win32 } from "node:path";
 import { z } from "zod";
 
 import type { ToolFileChange } from "@omp-desktop/protocol/agent-types";
@@ -6,6 +7,7 @@ import { projectShellExecution, type ShellToolStatus } from "./shell-execution.j
 
 interface BashToolInput {
   command: string;
+  cwd?: string;
   timeout?: number;
 }
 
@@ -202,7 +204,14 @@ const OmpToolResultSchema = z.union([z.string(), OmpToolResultObjectSchema, z.nu
 
 const BashToolInputSchema: z.ZodType<BashToolInput> = z.object({
   command: z.string(),
-  timeout: z.number().optional(),
+  cwd: z
+    .string()
+    .nullish()
+    .transform((cwd) => cwd ?? undefined),
+  timeout: z
+    .number()
+    .nullish()
+    .transform((timeout) => timeout ?? undefined),
 });
 
 const ReadToolInputSchema: z.ZodType<ReadToolInput> = z.object({
@@ -397,8 +406,10 @@ function mapBashToolDetail(
   else if (details?.timedOut === true) termination = "timed_out";
   const execution = projectShellExecution(details?.trace, summary.output, status, termination);
   let command: string | undefined;
+  let cwd = resultPath(details?.cwd);
   if (toolCall.kind === "bash") {
     command = toolCall.args.command;
+    cwd ??= toolCall.args.cwd;
   } else if (execution) {
     const trace = details?.trace;
     if (
@@ -414,6 +425,7 @@ function mapBashToolDetail(
   return {
     type: "shell",
     command,
+    ...(cwd ? { cwd } : {}),
     output: summary.output,
     exitCode: summary.exitCode,
     ...(execution ? { execution } : {}),
@@ -519,27 +531,44 @@ function collectOmpEditFileChanges(
   if (Array.isArray(details.perFileResults)) {
     // The SDK returns applied outcomes here, including successful entries in a partial result.
     for (const entry of details.perFileResults) {
-      const change = mapOmpEditFileResult(entry);
+      const change = mapOmpEditFileResult(entry, details.cwd);
       if (change) fileChanges.push(change);
     }
   } else if (status !== "failed" && !result.isError) {
-    const change = mapOmpEditFileResult(details);
+    const change = mapOmpEditFileResult(details, details.cwd);
     if (change) fileChanges.push(change);
   }
   return fileChanges;
 }
 
-function mapOmpEditFileResult(value: unknown): ToolFileChange | undefined {
+// Resolve at the tool boundary when a result names its own base directory. Never
+// let node:path default to the daemon's process.cwd() or rebase a virtual URL.
+function toolResultPath(path: string, cwd: unknown): string {
+  if (
+    typeof cwd !== "string" ||
+    win32.isAbsolute(path) ||
+    /^(?:~|[a-z][a-z0-9+.-]+:)[\\/]/i.test(path)
+  ) {
+    return path;
+  }
+  if (/^(?:[a-z]:[\\/]|\\\\)/i.test(cwd)) return win32.resolve(cwd, path);
+  return posix.isAbsolute(cwd) ? posix.resolve(cwd, path) : path;
+}
+
+function mapOmpEditFileResult(value: unknown, cwd: unknown): ToolFileChange | undefined {
   const parsed = OmpEditFileResultSchema.safeParse(value);
   if (!parsed.success || parsed.data.isError) return undefined;
-  const { path, sourcePath, op, snapshotsPruned } = parsed.data;
+  const { sourcePath, op, snapshotsPruned } = parsed.data;
+  const path = toolResultPath(parsed.data.path, cwd);
   const oldText = snapshotsPruned ? undefined : parsed.data.oldText;
   const newText = snapshotsPruned ? undefined : parsed.data.newText;
   const snapshots = {
     ...(oldText !== undefined ? { oldText } : {}),
     ...(newText !== undefined ? { newText } : {}),
   };
-  if (sourcePath) return { path, sourcePath, kind: "renamed", ...snapshots };
+  if (sourcePath) {
+    return { path, sourcePath: toolResultPath(sourcePath, cwd), kind: "renamed", ...snapshots };
+  }
   if (op === "create") return { path, kind: "added", ...snapshots };
   if (op === "delete") return { path, kind: "deleted", ...snapshots };
   if (op === "update" || (oldText !== undefined && newText !== undefined && oldText !== newText)) {
@@ -582,23 +611,23 @@ function mapWriteToolDetail(
   }
 
   const completed = status === "completed" || (status === undefined && result !== null);
-  const resolvedPath =
+  const details =
     completed &&
-    result &&
     typeof result === "object" &&
+    result &&
     !result.isError &&
     // Handler-owned URLs do not identify a filesystem write, even if they return a path.
     !/^[a-z][a-z0-9+.-]+:\//i.test(args.path.trimStart())
-      ? resultPath(result.details?.resolvedPath)
+      ? result.details
       : undefined;
+  const resolvedPath = resultPath(details?.resolvedPath);
+  const path = resolvedPath && toolResultPath(resolvedPath, details?.cwd);
 
   return {
     type: "write",
     filePath: args.path,
     content: args.content,
-    ...(completed
-      ? { fileChanges: resolvedPath ? [{ path: resolvedPath, kind: "changed" }] : [] }
-      : {}),
+    ...(completed ? { fileChanges: path ? [{ path, kind: "changed" }] : [] } : {}),
   };
 }
 

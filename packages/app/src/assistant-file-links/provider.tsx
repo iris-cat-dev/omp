@@ -11,7 +11,7 @@ import React from "react";
 import type { ToastApi } from "@/components/toast-host";
 import type { OpenFileDisposition } from "@/workspace/file-open";
 import type { InlinePathTarget } from "./parse";
-import type { AssistantFileLinkContext, GetDirectorySuggestions } from "./resolver";
+import type { AssistantFileLinkContext, GetDirectorySuggestions, TurnFileLinks } from "./resolver";
 import { useIsLocalDaemon } from "@/hooks/use-is-local-daemon";
 
 export interface AssistantFileLinkDaemonClient {
@@ -34,7 +34,10 @@ export interface AssistantFileLinkResolverContextValue {
   configRef: MutableRefObject<AssistantFileLinkResolverConfig>;
   getDirectorySuggestions: GetDirectorySuggestions;
   localDaemon: boolean;
+  turnFiles?: TurnFileLinks;
 }
+
+export const AssistantFileLinkTurnContext = createContext<TurnFileLinks | undefined>(undefined);
 
 const AssistantFileLinkResolverContext =
   createContext<AssistantFileLinkResolverContextValue | null>(null);
@@ -63,15 +66,18 @@ export function AssistantFileLinkResolverProvider({
     toast,
   };
 
-  const getDirectorySuggestions = useCallback<GetDirectorySuggestions>(async (input) => {
-    const activeClient = configRef.current.client;
-    if (!activeClient) {
-      return { entries: [], error: null };
-    }
+  const getDirectorySuggestions = useCallback<GetDirectorySuggestions>(
+    async (input) => {
+      // Keep both stages of a pending lookup on the daemon that started it.
+      if (!client) {
+        return { entries: [], error: null };
+      }
 
-    const result = await activeClient.getDirectorySuggestions(input);
-    return { entries: result.entries, error: result.error };
-  }, []);
+      const result = await client.getDirectorySuggestions(input);
+      return { entries: result.entries, error: result.error };
+    },
+    [client],
+  );
 
   const value = useMemo<AssistantFileLinkResolverContextValue>(
     () => ({ configRef, getDirectorySuggestions, localDaemon }),
@@ -87,10 +93,15 @@ export function AssistantFileLinkResolverProvider({
 
 export function useAssistantFileLinkResolverContext(): AssistantFileLinkResolverContextValue {
   const context = useContext(AssistantFileLinkResolverContext);
-  if (!context) {
+  const turnFiles = useContext(AssistantFileLinkTurnContext);
+  const scoped = useMemo(
+    () => (context && turnFiles ? { ...context, turnFiles } : context),
+    [context, turnFiles],
+  );
+  if (!scoped) {
     throw new Error("AssistantFileLinkResolverProvider is required for assistant file links.");
   }
-  return context;
+  return scoped;
 }
 
 export type { AssistantFileLinkContext };

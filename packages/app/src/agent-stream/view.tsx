@@ -102,6 +102,8 @@ import type { PluginTurnMetricProps } from "@omp-desktop/plugin";
 import { deriveTurnTokenStats, type TurnTokenStats } from "./turn-token-stats";
 import { resolveBottomOverlayTailInset } from "./bottom-overlay-inset";
 import { layoutStream, type StreamLayoutItem, type TurnFooterHost } from "./layout";
+import { collectTurnFileLinks } from "./turn-file-changes";
+import { AssistantFileLinkTurnContext } from "@/assistant-file-links/provider";
 import {
   type BottomAnchorLocalRequest,
   type BottomAnchorRouteRequest,
@@ -173,6 +175,28 @@ function renderLiveAuxiliaryNode(input: {
 function BottomOverlayInset({ height }: { height: number }) {
   const style = useMemo(() => ({ height }), [height]);
   return <View style={style} />;
+}
+
+function TurnFileLinkScope({
+  items,
+  messageId,
+  workspaceRoot,
+  children,
+}: {
+  items: readonly StreamItem[];
+  messageId: string;
+  workspaceRoot: string;
+  children: ReactNode;
+}) {
+  const turnFiles = useMemo(
+    () => collectTurnFileLinks(items, messageId, workspaceRoot),
+    [items, messageId, workspaceRoot],
+  );
+  return (
+    <AssistantFileLinkTurnContext.Provider value={turnFiles}>
+      {children}
+    </AssistantFileLinkTurnContext.Provider>
+  );
 }
 
 function renderPendingPermissionsNode(input: {
@@ -699,7 +723,8 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
       [effectiveStreamHead, effectiveStreamItems],
     );
     const turnStatus = useMemo(
-      () => resolveTurnStatus(effectiveTurnPresentation, rawStreamItems, context.status === "error"),
+      () =>
+        resolveTurnStatus(effectiveTurnPresentation, rawStreamItems, context.status === "error"),
       [effectiveTurnPresentation, rawStreamItems, context.status],
     );
     const statusLabel =
@@ -980,18 +1005,24 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
           context.provider !== "omp" &&
           item.presentation === "plan";
         const message = (
-          <AssistantMessage
-            occurrenceKey={createAssistantImageOccurrenceKey({ agentId, itemId: item.id })}
-            message={item.text}
-            typographer={item.customMessage === undefined}
-            timestamp={item.timestamp.getTime()}
+          <TurnFileLinkScope
+            items={layoutItem.rawItems}
+            messageId={item.id}
             workspaceRoot={workspaceRoot}
-            serverId={resolvedServerId}
-            client={client}
-            spacing={isPlan ? "compactBoth" : layoutItem.assistantSpacing}
-            markdownVariant={isPlan ? "plan" : "conversation"}
-            phase={layoutItem.phase}
-          />
+          >
+            <AssistantMessage
+              occurrenceKey={createAssistantImageOccurrenceKey({ agentId, itemId: item.id })}
+              message={item.text}
+              typographer={item.customMessage === undefined}
+              timestamp={item.timestamp.getTime()}
+              workspaceRoot={workspaceRoot}
+              serverId={resolvedServerId}
+              client={client}
+              spacing={isPlan ? "compactBoth" : layoutItem.assistantSpacing}
+              markdownVariant={isPlan ? "plan" : "conversation"}
+              phase={layoutItem.phase}
+            />
+          </TurnFileLinkScope>
         );
         const renderedMessage = isPlan ? (
           <PlanCard testID="timeline-plan-card" disableOuterSpacing>

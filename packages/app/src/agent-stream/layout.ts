@@ -25,6 +25,7 @@ export interface StreamLayoutItem {
   item: StreamItem;
   index: number;
   items: StreamItem[];
+  rawItems: StreamItem[];
   aboveItem: StreamItem | null;
   belowItem: StreamItem | null;
   gapBelow: number;
@@ -284,6 +285,7 @@ function layoutItem(input: LayoutSegmentInput, item: StreamItem, index: number):
     item,
     index,
     items: input.items,
+    rawItems: input.rawItems,
     aboveItem,
     belowItem,
     gapBelow: completedFooter ? 0 : getGapBetweenStreamItems(item, belowItem),

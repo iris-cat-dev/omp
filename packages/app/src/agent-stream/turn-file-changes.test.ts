@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { ToolCallDetail, ToolFileChange } from "@omp-desktop/protocol/agent-types";
 import type { AgentToolCallItem, StreamItem } from "@/types/stream";
-import { collectTurnFileChanges, collectTurnFileChangesForBar } from "./turn-file-changes";
+import { classifyForResolution } from "@/assistant-file-links/resolver";
+import {
+  collectTurnFileChanges,
+  collectTurnFileChangesForBar,
+  collectTurnFileLinks,
+} from "./turn-file-changes";
 
 const timestamp = new Date("2026-01-01T00:00:00Z");
 let nextId = 0;
@@ -269,6 +274,46 @@ describe("collectTurnFileChanges", () => {
       { path: "before.ts", kind: "modified" },
       { path: "after.ts", kind: "modified" },
     ]);
+  });
+});
+
+describe("reply file links", () => {
+  it("uses only live destinations from preceding tools in this turn, not previews or other replies", () => {
+    const relative = "dist/preview/MacNoEditor/release.zip";
+    const earlier = { ...edit({ path: `/old/${relative}`, kind: "added" }), turnId: "turn-0" };
+    const items = [
+      earlier,
+      edit({ path: `/deleted/${relative}`, kind: "deleted" }),
+      toolCallItem({
+        type: "write",
+        filePath: relative,
+        fileChanges: [{ path: `../project-b/${relative}`, kind: "changed" }],
+      }),
+      messageItem,
+      edit({ path: `/later/${relative}`, kind: "modified" }),
+    ];
+    const turnFiles = collectTurnFileLinks(items, messageItem.id, workspace);
+    expect(
+      classifyForResolution(
+        { href: relative, sourceType: "inline-code" },
+        { workspaceRoot: workspace, turnFiles },
+      ),
+    ).toMatchObject({
+      kind: "resolved",
+      value: { kind: "file", target: { path: `/project-b/${relative}` } },
+    });
+  });
+
+  it("uses only a unique successful external shell cwd and never counts a shell as a file change", () => {
+    const build = toolCallItem({ type: "shell", command: "make package", cwd: "../project-b" });
+    const failed = toolCallItem({ type: "shell", command: "make", cwd: "/other", exitCode: 1 });
+    const items = [build, failed, messageItem];
+    expect(collectTurnFileLinks(items, messageItem.id, workspace)?.shellCwd).toBe("/project-b");
+    expect(collectTurnFileChanges(items, 2, workspace)).toEqual([]);
+    const other = toolCallItem({ type: "shell", command: "make", cwd: "/other" });
+    expect(
+      collectTurnFileLinks([build, other, messageItem], messageItem.id, workspace),
+    ).toBeUndefined();
   });
 });
 

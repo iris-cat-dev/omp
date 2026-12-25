@@ -40,10 +40,23 @@ export function AssistantMarkdownLink({
     useFileLink(source);
   const { configRef } = useAssistantFileLinkResolverContext();
   const workspaceRoot = configRef.current.workspaceRoot;
-  const tooltipPath = useMemo(
-    () => (target ? formatInlinePathTargetForTooltip(target, workspaceRoot) : null),
-    [target, workspaceRoot],
-  );
+  const {
+    path: tooltipPath,
+    href,
+    label,
+  } = useMemo(() => {
+    const path = target ? formatInlinePathTargetForTooltip(target, workspaceRoot) : null;
+    if (!target?.externalTurnFile || !path) {
+      return { path, href: source.href, label: children };
+    }
+    // Keep custom Markdown labels, but make both the destination and a bare
+    // inline path reflect the actual file, including its line selection.
+    return {
+      path,
+      href: encodeURI(path).replace(/#/g, "%23").replace(/\?/g, "%3F"),
+      label: source.sourceType === "inline-code" ? path : children,
+    };
+  }, [target, workspaceRoot, source.href, source.sourceType, children]);
   const linkPress = useMemo<AssistantLinkPress>(
     () => ({ onPress, accessibilityRole: canOpen ? "link" : undefined }),
     [onPress, canOpen],
@@ -53,7 +66,7 @@ export function AssistantMarkdownLink({
   const interactive = canOpen || isAnchor;
   const textStyle = interactive ? style : [style, styles.unsupportedText];
   const content = colorMarkdownLinkChildren(
-    children,
+    label,
     interactive ? styles.linkColor.color : styles.unsupportedText.color,
   );
   const handleClick = useStableEvent((event: MouseEvent<HTMLAnchorElement>) => {
@@ -146,7 +159,7 @@ export function AssistantMarkdownLink({
   const anchor = (
     <a
       {...(unwrapForMarkdownCopy ? { "data-paseo-markdown-unwrap": "true" } : {})}
-      href={source.href}
+      href={href}
       title={source.title}
       onClickCapture={handleClick}
       onAuxClickCapture={handleAuxClick}

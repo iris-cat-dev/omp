@@ -7,9 +7,9 @@ import { type ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ToastApi } from "@/components/toast-host";
 import type { DesktopContextMenuAction } from "@/desktop/host";
-import type { AssistantFileLinkSource, DirectorySuggestionResult } from "./resolver";
+import type { AssistantFileLinkSource, DirectorySuggestionResult, TurnFileLinks } from "./resolver";
 import { AssistantMarkdownLink } from "./link";
-import { AssistantFileLinkResolverProvider } from "./provider";
+import { AssistantFileLinkResolverProvider, AssistantFileLinkTurnContext } from "./provider";
 
 vi.hoisted(() => {
   Object.defineProperty(window, "matchMedia", {
@@ -103,6 +103,7 @@ function renderLink(
     sourceType?: AssistantFileLinkSource["sourceType"];
     workspaceRoot?: string;
     serverId?: string;
+    turnFiles?: TurnFileLinks;
   } = {},
 ) {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
@@ -117,9 +118,11 @@ function renderLink(
         onOpenWorkspaceFile={openedFiles}
         toast={toast}
       >
-        <AssistantMarkdownLink source={source} style={linkStyle}>
-          {text}
-        </AssistantMarkdownLink>
+        <AssistantFileLinkTurnContext.Provider value={options.turnFiles}>
+          <AssistantMarkdownLink source={source} style={linkStyle}>
+            {text}
+          </AssistantMarkdownLink>
+        </AssistantFileLinkTurnContext.Provider>
       </AssistantFileLinkResolverProvider>
     </QueryClientProvider>
   );
@@ -151,6 +154,55 @@ beforeEach(() => {
 });
 
 describe("assistant Markdown links in the DOM", () => {
+  it("shows and reveals a confirmed external archive instead of opening a workspace namesake", async () => {
+    const relative = "dist/preview/MacNoEditor/build.zip";
+    const path = `/Users/test/project-b/${relative}`;
+    renderLink(relative, relative, { sourceType: "inline-code", turnFiles: { paths: [path] } });
+    const link = screen.getByText(path);
+    fireEvent.click(link);
+    expect(mocks.revealPath).toHaveBeenCalledWith({ path, workspaceRoot: ROOT });
+    expect(mocks.openPath).not.toHaveBeenCalled();
+    expect(getDirectorySuggestions).not.toHaveBeenCalled();
+
+    mocks.showContextMenu.mockResolvedValueOnce("reveal-in-file-manager");
+    fireEvent.contextMenu(link);
+    await waitFor(() => expect(mocks.revealPath).toHaveBeenCalledTimes(2));
+    expect(mocks.showContextMenu).toHaveBeenCalledWith(
+      expect.objectContaining({ copyPath: expect.objectContaining({ path }) }),
+    );
+  });
+
+  it("uses a confirmed external Markdown target without losing its label or line range", () => {
+    const path = "/Users/test/project-b/src/my file.ts";
+    renderLink("src/my%20file.ts#L7-L9", "source", { turnFiles: { paths: [path] } });
+    fireEvent.click(screen.getByText("source"));
+    expect(openedFiles).toHaveBeenCalledWith(
+      expect.objectContaining({ path, lineStart: 7, lineEnd: 9 }),
+      "side",
+    );
+  });
+
+  it("locates a build output in the shell cwd only when the exact workspace path is missing", async () => {
+    const relative = "dist/preview/build.zip";
+    const shellCwd = "/Users/test/project-b";
+    getDirectorySuggestions
+      .mockResolvedValueOnce({ entries: [], error: null })
+      .mockResolvedValueOnce({ entries: [{ path: relative, kind: "file" }], error: null });
+    renderLink(relative, relative, {
+      sourceType: "inline-code",
+      turnFiles: { paths: [], shellCwd },
+    });
+    fireEvent.click(screen.getByText(relative));
+    const path = `${shellCwd}/${relative}`;
+    await waitFor(() =>
+      expect(mocks.revealPath).toHaveBeenCalledWith({ path, workspaceRoot: ROOT }),
+    );
+    expect(getDirectorySuggestions).toHaveBeenLastCalledWith(
+      expect.objectContaining({ query: relative, cwd: shellCwd }),
+    );
+    expect(mocks.openPath).not.toHaveBeenCalled();
+  });
+
   it("opens text in the file pane and HTTPS with the external opener", async () => {
     renderLink("docs/report.md", "report");
     expect(fireEvent.click(screen.getByText("report"))).toBe(false);

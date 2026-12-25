@@ -315,13 +315,18 @@ const QUESTION_COMMENT_HEADER = "Comment";
 const OMP_ASK_USER_FREEFORM_SENTINEL = "✏️ Type custom response...";
 const OMP_ASK_FREEFORM_SENTINEL = "Other (type your own)";
 const COMBINED_ASK_USER_METADATA = "ask_user_select_optional_comment";
+const OMP_FILE_REFERENCE_SYSTEM_PROMPT =
+  "In replies, use paths relative to the conversation workspace for files inside it. For files elsewhere, including build outputs from another working directory, use their full absolute paths in both inline code and Markdown link destinations.";
 const OMP_WINDOWS_BASH_SYSTEM_PROMPT =
   "Windows environment: the bash tool uses POSIX/Bash syntax. Do not use PowerShell cmdlets or cmd.exe syntax unless you explicitly invoke powershell.exe or cmd.exe.";
 
 export function getOmpPlatformSystemPrompt(
   platform: NodeJS.Platform = process.platform,
 ): string | undefined {
-  return platform === "win32" ? OMP_WINDOWS_BASH_SYSTEM_PROMPT : undefined;
+  return composeSystemPromptParts(
+    OMP_FILE_REFERENCE_SYSTEM_PROMPT,
+    platform === "win32" ? OMP_WINDOWS_BASH_SYSTEM_PROMPT : undefined,
+  );
 }
 interface NodeSqliteStatement {
   all(...params: unknown[]): Array<Record<string, unknown>>;
