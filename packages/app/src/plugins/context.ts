@@ -258,6 +258,14 @@ export async function setupPluginClient(input: {
     addBackground: (item) => register("background", item),
     addOverlay: (item) => register("overlay", item),
   };
+  if (
+    activationSource === "desktop" &&
+    installation.grantedCapabilities.includes(LOCAL_MODEL_BRIDGE_POLICY_CAPABILITY)
+  ) {
+    // getProtectionState() is synchronous, including during plugin setup.
+    await localModelBridgePolicies.ready;
+    if (scope.signal.aborted) return null;
+  }
   const cancelled = Symbol("cancelled plugin setup");
   // The supported Hermes runtime requires the Promise executor API.
   let onAbort!: () => void;

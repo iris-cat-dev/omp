@@ -1,4 +1,3 @@
-import { z } from "zod";
 import type {
   PluginCleanup,
   PluginLocalModelBridgeApi,
@@ -8,17 +7,16 @@ import type {
 } from "@omp-desktop/plugin";
 import {
   LocalModelCatalogSchema,
+  LocalModelProtectionSchema,
   LocalModelStreamFrameSchema,
   type LocalModel,
+  type LocalModelProtection as Protection,
+  type LocalModelProtectionSnapshot,
   type LocalModelStreamFrame,
 } from "@omp-desktop/protocol/local-models";
+import { getDesktopHost, type DesktopHostBridge } from "@/desktop/host";
 
 const STORAGE_KEY = "omp.localModelBridge.protection.v1";
-const protectionSchema = z.strictObject({
-  defaultProtectAll: z.boolean(),
-  protectedServerIds: z.array(z.string().trim().min(1)),
-});
-type Protection = z.infer<typeof protectionSchema>;
 type ProtectionPatch = Parameters<PluginLocalModelBridgeApi["setProtectionState"]>[0];
 type AuthorizeInput = Parameters<NonNullable<PluginLocalModelBridgePolicy["authorizeRequest"]>>[0];
 type ChangeListener = (affected: (serverId: string) => boolean) => void;
@@ -81,20 +79,48 @@ export class LocalModelBridgePolicyRegistry {
   private readonly listeners = new Set<ChangeListener>();
   private protection: Protection = { defaultProtectAll: false, protectedServerIds: [] };
   private corruptedFailClosed = false;
+  private readonly desktop: DesktopHostBridge["localModelProtection"];
+  private revision = -1;
+  readonly ready: Promise<void>;
 
   constructor(private readonly storage = browserStorage) {
-    this.refreshProtection();
+    if (storage === browserStorage && typeof window !== "undefined")
+      this.desktop = getDesktopHost()?.localModelProtection;
+    if (this.desktop) {
+      // Do not expose any models while the authoritative record is still loading.
+      this.protection.defaultProtectAll = true;
+      this.desktop.onChanged((snapshot) => this.loadProtection(snapshot));
+    }
+    this.ready = this.refreshProtection().catch((error) => {
+      console.error("[LocalModelBridge] Failed to load protection", error);
+    });
   }
 
   // Read the latest value rather than replaying possibly out-of-order storage events.
-  refreshProtection(): void {
+  async refreshProtection(): Promise<void> {
+    if (!this.desktop) return this.loadProtection();
+    try {
+      this.loadProtection(await this.desktop.read());
+    } catch (error) {
+      this.applyProtection({ defaultProtectAll: true, protectedServerIds: [] }, true);
+      throw error;
+    }
+  }
+
+  private loadProtection(snapshot?: LocalModelProtectionSnapshot): void {
+    if (snapshot) {
+      // A broadcast can overtake a pending read or commit reply.
+      if (snapshot.revision < this.revision) return;
+      this.revision = snapshot.revision;
+    }
     let next: Protection;
     try {
-      const raw = this.storage.getItem(STORAGE_KEY);
+      // Until the first desktop commit, retain the existing v1 protection and recovery rules.
+      const raw = snapshot?.raw ?? this.storage.getItem(STORAGE_KEY);
       next =
         raw === null
           ? { defaultProtectAll: false, protectedServerIds: [] }
-          : protectionSchema.parse(JSON.parse(raw));
+          : LocalModelProtectionSchema.parse(JSON.parse(raw));
     } catch {
       this.applyProtection({ defaultProtectAll: true, protectedServerIds: [] }, true);
       return;
@@ -143,32 +169,53 @@ export class LocalModelBridgePolicyRegistry {
     return lock ? LOCKED : null;
   }
 
-  private async withProtectionLock<T>(operation: () => Promise<T>): Promise<T> {
-    const update = () => {
-      // A different window may have written a patch before its notification arrived.
-      this.refreshProtection();
-      return operation();
+  private async updateProtection(
+    change: () => Protection | Promise<Protection | undefined>,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const update = async () => {
+      if (this.desktop) await this.refreshProtection();
+      else this.loadProtection();
+      for (;;) {
+        signal?.throwIfAborted();
+        const expectedRevision = this.revision;
+        // Keep synchronous storage patches in one turn. Only an unlock may need the host list.
+        const proposal = change();
+        const next = proposal instanceof Promise ? await proposal : proposal;
+        if (!next) return;
+        signal?.throwIfAborted();
+        next.protectedServerIds = [...new Set(next.protectedServerIds)];
+        if (!this.desktop) {
+          this.storage.setItem(STORAGE_KEY, JSON.stringify(next));
+          this.applyProtection(next, false);
+          return;
+        }
+        const result = await this.desktop.write({ expectedRevision, protection: next });
+        this.loadProtection(result.snapshot);
+        if (result.committed) return;
+        // Another window committed first. Recompute the patch or unlock on its snapshot.
+      }
     };
-    if (this.storage !== browserStorage || typeof window === "undefined") return update();
+    if (this.desktop || this.storage !== browserStorage || typeof window === "undefined")
+      return update();
     if (!navigator.locks) throw new Error("Secure browser storage locking is unavailable");
     return navigator.locks.request(STORAGE_KEY, update);
   }
 
-  setProtectionState(
+  async setProtectionState(
     input: ProtectionPatch,
     signal?: AbortSignal,
   ): Promise<PluginLocalModelBridgeProtectionState> {
-    return this.withProtectionLock(async () => {
-      signal?.throwIfAborted();
+    await this.updateProtection(() => {
       if (this.corruptedFailClosed) throw new Error(CORRUPTED);
-      this.persist(protectionSchema.parse({ ...this.protection, ...input }));
-      return this.getProtectionState();
-    });
+      return LocalModelProtectionSchema.parse({ ...this.protection, ...input });
+    }, signal);
+    return this.getProtectionState();
   }
 
   // Only the local settings surface may recover an unreadable protection record.
   unlockHost(serverId: string, readKnownHosts: () => Promise<readonly string[]>): Promise<void> {
-    return this.withProtectionLock(async () => {
+    return this.updateProtection(async () => {
       if (!this.lockMessage(serverId)) return;
       const ids = new Set(this.protection.protectedServerIds);
       if (this.protection.defaultProtectAll) {
@@ -176,14 +223,8 @@ export class LocalModelBridgePolicyRegistry {
         if (!this.lockMessage(serverId)) return;
       }
       ids.delete(serverId);
-      this.persist({ defaultProtectAll: false, protectedServerIds: [...ids] });
+      return { defaultProtectAll: false, protectedServerIds: [...ids] };
     });
-  }
-
-  private persist(next: Protection): void {
-    next.protectedServerIds = [...new Set(next.protectedServerIds)];
-    this.storage.setItem(STORAGE_KEY, JSON.stringify(next));
-    this.applyProtection(next, false);
   }
 
   private applyProtection(next: Protection, corrupted: boolean): void {
@@ -335,9 +376,13 @@ export class LocalModelBridgePolicyRegistry {
 
 export const localModelBridgePolicies = new LocalModelBridgePolicyRegistry();
 
-if (typeof window !== "undefined" && window.addEventListener) {
+if (
+  typeof window !== "undefined" &&
+  window.addEventListener &&
+  !getDesktopHost()?.localModelProtection
+) {
   window.addEventListener("storage", (event) => {
     if (event.key === STORAGE_KEY || event.key === null)
-      localModelBridgePolicies.refreshProtection();
+      void localModelBridgePolicies.refreshProtection();
   });
 }
