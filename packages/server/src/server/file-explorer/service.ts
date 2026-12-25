@@ -5,7 +5,7 @@ import { randomUUID } from "crypto";
 import { isUtf8 } from "node:buffer";
 import { MAX_WORKSPACE_FILE_BYTES } from "@omp-desktop/protocol/messages";
 import { imagePreviewMimeTypeForExtension } from "@omp-desktop/protocol/path-utils";
-import { expandUserPath, resolvePathFromBase } from "../path-utils.js";
+import { expandUserPath, resolveFilePathFromBase } from "../path-utils.js";
 import { runGitCommand } from "../../utils/run-git-command.js";
 
 export type ExplorerEntryKind = "file" | "directory";
@@ -964,7 +964,7 @@ async function resolveScopedPath({
   const normalizedRoot = strict ? root : expandUserPath(root);
   const requestedPath = strict
     ? path.resolve(normalizedRoot, relativePath)
-    : resolvePathFromBase(normalizedRoot, relativePath);
+    : resolveFilePathFromBase(normalizedRoot, relativePath);
   assertContainedPath(normalizedRoot, requestedPath);
 
   let realRoot: string;
@@ -1073,10 +1073,12 @@ function normalizeRelativePath({
   root,
   targetPath,
   strict,
-}: { root: string; targetPath: string; strict?: boolean }): string {
-  const relative = strict
-    ? path.relative(root, targetPath)
-    : path.relative(expandUserPath(root), expandUserPath(targetPath));
+}: {
+  root: string;
+  targetPath: string;
+  strict?: boolean;
+}): string {
+  const relative = path.relative(strict ? root : expandUserPath(root), targetPath);
   return relative === "" ? "." : relative.split(path.sep).join("/");
 }
 

@@ -1136,6 +1136,13 @@ interface ChangedFilesTreeRowRenderInput {
   onCollapseFolder: (dirPath: string) => void;
 }
 
+function useFilePathAction(action?: (file: { fileName: string; path: string }) => void) {
+  return useMemo(() => {
+    if (!action) return undefined;
+    return (path: string) => action({ fileName: path.slice(path.lastIndexOf("/") + 1), path });
+  }, [action]);
+}
+
 function renderChangedFilesTreeRow({
   item,
   files,
@@ -1211,6 +1218,7 @@ function renderChangedFilesTreeRow({
       onReveal={mode.onReveal}
       revealTargetName={mode.revealTargetName}
       onDownload={mode.onDownload}
+      onSaveAsLocal={mode.onSaveAsLocal}
       onDuplicate={mode.onDuplicate}
       onRevert={mode.onRevert}
       trailingAction={trailingAction}
@@ -2212,7 +2220,7 @@ export function ChangesSurface({
     }),
     [appSettings.monoFontFamily, codeFontSize, effectiveLayout, wrapLines],
   );
-  const downloadFile = useFileDownload({
+  const { downloadFile, saveAsLocal } = useFileDownload({
     serverId,
     workspaceId,
     workspaceRoot: cwd,
@@ -2250,12 +2258,8 @@ export function ChangesSurface({
     },
     [cwd, fileManagerTarget, t, toast],
   );
-  const handleDownloadPath = useCallback(
-    (path: string) => {
-      downloadFile({ fileName: path.split("/").pop() ?? path, path });
-    },
-    [downloadFile],
-  );
+  const handleDownloadPath = useFilePathAction(downloadFile);
+  const handleSaveAsLocalPath = useFilePathAction(saveAsLocal);
   const handleDuplicatePath = useCallback(
     async (path: string) => {
       if (!client) {
@@ -2319,6 +2323,7 @@ export function ChangesSurface({
       onReveal: fileManagerTarget ? handleRevealPath : undefined,
       revealTargetName: fileManagerTarget?.label,
       onDownload: handleDownloadPath,
+      onSaveAsLocal: handleSaveAsLocalPath,
       onDuplicate: fsEntryDuplicateEnabled ? handleDuplicatePath : undefined,
       onRevert: onRevertPath,
     }),
@@ -2335,6 +2340,7 @@ export function ChangesSurface({
       handleCopyPath,
       handleCopyRelativePath,
       handleDownloadPath,
+      handleSaveAsLocalPath,
       handleDuplicatePath,
       handleRevealPath,
       fileManagerTarget,

@@ -344,7 +344,8 @@ export const fr: TranslationResources = {
           pause: "Pause",
           resume: "Reprendre",
           start: "Démarrer",
-          firstPrompt: "Envoyez un message pour démarrer. Sans objectif défini, le message servira d’objectif.",
+          firstPrompt:
+            "Envoyez un message pour démarrer. Sans objectif défini, le message servira d’objectif.",
           saved: "L’enregistrement ne lance pas le travail. Sélectionnez Démarrer pour le lancer.",
           optional: "Limites et vérification facultatives. Laissez les champs inutiles vides.",
           maxIterations: "Itérations max.",
@@ -352,7 +353,8 @@ export const fr: TranslationResources = {
           tokenBudget: "Budget de jetons",
           invalid: "Les limites doivent être des entiers positifs dans la plage autorisée.",
           acceptanceCommand: "Commande de vérification",
-          checkHint: "L’agent doit exécuter cette commande exacte avec succès, selon les autorisations habituelles.",
+          checkHint:
+            "L’agent doit exécuter cette commande exacte avec succès, selon les autorisations habituelles.",
           iterations: "Itérations : {{value}}",
           status: {
             active: "En cours",
@@ -709,6 +711,7 @@ export const fr: TranslationResources = {
       copyRelativePath: "Copier le chemin relatif",
       revealIn: "Afficher dans {{target}}",
       download: "Télécharger",
+      saveAsLocal: "Enregistrer en tant que fichier local",
       addToChat: "Ajouter au chat",
       moreActions: "Plus de propositions",
       newFile: "Nouveau fichier",
@@ -2096,6 +2099,12 @@ export const fr: TranslationResources = {
     showApp: "Afficher OMP Desktop",
   },
   downloads: {
+    saveLocalPending: "Enregistrement d’un fichier sur votre appareil…",
+    saveLocalConflict: "La destination a changé. Choisissez à nouveau où enregistrer le fichier.",
+    saveLocalSuccess: "Le fichier {{fileName}} a été enregistré localement.",
+    saveLocalFailed: "Impossible d’enregistrer le fichier localement.",
+    saveLocalTooLarge: "Seuls les fichiers de 50 MiB ou moins peuvent être enregistrés localement.",
+    saveLocalUnsupported: "Mettez à jour le serveur pour enregistrer ce fichier en toute sécurité.",
     requestTokenFailed: "Échec de la demande du jeton de téléchargement.",
     hostUnavailable: "L'hôte de téléchargement n'est pas disponible.",
     cancelled: "Le téléchargement a été annulé.",

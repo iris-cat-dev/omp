@@ -341,7 +341,8 @@ export const es: TranslationResources = {
           pause: "Pausar",
           resume: "Reanudar",
           start: "Iniciar",
-          firstPrompt: "Envía un mensaje para empezar. Si no defines un objetivo, se usará el mensaje.",
+          firstPrompt:
+            "Envía un mensaje para empezar. Si no defines un objetivo, se usará el mensaje.",
           saved: "Guardar no inicia la ejecución. Pulsa Iniciar cuando quieras empezar.",
           optional: "Límites y verificación opcionales. Deja en blanco lo que no necesites.",
           maxIterations: "Máx. de iteraciones",
@@ -349,7 +350,8 @@ export const es: TranslationResources = {
           tokenBudget: "Límite de tokens",
           invalid: "Los límites deben ser enteros positivos dentro del intervalo permitido.",
           acceptanceCommand: "Comando de verificación",
-          checkHint: "El agente debe ejecutar con éxito este comando exacto con los permisos habituales.",
+          checkHint:
+            "El agente debe ejecutar con éxito este comando exacto con los permisos habituales.",
           iterations: "Iteraciones: {{value}}",
           status: {
             active: "En ejecución",
@@ -446,7 +448,12 @@ export const es: TranslationResources = {
       title: "Cambios de archivos de la respuesta",
       count_one: "{{count}} archivo",
       count_other: "{{count}} archivos",
-      status: { added: "Añadido", modified: "Modificado", deleted: "Eliminado", changed: "Cambiado" },
+      status: {
+        added: "Añadido",
+        modified: "Modificado",
+        deleted: "Eliminado",
+        changed: "Cambiado",
+      },
     },
   },
   agentPanel: {
@@ -710,6 +717,7 @@ export const es: TranslationResources = {
       copyRelativePath: "Copiar ruta relativa",
       revealIn: "Mostrar en {{target}}",
       download: "Descargar",
+      saveAsLocal: "Guardar como archivo local",
       addToChat: "Añadir al chat",
       moreActions: "Más acciones",
       newFile: "Nuevo archivo",
@@ -2095,6 +2103,12 @@ export const es: TranslationResources = {
     showApp: "Mostrar OMP Desktop",
   },
   downloads: {
+    saveLocalPending: "Guardando un archivo en tu dispositivo…",
+    saveLocalConflict: "El destino cambió. Vuelve a elegir dónde guardar el archivo.",
+    saveLocalSuccess: "Se guardó {{fileName}} localmente.",
+    saveLocalFailed: "No se pudo guardar el archivo localmente.",
+    saveLocalTooLarge: "Solo se pueden guardar localmente archivos de hasta 50 MiB.",
+    saveLocalUnsupported: "Actualiza el servidor para guardar este archivo de forma segura.",
     requestTokenFailed: "No se pudo solicitar el token de descarga.",
     hostUnavailable: "El host de descarga no está disponible.",
     cancelled: "La descarga fue cancelada.",

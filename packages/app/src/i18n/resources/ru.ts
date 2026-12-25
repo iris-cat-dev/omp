@@ -720,6 +720,7 @@ export const ru: TranslationResources = {
       copyRelativePath: "Копировать относительный путь",
       revealIn: "Показать в {{target}}",
       download: "Скачать",
+      saveAsLocal: "Сохранить как локальный файл",
       addToChat: "Добавить в чат",
       moreActions: "Дополнительные действия",
       newFile: "Новый файл",
@@ -2090,6 +2091,13 @@ export const ru: TranslationResources = {
     showApp: "Показать OMP Desktop",
   },
   downloads: {
+    saveLocalPending: "Сохранение файла на устройстве…",
+    saveLocalConflict: "Целевой файл изменился. Выберите место сохранения ещё раз.",
+    saveLocalSuccess: "Файл {{fileName}} сохранён на этом устройстве.",
+    saveLocalFailed: "Не удалось сохранить файл на этом устройстве.",
+    saveLocalTooLarge:
+      "На этом устройстве можно сохранять только файлы размером до 50 MiB включительно.",
+    saveLocalUnsupported: "Обновите сервер, чтобы безопасно сохранить этот файл.",
     requestTokenFailed: "Не удалось запросить токен загрузки.",
     hostUnavailable: "Хост загрузки недоступен.",
     cancelled: "Загрузка отменена.",
