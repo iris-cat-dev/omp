@@ -6,6 +6,26 @@ export const LOCAL_MODEL_OWNER_CONFLICT = "local_model_owner_conflict";
 // A detached source is gone until explicitly reattached, not a retryable upstream outage.
 export const LOCAL_MODEL_UNAVAILABLE_STATUS = 410;
 
+export const LocalModelProtectionSchema = z.strictObject({
+  defaultProtectAll: z.boolean(),
+  protectedServerIds: z.array(z.string().trim().min(1)),
+});
+export type LocalModelProtection = z.infer<typeof LocalModelProtectionSchema>;
+export const LocalModelProtectionWriteSchema = z.strictObject({
+  expectedRevision: z.number().int().nonnegative(),
+  protection: LocalModelProtectionSchema,
+});
+export type LocalModelProtectionWrite = z.infer<typeof LocalModelProtectionWriteSchema>;
+export interface LocalModelProtectionSnapshot {
+  revision: number;
+  // Only a missing desktop file falls back to the legacy renderer record.
+  raw: string | null;
+}
+export interface LocalModelProtectionResult {
+  committed: boolean;
+  snapshot: LocalModelProtectionSnapshot;
+}
+
 // Deliberately omit URLs, headers, account identities and credential-shaped model fields.
 export const LocalModelSchema = z.object({
   provider: z.string().min(1).max(255),
