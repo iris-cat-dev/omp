@@ -20,6 +20,22 @@ type Response = Extract<
 type Leader = { id: string; archived: boolean; selected: boolean };
 type Watch = { leadId?: string };
 
+// Team responses are fresh store snapshots. Older clients reject unknown keys
+// anywhere in a strict profile, including a single entry in the preset library.
+function omitWorkerSpeeds(result: TeamResult): void {
+  if (result.kind === "presets") {
+    for (const { setup } of result.presets) {
+      for (const profile of setup.workers) delete profile.speed;
+    }
+  } else if (result.kind === "team" && result.team) {
+    for (const profile of result.team.setup.workers) delete profile.speed;
+    for (const worker of result.team.cycle?.workers ?? []) {
+      delete worker.requestedSpeed;
+      delete worker.effectiveSpeed;
+    }
+  }
+}
+
 interface TeamSessionOptions {
   getService: () => TeamService | undefined;
   supportsWorkflow: () => boolean;
@@ -38,14 +54,15 @@ export class TeamSession {
   constructor(private readonly options: TeamSessionOptions) {}
 
   async handle(
-    { requestId, input, supportsAwaitingUser }: Request,
+    { requestId, input, supportsAwaitingUser, supportsWorkerSpeed }: Request,
     source?: object,
   ): Promise<void> {
     if (!this.isAttached(source)) return;
     let result: TeamResult | null = null;
     let error: string | null = null;
     try {
-      result = await this.request(input, source);
+      result = await this.request(input, source, supportsWorkerSpeed === true);
+      if (!supportsWorkerSpeed) omitWorkerSpeeds(result);
       if (
         !supportsAwaitingUser &&
         result.kind === "team" &&
@@ -100,7 +117,11 @@ export class TeamSession {
     authorizeServiceCapability(capability);
   }
 
-  private async request(input: TeamRequest, source: object | undefined): Promise<TeamResult> {
+  private async request(
+    input: TeamRequest,
+    source: object | undefined,
+    supportsWorkerSpeed: boolean,
+  ): Promise<TeamResult> {
     const { op } = input;
     this.authorizeRequest(op);
     if (op === "unwatch") {
@@ -122,7 +143,7 @@ export class TeamSession {
         return service.store.presets();
       case "savePreset":
         return service.store.savePreset(input, (setup, prior) =>
-          service.validateSetup(setup, prior),
+          service.validateSetup(setup, prior, undefined, supportsWorkerSpeed),
         );
       case "deletePreset":
         return service.store.deletePreset(input.id, input.expectedRevision);
@@ -143,7 +164,7 @@ export class TeamSession {
           activity: await getTeamActivity(service, lead.id, input.cycle, input),
         };
     }
-    return this.mutate(service, lead, input);
+    return this.mutate(service, lead, input, supportsWorkerSpeed);
   }
 
   private async mutate(
@@ -153,6 +174,7 @@ export class TeamSession {
       TeamRequest,
       { op: "get" | "watch" | "unwatch" | "activity" | "presets" | "savePreset" | "deletePreset" }
     >,
+    supportsWorkerSpeed: boolean,
   ): Promise<TeamResult> {
     const { op } = input;
     if (lead.archived) throw new Error("An archived Team leader cannot be changed");
@@ -170,6 +192,7 @@ export class TeamSession {
             input.setup,
             input.expectedRevision,
             input.includeAssignments,
+            supportsWorkerSpeed,
           ),
         };
       case "sendMessage":

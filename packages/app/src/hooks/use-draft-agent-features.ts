@@ -320,13 +320,16 @@ export function useDraftAgentFeatures(input: DraftAgentFeatureInput): DraftAgent
     if (!values?.[TEAM_SETUP_FEATURE_ID]) return values;
     const setup = TeamSetupSchema.safeParse(values[TEAM_SETUP_FEATURE_ID]).data;
     if (!setup) return values;
-    const leadOptions = teamWorkerSpeedOptions(provider ?? undefined, selectedModel?.metadata);
     const omp = providerEntries?.find((entry) => entry.provider === "omp");
     const compatible = compatibleWorkerSpeeds(setup, (worker) => {
-      if (!speedSupported || worker.provider === "antigravity") return undefined;
-      if (worker.modelId === null) return leadOptions;
-      const model = omp?.models?.find(({ id }) => id === worker.modelId);
-      return teamWorkerSpeedOptions("omp", model?.metadata);
+      if (!speedSupported || worker.provider === "antigravity") return [];
+      if (worker.modelId === null && provider === "antigravity") return [];
+      if (omp?.status !== "ready") return undefined;
+      const model =
+        worker.modelId === null
+          ? selectedModel
+          : omp.models?.find(({ id }) => id === worker.modelId);
+      return model ? teamWorkerSpeedOptions("omp", model.metadata) : undefined;
     });
     return compatible === setup ? values : { ...values, [TEAM_SETUP_FEATURE_ID]: compatible };
   }, [localizedFeatureValues, provider, providerEntries, selectedModel, speedSupported]);

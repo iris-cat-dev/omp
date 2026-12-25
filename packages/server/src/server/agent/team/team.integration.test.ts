@@ -184,6 +184,87 @@ describe("OMP Team over the Desktop daemon", () => {
     }
   });
 
+  test("does not offer or save speeds on a host with only Antigravity Team support", async () => {
+    const fixture = await createTeamFixture([fastOnlyCodex], { teamAvailableAtStartup: false });
+    const { client } = fixture;
+    try {
+      const features = client.getLastServerInfoMessage()?.features;
+      expect(features?.ompTeamWorkflow).toBe(true);
+      expect(features?.ompTeamWorkerSpeed).not.toBe(true);
+      await expect(
+        client.requestAgentTeam({
+          op: "savePreset",
+          name: "Unavailable",
+          expectedRevision: 0,
+          setup: {
+            ...manualSetup,
+            workers: [{ ...manualProfile, modelId: modelId(fastOnlyCodex), speed: "fast" }],
+          },
+        }),
+      ).rejects.toThrow(/Team Worker support/);
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  test("legacy clients can read and rename a preset without erasing its speed", async () => {
+    const fixture = await createTeamFixture([fastOnlyCodex]);
+    const { client } = fixture;
+    try {
+      const profile = { ...manualProfile, modelId: modelId(fastOnlyCodex) };
+      const setup: TeamSetup = { ...manualSetup, workers: [{ ...profile, speed: "fast" }] };
+      const saved = await client.requestAgentTeam({
+        op: "savePreset",
+        name: "Fast",
+        setup,
+        expectedRevision: 0,
+      });
+      if (saved.kind !== "presets") throw new Error("Expected presets");
+      const id = saved.presets[0]!.id;
+      await expect(
+        client.requestAgentTeam({
+          op: "savePreset",
+          id,
+          name: "Fast",
+          expectedRevision: saved.revision,
+          setup: { ...setup, workers: [{ ...profile, speed: "ultrafast" }] },
+        }),
+      ).rejects.toThrow(/fast-only.*ultrafast/);
+      expect(await client.requestAgentTeam({ op: "presets" })).toEqual(saved);
+
+      const emit = vi.fn();
+      const legacy = new TeamSession({
+        getService: () => fixture.agentManager.getTeamService(),
+        supportsWorkflow: () => true,
+        resolveLead: async () => {
+          throw new Error("Presets do not require a lead");
+        },
+        emit,
+        serviceOrigin: false,
+        authorizeServiceCapability: undefined,
+      });
+      const request = { type: "agent.team.request", requestId: "legacy" } as const;
+      await legacy.handle({ ...request, input: { op: "presets" } });
+      const projected = emit.mock.calls[0]![0].payload.result.presets[0].setup;
+      expect(projected.workers).toEqual([profile]);
+      await legacy.handle({
+        ...request,
+        input: {
+          op: "savePreset",
+          id,
+          name: "Renamed",
+          setup: projected,
+          expectedRevision: saved.revision,
+        },
+      });
+      expect(await client.requestAgentTeam({ op: "presets" })).toMatchObject({
+        presets: [{ id, name: "Renamed", setup }],
+      });
+    } finally {
+      await fixture.close();
+    }
+  });
+
   test.each([undefined, "default"])(
     "resolves the OMP lead model before validating inherited speed (model: %s)",
     async (model) => {
@@ -413,6 +494,37 @@ describe("OMP Team over the Desktop daemon", () => {
         requestedSpeed: "ultrafast",
         effectiveSpeed: "ultrafast",
       });
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  test("withdraws Fast after a native fallback without losing the completed result", async () => {
+    const model = { provider: "anthropic", id: "claude-opus-5-5", api: "anthropic-messages" };
+    const fixture = await createTeamFixture([model]);
+    const { client, runtime } = fixture;
+    try {
+      const leadId = await fixture.createLead({
+        ...manualSetup,
+        workers: [{ ...manualProfile, modelId: modelId(model), speed: "fast" }],
+      });
+      const [{ workerId }] = await dispatch(await runtime.turn(leadId), assignment("inspect"));
+      const running = await waitForTeam(client, leadId, allWorkersRunning);
+      expect(worker(running, workerId).effectiveSpeed).toBe("fast");
+      const turn = await runtime.turn(workerId);
+      turn.session.state = { ...turn.session.state, fastModeActive: false, fastModeEnabled: false };
+      await turn.finish("Inspected.");
+      const settled = await waitForTeam(
+        client,
+        leadId,
+        (view) => worker(view, workerId).phase === "completed",
+      );
+      expect(worker(settled, workerId)).toMatchObject({
+        requestedSpeed: "fast",
+        summary: "Inspected.",
+        error: expect.stringMatching(/speed fast/i),
+      });
+      expect(worker(settled, workerId)).not.toHaveProperty("effectiveSpeed");
     } finally {
       await fixture.close();
     }

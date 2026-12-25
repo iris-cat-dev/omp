@@ -4544,6 +4544,7 @@ export class DaemonClient {
       type: "agent.team.request",
       requestId,
       supportsAwaitingUser: true,
+      supportsWorkerSpeed: true,
       input,
     });
     const { result, error } = await this.sendRequest({

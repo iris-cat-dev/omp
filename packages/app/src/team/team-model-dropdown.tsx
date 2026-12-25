@@ -389,7 +389,7 @@ function WorkerSpeedMenu({
         scrollable
         sheetTitle={title}
       >
-        <MenuHint>{t("teamSetup.speed.description")}</MenuHint>
+        <Text style={styles.speedDescription}>{t("teamSetup.speed.description")}</Text>
         <SpeedChoice selected={!speed} disabled={false} onPick={onSelectSpeed} />
         {TeamWorkerSpeedSchema.options.map((option) => (
           <SpeedChoice
@@ -720,7 +720,7 @@ export function TeamModelDropdown({
         speed={speed}
         speedOptions={speedOptions}
         onSelectSpeed={onSelectSpeed}
-        disabled={disabled || !isActiveSelection}
+        disabled={disabled || !isActiveSelection || speedOptions === undefined}
         triggerStyle={triggerStyle}
         testID={testID}
       />
@@ -778,6 +778,12 @@ export function TeamModelDropdown({
 }
 
 const styles = StyleSheet.create((theme) => ({
+  speedDescription: {
+    paddingHorizontal: theme.spacing[3],
+    paddingVertical: theme.spacing[2],
+    fontSize: theme.fontSize.sm,
+    color: theme.colors.foregroundMuted,
+  },
   controls: {
     flex: 1,
     minWidth: 0,

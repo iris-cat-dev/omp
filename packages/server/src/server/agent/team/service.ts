@@ -73,12 +73,14 @@ export interface TeamLeaderSpec {
   modelId: string | null;
   thinkingOptionId: string | null;
 }
+type WorkerSpeedCheck = () => Promise<void>;
+
 export interface TeamRuntime {
   leaderModel(leadId: string): Promise<string | null>;
   leaderSpec?(leadId: string): Promise<TeamLeaderSpec | null>;
   isProviderAvailable?(provider: TeamWorkerProvider): Promise<boolean>;
   supportsAccountSelection?(): boolean;
-  openWorker(ticket: TeamWorkerTicket, worker: TeamWorker): Promise<TeamWorkerSpeed | void>;
+  openWorker(ticket: TeamWorkerTicket, worker: TeamWorker): Promise<WorkerSpeedCheck | void>;
   streamWorker(
     ticket: TeamWorkerTicket,
     assignment: string,
@@ -198,7 +200,7 @@ function recordNotifications(cycle: TeamCycle, { urgentSeq, failureRevision }: N
 export class TeamService {
   private readonly listeners = new Set<ChangeListener>();
   private readonly workerTickets = new Map<string, TeamWorkerTicket>();
-  private readonly registrations = new Map<TeamWorkerTicket, Promise<TeamWorkerSpeed | void>>();
+  private readonly registrations = new Map<TeamWorkerTicket, Promise<WorkerSpeedCheck | void>>();
   private readonly leadTurns = new Map<string, LeadTurn>();
   private readonly reviews = new Map<string, ReviewTicket>();
   private readonly kickQueue = new Map<string, { again: boolean }>();
@@ -269,7 +271,20 @@ export class TeamService {
     setup: TeamSetup,
     prior?: TeamSetup,
     lead?: TeamLeaderSpec | string,
+    supportsWorkerSpeed = true,
   ): Promise<void> {
+    // Legacy editors round-trip a projection without speeds. Restore hidden
+    // preferences only on the same profile and target, never on another model.
+    if (!supportsWorkerSpeed && prior) {
+      for (const saved of prior.workers) {
+        if (!saved.speed) continue;
+        const next = setup.workers.find((worker) => worker.id === saved.id);
+        if (!next || next.provider !== saved.provider || next.modelId !== saved.modelId) {
+          throw new Error("Update Desktop before changing a Worker with a speed preference");
+        }
+        next.speed = saved.speed;
+      }
+    }
     if (
       (setup.leadAccountId !== undefined ||
         setup.reviewerAccountId !== undefined ||
@@ -310,6 +325,9 @@ export class TeamService {
       if (!available) throw new Error("Antigravity CLI (agy) is not available on this host");
     }
     const hasSpeed = setup.workers.some((profile) => profile.speed !== undefined);
+    if (hasSpeed && !(await this.runtime?.isProviderAvailable?.("omp"))) {
+      throw new Error(TEAM_SDK_REQUIRED);
+    }
     if (!added.length && !checkScores && !reviewerOmpChanged && !hasSpeed) return;
     const models = new Map((await this.listModels()).map((model) => [model.id, model]));
     if (hasSpeed) {
@@ -681,12 +699,13 @@ export class TeamService {
     setup: TeamSetup,
     expectedRevision: number,
     includeAssignments = false,
+    supportsWorkerSpeed = true,
   ): Promise<TeamView> {
     const prior = await this.store.read(leadId);
     if (!prior) throw new Error("Team is not configured");
     if (prior.revision !== expectedRevision)
       throw new Error("Team configuration changed; reload before saving");
-    await this.validateSetup(setup, prior.setup, leadId);
+    await this.validateSetup(setup, prior.setup, leadId, supportsWorkerSpeed);
     const changesLeadAccount = setup.leadAccountId !== prior.setup.leadAccountId;
     if (changesLeadAccount && setup.leadAccountId !== undefined) {
       const lead = await this.runtime?.leaderSpec?.(leadId);
@@ -1266,22 +1285,24 @@ export class TeamService {
   private async runWorker(
     ticket: TeamWorkerTicket,
     worker: TeamWorker,
-    open: Promise<TeamWorkerSpeed | void>,
+    open: Promise<WorkerSpeedCheck | void>,
     cycleAtLaunch: TeamCycle,
   ): Promise<void> {
     let phase: "completed" | "failed" | "canceled" = "failed";
     let turnCompleted = false;
     let summary = "";
     let error: string | null = "Worker finished without a result";
+    let verifySpeed: WorkerSpeedCheck | void;
+    let speedWarning: string | null = null;
     try {
-      let effectiveSpeed: TeamWorkerSpeed | void;
+      const { requestedSpeed } = worker;
       try {
-        effectiveSpeed = await open;
+        verifySpeed = await open;
       } finally {
         this.registrations.delete(ticket);
       }
       if (!this.hasWorkerTicket(worker.id, ticket)) return;
-      if (effectiveSpeed !== worker.requestedSpeed)
+      if (requestedSpeed && !verifySpeed)
         throw new Error(`Worker speed was not confirmed: ${worker.requestedSpeed}`);
       const workerProvider = worker.provider ?? "omp";
       const role = worker.role === "reviewer" ? "Reviewer" : "Worker";
@@ -1377,7 +1398,7 @@ export class TeamService {
               )
                 return false;
               current.phase = "running";
-              if (effectiveSpeed) current.effectiveSpeed = effectiveSpeed;
+              if (requestedSpeed) current.effectiveSpeed = requestedSpeed;
               return true;
             });
             break;
@@ -1407,6 +1428,16 @@ export class TeamService {
             break;
         }
       }
+      // Providers can retry without priority after accepting the first prompt.
+      // Keep a completed result, but never present an unconfirmed tier as active.
+      if (turnCompleted && verifySpeed && this.hasWorkerTicket(worker.id, ticket)) {
+        try {
+          await verifySpeed();
+        } catch (cause) {
+          const reason = cause instanceof Error ? cause.message : String(cause);
+          speedWarning = `Worker speed ${requestedSpeed} could not be confirmed after the turn: ${reason}`;
+        }
+      }
     } catch (cause) {
       turnCompleted = false;
       error = cause instanceof Error ? cause.message : String(cause);
@@ -1424,6 +1455,7 @@ export class TeamService {
           (current.phase !== "starting" && current.phase !== "running")
         )
           return false;
+        if (speedWarning || !turnCompleted) delete current.effectiveSpeed;
         if (turnCompleted && (current.childRevision ?? 0) > (worker.childRevision ?? 0)) {
           current.phase = "waiting_children";
           current.consumedChildRevision = worker.childRevision ?? 0;
@@ -1434,7 +1466,7 @@ export class TeamService {
           error = "Reviewer finished without submitting a verdict";
         } else if (turnCompleted && (summary.trim() || current.reviewReport)) {
           phase = "completed";
-          error = null;
+          error = speedWarning;
           if (worker.childRevision !== undefined)
             current.consumedChildRevision = worker.childRevision;
         }

@@ -317,6 +317,13 @@ it("filters inherited speeds when a draft changes lead model and all speeds on a
     result.setFeatureValue(TEAM_SETUP_FEATURE_ID, setup);
   });
   expect(result.featureValues?.[TEAM_SETUP_FEATURE_ID]).toEqual(setup);
+  const ready = state.entries;
+  for (const status of ["loading", "error"] as const) {
+    state.entries = [{ provider: "omp", status, enabled: true }];
+    await render("priority");
+    expect(result.featureValues?.[TEAM_SETUP_FEATURE_ID]).toEqual(setup);
+  }
+  state.entries = ready;
   await render("limited");
   expect(result.featureValues?.[TEAM_SETUP_FEATURE_ID]).not.toHaveProperty("workers.0.speed");
   expect(result.featureValues?.[TEAM_SETUP_FEATURE_ID]).toHaveProperty("workers.1.speed", "fast");

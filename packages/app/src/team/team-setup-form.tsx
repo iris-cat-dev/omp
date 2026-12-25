@@ -478,12 +478,14 @@ export function TeamSetupEditor({
   const speedOptions = useMemo<WorkerSpeedOptions | undefined>(() => {
     if (!speedSupported) return undefined;
     return (worker) => {
-      if (worker.provider === "antigravity") return undefined;
-      if (worker.modelId === null && source.leadProvider === "antigravity") return undefined;
+      if (worker.provider === "antigravity") return [];
+      if (worker.modelId === null && source.leadProvider === "antigravity") return [];
+      if (!modelCatalogReady) return undefined;
       const modelId = worker.modelId ?? source.leadModelId;
-      return modelId ? modelRows.get(modelId)?.speedOptions : undefined;
+      const row = modelId ? modelRows.get(modelId) : undefined;
+      return row ? (row.speedOptions ?? []) : undefined;
     };
-  }, [modelRows, source.leadModelId, source.leadProvider, speedSupported]);
+  }, [modelCatalogReady, modelRows, source.leadModelId, source.leadProvider, speedSupported]);
   const setup = useMemo(
     () => compatibleWorkerSpeeds(edited?.setup ?? baseline, speedOptions),
     [baseline, edited, speedOptions],

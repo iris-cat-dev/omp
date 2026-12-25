@@ -347,7 +347,7 @@ it.each(["live", "draft"] as const)(
 const speedModel = "openai-codex/priority";
 const limitedModel = "openai-codex/limited";
 
-function renderWorkerSetup(supported = true) {
+function renderWorkerSetup(supported = true, loading = false) {
   const providers = buildSelectableProviderSelectorProviders(
     [
       {
@@ -384,6 +384,7 @@ function renderWorkerSetup(supported = true) {
   );
   const setup = defaultTeamSetup();
   if (!supported) setup.workers[0]!.speed = "fast";
+  if (loading) setup.workers[0]!.speed = "standard";
   const view: TeamView = { leadId: LEAD_ID, revision: 1, setup, cycle: null, availableCycles: [] };
   let library: TeamPresetLibrary = { kind: "presets", revision: 0, presets: [] };
   let saved: TeamSetup | undefined;
@@ -417,7 +418,11 @@ function renderWorkerSetup(supported = true) {
   render(
     <QueryClientProvider client={new QueryClient()}>
       <ComposerKeyboardScopeProvider isActiveComposer>
-        <TeamSetupControl showLabel={false} source={source()} providers={providers} />
+        <TeamSetupControl
+          showLabel={false}
+          source={source()}
+          providers={loading ? [] : providers}
+        />
       </ComposerKeyboardScopeProvider>
     </QueryClientProvider>,
   );
@@ -429,6 +434,16 @@ function renderWorkerSetup(supported = true) {
     apply: page.getByTestId("team-setup-apply"),
   };
 }
+
+it("keeps explicit Standard through unrelated edits before the catalog loads", async () => {
+  const { trigger, speed, saved, apply } = renderWorkerSetup(true, true);
+  await trigger.click();
+  await expect.element(speed).toHaveTextContent(i18n.t("teamSetup.speed.standard"));
+  await expect.element(speed).toHaveAttribute("aria-disabled", "true");
+  await page.getByTestId("team-setup-worker-name-0").fill("Renamed");
+  await apply.click();
+  await expect.poll(saved).toMatchObject({ name: "Renamed", speed: "standard" });
+});
 
 it("saves an inherited model's speed, reopens it and restores the saved preset", async () => {
   const { trigger, speed, saved, preset, apply } = renderWorkerSetup();

@@ -429,6 +429,7 @@ export const AgentTeamRequestMessageSchema = z.object({
   requestId: z.string(),
   // Legacy daemons ignore unknown envelope fields; older clients omit this one.
   supportsAwaitingUser: z.literal(true).optional(),
+  supportsWorkerSpeed: z.literal(true).optional(),
   input: TeamRequestSchema,
 });
 export const AgentTeamResponseMessageSchema = z.object({

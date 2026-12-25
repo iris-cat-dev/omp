@@ -1067,15 +1067,18 @@ export class AgentManager {
             });
         if (workerProvider === "omp" && agent.runtimeInfo?.model !== worker.modelId)
           throw new Error(`Worker did not start with its assigned model: ${worker.modelId}`);
-        if (worker.requestedSpeed) {
-          if (workerProvider !== "omp" || !worker.modelId || !agent.session?.verifyTeamWorkerSpeed)
-            throw new Error(`Cannot verify Worker speed: ${worker.requestedSpeed}`);
-          await agent.session.verifyTeamWorkerSpeed(
-            worker.modelId,
-            TEAM_WORKER_FAST_MODE[worker.requestedSpeed],
-          );
-          return worker.requestedSpeed;
-        }
+        const { requestedSpeed, modelId } = worker;
+        if (!requestedSpeed) return;
+        const session = agent.session;
+        if (workerProvider !== "omp" || !modelId || !session?.verifyTeamWorkerSpeed)
+          throw new Error(`Cannot verify Worker speed: ${requestedSpeed}`);
+        const verify = session.verifyTeamWorkerSpeed.bind(
+          session,
+          modelId,
+          TEAM_WORKER_FAST_MODE[requestedSpeed],
+        );
+        await verify();
+        return verify;
       },
       streamWorker: (ticket, assignment, brief) =>
         this.streamAgent(ticket.workerId, assignment, {
