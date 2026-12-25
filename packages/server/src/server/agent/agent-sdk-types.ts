@@ -818,6 +818,7 @@ export interface AgentSession {
   setProxyPolicy?(policy: ProxyPolicy | undefined): Promise<void>;
   setThinkingOption?(thinkingOptionId: string | null): Promise<void | AgentProviderNotice>;
   setFeature?(featureId: string, value: unknown): Promise<void>;
+  verifyTeamWorkerSpeed?(modelId: string, expected: "off" | "on" | "ultrafast"): Promise<void>;
   setGoalObjective?(objective: string, limits?: AgentGoalLimits): Promise<void>;
   controlGoal?(action: AgentGoalAction): Promise<AgentGoalSnapshot | null>;
   /** Non-destructively resolve a submitted prompt's authoritative native message ID. */

@@ -33,6 +33,7 @@ export const OmpSdkHostLaunchSchema = z
     desktopPluginPrompts: z.boolean().optional(),
     desktopPlanMode: z.boolean().optional(),
     desktopTeamWorker: z.object({ readOnly: z.boolean() }).strict().optional(),
+    enableTeamWorkerSpeed: z.literal(true).optional(),
     desktopTeamAccountId: z.int().positive().optional(),
   })
   .strict();

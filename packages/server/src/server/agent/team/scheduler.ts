@@ -2,6 +2,7 @@ import {
   TeamAgentIdSchema,
   TeamDifficultySchema,
   TeamReviewFocusSchema,
+  TeamWorkerSpeedSchema,
   type TeamDifficulty,
 } from "@omp-desktop/protocol/agent-team";
 import { z } from "zod";
@@ -60,6 +61,12 @@ const workerAssignmentFields = {
 
 const leadAssignmentFields = {
   ...workerAssignmentFields,
+  speed: TeamWorkerSpeedSchema.nullable()
+    .transform((speed) => speed ?? undefined)
+    .optional()
+    .describe(
+      "Override speed for this Worker only. Omit or pass null for its profile default, otherwise keep native behavior. Faster tiers may cost more.",
+    ),
   role: z
     .enum(["worker", "reviewer"])
     .nullable()

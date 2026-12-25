@@ -116,6 +116,9 @@ function WorkerMetadata({
         <Text style={styles.engine}>{engine}</Text>
         {model ? ` · ${model}` : null}
         {worker.thinkingOptionId ? ` · ${worker.thinkingOptionId}` : null}
+        {worker.effectiveSpeed
+          ? ` · ${t("teamSetup.speed.label")}: ${t(`teamSetup.speed.${worker.effectiveSpeed}`)}`
+          : null}
         {typeof selection === "object"
           ? ` · ${t(`teamTrack.difficulty.${selection.difficulty}`)} · ${selection.score}`
           : null}

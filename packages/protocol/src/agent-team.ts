@@ -9,6 +9,27 @@ export const TeamSenderIdSchema = z.union([z.literal(TEAM_USER_SENDER_ID), TeamA
 export const TeamNameSchema = z.string().trim().min(1).max(80);
 export const TeamWorkerProviderSchema = z.enum(["omp", "antigravity"]);
 export type TeamWorkerProvider = z.output<typeof TeamWorkerProviderSchema>;
+export const TeamWorkerSpeedSchema = z.enum(["standard", "fast", "ultrafast"]);
+export type TeamWorkerSpeed = z.output<typeof TeamWorkerSpeedSchema>;
+export const TEAM_WORKER_FAST_MODE = {
+  standard: "off",
+  fast: "on",
+  ultrafast: "ultrafast",
+} as const satisfies Record<TeamWorkerSpeed, string>;
+
+export function teamWorkerSpeedOptions(
+  provider: string | undefined,
+  metadata: unknown,
+): readonly TeamWorkerSpeed[] {
+  if (provider !== "omp" || !metadata || typeof metadata !== "object") return [];
+  if (!("draftFeatures" in metadata) || !Array.isArray(metadata.draftFeatures)) return [];
+  const feature = metadata.draftFeatures.find((entry) => entry?.id === "fast_mode");
+  if (feature?.type === "toggle") return ["standard", "fast"];
+  if (feature?.type !== "select" || !Array.isArray(feature.options)) return [];
+  const ids = new Set(feature.options.map((option: { id?: unknown } | null) => option?.id));
+  return TeamWorkerSpeedSchema.options.filter((speed) => ids.has(TEAM_WORKER_FAST_MODE[speed]));
+}
+
 const ModelIdSchema = z.string().min(1);
 const ThinkingOptionIdSchema = z.string().trim().min(1).max(80);
 // Management credential row ID, never an OAuth token or upstream account identifier.
@@ -40,6 +61,7 @@ export const TeamProfileSchema = z
     provider: TeamWorkerProviderSchema.optional(),
     modelId: ModelIdSchema.nullable(),
     thinkingOptionId: ThinkingOptionIdSchema.nullable().optional(),
+    speed: TeamWorkerSpeedSchema.optional(),
     accountId: TeamAccountIdSchema.optional(),
   })
   .strict()
@@ -202,6 +224,8 @@ export const TeamWorkerViewSchema = z
     provider: TeamWorkerProviderSchema.optional(),
     modelId: ModelIdSchema.nullable(),
     thinkingOptionId: ThinkingOptionIdSchema.nullable().optional(),
+    requestedSpeed: TeamWorkerSpeedSchema.optional(),
+    effectiveSpeed: TeamWorkerSpeedSchema.optional(),
     accountId: TeamAccountIdSchema.optional(),
     modelSelection: TeamModelSelectionSchema,
     phase: TeamWorkerPhaseSchema,
@@ -405,6 +429,7 @@ export const AgentTeamRequestMessageSchema = z.object({
   requestId: z.string(),
   // Legacy daemons ignore unknown envelope fields; older clients omit this one.
   supportsAwaitingUser: z.literal(true).optional(),
+  supportsWorkerSpeed: z.literal(true).optional(),
   input: TeamRequestSchema,
 });
 export const AgentTeamResponseMessageSchema = z.object({

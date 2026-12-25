@@ -3,7 +3,12 @@ import { Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import { ChevronDown } from "lucide-react-native";
-import { isTeamCodexModel, type TeamWorkerProvider } from "@omp-desktop/protocol/agent-team";
+import {
+  isTeamCodexModel,
+  TeamWorkerSpeedSchema,
+  type TeamWorkerProvider,
+  type TeamWorkerSpeed,
+} from "@omp-desktop/protocol/agent-team";
 import type { AgentModelDefinition } from "@omp-desktop/protocol/agent-types";
 import { formatThinkingOptionLabel } from "@/agent-controls/labels";
 import {
@@ -313,8 +318,98 @@ function OmpThinkingMenu({
   );
 }
 
+interface SpeedMenuProps {
+  speed?: TeamWorkerSpeed;
+  speedOptions?: readonly TeamWorkerSpeed[];
+  onSelectSpeed?: (speed?: TeamWorkerSpeed) => void;
+}
+
+function SpeedChoice({
+  speed,
+  selected,
+  disabled,
+  onPick,
+}: {
+  speed?: TeamWorkerSpeed;
+  selected: boolean;
+  disabled: boolean;
+  onPick: (speed?: TeamWorkerSpeed) => void;
+}) {
+  const { t } = useTranslation();
+  const handleSelect = useCallback(() => onPick(speed), [onPick, speed]);
+  return (
+    <MenuItem
+      selected={selected}
+      disabled={disabled}
+      description={disabled ? t("teamSetup.speed.unsupported") : undefined}
+      onSelect={handleSelect}
+      testID={`team-speed-${speed ?? "default"}`}
+    >
+      {t(`teamSetup.speed.${speed ?? "default"}`)}
+    </MenuItem>
+  );
+}
+
+function WorkerSpeedMenu({
+  speed,
+  speedOptions,
+  onSelectSpeed,
+  disabled,
+  triggerStyle,
+  testID,
+}: SpeedMenuProps & {
+  disabled: boolean;
+  triggerStyle: ComponentProps<typeof MenuTrigger>["style"];
+  testID?: string;
+}) {
+  const { t } = useTranslation();
+  if (!onSelectSpeed) return null;
+  const title = t("teamSetup.speed.label");
+  const label = `${title}: ${t(`teamSetup.speed.${speed ?? "default"}`)}`;
+  return (
+    <MenuRoot compactMode="sheet">
+      <MenuTrigger
+        disabled={disabled}
+        accessibilityLabel={label}
+        style={triggerStyle}
+        testID={`${testID}-speed`}
+      >
+        <Text style={styles.triggerText} numberOfLines={1}>
+          {label}
+        </Text>
+        <ThemedChevronDown size={14} uniProps={mutedIconProps} />
+      </MenuTrigger>
+      <MenuSurface
+        side="bottom"
+        align="end"
+        offset={4}
+        minWidth={240}
+        maxWidth={300}
+        maxHeight={360}
+        scrollable
+        sheetTitle={title}
+      >
+        <Text style={styles.speedDescription}>{t("teamSetup.speed.description")}</Text>
+        <SpeedChoice selected={!speed} disabled={false} onPick={onSelectSpeed} />
+        {TeamWorkerSpeedSchema.options.map((option) => (
+          <SpeedChoice
+            key={option}
+            speed={option}
+            selected={speed === option}
+            disabled={!speedOptions?.includes(option)}
+            onPick={onSelectSpeed}
+          />
+        ))}
+      </MenuSurface>
+    </MenuRoot>
+  );
+}
+
 export function TeamModelDropdown({
   value,
+  speed,
+  speedOptions,
+  onSelectSpeed,
   ompRows,
   modelRows,
   accountOptions,
@@ -332,7 +427,7 @@ export function TeamModelDropdown({
   testID,
   onOpen,
   onSelect,
-}: {
+}: SpeedMenuProps & {
   value: TeamModelSelectionValue;
   ompRows: readonly ProviderSelectionModelRow[];
   modelRows: ReadonlyMap<string, ProviderSelectionModelRow>;
@@ -383,7 +478,7 @@ export function TeamModelDropdown({
       : formatTriggerLabel({ value, modelRows, allowInherit, inheritLabel, t });
   const isInheritActive = allowInherit && value.provider === "omp" && value.modelId === null;
   const isAgyActive = value.provider === "antigravity";
-  const isActiveSelection = !pendingGroup || pendingGroup === activeGroup;
+  const isActiveSelection = selectedGroup === activeGroup;
   const ompThinkingOptions =
     allowOmpThinking && isActiveSelection && !isAgyActive && value.modelId
       ? modelRows.get(value.modelId)?.thinkingOptions
@@ -621,6 +716,14 @@ export function TeamModelDropdown({
           onPick={handleSelectOmpThinking}
         />
       ) : null}
+      <WorkerSpeedMenu
+        speed={speed}
+        speedOptions={speedOptions}
+        onSelectSpeed={onSelectSpeed}
+        disabled={disabled || !isActiveSelection || speedOptions === undefined}
+        triggerStyle={triggerStyle}
+        testID={testID}
+      />
       {showAccount ? (
         <MenuRoot compactMode="sheet">
           <MenuTrigger
@@ -675,6 +778,12 @@ export function TeamModelDropdown({
 }
 
 const styles = StyleSheet.create((theme) => ({
+  speedDescription: {
+    paddingHorizontal: theme.spacing[3],
+    paddingVertical: theme.spacing[2],
+    fontSize: theme.fontSize.sm,
+    color: theme.colors.foregroundMuted,
+  },
   controls: {
     flex: 1,
     minWidth: 0,

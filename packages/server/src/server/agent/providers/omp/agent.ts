@@ -198,7 +198,7 @@ import type {
   OmpServiceTierCapabilities,
   OmpStartSessionInput,
 } from "./runtime.js";
-import { isOmpUltrafastModel } from "./service-tier-extension.js";
+import { isOmpUltrafastModel, nativeFastModeTier } from "./service-tier-extension.js";
 import type {
   OmpAbortAndRestoreQueueResult,
   OmpAgentSessionEvent,
@@ -1052,6 +1052,14 @@ function configuredOmpOAuthCredentialId(value: unknown): string | undefined {
 function normalizeOmpFastMode(value: unknown): OmpFastModeSelection | undefined {
   if (typeof value === "boolean") return value ? "on" : "off";
   return value === "off" || value === "on" || value === "ultrafast" ? value : undefined;
+}
+
+function configuredWorkerSpeed(config: AgentSessionConfig): OmpFastModeSelection | undefined {
+  const value = config.featureValues?.[OMP_FAST_MODE_FEATURE_ID];
+  if (value === undefined) return undefined;
+  const selection = typeof value === "string" ? normalizeOmpFastMode(value) : undefined;
+  if (!selection) throw new Error("Invalid OMP Team Worker speed");
+  return selection;
 }
 
 function readOmpFastMode(state: OmpSessionState): OmpFastModeSelection {
@@ -2377,6 +2385,9 @@ export class OmpAgentSession implements AgentSession {
     this.live = options.live ?? true;
     this.purpose = options.purpose;
     this.desktopTeam = options.desktopTeam;
+    if (this.desktopTeam?.worker && this.purpose !== "history") {
+      this.workerSpeed = configuredWorkerSpeed(this.config);
+    }
     if (
       this.runtimeSession.btw &&
       !this.config.sandbox &&
@@ -2461,6 +2472,7 @@ export class OmpAgentSession implements AgentSession {
   private readonly logger: Logger;
   private readonly paseoTools?: PaseoToolCatalog;
   private readonly desktopTeam?: AgentLaunchContext["desktopTeam"];
+  private readonly workerSpeed?: OmpFastModeSelection;
   private readonly disabledBuiltInTools: readonly string[];
 
   private get teamAvailableForLead(): boolean {
@@ -3560,6 +3572,11 @@ export class OmpAgentSession implements AgentSession {
     ) {
       throw new Error(OMP_TEAM_BACKEND_REQUIRED);
     }
+    // This read follows the initial write on both create and resume, and runs
+    // again before every Team prompt. A tier write receipt alone cannot prove activity.
+    if (role === "team-worker" && this.workerSpeed) {
+      this.assertTeamWorkerSpeed(state, this.config.model, this.workerSpeed);
+    }
     if (this.activeWorkflowMode || state.goal?.enabled || state.goal?.goal?.status === "active") {
       throw new Error("Exit native OMP Plan and Goal modes before using Team");
     }
@@ -3572,6 +3589,57 @@ export class OmpAgentSession implements AgentSession {
         ? OMP_TEAM_WORKER_TOOL_NAMES
         : OMP_TEAM_LEAD_TOOL_NAMES;
     return toolNames.filter((name) => !this.disabledBuiltInTools.includes(name));
+  }
+
+  async verifyTeamWorkerSpeed(modelId: string, expected: OmpFastModeSelection): Promise<void> {
+    this.assertTeamWorkerSpeed(await this.runtimeSession.getState(), modelId, expected);
+  }
+
+  private requireTeamWorkerSpeedTarget(
+    state: OmpSessionState,
+    modelId: string | null | undefined,
+    expected: OmpFastModeSelection,
+  ): OmpModel {
+    const model = state.model;
+    if (!model || modelToId(model) !== modelId) {
+      throw new Error(`OMP Team Worker did not start with its assigned model: ${modelId}`);
+    }
+    const fast = isOmpPriorityModel(model, "catalog");
+    const ultra = state.ultrafastSupported === true && isOmpDeclaredUltrafastModel(model);
+    if (
+      this.workerSpeed !== expected ||
+      state.desktopTeamWorker !== true ||
+      state.approvalMode !== "yolo" ||
+      (!fast && !ultra) ||
+      (expected === "on" && !fast) ||
+      (expected === "ultrafast" && !ultra) ||
+      typeof state.fastModeEnabled !== "boolean" ||
+      typeof state.fastModeActive !== "boolean"
+    ) {
+      throw new Error(`OMP Team Worker speed '${expected}' is unavailable for ${modelId}`);
+    }
+    return model;
+  }
+
+  private assertTeamWorkerSpeed(
+    state: OmpSessionState,
+    modelId: string | null | undefined,
+    expected: OmpFastModeSelection,
+  ): void {
+    const model = this.requireTeamWorkerSpeedTarget(state, modelId, expected);
+    const enabled = expected !== "off";
+    // The native Fast toggle preserves inherited Standard tiers when switched off.
+    const tier = state.fastModeTier;
+    const matchesTier =
+      tier === nativeFastModeTier(expected) ||
+      (!enabled && (tier === "auto" || tier === "default"));
+    if (
+      state.fastModeEnabled !== enabled ||
+      state.fastModeActive !== enabled ||
+      ((tier !== undefined || isOmpDeclaredUltrafastModel(model)) && !matchesTier)
+    ) {
+      throw new Error(`OMP could not confirm Team Worker speed '${expected}' for ${modelId}`);
+    }
   }
 
   private async setFastModeFeature(value: unknown): Promise<void> {
@@ -3625,8 +3693,7 @@ export class OmpAgentSession implements AgentSession {
     const result = useNativeTier
       ? await this.runtimeSession.setFastModeTier(selection, this.state.model!)
       : await this.runtimeSession.setFastMode(selection === "on");
-    const selectedTier = selection === "on" ? "priority" : selection;
-    const expectedTier = selectedTier === "off" ? null : selectedTier;
+    const expectedTier = nativeFastModeTier(selection);
     if (
       result.enabled !== (selection !== "off") ||
       result.active !== (selection !== "off") ||
@@ -3643,6 +3710,12 @@ export class OmpAgentSession implements AgentSession {
   }
 
   private async applyConfiguredFastMode(): Promise<void> {
+    if (this.workerSpeed) {
+      this.requireTeamWorkerSpeedTarget(this.state, this.config.model, this.workerSpeed);
+      // Explicit assignments must replace inherited tiers, including Ultra → Fast.
+      await this.updateNativeFastMode(this.workerSpeed);
+      return;
+    }
     const raw = this.config.featureValues?.[OMP_FAST_MODE_FEATURE_ID];
     const native = readOmpFastMode(this.state);
     // Old boolean preferences cannot distinguish native Ultra from Fast.
@@ -7474,7 +7547,12 @@ export class OmpAgentClient implements AgentClient {
       noSession: config.internal === true || options?.persistSession === false,
       autoTitle: config.internal !== true && options?.persistSession !== false,
       modeId: launchMode.modeId,
-      ...(desktopTeam?.worker ? { desktopTeamWorker: desktopTeam.worker } : {}),
+      ...(desktopTeam?.worker
+        ? {
+            desktopTeamWorker: desktopTeam.worker,
+            enableTeamWorkerSpeed: configuredWorkerSpeed(config) !== undefined,
+          }
+        : {}),
       ...(desktopTeam?.accountId !== undefined
         ? { desktopTeamAccountId: desktopTeam.accountId }
         : {}),
@@ -7625,7 +7703,12 @@ export class OmpAgentClient implements AgentClient {
         launchMode,
         purpose: options?.purpose,
       }),
-      ...(desktopTeam?.worker && !history ? { desktopTeamWorker: desktopTeam.worker } : {}),
+      ...(desktopTeam?.worker && !history
+        ? {
+            desktopTeamWorker: desktopTeam.worker,
+            enableTeamWorkerSpeed: configuredWorkerSpeed(resumeConfig.config) !== undefined,
+          }
+        : {}),
       ...(desktopTeam?.accountId !== undefined && !history
         ? { desktopTeamAccountId: desktopTeam.accountId }
         : {}),

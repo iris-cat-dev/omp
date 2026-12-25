@@ -82,6 +82,8 @@ export interface OmpStartSessionInput {
   providerApiKeyManagement?: true;
   /** Private Desktop worker launch. Never translate this into CLI arguments. */
   desktopTeamWorker?: { readOnly: boolean };
+  /** Managed Workers do not load extensions. Only explicit speed assignments need this bridge. */
+  enableTeamWorkerSpeed?: boolean;
   desktopTeamAccountId?: number;
   model?: string;
   thinkingOptionId?: string;

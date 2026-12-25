@@ -5,10 +5,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import type { AgentRunResult, AgentTimelineItem } from "../../agent-sdk-types.js";
-import type { PaseoToolCatalog } from "../../tools/types.js";
 import type { OmpNoTurnScheduler, OmpProviderIdleScheduler } from "./agent.js";
 import type { OmpUsagePollScheduler } from "./usage-poller.js";
-import { OmpHarness } from "./test-utils/omp-harness.js";
+import { createToolCatalog, OmpHarness } from "./test-utils/omp-harness.js";
 import type { OmpAgentMessage, OmpRpcSlashCommand, OmpSessionState } from "./rpc-types.js";
 import { OmpRuntimeEventSchema } from "./rpc-types.js";
 import { OmpReadyTimeoutError } from "./cli-runtime.js";
@@ -150,23 +149,6 @@ class ManualUsagePollScheduler implements OmpUsagePollScheduler {
   activePollCount(): number {
     return this.polls.filter((poll) => poll.active).length;
   }
-}
-
-function createToolCatalog(name = "create_agent"): PaseoToolCatalog {
-  return {
-    tools: new Map([
-      [
-        name,
-        {
-          name,
-          description: "Create a Paseo agent.",
-          handler: async () => ({ content: [] }),
-        },
-      ],
-    ]),
-    getTool: () => undefined,
-    executeTool: async () => ({ content: [] }),
-  };
 }
 
 describe("OMP agent client and session", () => {
@@ -1698,6 +1680,41 @@ describe("OMP agent client and session", () => {
       "Team Worker support",
     );
     expect(runtime.prompts).toEqual([]);
+  });
+
+  test("keeps the native tier untouched without a Worker speed assignment", async () => {
+    const omp = new OmpHarness({
+      teamAvailable: true,
+      initialModel: ultrafastModel,
+      ultrafastSupported: true,
+      initialFastModeTier: "ultrafast",
+    });
+    await omp.start({ modeId: "full", model: "openai-codex/gpt-6.1-sol" }, undefined, {
+      available: true,
+      worker: { readOnly: false },
+      tools: createToolCatalog("team_list"),
+    });
+    expect(omp.runtime().state.fastModeTier).toBe("ultrafast");
+    expect(omp.runtime().setFastModeTierRequests).toEqual([]);
+    expect(omp.fastModeRequests()).toEqual([]);
+    await expect(omp.setFeature("fast_mode", "off")).rejects.toThrow(/Worker/);
+    await omp.close();
+  });
+
+  test("matches explicit Fast on a toggle-only Worker and fails closed if it stops being active", async () => {
+    const omp = new OmpHarness({ teamAvailable: true, initialModel: fastModels[1] });
+    await omp.start(
+      { modeId: "full", model: "anthropic/claude-opus-5-5", featureValues: { fast_mode: "on" } },
+      undefined,
+      { available: true, worker: { readOnly: true }, tools: createToolCatalog("team_list") },
+    );
+    expect(omp.runtime().state).toMatchObject({ fastModeEnabled: true, fastModeActive: true });
+    omp.runtime().state.fastModeActive = false;
+    await expect(omp.startTurn("read", { desktopTeamBrief: "Inspect only" })).rejects.toThrow(
+      /Worker speed/,
+    );
+    expect(omp.recordedPrompts()).toEqual([]);
+    await omp.close();
   });
 
   test("does not admit a Team prompt when native activation reports an extra tool", async () => {

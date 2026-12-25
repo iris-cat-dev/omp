@@ -78,6 +78,23 @@ async function writeOmpHistory(history: OmpResumeHistory): Promise<string> {
   return sessionFile;
 }
 
+export function createToolCatalog(name = "create_agent"): PaseoToolCatalog {
+  return {
+    tools: new Map([
+      [
+        name,
+        {
+          name,
+          description: "Create a Paseo agent.",
+          handler: async () => ({ content: [] }),
+        },
+      ],
+    ]),
+    getTool: () => undefined,
+    executeTool: async () => ({ content: [] }),
+  };
+}
+
 export class OmpHarness {
   private readonly omp = new FakeOmp();
   private readonly client: OmpAgentClient;

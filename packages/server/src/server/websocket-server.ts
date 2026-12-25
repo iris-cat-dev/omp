@@ -1788,6 +1788,7 @@ export class PaseoWebSocketServer {
   }
 
   private buildServerInfoStatusPayload(ws: WebSocketLike): ServerInfoStatusPayload {
+    const ompTeam = this.agentManager.supportsOmpTeamWorkflow();
     return {
       status: "server_info",
       serverId: this.serverId,
@@ -1837,10 +1838,10 @@ export class PaseoWebSocketServer {
         forgeSearch: true,
         agentRuntimePreparation: true,
         sendAgentMessageWorkflowLocale: true,
-        ...(this.agentManager.supportsOmpTeamWorkflow() ||
-        this.agentManager.supportsAntigravityTeamWorkflow()
+        ...(ompTeam || this.agentManager.supportsAntigravityTeamWorkflow()
           ? { ompTeamWorkflow: true }
           : {}),
+        ...(ompTeam ? { ompTeamWorkerSpeed: true } : {}),
         // COMPAT(draftFeatureScopes): added 2026-12-06, remove gate after older daemons expire.
         draftFeatureScopes: true,
         ...(this.agentManager.supportsOmpTeamAccountSelection()

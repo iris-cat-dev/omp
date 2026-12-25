@@ -35,9 +35,24 @@ function flattenStrings(value: unknown, prefix = ""): Record<string, string> {
   );
 }
 
+// File counts use additional i18next plural categories in Arabic and Russian.
+// Arabic singular and dual nouns express the number without a numeral.
+function expectedFileCountForms(resource: unknown): Record<string, string> {
+  const forms: Record<string, string> = {};
+  if (resource === ar || resource === ru) {
+    forms["agentStream.turnFileChanges.count_few"] = "{{count}}";
+    forms["agentStream.turnFileChanges.count_many"] = "{{count}}";
+  }
+  if (resource === ar) {
+    forms["agentStream.turnFileChanges.count_one"] = "";
+    forms["agentStream.turnFileChanges.count_two"] = "";
+  }
+  return forms;
+}
+
 function findInterpolationMismatches(resource: unknown): string[] {
   const interpolationPattern = /\{\{[^}]+\}\}/g;
-  const englishStrings = flattenStrings(en);
+  const englishStrings = { ...flattenStrings(en), ...expectedFileCountForms(resource) };
   const localeStrings = flattenStrings(resource);
   return Object.entries(englishStrings).flatMap(([key, value]) => {
     const expected = [...value.matchAll(interpolationPattern)].map((match) => match[0]).sort();
@@ -97,15 +112,12 @@ function findUntranslatedConnectionErrors(): string[] {
 
 describe("translation resources", () => {
   it("keeps all supported language keys in sync with English", () => {
-    const englishKeys = flattenKeys(en).sort();
-    expect(flattenKeys(ar).sort()).toEqual(englishKeys);
-    expect(flattenKeys(es).sort()).toEqual(englishKeys);
-    expect(flattenKeys(fr).sort()).toEqual(englishKeys);
-    expect(flattenKeys(ja).sort()).toEqual(englishKeys);
-    expect(flattenKeys(ko).sort()).toEqual(englishKeys);
-    expect(flattenKeys(ptBR).sort()).toEqual(englishKeys);
-    expect(flattenKeys(ru).sort()).toEqual(englishKeys);
-    expect(flattenKeys(zhCN).sort()).toEqual(englishKeys);
+    const englishKeys = flattenKeys(en);
+    for (const [locale, resource] of Object.entries({ ar, es, fr, ja, ko, ptBR, ru, zhCN })) {
+      const forms = expectedFileCountForms(resource);
+      const expected = new Set([...englishKeys, ...Object.keys(forms)]);
+      expect(flattenKeys(resource).sort(), locale).toEqual([...expected].sort());
+    }
   });
 
   it("distinguishes app host connections and exposes translated chat behavior settings", () => {
@@ -682,5 +694,17 @@ describe("translation resources", () => {
     expect(en.startup.logs.loading).toBe("Loading daemon logs...");
     expect(en.startup.logs.unavailable).toBe("No daemon logs available.");
     expect(en.startup.logs.loadFailed).toBe("Unable to load daemon logs: {{message}}");
+  });
+
+  it("distinguishes Worker speed choices and localizes quota and compatibility notices", () => {
+    for (const resource of [en, ar, es, fr, ja, ko, ptBR, ru, zhCN]) {
+      const { speed } = resource.teamSetup;
+      const choices = [speed.default, speed.standard, speed.fast, speed.ultrafast];
+      expect(new Set(choices.map((label) => label.trim())).size).toBe(choices.length);
+      if (resource !== en) {
+        expect(speed.description).not.toBe(en.teamSetup.speed.description);
+        expect(speed.unsupported).not.toBe(en.teamSetup.speed.unsupported);
+      }
+    }
   });
 });

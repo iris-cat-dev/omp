@@ -5,6 +5,7 @@ import { z } from "zod";
 import { resolveOmpCodexCatalogPreloadPath } from "./sdk-host-command.js";
 import { createCodexCatalogFetch } from "./codex-catalog-policy.js";
 import { hasOmpSdkTeamWorker, resolveOmpSdkInstallation } from "./sdk-installation.js";
+import { createServiceTierBridge, type ServiceTierModel } from "./service-tier-extension.js";
 import {
   OMP_SDK_LAUNCH_ENV,
   OMP_SDK_TEAM_ACCOUNT_REQUIRED,
@@ -37,6 +38,85 @@ const pluginHostModule = z.object({
   ),
 });
 
+interface NativeWorkerSession {
+  model?: ServiceTierModel;
+  approvalMode: string;
+  extensionRunner?: { desktopTeamWorker?: { readOnly: boolean } };
+  serviceTierByFamily: Readonly<Record<string, string | undefined>>;
+  setServiceTierFamily(family: "openai", tier: "priority" | "ultrafast" | undefined): void;
+}
+
+const workerTierSdk = z.object({
+  MAIN_AGENT_ID: z.string().min(1),
+  AgentRegistry: z.custom<{
+    global(): { get(id: string): { session: NativeWorkerSession | null } | undefined };
+  }>(
+    (value) =>
+      typeof value === "function" && "global" in value && typeof value.global === "function",
+  ),
+});
+
+// The SDK ignores Worker extensions. Resolve Main on every bridge request:
+// the SDK installs the Worker role during RPC startup, after the bridge binds.
+async function startWorkerTierBridge(sdk: unknown, modelId: string | undefined) {
+  const { MAIN_AGENT_ID, AgentRegistry } = workerTierSdk.parse(sdk);
+  const registry = AgentRegistry.global();
+  const worker = () => {
+    const session = registry.get(MAIN_AGENT_ID)?.session;
+    if (
+      !session?.extensionRunner?.desktopTeamWorker ||
+      session.approvalMode !== "yolo" ||
+      !session.model ||
+      `${session.model.provider}/${session.model.id}` !== modelId ||
+      !session.serviceTierByFamily ||
+      typeof session.setServiceTierFamily !== "function"
+    ) {
+      throw new Error("OMP Team Worker service tier control is unavailable");
+    }
+    return session;
+  };
+  const bridge = createServiceTierBridge({
+    getServiceTiers: () => worker().serviceTierByFamily,
+    setServiceTier: (family, tier) => worker().setServiceTierFamily(family, tier),
+  });
+  await bridge.start({
+    get model() {
+      return worker().model;
+    },
+  });
+  return bridge;
+}
+
+function parseHostLaunch(root: string) {
+  const launch = OmpSdkHostLaunchSchema.parse(
+    JSON.parse(process.env[OMP_SDK_LAUNCH_ENV] ?? "null"),
+  );
+  if (launch.enableTeamWorkerSpeed && !launch.desktopTeamWorker) {
+    throw new Error(OMP_SDK_TEAM_WORKER_REQUIRED);
+  }
+  if (
+    launch.desktopTeamWorker &&
+    (launch.sandbox ||
+      launch.noSession ||
+      launch.protocolMode !== "rpc-ui" ||
+      launch.desktopPluginPrompts ||
+      launch.desktopPlanMode ||
+      !hasOmpSdkTeamWorker(root))
+  ) {
+    throw new Error(OMP_SDK_TEAM_WORKER_REQUIRED);
+  }
+  if (
+    launch.desktopTeamAccountId !== undefined &&
+    (launch.sandbox ||
+      launch.noSession ||
+      launch.protocolMode !== "rpc-ui" ||
+      !hasOmpSdkTeamWorker(root, true))
+  ) {
+    throw new Error(OMP_SDK_TEAM_ACCOUNT_REQUIRED);
+  }
+  return launch;
+}
+
 /** One child owns either an SDK agent session or a one-shot native management command. */
 export async function runOmpSdkHost(): Promise<void> {
   const installation = await resolveOmpSdkInstallation();
@@ -63,29 +143,7 @@ export async function runOmpSdkHost(): Promise<void> {
     throw new Error(
       "The SDK host accepts its private launch configuration through the environment",
     );
-  const launch = OmpSdkHostLaunchSchema.parse(
-    JSON.parse(process.env[OMP_SDK_LAUNCH_ENV] ?? "null"),
-  );
-  if (
-    launch.desktopTeamWorker &&
-    (launch.sandbox ||
-      launch.noSession ||
-      launch.protocolMode !== "rpc-ui" ||
-      launch.desktopPluginPrompts ||
-      launch.desktopPlanMode ||
-      !hasOmpSdkTeamWorker(installation.root))
-  ) {
-    throw new Error(OMP_SDK_TEAM_WORKER_REQUIRED);
-  }
-  if (
-    launch.desktopTeamAccountId !== undefined &&
-    (launch.sandbox ||
-      launch.noSession ||
-      launch.protocolMode !== "rpc-ui" ||
-      !hasOmpSdkTeamWorker(installation.root, true))
-  ) {
-    throw new Error(OMP_SDK_TEAM_ACCOUNT_REQUIRED);
-  }
+  const { enableTeamWorkerSpeed, ...launch } = parseHostLaunch(installation.root);
   if (!path.isAbsolute(launch.cwd)) throw new Error("OMP SDK cwd must be absolute");
   process.chdir(launch.cwd);
   // Catalog policy must wrap fetch and database access before SDK initialization.
@@ -104,6 +162,9 @@ export async function runOmpSdkHost(): Promise<void> {
   ) {
     throw new Error(OMP_SDK_TEAM_ACCOUNT_REQUIRED);
   }
+  const workerTierBridge = enableTeamWorkerSpeed
+    ? await startWorkerTierBridge(load(installation.sdkEntry), launch.model)
+    : undefined;
   // SDK initialization installs its undici proxy fetch onto globalThis.fetch on Node,
   // replacing the preload wrapper. Re-wrap so the Codex catalog guard stays outermost.
   globalThis.fetch = createCodexCatalogFetch(globalThis.fetch);
@@ -119,7 +180,11 @@ export async function runOmpSdkHost(): Promise<void> {
         `Selected SDK lacks mandatory sandbox support (NODE_RPC_SANDBOX_VERSION=${requiredVersion}); rebuild or update the SDK`,
       );
   }
-  await sdk.startNodeRpcHost(launch);
+  try {
+    await sdk.startNodeRpcHost(launch);
+  } finally {
+    workerTierBridge?.stop();
+  }
 }
 
 if (process.argv[1] && pathToFileURL(path.resolve(process.argv[1])).href === import.meta.url) {
