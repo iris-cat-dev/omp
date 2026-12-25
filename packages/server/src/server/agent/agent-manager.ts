@@ -1009,10 +1009,12 @@ export class AgentManager {
         const workerProvider = worker.provider ?? "omp";
         const existing = this.getAgent(worker.id) ?? (await registry.get(worker.id));
         const parentId = worker.parentWorkerId ?? ticket.leadId;
+        // 旧任务只记录了默认模型选择；追加任务沿用原会话，不重新解析当前默认值。
+        const resumeDefault = ticket.attempt > 1 && worker.modelId === null;
         const existingModelMatches =
           workerProvider === "omp"
             ? existing?.config?.model === worker.modelId
-            : (existing?.config?.model ?? null) === worker.modelId &&
+            : (resumeDefault || (existing?.config?.model ?? null) === worker.modelId) &&
               (existing?.config?.thinkingOptionId ?? null) === (worker.thinkingOptionId ?? null);
         if (
           existing &&
@@ -1067,6 +1069,8 @@ export class AgentManager {
             });
         if (workerProvider === "omp" && agent.runtimeInfo?.model !== worker.modelId)
           throw new Error(`Worker did not start with its assigned model: ${worker.modelId}`);
+        if (workerProvider === "antigravity" && worker.modelId === null && agent.config.model)
+          return { resolvedModelId: agent.config.model };
         const { requestedSpeed, modelId } = worker;
         if (!requestedSpeed) return;
         const session = agent.session;
@@ -1078,7 +1082,7 @@ export class AgentManager {
           TEAM_WORKER_FAST_MODE[requestedSpeed],
         );
         await verify();
-        return verify;
+        return { verifySpeed: verify };
       },
       streamWorker: (ticket, assignment, brief) =>
         this.streamAgent(ticket.workerId, assignment, {
