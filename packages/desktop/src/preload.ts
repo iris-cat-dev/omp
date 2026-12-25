@@ -11,6 +11,11 @@ import type {
   PluginClientTrustInstallation,
   PluginClientTrustRequest,
 } from "@omp-desktop/protocol/plugin-client-trust";
+import type {
+  LocalModelProtectionResult,
+  LocalModelProtectionSnapshot,
+  LocalModelProtectionWrite,
+} from "@omp-desktop/protocol/local-models";
 import type { RendererTimings } from "./diagnostics/rendering-diagnostics.js";
 
 // This preload runs in Electron's sandbox and is tsc-compiled (not bundled), so it MUST
@@ -115,6 +120,25 @@ contextBridge.exposeInMainWorld("paseoDesktop", {
       ) => handler(installation);
       ipcRenderer.on("omp:plugin-client-trust-changed", listener);
       return () => ipcRenderer.removeListener("omp:plugin-client-trust-changed", listener);
+    },
+  },
+  localModelProtection: {
+    read: () =>
+      ipcRenderer.invoke(
+        "omp:local-model-protection:read",
+      ) as Promise<LocalModelProtectionSnapshot>,
+    write: (request: LocalModelProtectionWrite) =>
+      ipcRenderer.invoke(
+        "omp:local-model-protection:write",
+        request,
+      ) as Promise<LocalModelProtectionResult>,
+    onChanged: (handler: (snapshot: LocalModelProtectionSnapshot) => void) => {
+      const listener = (
+        _event: Electron.IpcRendererEvent,
+        snapshot: LocalModelProtectionSnapshot,
+      ) => handler(snapshot);
+      ipcRenderer.on("omp:local-model-protection:changed", listener);
+      return () => ipcRenderer.removeListener("omp:local-model-protection:changed", listener);
     },
   },
   screenshot:
