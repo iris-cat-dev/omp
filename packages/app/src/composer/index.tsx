@@ -1523,6 +1523,8 @@ function ComposerContentImpl({
     [client, composerTarget, cwd, onAttentionPromptSend, serverId, supportsForgeSearch, t],
   );
 
+  const teamUsesInterrupt = teamSelected && agentState.provider === "antigravity";
+
   const submitMessage = useCallback(
     async (
       text: string,
@@ -1539,8 +1541,13 @@ function ComposerContentImpl({
         return;
       }
       const timing = queuedTiming ?? beginSendTiming(actionTime, "send");
-      const activeTurnBehavior =
-        teamSelected || appSettings.sendBehavior === "steer" ? "steer" : "interrupt";
+      const activeTurnBehavior = teamSelected
+        ? teamUsesInterrupt
+          ? "interrupt"
+          : "steer"
+        : appSettings.sendBehavior === "steer"
+          ? "steer"
+          : "interrupt";
       const store = useSessionStore.getState();
       const cancellationRequestId =
         activeTurnBehavior === "interrupt" &&
@@ -1574,6 +1581,7 @@ function ComposerContentImpl({
       sendAgentMessage,
       serverId,
       teamSelected,
+      teamUsesInterrupt,
     ],
   );
 
@@ -1635,7 +1643,9 @@ function ComposerContentImpl({
     return false;
   });
   const activeSendBehavior = teamSelected
-    ? "steer"
+    ? teamUsesInterrupt
+      ? "interrupt"
+      : "steer"
     : resolveActiveSendBehavior(appSettings.sendBehavior, hasPendingPermission);
   const hasAgent = agentState.status !== null;
 
@@ -2703,7 +2713,8 @@ function ComposerContentImpl({
     teamSendBlocked ||
     isSubmitLoadingVisible ||
     (waitForGithubAutoAttachOnSubmit && githubAutoAttach.isResolving);
-  const isBtwInput = !isSubmitLoading && inputMode === "chat" && parseBtwQuestion(userInput) !== null;
+  const isBtwInput =
+    !isSubmitLoading && inputMode === "chat" && parseBtwQuestion(userInput) !== null;
 
   const messageInputAutoFocus = autoFocus && isDesktopWebBreakpoint;
   const submitLoadingPressHandler =
@@ -2711,7 +2722,8 @@ function ComposerContentImpl({
   let queuedSendKey = "composer.input.sendMessage";
   if (isAgentRunning) {
     queuedSendKey =
-      teamSelected || appSettings.sendBehavior === "steer"
+      (teamSelected && !teamUsesInterrupt) ||
+      (!teamSelected && appSettings.sendBehavior === "steer")
         ? "composer.input.sendAndSteer"
         : "composer.input.sendAndInterrupt";
   }
@@ -2864,7 +2876,9 @@ function ComposerContentImpl({
                   isAgentRunning={isAgentRunning}
                   defaultSendBehavior={activeSendBehavior}
                   onQueue={teamSelected ? undefined : handleQueue}
-                  onSubmitLoadingPress={isBtwInput || isSubmitLoading ? undefined : submitLoadingPressHandler}
+                  onSubmitLoadingPress={
+                    isBtwInput || isSubmitLoading ? undefined : submitLoadingPressHandler
+                  }
                   onKeyPress={handleCommandKeyPress}
                   onSelectionChange={handleSelectionChange}
                   onFocusChange={handleFocusChange}

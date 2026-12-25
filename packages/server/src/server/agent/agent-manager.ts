@@ -896,6 +896,7 @@ export class AgentManager {
   private readonly runtimeInventoryRefreshes = new Map<string, Promise<void>>();
   private readonly agentStreamCoalescer: AgentStreamCoalescer;
   private readonly workspaceRootCreationTails = new Map<string, Promise<void>>();
+  private readonly replacingTeamLeadTurnTokens = new Map<string, string>();
   private mcpBaseUrl: string | null;
   private readonly mcpAuthToken: string | null;
   private paseoToolsEnabled = true;
@@ -4328,7 +4329,7 @@ export class AgentManager {
     if (result.reason !== "unsupported") {
       return result;
     }
-    if (isTeamLead || options?.replaceOnUnavailable === false) {
+    if (options?.replaceOnUnavailable === false) {
       return result;
     }
 
@@ -4347,6 +4348,7 @@ export class AgentManager {
         expectedTurnId,
         prompt,
         stripSteerOptions(options),
+        { teamLeadOwnTurnOnly: isTeamLead },
       ),
     };
   }
@@ -4406,24 +4408,59 @@ export class AgentManager {
     expectedTurnId: string,
     prompt: AgentPromptInput,
     options?: AgentRunOptions,
+    replaceOptions?: { teamLeadOwnTurnOnly?: boolean },
   ): Promise<AsyncGenerator<AgentStreamEvent>> {
     this.assertSteerAdmissionOwnsTurn(agent, expectedTurnId);
     const admission = this.captureRunAdmission(agent.id);
     const workingStartedAt = agent.activeTurnStartedAt ?? undefined;
+    const teamLeadOwnTurnOnly = replaceOptions?.teamLeadOwnTurnOnly === true;
+    const replacingLeadToken = teamLeadOwnTurnOnly
+      ? (this.runs.getPendingRun(agent.id)?.token ?? null)
+      : null;
     agent.pendingReplacement = true;
+    if (replacingLeadToken) {
+      this.replacingTeamLeadTurnTokens.set(agent.id, replacingLeadToken);
+    }
     agent.lifecycle = "running";
     this.touchUpdatedAt(agent);
     this.emitState(agent);
 
     let cancellationConfirmed = false;
     try {
-      await this.cancelAgentRunBefore(agent.id, "replace");
+      if (teamLeadOwnTurnOnly) {
+        await this.cancelTeamLeadTurnBeforeReplace(agent);
+      } else {
+        await this.cancelAgentRunBefore(agent.id, "replace");
+      }
       cancellationConfirmed = true;
       this.assertRunAdmission(admission, agent.id);
       return this.streamAgent(agent.id, prompt, options, workingStartedAt);
     } catch (error) {
       this.finishFailedReplacement(agent, cancellationConfirmed);
+      if (teamLeadOwnTurnOnly && cancellationConfirmed) {
+        this.teamService?.kick(agent.id);
+      }
       throw error;
+    } finally {
+      if (
+        replacingLeadToken &&
+        this.replacingTeamLeadTurnTokens.get(agent.id) === replacingLeadToken
+      ) {
+        this.replacingTeamLeadTurnTokens.delete(agent.id);
+      }
+    }
+  }
+
+  private async cancelTeamLeadTurnBeforeReplace(agent: ActiveManagedAgent): Promise<void> {
+    const deadline = Date.now() + this.rescueTimeouts.interruptSessionMs;
+    const result = await this.cancelAgentRunInForegroundLane(
+      agent.id,
+      "replacement",
+      agent.session,
+      deadline,
+    );
+    if (result.status === "refused") {
+      throw new AgentRunCancellationError(agent.id, "replace");
     }
   }
 
@@ -5753,6 +5790,7 @@ export class AgentManager {
     this.agentStreamCoalescer.flushAndDiscard(agent.id);
     this.providerSubagentReplayEvents.delete(agent.id);
     this.providerSubagentCoalescer.clearParent(agent.id);
+    this.replacingTeamLeadTurnTokens.delete(agent.id);
     this.agents.delete(agent.id);
     this.previousStatuses.delete(agent.id);
     this.runtimeInventoryReasons.delete(agent.id);
@@ -6438,7 +6476,13 @@ export class AgentManager {
               : event.type === "turn_canceled"
                 ? event.reason
                 : null;
-          await this.teamService?.settleLead(agent.id, leadToken, error);
+          const replaced = this.replacingTeamLeadTurnTokens.get(agent.id) === leadToken;
+          await this.teamService?.settleLead(
+            agent.id,
+            leadToken,
+            error,
+            replaced ? { replaced: true } : undefined,
+          );
         }
       }
 

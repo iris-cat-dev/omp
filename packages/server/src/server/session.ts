@@ -9248,8 +9248,9 @@ export class Session {
     if (teamSelected && this.serviceOrigin) {
       throw new Error("Only an interactive session can send prompts to a Team leader");
     }
-    const activeTurnBehavior =
-      msg.activeTurnBehavior ?? (msg.sourceKind || teamSelected ? "steer" : "interrupt");
+    const activeTurnBehavior = teamSelected
+      ? "steer"
+      : (msg.activeTurnBehavior ?? (msg.sourceKind ? "steer" : "interrupt"));
     return sendPromptToAgent({
       agentManager: this.agentManager,
       agentStorage: this.agentStorage,
@@ -9263,7 +9264,7 @@ export class Session {
       activeTurnBehavior,
       clearPendingPermissions: !msg.sourceKind,
       replaceOnSteerUnavailable: teamSelected
-        ? false
+        ? true
         : msg.sourceKind
           ? true
           : activeTurnBehavior === "steer"

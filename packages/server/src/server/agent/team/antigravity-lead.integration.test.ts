@@ -17,6 +17,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { TeamSetup } from "@omp-desktop/protocol/agent-team";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
 import { AgentManager } from "../agent-manager.js";
+import { sendPromptToAgent } from "../agent-prompt.js";
 import { AgentStorage } from "../agent-storage.js";
 import {
   listAgyModels,
@@ -66,6 +67,8 @@ interface RecordedAcpSession {
   prompts: Array<{
     request: PromptRequest;
     finish: (text: string) => void;
+    cancel: () => void;
+    canceled: boolean;
     replyText?: string;
   }>;
 }
@@ -129,6 +132,8 @@ describe("Antigravity CLI (agy) as Team Leader via real stdio MCP bridge", () =>
           },
         ];
       }
+      const findAcpSession = (sessionId: string) =>
+        acpSessions.find((item) => item.sessionId === sessionId);
       const peer = createAcpPeer()
         .onRequest("initialize", () => ({
           protocolVersion: PROTOCOL_VERSION,
@@ -157,17 +162,34 @@ describe("Antigravity CLI (agy) as Team Leader via real stdio MCP bridge", () =>
           resumed.push(params);
           return { configOptions: configOptions() };
         })
+        .onNotification("session/cancel", ({ params }) => {
+          findAcpSession(params.sessionId)?.prompts.at(-1)?.cancel();
+        })
         .onRequest("session/prompt", async ({ params, client }) => {
-          const rec = acpSessions.find((item) => item.sessionId === params.sessionId);
+          const rec = findAcpSession(params.sessionId);
           if (!rec) throw new Error(`Unknown ACP session: ${params.sessionId}`);
-          const done = Promise.withResolvers<string>();
-          rec.prompts.push({ request: params, finish: done.resolve });
-          const reply = await done.promise;
+          const done = Promise.withResolvers<
+            { kind: "reply"; text: string } | { kind: "canceled" }
+          >();
+          const entry = {
+            request: params,
+            canceled: false,
+            finish: (text: string) => done.resolve({ kind: "reply", text }),
+            cancel: () => {
+              entry.canceled = true;
+              done.resolve({ kind: "canceled" });
+            },
+          };
+          rec.prompts.push(entry);
+          const outcome = await done.promise;
+          if (outcome.kind === "canceled") {
+            return { stopReason: "cancelled" as const };
+          }
           await client.notify("session/update", {
             sessionId: params.sessionId,
             update: {
               sessionUpdate: "agent_message_chunk",
-              content: { type: "text", text: reply },
+              content: { type: "text", text: outcome.text },
             },
           });
           return { stopReason: "end_turn" as const };
@@ -423,9 +445,9 @@ describe("Antigravity CLI (agy) as Team Leader via real stdio MCP bridge", () =>
       sourceKind: "user",
     });
     await vi.waitFor(() => expect(leadSession.prompts).toHaveLength(1));
-    const prompt1Text = leadSession.prompts[0]!.request.prompt
-      .map((block) => (block.type === "text" ? block.text : ""))
-      .join("");
+    const prompt1Text = leadSession.prompts[0]!.request.prompt.map((block) =>
+      block.type === "text" ? block.text : "",
+    ).join("");
     expect(prompt1Text).toContain("<desktop_team_brief>");
     expect(prompt1Text).toContain('"leadName":"Architect"');
     expect(prompt1Text).toContain("Coordinate both workers.");
@@ -579,9 +601,9 @@ describe("Antigravity CLI (agy) as Team Leader via real stdio MCP bridge", () =>
       await ompWorkerTurn.finish("API implemented.");
 
       await vi.waitFor(() => expect(leadSession.prompts).toHaveLength(2));
-      const reviewPromptText = leadSession.prompts[1]!.request.prompt
-        .map((block) => (block.type === "text" ? block.text : ""))
-        .join("");
+      const reviewPromptText = leadSession.prompts[1]!.request.prompt.map((block) =>
+        block.type === "text" ? block.text : "",
+      ).join("");
       expect(reviewPromptText).toContain("Design doc written.");
       expect(reviewPromptText).toContain("API implemented.");
 
@@ -770,7 +792,11 @@ describe("Antigravity CLI (agy) as Team Leader via real stdio MCP bridge", () =>
       const dispatched = z
         .object({
           assignments: z.array(
-            z.object({ workerId: z.string(), provider: z.string(), modelId: z.string().nullable() }),
+            z.object({
+              workerId: z.string(),
+              provider: z.string(),
+              modelId: z.string().nullable(),
+            }),
           ),
         })
         .parse(dispatchRes.structuredContent).assignments;
@@ -856,5 +882,218 @@ describe("Antigravity CLI (agy) as Team Leader via real stdio MCP bridge", () =>
       for (const client of revClients) await client.close();
       await leadMcp.close();
     }
+  });
+
+  test("replaces only the running Antigravity Lead turn on mid-cycle user message without interrupting active Workers", async () => {
+    const setup: TeamSetup = {
+      leadName: "Architect",
+      workers: [
+        {
+          id: OMP_PROFILE_ID,
+          name: "GPT Worker",
+          provider: "omp",
+          modelId: "openai-codex/gpt-5.4",
+        },
+      ],
+      modelRouting: "manual",
+    };
+
+    await agentManager.createAgent(
+      {
+        provider: "antigravity",
+        cwd: root,
+        title: "Architect",
+        featureValues: { workflow_mode: "team", team_setup: setup },
+      },
+      LEAD_ID,
+      {
+        workspaceId: WORKSPACE_ID,
+        persistSession: true,
+        sourceKind: "user",
+      },
+    );
+
+    const leadSession = acpSessions[0]!;
+    const acpMcp = leadSession.newRequest.mcpServers[0]!;
+    if (!("command" in acpMcp)) throw new Error("Expected stdio MCP server");
+
+    const turn1Promise = agentManager.runAgent(LEAD_ID, "Start implementing the API.", {
+      sourceKind: "user",
+    });
+    await vi.waitFor(() => expect(leadSession.prompts).toHaveLength(1));
+
+    const mcpEnv: Record<string, string> = {};
+    for (const [key, val] of Object.entries(process.env)) {
+      if (val !== undefined) mcpEnv[key] = val;
+    }
+    for (const entry of acpMcp.env) {
+      mcpEnv[entry.name] = entry.value;
+    }
+    const mcpClient = new McpClient({ name: "lead-interrupt-test", version: "1.0.0" });
+    await mcpClient.connect(
+      new StdioClientTransport({
+        command: acpMcp.command,
+        args: acpMcp.args,
+        env: mcpEnv,
+      }),
+    );
+
+    try {
+      const dispatchRes = await mcpClient.callTool({
+        name: "team_dispatch",
+        arguments: {
+          assignments: [
+            {
+              key: "gpt-impl",
+              profileId: OMP_PROFILE_ID,
+              name: "GPT Worker",
+              assignment: "Implement core API.",
+              dependsOn: [],
+              files: ["src/api.ts"],
+              readOnly: false,
+            },
+          ],
+        },
+      });
+      expect(dispatchRes.isError, JSON.stringify(dispatchRes.content)).not.toBe(true);
+      const workerId = z
+        .object({ assignments: z.array(z.object({ workerId: z.string() })) })
+        .parse(dispatchRes.structuredContent).assignments[0]!.workerId;
+
+      const workerTurn = await ompRuntime.turn(workerId);
+      await vi.waitFor(async () => {
+        const view = await teamService.get(LEAD_ID);
+        expect(view?.cycle?.workers[0]?.phase).toBe("running");
+      });
+
+      // While BOTH Antigravity Lead Turn 1 and GPT Worker are actively running,
+      // user sends a mid-turn message. It must cancel only the Lead's turn and
+      // keep the cycle and Worker running.
+      const sendResult = await sendPromptToAgent({
+        agentManager,
+        agentStorage,
+        agentId: LEAD_ID,
+        prompt: "Also make sure we keep backward compatibility.",
+        sourceKind: "user",
+        activeTurnBehavior: "steer",
+        replaceOnSteerUnavailable: true,
+        clearPendingPermissions: true,
+        logger,
+      });
+      expect(sendResult).toEqual({ disposition: "turn_started" });
+
+      await expect(turn1Promise).resolves.toMatchObject({ canceled: true });
+      expect(leadSession.prompts[0]!.canceled).toBe(true);
+      await vi.waitFor(() => expect(leadSession.prompts).toHaveLength(2));
+
+      const prompt2Text = leadSession.prompts[1]!.request.prompt.map((block) =>
+        block.type === "text" ? block.text : "",
+      ).join("");
+      expect(prompt2Text).toContain("<desktop_team_brief>");
+      expect(prompt2Text).toContain("Also make sure we keep backward compatibility.");
+      expect(prompt2Text).toContain(workerId);
+
+      // Cycle stayed running without error and the active Worker was NOT interrupted.
+      const midView = await teamService.get(LEAD_ID);
+      expect(midView?.cycle).toMatchObject({
+        number: 1,
+        phase: "running",
+        error: null,
+      });
+      expect(midView?.cycle?.workers[0]).toMatchObject({
+        id: workerId,
+        phase: "running",
+      });
+      expect(workerTurn.session.abortRequested).toBe(false);
+
+      leadSession.prompts[1]!.finish("Noted; keeping the running Worker going.");
+      await workerTurn.finish("API implemented with compatibility preserved.");
+
+      // Lead wakes up for results review turn 3 and finishes the cycle cleanly.
+      await vi.waitFor(() => expect(leadSession.prompts).toHaveLength(3));
+      const finishRes = await mcpClient.callTool({
+        name: "team_finish",
+        arguments: { summary: "Done after redirecting the Lead mid-turn." },
+      });
+      expect(finishRes.isError, JSON.stringify(finishRes.content)).not.toBe(true);
+      leadSession.prompts[2]!.finish("Cycle complete.");
+
+      await vi.waitFor(async () => {
+        expect((await teamService.get(LEAD_ID))?.cycle).toMatchObject({
+          number: 1,
+          phase: "completed",
+          summary: "Done after redirecting the Lead mid-turn.",
+        });
+      });
+    } finally {
+      await mcpClient.close();
+    }
+  });
+
+  test("replaces an active Antigravity Lead turn before any Worker is dispatched without creating a new cycle", async () => {
+    const setup: TeamSetup = {
+      leadName: "Architect",
+      workers: [
+        {
+          id: OMP_PROFILE_ID,
+          name: "GPT Worker",
+          provider: "omp",
+          modelId: "openai-codex/gpt-5.4",
+        },
+      ],
+      modelRouting: "manual",
+    };
+
+    await agentManager.createAgent(
+      {
+        provider: "antigravity",
+        cwd: root,
+        title: "Architect",
+        featureValues: { workflow_mode: "team", team_setup: setup },
+      },
+      LEAD_ID,
+      {
+        workspaceId: WORKSPACE_ID,
+        persistSession: true,
+        sourceKind: "user",
+      },
+    );
+
+    const leadSession = acpSessions[0]!;
+    const turn1Promise = agentManager.runAgent(LEAD_ID, "Wrong initial direction.", {
+      sourceKind: "user",
+    });
+    await vi.waitFor(() => expect(leadSession.prompts).toHaveLength(1));
+
+    const sendResult = await sendPromptToAgent({
+      agentManager,
+      agentStorage,
+      agentId: LEAD_ID,
+      prompt: "Actually just answer directly without dispatching.",
+      sourceKind: "user",
+      activeTurnBehavior: "steer",
+      replaceOnSteerUnavailable: true,
+      clearPendingPermissions: true,
+      logger,
+    });
+    expect(sendResult).toEqual({ disposition: "turn_started" });
+    await expect(turn1Promise).resolves.toMatchObject({ canceled: true });
+    await vi.waitFor(() => expect(leadSession.prompts).toHaveLength(2));
+
+    expect((await teamService.get(LEAD_ID))?.cycle).toMatchObject({
+      number: 1,
+      phase: "running",
+      error: null,
+      workers: [],
+    });
+
+    leadSession.prompts[1]!.finish("Answered directly.");
+    await vi.waitFor(async () => {
+      expect((await teamService.get(LEAD_ID))?.cycle).toMatchObject({
+        number: 1,
+        phase: "ready",
+        error: null,
+      });
+    });
   });
 });

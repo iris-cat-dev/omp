@@ -3060,4 +3060,60 @@ describe("OMP Team over the Desktop daemon", () => {
       await fixture2.close();
     }
   });
+
+  test("replaces only an Antigravity Team leader turn on mid-turn sendAgentMessage while keeping Workers running", async () => {
+    const fixture = await createTeamFixture(models, { antigravityAvailable: true });
+    const { client, runtime, antigravity, agentManager } = fixture;
+    try {
+      const lead = await client.createAgent({
+        provider: "antigravity",
+        cwd: fixture.cwd,
+        initialPrompt: "Start Team cycle as Antigravity lead.",
+        featureValues: { workflow_mode: "team", team_setup: manualSetup },
+      });
+      await getTeam(client, { op: "watch", leadId: lead.id });
+      const firstLeadTurn = await antigravity.turn(lead.id, 1);
+
+      const teamService = agentManager.getTeamService()!;
+      const dispatched = await teamService.dispatch(lead.id, [
+        assignment("impl-worker", {
+          profileId: manualSetup.workers[0]!.id,
+          files: ["src/app.ts"],
+        }),
+      ]);
+      const workerId = dispatched[0]!.workerId;
+      const workerTurn = await runtime.turn(workerId);
+
+      // Sending with activeTurnBehavior "steer" (older clients / steer setting) replaces only the Lead turn.
+      await client.sendAgentMessage(lead.id, "Redirect via steer.", {
+        activeTurnBehavior: "steer",
+      });
+      const secondLeadTurn = await antigravity.turn(lead.id, 2);
+      expect(secondLeadTurn.prompt).toContain("Redirect via steer.");
+      expect(workerTurn.session.abortRequested).toBe(false);
+      expect(worker(await getTeam(client, { op: "get", leadId: lead.id }), workerId)?.phase).toBe(
+        "running",
+      );
+
+      // Sending with activeTurnBehavior "interrupt" (updated composer) also replaces only the Lead turn.
+      await client.sendAgentMessage(lead.id, "Redirect via interrupt.", {
+        activeTurnBehavior: "interrupt",
+      });
+      const thirdLeadTurn = await antigravity.turn(lead.id, 3);
+      expect(thirdLeadTurn.prompt).toContain("Redirect via interrupt.");
+      expect(workerTurn.session.abortRequested).toBe(false);
+      expect(worker(await getTeam(client, { op: "get", leadId: lead.id }), workerId)?.phase).toBe(
+        "running",
+      );
+
+      // Explicit cancelAgent still stops the entire Team cycle and cancels the Worker.
+      await client.cancelAgent(lead.id);
+      const stopped = await waitForTeam(client, lead.id, ({ cycle }) => cycle?.phase === "stopped");
+      expect(worker(stopped, workerId)?.phase).toBe("canceled");
+      expect(workerTurn.session.abortRequested).toBe(true);
+      expect(firstLeadTurn.prompt).toContain("Start Team cycle as Antigravity lead.");
+    } finally {
+      await fixture.close();
+    }
+  });
 });
