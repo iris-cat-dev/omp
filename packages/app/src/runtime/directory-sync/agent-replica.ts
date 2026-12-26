@@ -85,6 +85,9 @@ export class AgentDirectoryReplica {
     if (delta.kind === "remove") {
       this.members.delete(delta.agentId);
       this.advance(delta.agentId);
+      if (delta.archivedAt && !removedAgent?.archivedAt) {
+        this.confirmArchive(agentId, delta.archivedAt);
+      }
       if (removedAgent?.status === "running") this.onRunningAgentRemoved(removedAgent);
     } else {
       this.members.add(delta.agent.id);
@@ -98,7 +101,8 @@ export class AgentDirectoryReplica {
     deltas: readonly AgentDirectoryDelta[],
     reportOmittedRunning = true,
   ): Map<string, Agent> {
-    const previous = useSessionStore.getState().sessions[this.serverId]?.agents ?? new Map();
+    const session = useSessionStore.getState().sessions[this.serverId];
+    const previous = session?.agents ?? new Map<string, Agent>();
     const reconciled = reconcileAgentDirectory({ previous, snapshot: entries, deltas });
     const nextIds = new Set(reconciled.entries.map((entry) => entry.agent.id));
     for (const agentId of this.members) {
@@ -121,9 +125,25 @@ export class AgentDirectoryReplica {
       serverId: this.serverId,
       entries: reconciled.entries,
     });
+    this.confirmBufferedArchives(deltas, nextIds, previous, session?.agentDetails);
     for (const agentId of reconciled.stoppedRunningAgentIds) this.onStoppedRunning(agentId);
     for (const agent of removedRunningAgents) this.onRunningAgentRemoved(agent);
     return agents;
+  }
+
+  private confirmBufferedArchives(
+    deltas: readonly AgentDirectoryDelta[],
+    nextIds: ReadonlySet<string>,
+    previous: ReadonlyMap<string, Agent>,
+    details?: ReadonlyMap<string, Agent>,
+  ): void {
+    // Buffered updates bypass applyDelta. An omission alone is not an archive,
+    // and an upsert that restores the agent supersedes the removal.
+    for (const delta of deltas) {
+      if (delta.kind !== "remove" || !delta.archivedAt || nextIds.has(delta.agentId)) continue;
+      const removed = previous.get(delta.agentId) ?? details?.get(delta.agentId);
+      if (!removed?.archivedAt) this.confirmArchive(delta.agentId, delta.archivedAt);
+    }
   }
 
   commitChanges(
@@ -152,6 +172,10 @@ export class AgentDirectoryReplica {
 
   archive(agentId: string, archivedAt: string): void {
     this.advance(agentId);
+    this.confirmArchive(agentId, archivedAt);
+  }
+
+  private confirmArchive(agentId: string, archivedAt: string): void {
     applyArchivedAgentCloseResults({
       queryClient,
       serverId: this.serverId,

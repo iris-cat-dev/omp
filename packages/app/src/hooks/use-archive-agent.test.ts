@@ -110,7 +110,7 @@ describe("useArchiveAgent", () => {
 
   it.each([true, false])("归档跨工作区固定标签后保留其他会话，当前标签归档：%s", (focused) => {
     const key = "server-a:project:p";
-    const other = "server-b:project:p";
+    const other = "server-a:dev:project:p";
     const store = useWorkspaceLayoutStore.getState();
     const open = (workspaceKey: string, agentId: string) => {
       store.pinAgent(workspaceKey, agentId);
@@ -149,6 +149,9 @@ describe("useArchiveAgent", () => {
     expect(findPaneById(layout.root, layout.focusedPaneId)?.focusedTabId).toBe(survivor);
     expect(store.getWorkspaceTabs(key).some((tab) => tab.tabId === archived)).toBe(false);
     expect(store.getWorkspaceTabs(other).some((tab) => tab.tabId === archived)).toBe(true);
+    expect(useWorkspaceLayoutStore.getState().pinnedAgentIdsByWorkspace[other]?.has("b")).toBe(
+      true,
+    );
     expect(useWorkspaceLayoutStore.getState().pendingAgentIdsByWorkspace[key]?.has("b")).toBe(
       false,
     );
@@ -157,6 +160,53 @@ describe("useArchiveAgent", () => {
     store.reconcileTabs(key, snapshot);
     expect(store.getWorkspaceTabs(key).some((tab) => tab.tabId === archived)).toBe(true);
   });
+
+  it.each(["live", "buffered"])(
+    "closes the last pinned tab only on confirmed remote archive, without seeding a draft (%s)",
+    (delivery) => {
+      const serverId = "server-a";
+      const workspaceId = "owner";
+      const key = "server-a:project:p";
+      const agent = makeAgent({ workspaceId });
+      const session = useSessionStore.getState();
+      session.initializeSession(serverId, {} as DaemonClient);
+      const replica = new AgentDirectoryReplica(serverId, vi.fn());
+      const layouts = useWorkspaceLayoutStore.getState();
+      layouts.pinAgent(key, agent.id);
+      const tabId = layouts.openTab({
+        workspaceKey: key,
+        target: { kind: "agent", agentId: agent.id, workspaceId },
+        intent: "reveal",
+      });
+      const remove = { kind: "remove" as const, agentId: agent.id };
+      session.setAgents(serverId, new Map([[agent.id, agent]]));
+      replica.applyDelta(remove);
+      expect(layouts.getWorkspaceTabs(key).some((tab) => tab.tabId === tabId)).toBe(true);
+
+      session.setAgents(serverId, new Map([[agent.id, agent]]));
+      const archive = { ...remove, archivedAt: "2026-04-01T04:00:00.000Z" };
+      if (delivery === "live") replica.applyDelta(archive);
+      else replica.commitSnapshot([], [archive]);
+      const snapshot = {
+        workspaceId,
+        agentsHydrated: true,
+        terminalsHydrated: true,
+        standaloneTerminalIds: [],
+        ...deriveWorkspaceAgentVisibility({
+          workspaceId,
+          sessionAgents: useSessionStore.getState().sessions[serverId]?.agents,
+        }),
+      };
+      layouts.reconcileTabs(key, snapshot);
+      layouts.reconcileTabs(key, snapshot);
+      expect(layouts.getWorkspaceTabs(key).filter((tab) => tab.target.kind !== "new_tab")).toEqual(
+        [],
+      );
+      expect(
+        useWorkspaceLayoutStore.getState().pinnedAgentIdsByWorkspace[key]?.has(agent.id),
+      ).not.toBe(true);
+    },
+  );
 
   it("tracks pending archive state in shared react-query cache", () => {
     const queryClient = new QueryClient();
@@ -205,6 +255,13 @@ describe("useArchiveAgent", () => {
         agentId: "agent-1",
       }),
     ).toBe(false);
+  });
+
+  it("does not confuse a colon in the server ID with part of an agent ID", () => {
+    const queryClient = new QueryClient();
+    setAgentArchiving({ queryClient, serverId: "host:dev", agentId: "a", isArchiving: true });
+    expect(isAgentArchiving({ queryClient, serverId: "host", agentId: "dev:a" })).toBe(false);
+    queryClient.clear();
   });
 
   it("selects pending archive ids for a single server", () => {

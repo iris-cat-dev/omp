@@ -1,5 +1,7 @@
 import type { DaemonClient } from "@omp-desktop/client/internal/daemon-client";
+import { QueryClient } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { applyArchivedAgentCloseResults } from "@/hooks/use-archive-agent";
 import {
   buildWorkspaceTabSnapshot,
   deriveWorkspaceAgentVisibility,
@@ -224,7 +226,7 @@ describe("workspace subagents integration", () => {
     ).toEqual([]);
   });
 
-  it("auto-opens a cross-workspace child while retaining it in the parent section", () => {
+  it("keeps a cross-workspace child in the parent section and closes its explicit tab on archive", () => {
     const workspaceKey = buildWorkspaceTabPersistenceKey({
       serverId: SERVER_ID,
       workspaceId: WORKSPACE_ID,
@@ -245,7 +247,7 @@ describe("workspace subagents integration", () => {
     initializeAgents([parent, child]);
     reconcileWorkspaceTabs(workspaceKey!, deriveVisibilityFromSession());
 
-    expect(getWorkspaceContentTabIds(workspaceKey!)).toEqual(["agent_child-agent"]);
+    expect(getWorkspaceContentTabIds(workspaceKey!)).toEqual([]);
     expect(
       selectSubagentsForParent(
         useSessionStore.getState(),
@@ -256,6 +258,24 @@ describe("workspace subagents integration", () => {
         new Set(),
       ).map((row) => row.id),
     ).toEqual([child.id]);
+
+    const store = useWorkspaceLayoutStore.getState();
+    store.pinAgent(workspaceKey!, child.id);
+    store.openTab({
+      workspaceKey: workspaceKey!,
+      target: { kind: "agent", agentId: child.id, workspaceId: WORKSPACE_ID },
+      intent: "reveal",
+    });
+    reconcileWorkspaceTabs(workspaceKey!, deriveVisibilityFromSession());
+    expect(getWorkspaceContentTabIds(workspaceKey!)).toEqual(["agent_child-agent"]);
+
+    applyArchivedAgentCloseResults({
+      queryClient: new QueryClient(),
+      serverId: SERVER_ID,
+      results: [{ agentId: child.id, archivedAt: AGENT_TIMESTAMP.toISOString() }],
+    });
+    reconcileWorkspaceTabs(workspaceKey!, deriveVisibilityFromSession());
+    expect(getWorkspaceContentTabIds(workspaceKey!)).toEqual([]);
   });
 
   it("opens a subagent in the main pane while the side panel is focused", () => {

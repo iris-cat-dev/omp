@@ -5039,6 +5039,8 @@ export const AgentUpdateMessageSchema = z.object({
     z.object({
       kind: z.literal("remove"),
       agentId: z.string(),
+      // Only a confirmed archive carries a timestamp. Other removals and older daemons omit it.
+      archivedAt: z.string().optional(),
       generation: z.string().optional(),
       seq: z.number().int().positive().optional(),
     }),

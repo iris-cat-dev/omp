@@ -54,7 +54,7 @@ export function toArchiveKey(input: ArchiveAgentInput): string {
   if (!serverId || !agentId) {
     return "";
   }
-  return `${serverId}:${agentId}`;
+  return `${encodeURIComponent(serverId)}:${agentId}`;
 }
 
 export function readPendingState(queryClient: QueryClient): ArchiveAgentPendingState {
@@ -70,7 +70,7 @@ export function selectPendingArchiveAgentIds(
     return EMPTY_PENDING_ARCHIVE_AGENT_IDS;
   }
 
-  const prefix = `${normalizedServerId}:`;
+  const prefix = `${encodeURIComponent(normalizedServerId)}:`;
   let agentIds: string[] | null = null;
   for (const key of Object.keys(pendingState)) {
     if (!key.startsWith(prefix)) {
@@ -354,9 +354,10 @@ export function applyArchivedAgentCloseResults(input: ApplyArchivedAgentCloseRes
   }
 }
 
-function useArchiveAgentPendingQuery() {
+function useArchiveAgentPendingQuery(subscribed = true) {
   return useQuery({
     queryKey: ARCHIVE_AGENT_PENDING_QUERY_KEY,
+    subscribed,
     queryFn: async (): Promise<ArchiveAgentPendingState> => ({}),
     initialData: {} as ArchiveAgentPendingState,
     staleTime: Infinity,
@@ -370,6 +371,21 @@ export function usePendingArchiveAgentIds(serverId: string): ReadonlySet<string>
     () => selectPendingArchiveAgentIds(pendingQuery.data ?? {}, serverId),
     [pendingQuery.data, serverId],
   );
+}
+
+export function usePendingArchiveAgentIdsByServer(
+  serverIds: readonly string[],
+  enabled: boolean,
+): ReadonlyMap<string, ReadonlySet<string>> {
+  const { data } = useArchiveAgentPendingQuery(enabled);
+  return useMemo(() => {
+    const byServer = new Map<string, ReadonlySet<string>>();
+    for (const serverId of serverIds) {
+      const ids = selectPendingArchiveAgentIds(data, serverId);
+      if (ids.size > 0) byServer.set(serverId, ids);
+    }
+    return byServer;
+  }, [data, serverIds]);
 }
 
 export function useArchiveAgent() {

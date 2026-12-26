@@ -1741,6 +1741,89 @@ test("archive emits an authoritative agent_update upsert for subscribed clients"
   });
 });
 
+test("a subscribed observer receives the archive timestamp but not the request acknowledgement", async () => {
+  const root = mkdtempSync(path.join(tmpdir(), "session-archive-observer-"));
+  const logger = createTestLogger();
+  const storage = new AgentStorage(path.join(root, "agents"), logger);
+  const manager = new AgentManager({ clients: {}, registry: storage, logger });
+  const record = {
+    ...makeStoredAgent({
+      id: "11111111-1111-4111-8111-111111111195",
+      cwd: REPO_CWD,
+      updatedAt: "2026-03-30T15:00:00.000Z",
+    }),
+    workspaceId: "ws-repo-running",
+  };
+  const project = createPersistedProjectRecord({
+    projectId: "proj-repo-running",
+    rootPath: REPO_CWD,
+    kind: "non_git",
+    displayName: "repo",
+    createdAt: record.createdAt,
+    updatedAt: record.updatedAt,
+  });
+  const requested: SessionOutboundMessage[] = [];
+  const observed: SessionOutboundMessage[] = [];
+  const options = {
+    agentManager: {
+      subscribe: manager.subscribe.bind(manager),
+      archiveSnapshot: manager.archiveSnapshot.bind(manager),
+    },
+    agentStorage: { get: storage.get.bind(storage), list: storage.list.bind(storage) },
+  };
+  const requester = createSessionForWorkspaceTests({
+    ...options,
+    onMessage: (message) => requested.push(message),
+  });
+  const observer = createSessionForWorkspaceTests({
+    ...options,
+    onMessage: (message) => observed.push(message),
+  });
+  observer.projectRegistry.list = async () => [project];
+  observer.projectRegistry.get = async (id) => (id === project.projectId ? project : null);
+  try {
+    await storage.upsert(record);
+    await observer.handleMessage({
+      type: "fetch_agents_request",
+      requestId: "agents",
+      scope: "active",
+      subscribe: { subscriptionId: "observer" },
+      sync: {},
+    });
+    expect(findByType(observed, "fetch_agents_response")?.payload.entries).toEqual([
+      expect.objectContaining({ agent: expect.objectContaining({ id: record.id }) }),
+    ]);
+
+    await requester.handleMessage({
+      type: "archive_agent_request",
+      agentId: record.id,
+      requestId: "archive",
+    });
+    const archivedAt = (await storage.get(record.id))?.archivedAt;
+    expect(archivedAt).toEqual(expect.any(String));
+    expect(findByType(requested, "agent_archived")?.payload).toEqual({
+      agentId: record.id,
+      requestId: "archive",
+      archivedAt,
+    });
+    await vi.waitFor(() =>
+      expect(findByType(observed, "agent_update")?.payload).toEqual({
+        kind: "remove",
+        agentId: record.id,
+        archivedAt,
+        generation: expect.any(String),
+        seq: expect.any(Number),
+      }),
+    );
+    expect(filterByType(observed, "agent_archived")).toEqual([]);
+  } finally {
+    await requester.cleanup();
+    await observer.cleanup();
+    await manager.flush();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test.each(["agent", "workspace"] as const)(
   "%s attention reads update both subscribed sessions and recompute the owning workspace without loading",
   async (target) => {

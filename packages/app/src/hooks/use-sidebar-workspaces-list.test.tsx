@@ -1,6 +1,8 @@
 /** @vitest-environment jsdom */
-import { act, cleanup, renderHook } from "@testing-library/react";
-import { useSyncExternalStore } from "react";
+import type { DaemonClient } from "@omp-desktop/client/internal/daemon-client";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
+import React, { type PropsWithChildren, useSyncExternalStore } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HostRuntimeConnectionStatus } from "@/runtime/host-runtime";
 
@@ -28,9 +30,11 @@ vi.mock("@/runtime/host-runtime", () => {
   };
 });
 
-import { useSessionStore } from "@/stores/session-store";
+import { type Agent, useSessionStore } from "@/stores/session-store";
 import { useSidebarOrderStore } from "@/stores/sidebar-order-store";
 import { useSidebarViewStore } from "@/stores/sidebar-view-store";
+import { useArchiveAgent } from "./use-archive-agent";
+import { useSidebarWorkspaceEntries } from "./use-sidebar-workspace-entries";
 import { useSidebarWorkspacesList } from "./use-sidebar-workspaces-list";
 
 function setStatus(serverId: string, status: HostRuntimeConnectionStatus) {
@@ -40,7 +44,7 @@ function setStatus(serverId: string, status: HostRuntimeConnectionStatus) {
   });
 }
 
-describe("sidebar projects on disconnected hosts", () => {
+describe("sidebar workspaces across hosts", () => {
   beforeEach(() => {
     connection.statuses = new Map([
       ["host-a", "online"],
@@ -87,6 +91,80 @@ describe("sidebar projects on disconnected hosts", () => {
     useSessionStore.setState({ sessions: {} });
     useSidebarOrderStore.setState({ projectOrder: [], workspaceOrderByProject: {} });
     useSidebarViewStore.setState({ hostFilters: [] });
+  });
+
+  it("hides a pending conversation only on its host and restores it when archiving fails", async () => {
+    const store = useSessionStore.getState();
+    const ids = ["a", "b", "c"];
+    for (const serverId of ["host-a", "host-b"]) {
+      const agents = new Map<string, Agent>();
+      for (const [index, id] of ids.entries()) {
+        const createdAt = new Date(index);
+        agents.set(id, {
+          id,
+          serverId,
+          workspaceId: "workspace",
+          provider: "codex",
+          status: "idle",
+          activeTurn: null,
+          createdAt,
+          updatedAt: createdAt,
+          lastActivityAt: createdAt,
+          lastUserMessageAt: null,
+          capabilities: {} as Agent["capabilities"],
+          currentModeId: null,
+          availableModes: [],
+          pendingPermissions: [],
+          persistence: null,
+          title: id,
+          cwd: `/${serverId}`,
+          model: null,
+          archivedAt: null,
+          parentAgentId: null,
+          labels: {},
+        });
+      }
+      store.setAgents(serverId, agents);
+    }
+    const request = Promise.withResolvers<{ archivedAt: string }>();
+    store.updateSessionClient("host-a", {
+      archiveAgent: () => request.promise,
+    } as unknown as DaemonClient);
+    const client = new QueryClient();
+    function Wrapper({ children }: PropsWithChildren) {
+      return <QueryClientProvider client={client}>{children}</QueryClientProvider>;
+    }
+    const sidebar = renderHook(
+      () => {
+        const { workspacePlacements } = useSidebarWorkspacesList();
+        return useSidebarWorkspaceEntries(workspacePlacements);
+      },
+      { wrapper: Wrapper },
+    );
+    const actions = renderHook(useArchiveAgent, { wrapper: Wrapper });
+    const roots = (host: string) =>
+      sidebar.result.current.get(`${host}:workspace`)?.rootAgents?.map((agent) => agent.id);
+
+    try {
+      expect(roots("host-a")).toEqual(ids);
+      let archive!: Promise<void>;
+      await act(async () => {
+        archive = actions.result.current.archiveAgent({ serverId: "host-a", agentId: "b" });
+      });
+      await waitFor(() => expect(roots("host-a")).toEqual(["a", "c"]));
+      expect(roots("host-b")).toEqual(ids);
+      expect(useSessionStore.getState().sessions["host-a"].agents.get("b")?.archivedAt).toBeNull();
+
+      await act(async () => {
+        request.reject(new Error("offline"));
+        await expect(archive).rejects.toThrow("offline");
+      });
+      await waitFor(() => expect(roots("host-a")).toEqual(ids));
+    } finally {
+      sidebar.unmount();
+      actions.unmount();
+      client.clear();
+    }
   });
 
   it("hides cached projects and workspaces on disconnect and restores them on reconnect", () => {

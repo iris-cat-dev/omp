@@ -91,3 +91,18 @@ export function buildProjectLayoutKey(input: {
   const projectId = input.projectId.trim();
   return serverId && projectId ? `${serverId}:project:${encodeURIComponent(projectId)}` : null;
 }
+
+export function layoutKeyScopeForServer(
+  key: string,
+  serverId: string,
+  workspaces?: ReadonlyMap<string, unknown>,
+): "project" | "legacy" | null {
+  if (!key.startsWith(`${serverId}:`)) return null;
+  // Project IDs are encoded; server IDs may themselves contain colons.
+  const marker = key.lastIndexOf(":project:");
+  if (marker >= 0) return marker === serverId.length ? "project" : null;
+  // Legacy workspace IDs were not encoded. Require a known owner for ambiguous keys.
+  return key.lastIndexOf(":") === serverId.length || workspaces?.has(key.slice(serverId.length + 1))
+    ? "legacy"
+    : null;
+}

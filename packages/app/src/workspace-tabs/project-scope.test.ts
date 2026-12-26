@@ -66,6 +66,19 @@ describe("project layout migration", () => {
     ).toBe("host:project:one");
   });
 
+  it("does not migrate another server's project or legacy tabs into the local project", () => {
+    const foreign = layout(tab("agent", { kind: "agent", agentId: "a", workspaceId: "first" }));
+    const layouts = { "host:dev:project:one": foreign, "host:dev:first": foreign };
+    const migrated = migrateLegacyProjectLayouts({
+      serverId: "host",
+      layouts,
+      workspaces,
+      agentWorkspaceIds: new Map([["a", "other"]]),
+    });
+    expect(migrated.layouts).toEqual(layouts);
+    expect(migrated.pending).toEqual([]);
+  });
+
   it("splits mixed panes by actual owners while preserving ids, state, focus and terminal zone", () => {
     const source = layout(
       tab("agent-other", { kind: "agent", agentId: "agent-other" }, { scrollTop: 33 }),
