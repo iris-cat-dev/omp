@@ -16,6 +16,10 @@ import { ensureProjectLayoutsMigrated } from "@/workspace-tabs/project-scope";
 import { isWorkspaceSidePanelToolTarget } from "@/workspace-tabs/side-panel-target";
 import { isDraftTabInUse } from "@/workspace/draft-tab-usage";
 import { useWorkspaceDraftSubmissionStore } from "@/stores/workspace-draft-submission-store";
+import {
+  captureWorkspaceTabCleanup,
+  closeWorkspaceAgentTabs,
+} from "@/workspace/workspace-tab-cleanup";
 
 export interface WorkspaceArchiveTarget {
   serverId: string;
@@ -102,6 +106,7 @@ export async function archiveWorkspaceOptimistically(input: {
   client: WorkspaceArchiveClient;
   workspace: WorkspaceArchiveTarget;
 }): Promise<void> {
+  const tabCleanup = captureWorkspaceTabCleanup(input.workspace);
   const snapshot = hideWorkspaceOptimistically(input.workspace);
 
   try {
@@ -117,6 +122,7 @@ export async function archiveWorkspaceOptimistically(input: {
     });
     throw error;
   }
+  closeWorkspaceAgentTabs(tabCleanup);
 }
 
 function hasProtectedWorkspaceContent(input: {

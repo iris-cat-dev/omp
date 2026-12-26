@@ -34,6 +34,22 @@ export function captureWorkspaceTabCleanup(input: {
   return { serverId, workspaceId: workspaceId ?? "", agentIds };
 }
 
+export function closeArchivedAgentTabs(serverId: string, agentId: string): void {
+  const store = useWorkspaceLayoutStore.getState();
+  const prefix = `${serverId}:`;
+  for (const [key, pinned] of Object.entries(store.pinnedAgentIdsByWorkspace)) {
+    if (key.startsWith(prefix) && pinned.has(agentId)) store.unpinAgent(key, agentId);
+  }
+  for (const [key, layout] of Object.entries(store.layoutByWorkspace)) {
+    if (!key.startsWith(prefix)) continue;
+    for (const tab of collectAllTabs(layout.root)) {
+      if (tab.target.kind === "agent" && tab.target.agentId === agentId) {
+        store.closeTab(key, tab.tabId);
+      }
+    }
+  }
+}
+
 export function closeWorkspaceAgentTabs(snapshot: WorkspaceTabCleanupSnapshot): void {
   if (!snapshot.serverId || !snapshot.workspaceId) {
     return;
@@ -64,6 +80,10 @@ export function closeWorkspaceAgentTabs(snapshot: WorkspaceTabCleanupSnapshot): 
         }
       }
       if (owned) {
+        // 会话详情尚未加载时，标签自身仍能确认归属。
+        if (target.kind === "agent" && !snapshot.agentIds.has(target.agentId)) {
+          layoutStore.unpinAgent(workspaceKey, target.agentId);
+        }
         layoutStore.closeTab(workspaceKey, tab.tabId);
       }
     }

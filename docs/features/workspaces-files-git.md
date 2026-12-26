@@ -67,6 +67,8 @@ A workspace without a conversation opens its own overview rather than showing a 
 
 Archiving closes only that conversation's tabs, without creating drafts or relabeling surviving entries. Another focused conversation in the same project stays focused and navigation uses its owner. Workspace-open intents are page-scoped so consumed parent-route intents cannot reopen archived conversations elsewhere. Notification navigation likewise reveals/adds in the owning project while preserving tabs, order, and splits, never changing ownership.
 
+归档确认后，即使会话是从侧栏打开的，或属于同一项目中的另一个工作区，对应标签也会关闭。批量归档时，失败项的标签会保留。之后仍可从历史记录手动打开已归档会话。
+
 ## Empty workspaces and drafts
 
 Repeated ordinary **New conversation** clicks for the same host and project share one pending workspace creation. Once it finishes, a later click creates an independent workspace. Forks and custom setups stay independent, and a failed creation can be retried.

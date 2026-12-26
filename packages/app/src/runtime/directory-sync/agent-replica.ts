@@ -1,6 +1,9 @@
 import type { FetchAgentsEntry } from "@omp-desktop/client/internal/daemon-client";
 import type { AgentSnapshotPayload } from "@omp-desktop/protocol/messages";
-import { clearArchiveAgentPending } from "@/hooks/use-archive-agent";
+import {
+  applyArchivedAgentCloseResults,
+  clearArchiveAgentPending,
+} from "@/hooks/use-archive-agent";
 import { queryClient } from "@/data/query-client";
 import { useSessionStore, type Agent } from "@/stores/session-store";
 import { normalizeAgentSnapshot, projectAgentSnapshot } from "@/utils/agent-snapshots";
@@ -149,12 +152,11 @@ export class AgentDirectoryReplica {
 
   archive(agentId: string, archivedAt: string): void {
     this.advance(agentId);
-    useSessionStore.getState().setAgents(this.serverId, (current) => {
-      const agent = current.get(agentId);
-      if (!agent) return current;
-      const next = new Map(current);
-      next.set(agentId, { ...agent, archivedAt: new Date(archivedAt) });
-      return next;
+    applyArchivedAgentCloseResults({
+      queryClient,
+      serverId: this.serverId,
+      results: [{ agentId, archivedAt }],
+      invalidateQueries: false,
     });
     clearArchiveAgentPending({ queryClient, serverId: this.serverId, agentId });
   }

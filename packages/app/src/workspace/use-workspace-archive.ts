@@ -9,10 +9,6 @@ import {
 } from "@/git/worktree-archive-warning";
 import type { WorkspaceDescriptor } from "@/stores/session-store";
 import { archiveEmptyWorkspace, archiveWorkspaceOptimistically } from "@/workspace/workspace-archive";
-import {
-  captureWorkspaceTabCleanup,
-  closeWorkspaceAgentTabs,
-} from "@/workspace/workspace-tab-cleanup";
 
 export interface ArchiveWorkspaceInput {
   serverId: string;
@@ -87,7 +83,6 @@ export function useWorkspaceArchive(input: ArchiveWorkspaceInput): WorkspaceArch
       toast.error(t("sidebar.workspace.toasts.hostDisconnected"));
       return;
     }
-    const tabCleanup = captureWorkspaceTabCleanup({ serverId, workspaceId });
     onSetHiding?.(true);
     try {
       onArchiveStarted();
@@ -98,7 +93,6 @@ export function useWorkspaceArchive(input: ArchiveWorkspaceInput): WorkspaceArch
           workspaceId,
         },
       });
-      closeWorkspaceAgentTabs(tabCleanup);
     } catch (error) {
       toast.error(
         error instanceof Error ? error.message : t("sidebar.workspace.toasts.archiveFailed"),
