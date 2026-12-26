@@ -136,7 +136,7 @@ On compact screens, **Workflow → Team** is directly in the composer toolbar, s
 
 In a new draft, sending the first message creates the Team with the leader and Worker profiles configured in the workbench. Only interactive, top-level workspace conversations can create Teams; sandboxed conversations and providers without Team support are rejected rather than started in a different workflow.
 
-使用默认模型的 Antigravity Worker 开始执行后，Team 会记录本次会话解析出的模型。追加任务沿用原会话的模型，即使默认设置已经改变。旧任务若未记录模型，首次续跑时会从原会话补齐。
+When an Antigravity Worker uses the default model, Team records the model its session actually selects, even if the CLI model list is unavailable or out of date. Follow-ups keep that model as long as it remains available, even after the host default changes. Older Workers with no recorded model pick up their session's last known model on the next run. The Worker profile stays unchanged.
 
 OMP's Team workflow requires **Host Settings → Agents → Enable OMP Desktop tools**. This is a host setting, not a model-provider capability: changing it refreshes open drafts, and switching between built-in and custom OMP model providers does not reset the Team selection. If Desktop cannot complete the first availability check, the **Workflow** menu shows the reason and offers **Retry** when connected. A failed refresh does not erase a previously confirmed result.
 

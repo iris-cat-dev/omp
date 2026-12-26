@@ -142,6 +142,7 @@ import {
 } from "./provider-subagents/store.js";
 import { OMP_SDK_TEAM_ACCOUNT_REQUIRED } from "./providers/omp/sdk-host-protocol.js";
 import { TEAM_SDK_REQUIRED, TEAM_WORKER_MANAGED, type TeamService } from "./team/service.js";
+import type { TeamWorker } from "./team/store.js";
 import { createTeamToolCatalog } from "./team/tools.js";
 import type { PermissionOrigin } from "./team/approvals.js";
 
@@ -719,6 +720,29 @@ function validateAgentId(agentId: string, source: string): string {
   return result.data;
 }
 
+function assertWorkerPersistence(
+  existing: ManagedAgent | StoredAgentRecord,
+  lead: ManagedAgent | StoredAgentRecord,
+  worker: TeamWorker,
+  resumeDefault: boolean,
+): void {
+  const provider = worker.provider ?? "omp";
+  const { config, labels } = existing;
+  const savedModel = provider === "omp" ? config?.model : (config?.model ?? null);
+  if (
+    labels[TEAM_WORKER_LABEL] !== lead.id ||
+    labels[PARENT_AGENT_ID_LABEL] !== (worker.parentWorkerId ?? lead.id) ||
+    existing.workspaceId !== lead.workspaceId ||
+    existing.cwd !== lead.cwd ||
+    existing.provider !== provider ||
+    (!resumeDefault && savedModel !== worker.modelId) ||
+    (provider === "antigravity" &&
+      (config?.thinkingOptionId ?? null) !== (worker.thinkingOptionId ?? null))
+  ) {
+    throw new Error("Worker persistence does not match the Team assignment");
+  }
+}
+
 function assertLabelPatchAllowed(
   agent: {
     labels: Record<string, string>;
@@ -1007,26 +1031,11 @@ export class AgentManager {
         if (!service.hasWorkerTicket(worker.id, ticket))
           throw new Error("Team Worker launch expired");
         const workerProvider = worker.provider ?? "omp";
+        const useDefault = workerProvider === "antigravity" && worker.modelId === null;
+        const resumeDefault = useDefault && ticket.attempt > 1;
         const existing = this.getAgent(worker.id) ?? (await registry.get(worker.id));
         const parentId = worker.parentWorkerId ?? ticket.leadId;
-        // 旧任务只记录了默认模型选择；追加任务沿用原会话，不重新解析当前默认值。
-        const resumeDefault = ticket.attempt > 1 && worker.modelId === null;
-        const existingModelMatches =
-          workerProvider === "omp"
-            ? existing?.config?.model === worker.modelId
-            : (resumeDefault || (existing?.config?.model ?? null) === worker.modelId) &&
-              (existing?.config?.thinkingOptionId ?? null) === (worker.thinkingOptionId ?? null);
-        if (
-          existing &&
-          (existing.labels?.[TEAM_WORKER_LABEL] !== ticket.leadId ||
-            existing.labels?.[PARENT_AGENT_ID_LABEL] !== parentId ||
-            existing.workspaceId !== lead.workspaceId ||
-            existing.cwd !== lead.cwd ||
-            !existingModelMatches ||
-            existing.provider !== workerProvider)
-        ) {
-          throw new Error("Worker persistence does not match the Team assignment");
-        }
+        if (existing) assertWorkerPersistence(existing, lead, worker, resumeDefault);
         if (!service.hasWorkerTicket(worker.id, ticket))
           throw new Error("Team Worker launch expired");
         const createConfig: AgentSessionConfig =
@@ -1055,6 +1064,9 @@ export class AgentManager {
           ? await ensureAgentLoaded(worker.id, {
               agentManager: this,
               agentStorage: registry,
+              // Legacy Teams kept modelId null. Restore the last ACP choice before
+              // session/load can replace it with today's default.
+              modelId: resumeDefault ? (existing.runtimeInfo?.model ?? undefined) : undefined,
               logger: this.logger,
             })
           : await this.createAgent(createConfig, worker.id, {
@@ -1069,8 +1081,11 @@ export class AgentManager {
             });
         if (workerProvider === "omp" && agent.runtimeInfo?.model !== worker.modelId)
           throw new Error(`Worker did not start with its assigned model: ${worker.modelId}`);
-        if (workerProvider === "antigravity" && worker.modelId === null && agent.config.model)
-          return { resolvedModelId: agent.config.model };
+        if (useDefault) {
+          if (!service.hasWorkerTicket(worker.id, ticket))
+            throw new Error("Team Worker launch expired");
+          return { resolvedModelId: await this.pinAntigravityWorkerModel(worker.id) };
+        }
         const { requestedSpeed, modelId } = worker;
         if (!requestedSpeed) return;
         const session = agent.session;
@@ -1105,6 +1120,19 @@ export class AgentManager {
       },
       cancelTree: async (id) => (await this.cancelManagedRunTree(id, "user")).status,
     });
+  }
+
+  private async pinAntigravityWorkerModel(workerId: string): Promise<string | undefined> {
+    const agent = this.requireSessionAgent(workerId);
+    const model = agent.runtimeInfo?.model;
+    if (!model || model === agent.config.model) return agent.config.model;
+
+    // The CLI catalog may be missing, stale, or list a family rather than the
+    // effective ACP variant. Keep both in-process reconnects and cold loads on it.
+    await agent.session.setModel?.(model);
+    agent.config.model = model;
+    await this.persistSnapshot(agent);
+    return model;
   }
 
   getTeamService(): TeamService | undefined {
