@@ -247,13 +247,13 @@ function EditorSession({
     );
   }, [annotations.length, history.past.length, history.future.length, label]);
   const receiveFile = useCallback(
-    async (file: File) => {
+    async (file: File, source: "file" | "clipboard") => {
       if (submitting.current || importing.current || !mounted.current) return;
       importing.current = true;
       setLoadingImage(true);
       setError(null);
       try {
-        const next = await importImage(file);
+        const next = await importImage(file, source);
         if (mounted.current && allowReplacement()) resetImage(next);
       } catch (cause) {
         if (mounted.current && !isFeedbackCancellation(cause))
@@ -546,7 +546,7 @@ function EditorSession({
       const file = item?.getAsFile();
       if (file) {
         event.preventDefault();
-        void receiveFile(file);
+        void receiveFile(file, "clipboard");
       }
     },
     [receiveFile],
@@ -555,7 +555,7 @@ function EditorSession({
     (event: DragEvent<HTMLElement>) => {
       preventDrop(event);
       const file = event.dataTransfer.files[0];
-      if (file) void receiveFile(file);
+      if (file) void receiveFile(file, "file");
     },
     [receiveFile],
   );
@@ -563,7 +563,7 @@ function EditorSession({
     (event: ChangeEvent<HTMLInputElement>) => {
       const file = event.currentTarget.files?.[0];
       event.currentTarget.value = "";
-      if (file) void receiveFile(file);
+      if (file) void receiveFile(file, "file");
     },
     [receiveFile],
   );

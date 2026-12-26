@@ -1,5 +1,6 @@
 import {
   VISUAL_FEEDBACK_MAX_IMAGE_BYTES,
+  VISUAL_FEEDBACK_MAX_IMAGE_PIXELS,
   VisualFeedbackImageSchema,
   type VisualFeedbackAnnotation,
   type VisualFeedbackImage,
@@ -39,6 +40,8 @@ export async function loadImage(image: VisualFeedbackImage): Promise<HTMLImageEl
   return element;
 }
 
+// Match the desktop capture input bound; only the encoded result goes over the wire.
+const MAX_CLIPBOARD_IMAGE_BYTES = 128 * 1024 * 1024;
 const PNG_SIGNATURE = [137, 80, 78, 71, 13, 10, 26, 10];
 function matchesImageType(header: Uint8Array, mimeType: string): boolean {
   if (mimeType === "image/png")
@@ -55,15 +58,8 @@ function matchesImageType(header: Uint8Array, mimeType: string): boolean {
     header[11] === 80
   );
 }
-export async function importImage(file: File): Promise<VisualFeedbackImage> {
-  if (
-    !["image/png", "image/jpeg", "image/webp"].includes(file.type) ||
-    file.size === 0 ||
-    file.size > VISUAL_FEEDBACK_MAX_IMAGE_BYTES
-  )
-    throw new Error("invalidImage");
-  const header = new Uint8Array(await file.slice(0, 12).arrayBuffer());
-  if (!matchesImageType(header, file.type)) throw new Error("invalidImage");
+
+async function readImage(blob: Blob, width: number, height: number): Promise<VisualFeedbackImage> {
   const fileRead = Promise.withResolvers<string>();
   const reader = new FileReader();
   reader.addEventListener("load", () => fileRead.resolve(String(reader.result)), { once: true });
@@ -75,20 +71,77 @@ export async function importImage(file: File): Promise<VisualFeedbackImage> {
     () => fileRead.reject(new DOMException("Cancelled", "AbortError")),
     { once: true },
   );
-  reader.readAsDataURL(file);
+  reader.readAsDataURL(blob);
   const dataUrl = await fileRead.promise;
+  const parsed = VisualFeedbackImageSchema.safeParse({
+    data: dataUrl.slice(dataUrl.indexOf(",") + 1),
+    mimeType: blob.type,
+    width,
+    height,
+  });
+  if (!parsed.success) throw new Error("invalidImage");
+  return parsed.data;
+}
+
+async function encodeCanvas(
+  canvas: HTMLCanvasElement,
+  purpose: "clipboard" | "preview",
+): Promise<VisualFeedbackImage> {
+  for (const [mimeType, quality] of [
+    ["image/png", 1],
+    ["image/jpeg", 0.9],
+    ["image/jpeg", 0.7],
+    ["image/jpeg", 0.5],
+    ["image/jpeg", 0.3],
+    ["image/jpeg", 0.2],
+  ] as const) {
+    if (purpose === "clipboard" && mimeType === "image/png") continue;
+    const { promise, resolve } = Promise.withResolvers<Blob | null>();
+    canvas.toBlob(resolve, mimeType, quality);
+    const blob = await promise;
+    if (blob && blob.size > 0 && blob.size <= VISUAL_FEEDBACK_MAX_IMAGE_BYTES)
+      return readImage(blob, canvas.width, canvas.height);
+  }
+  throw new Error(purpose === "preview" ? "previewError" : "invalidImage");
+}
+
+export async function importImage(
+  file: File,
+  source: "file" | "clipboard" = "file",
+): Promise<VisualFeedbackImage> {
+  const maxBytes =
+    source === "clipboard" ? MAX_CLIPBOARD_IMAGE_BYTES : VISUAL_FEEDBACK_MAX_IMAGE_BYTES;
+  if (
+    !["image/png", "image/jpeg", "image/webp"].includes(file.type) ||
+    file.size === 0 ||
+    file.size > maxBytes
+  )
+    throw new Error("invalidImage");
+  const header = new Uint8Array(await file.slice(0, 12).arrayBuffer());
+  if (!matchesImageType(header, file.type)) throw new Error("invalidImage");
   const url = URL.createObjectURL(file);
   try {
     const element = await decodeImage(url);
-    const image = {
-      data: dataUrl.slice(dataUrl.indexOf(",") + 1),
-      mimeType: file.type,
-      width: element.naturalWidth,
-      height: element.naturalHeight,
-    };
-    const parsed = VisualFeedbackImageSchema.safeParse(image);
-    if (!parsed.success) throw new Error("invalidImage");
-    return parsed.data;
+    const { naturalWidth: width, naturalHeight: height } = element;
+    if (file.size <= VISUAL_FEEDBACK_MAX_IMAGE_BYTES) return readImage(file, width, height);
+
+    // Compress large clipboard screenshots without changing the coordinate space.
+    if (width > 32768 || height > 32768 || width * height > VISUAL_FEEDBACK_MAX_IMAGE_PIXELS)
+      throw new Error("invalidImage");
+    const canvas = document.createElement("canvas");
+    canvas.width = width;
+    canvas.height = height;
+    try {
+      const context = canvas.getContext("2d");
+      if (!context) throw new Error("imageLoadError");
+      context.fillStyle = "#ffffff";
+      context.fillRect(0, 0, width, height);
+      context.drawImage(element, 0, 0);
+      return await encodeCanvas(canvas, "clipboard");
+    } finally {
+      canvas.width = 0;
+      canvas.height = 0;
+    }
   } finally {
     URL.revokeObjectURL(url);
   }
@@ -152,17 +205,7 @@ export async function exportPreview(
       context.lineWidth = 3 * unit;
       context.strokeStyle = "#e5484d";
     });
-    for (const [mimeType, quality] of [
-      ["image/png", 1],
-      ["image/jpeg", 0.9],
-      ["image/jpeg", 0.7],
-      ["image/jpeg", 0.5],
-    ] as const) {
-      const data = canvas.toDataURL(mimeType, quality).split(",")[1];
-      if (data && base64Bytes(data) <= VISUAL_FEEDBACK_MAX_IMAGE_BYTES)
-        return { data, mimeType, width: canvas.width, height: canvas.height };
-    }
-    throw new Error("previewError");
+    return await encodeCanvas(canvas, "preview");
   } finally {
     canvas.width = 0;
     canvas.height = 0;

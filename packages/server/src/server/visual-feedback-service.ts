@@ -70,7 +70,8 @@ export async function readVisualFeedbackImage(filePath: string): Promise<VisualF
 
 async function validateImage(image: VisualFeedbackImage): Promise<void> {
   VisualFeedbackImageSchema.parse(image);
-  if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(image.data)) {
+  // Repeating a four-character group exhausts V8's regexp stack on large screenshots.
+  if (image.data.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(image.data)) {
     throw new Error("Invalid image base64");
   }
   const actual = await inspectVisualFeedbackImage(Buffer.from(image.data, "base64"));

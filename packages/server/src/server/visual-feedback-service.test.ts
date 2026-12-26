@@ -344,17 +344,42 @@ describe("visual feedback lifecycle", () => {
     expect(await result).toEqual({ status: "cancelled" });
   });
 
+  it("accepts a full-screen PNG just below the image byte limit", async () => {
+    const value = service();
+    const width = 1920;
+    const height = 1080;
+    // Uncompressed RGBA puts the payload just under 8 MiB without a binary fixture.
+    const bytes = await sharp({ create: { width, height, channels: 4, background: "white" } })
+      .png({ compressionLevel: 0 })
+      .toBuffer();
+    const result = value.request(request);
+    const responding = value.respond(value.list()[0].id, {
+      status: "submitted",
+      submission: {
+        ...submitted,
+        image: { width, height, mimeType: "image/png", data: bytes.toString("base64") },
+      },
+    });
+    const [response] = await Promise.all([result, responding]);
+    expect(response).toMatchObject({
+      status: "submitted",
+      submission: { image: { width, height, mimeType: "image/png" } },
+    });
+  });
+
   it("validates screenshot bytes, MIME, dimensions and preview bounds before accepting submission", async () => {
     const value = service();
     const original = await image();
     const result = value.request(request);
     const id = value.list()[0].id;
-    await expect(
-      value.respond(id, {
-        status: "submitted",
-        submission: { ...submitted, image: { ...original, data: "not base64!" } },
-      }),
-    ).rejects.toThrow("base64");
+    for (const suffix of ["=", "====", "!!!!"]) {
+      await expect(
+        value.respond(id, {
+          status: "submitted",
+          submission: { ...submitted, image: { ...original, data: original.data + suffix } },
+        }),
+      ).rejects.toThrow("base64");
+    }
     await expect(
       value.respond(id, {
         status: "submitted",
