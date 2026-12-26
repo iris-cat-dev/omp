@@ -566,7 +566,7 @@ export async function createTeamFixture(
       try {
         await current.context.cleanup();
       } finally {
-        await rm(root, { recursive: true, force: true });
+        await rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
       }
     },
   };

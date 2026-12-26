@@ -188,6 +188,10 @@ export const es: TranslationResources = {
       recoverTitle: "La detención no se confirmó",
       recoverRuntime: "Recuperar entorno",
       waitingForCleanup: "Deteniendo la tarea; esperando la limpieza de las subtareas…",
+      interruptingTeamLead:
+        "Interrumpiendo solo al líder del equipo. Los agentes siguen trabajando…",
+      teamLeadMessageRetained:
+        "No se pudo confirmar la interrupción del líder del equipo. Tu mensaje se guardó, pero no se envió. Vuelve a intentarlo en unos instantes.",
       messageRetained:
         "La tarea no se ha detenido, por lo que el nuevo mensaje no se ha enviado. Tu mensaje está guardado; espera a que termine la tarea y vuelve a intentarlo.",
       taskNotStopped:

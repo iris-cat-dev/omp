@@ -189,6 +189,10 @@ export const fr: TranslationResources = {
       recoverTitle: "Arrêt non confirmé",
       recoverRuntime: "Rétablir l’environnement",
       waitingForCleanup: "Arrêt de la tâche, en attente du nettoyage des sous-tâches…",
+      interruptingTeamLead:
+        "Interruption du chef d’équipe uniquement. Les agents poursuivent leurs tâches…",
+      teamLeadMessageRetained:
+        "Impossible de confirmer l’interruption du chef d’équipe. Votre message a été conservé mais pas envoyé. Réessayez dans un instant.",
       messageRetained:
         "La tâche ne s’est pas arrêtée, le nouveau message n’a donc pas été envoyé. Votre message est conservé ; attendez la fin de la tâche, puis réessayez.",
       taskNotStopped:

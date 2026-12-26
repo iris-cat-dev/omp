@@ -93,6 +93,30 @@ function allWorkersRunning({ cycle }: TeamView): boolean {
   return !!cycle?.workers.length && cycle.workers.every(({ phase }) => phase === "running");
 }
 
+async function createAntigravityLead(fixture: TeamFixture, initialPrompt?: string) {
+  const lead = await fixture.client.createAgent({
+    provider: "antigravity",
+    cwd: fixture.cwd,
+    initialPrompt,
+    featureValues: { workflow_mode: "team", team_setup: manualSetup },
+  });
+  await getTeam(fixture.client, { op: "watch", leadId: lead.id });
+  return lead.id;
+}
+
+async function startAntigravityTeam(fixture: TeamFixture) {
+  const leadId = await createAntigravityLead(fixture, "Start Team cycle as Antigravity lead.");
+  const firstLeadTurn = await fixture.antigravity.turn(leadId);
+  const team = fixture.agentManager.getTeamService()!;
+  const [assigned] = await team.dispatch(leadId, [
+    assignment("impl-worker", { profileId: manualSetup.workers[0]!.id, files: ["src/app.ts"] }),
+  ]);
+  const workerId = assigned!.workerId;
+  const workerTurn = await fixture.runtime.turn(workerId);
+  await waitForTeam(fixture.client, leadId, allWorkersRunning);
+  return { leadId, firstLeadTurn, workerId, workerTurn };
+}
+
 async function startSummaryWorker(fixture: TeamFixture, key: string) {
   const leadId = await fixture.createLead(manualSetup);
   const lead = await fixture.runtime.turn(leadId);
@@ -3070,6 +3094,153 @@ describe("OMP Team over the Desktop daemon", () => {
       expect(done.cycle?.reviewGate).toEqual({ required: 2, passed: 2, state: "passed" });
     } finally {
       await fixture2.close();
+    }
+  });
+
+  test("replaces only an Antigravity Team leader turn on mid-turn sendAgentMessage while keeping Workers running", async () => {
+    const fixture = await createTeamFixture(models, { antigravityAvailable: true });
+    const { client, antigravity } = fixture;
+    try {
+      const { leadId, firstLeadTurn, workerId, workerTurn } = await startAntigravityTeam(fixture);
+
+      // Sending with activeTurnBehavior "steer" (older clients / steer setting) replaces only the Lead turn.
+      await client.sendAgentMessage(leadId, "Redirect via steer.", {
+        activeTurnBehavior: "steer",
+      });
+      const secondLeadTurn = await antigravity.turn(leadId, 2);
+      expect(secondLeadTurn.prompt).toContain("Redirect via steer.");
+      expect(workerTurn.session.abortRequested).toBe(false);
+      expect(worker(await getTeam(client, { op: "get", leadId }), workerId).phase).toBe("running");
+
+      // Sending with activeTurnBehavior "interrupt" (updated composer) also replaces only the Lead turn.
+      await client.sendAgentMessage(leadId, "Redirect via interrupt.", {
+        activeTurnBehavior: "interrupt",
+      });
+      const thirdLeadTurn = await antigravity.turn(leadId, 3);
+      expect(thirdLeadTurn.prompt).toContain("Redirect via interrupt.");
+      expect(workerTurn.session.abortRequested).toBe(false);
+      expect(worker(await getTeam(client, { op: "get", leadId }), workerId).phase).toBe("running");
+
+      // Explicit cancelAgent still stops the entire Team cycle and cancels the Worker.
+      await client.cancelAgent(leadId);
+      const stopped = await waitForTeam(client, leadId, ({ cycle }) => cycle?.phase === "stopped");
+      expect(worker(stopped, workerId)?.phase).toBe("canceled");
+      expect(workerTurn.session.abortRequested).toBe(true);
+      expect(firstLeadTurn.prompt).toContain("Start Team cycle as Antigravity lead.");
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  test("a late Lead cancellation after a send timeout does not pause healthy Workers", async () => {
+    const fixture = await createTeamFixture(models);
+    const { client, agentManager, antigravity } = fixture;
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    try {
+      const { leadId, workerTurn } = await startAntigravityTeam(fixture);
+      const session = agentManager.getAgent(leadId)!.session!;
+      const interrupt = session.interrupt.bind(session);
+      vi.spyOn(session, "interrupt").mockImplementationOnce(async (reason) => {
+        entered.resolve();
+        await release.promise;
+        await interrupt(reason);
+      });
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+      const rejected = expect(
+        client.sendAgentMessage(leadId, "Not admitted"),
+      ).rejects.toMatchObject({
+        code: "team_lead_cancellation_unacknowledged",
+      });
+      await entered.promise;
+      await vi.advanceTimersByTimeAsync(15_001);
+      await rejected;
+      vi.useRealTimers();
+      expect(agentManager.hasInFlightRun(leadId)).toBe(true);
+      release.resolve();
+      await vi.waitFor(() => expect(agentManager.hasInFlightRun(leadId)).toBe(false));
+
+      await client.sendAgentMessage(leadId, "Retry intentionally");
+      const retry = await antigravity.turn(leadId, 2);
+      expect(retry.prompt).toBe("Retry intentionally");
+      expect((await getTeam(client, { op: "get", leadId })).cycle).toMatchObject({
+        number: 1,
+        phase: "running",
+        workers: [{ phase: "running" }],
+      });
+      expect(workerTurn.session.abortRequested).toBe(false);
+    } finally {
+      vi.useRealTimers();
+      release.resolve();
+      await fixture.close();
+    }
+  });
+
+  test("a failed interrupt after the terminal event leaves an empty Team retryable", async () => {
+    const fixture = await createTeamFixture(models);
+    const { client, agentManager, antigravity } = fixture;
+    try {
+      const leadId = await createAntigravityLead(fixture, "First");
+      await antigravity.turn(leadId);
+      const session = agentManager.getAgent(leadId)!.session!;
+      const interrupt = session.interrupt.bind(session);
+      vi.spyOn(session, "interrupt").mockImplementationOnce(async (reason) => {
+        await interrupt(reason);
+        throw new Error("Could not confirm ACP process exit");
+      });
+      await expect(client.sendAgentMessage(leadId, "Not admitted")).rejects.toMatchObject({
+        code: "team_lead_cancellation_unacknowledged",
+      });
+      await waitForTeam(client, leadId, ({ cycle }) => cycle?.phase === "ready");
+      expect(agentManager.hasInFlightRun(leadId)).toBe(false);
+      await client.sendAgentMessage(leadId, "Retry");
+      expect((await antigravity.turn(leadId, 2)).prompt).toBe("Retry");
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  test("runAgent resolves on its own cancellation before the replacement finishes", async () => {
+    const fixture = await createTeamFixture(models);
+    const { client, antigravity } = fixture;
+    try {
+      const leadId = await createAntigravityLead(fixture);
+      const original = client.runAgent(leadId, "Request A", { timeoutMs: 5000 });
+      await antigravity.turn(leadId);
+      await client.sendAgentMessage(leadId, "Request B", { activeTurnBehavior: "interrupt" });
+      const replacement = await antigravity.turn(leadId, 2);
+      const response = await original;
+      expect(response).toMatchObject({ status: "idle", canceled: true, finalText: "" });
+      expect(response.output).toContain("Request A");
+      expect(response.output).not.toContain("Request B");
+      await replacement.finish("Only the response to B");
+      await waitForTeam(client, leadId, ({ cycle }) => cycle?.phase === "ready");
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  test("reschedules a resumed results review when a user replaces it mid-turn", async () => {
+    const fixture = await createTeamFixture(models);
+    const { client, antigravity, agentManager } = fixture;
+    try {
+      const { leadId, firstLeadTurn, workerTurn } = await startAntigravityTeam(fixture);
+      await workerTurn.finish("Draft complete");
+      await firstLeadTurn.finish("Review the draft");
+      await (await antigravity.turn(leadId, 2)).finish("No final decision");
+      await waitForTeam(client, leadId, ({ cycle }) => cycle?.phase === "paused");
+      await vi.waitFor(() => expect(agentManager.hasInFlightRun(leadId)).toBe(false));
+      await getTeam(client, { op: "resume", leadId });
+      await antigravity.turn(leadId, 3);
+      await client.sendAgentMessage(leadId, "Focus on documentation");
+      await (await antigravity.turn(leadId, 4)).finish("Noted.");
+      const review = await antigravity.turn(leadId, 5);
+      await agentManager.getTeamService()!.finish(leadId, "Documentation checked");
+      await review.finish("Done");
+      const done = await waitForTeam(client, leadId, ({ cycle }) => cycle?.phase === "completed");
+      expect(done.cycle).toMatchObject({ number: 1, summary: "Documentation checked" });
+    } finally {
+      await fixture.close();
     }
   });
 });

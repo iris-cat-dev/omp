@@ -28,7 +28,7 @@ describe("turn activity", () => {
     const stop = reduceTurnLiveness(open, {
       type: "cancellation_started",
       requestId: 1,
-      manualStop: true,
+      kind: "manual_stop",
     });
     expect(resolveTurnPresentation(stop).terminal).toBeUndefined();
     const snapshot = reduceTurnLiveness(stop, { type: "snapshot", activeTurn: null });
@@ -39,7 +39,11 @@ describe("turn activity", () => {
       terminal: { turnId: "turn-1", outcome: "user_stopped" },
     });
     expect(reduceTurnLiveness(stopped, close)).toBe(stopped);
-    const replacement = reduceTurnLiveness(open, { type: "cancellation_started", requestId: 1 });
+    const replacement = reduceTurnLiveness(open, {
+      type: "cancellation_started",
+      requestId: 1,
+      kind: "team_lead_interrupt",
+    });
     const rejected = reduceTurnLiveness(stop, { type: "cancellation_settled", requestId: 1 });
     for (const current of [open, replacement, rejected]) {
       expect(resolveTurnPresentation(reduceTurnLiveness(current, close)).terminal?.outcome).toBe(
@@ -65,7 +69,7 @@ describe("turn activity", () => {
       const stop = reduceTurnLiveness(open, {
         type: "cancellation_started",
         requestId: 1,
-        manualStop: true,
+        kind: "manual_stop",
       });
       const closed = reduceTurnLiveness(stop, { type: "stream_close", turnId: "turn-1", outcome });
       expect(resolveTurnPresentation(closed).terminal).toEqual({ turnId: "turn-1", outcome });
@@ -107,8 +111,14 @@ describe("turn activity", () => {
     const first = reduceTurnLiveness(TURN_LIVENESS_IDLE, {
       type: "cancellation_started",
       requestId: 1,
+      kind: "team_lead_interrupt",
     });
-    const second = reduceTurnLiveness(first, { type: "cancellation_started", requestId: 2 });
+    const second = reduceTurnLiveness(first, {
+      type: "cancellation_started",
+      requestId: 2,
+      kind: "manual_stop",
+    });
+    expect(resolveTurnPresentation(second).cancellationKind).toBe("manual_stop");
 
     expect(reduceTurnLiveness(second, { type: "cancellation_settled", requestId: 1 })).toBe(second);
   });
@@ -117,6 +127,7 @@ describe("turn activity", () => {
     const canceling = reduceTurnLiveness(TURN_LIVENESS_IDLE, {
       type: "cancellation_started",
       requestId: 1,
+      kind: "interrupt",
     });
 
     expect(
@@ -129,6 +140,7 @@ describe("turn activity", () => {
       turnId: "turn-1",
       startedAt,
       cancellationRequestId: 1,
+      cancellationKind: "interrupt",
     });
   });
 
@@ -191,7 +203,11 @@ describe("turn activity", () => {
       type: "stream_open",
       turn: { turnId: "turn-1", startedAt },
     });
-    const cancelling = reduceTurnLiveness(open, { type: "cancellation_started", requestId: 1 });
+    const cancelling = reduceTurnLiveness(open, {
+      type: "cancellation_started",
+      requestId: 1,
+      kind: "interrupt",
+    });
     const update = { type: "working_intent" as const, turnId: "turn-1", intent: "Late work" };
     expect(reduceTurnLiveness(cancelling, update)).toBe(cancelling);
     const closed = reduceTurnLiveness(open, {

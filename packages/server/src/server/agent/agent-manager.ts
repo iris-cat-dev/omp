@@ -184,12 +184,22 @@ export class AgentManagerShuttingDownError extends Error {
 }
 
 export class AgentRunCancellationError extends Error {
-  readonly code = "agent_cancellation_unacknowledged";
+  readonly code: "agent_cancellation_unacknowledged" | "team_lead_cancellation_unacknowledged";
 
-  constructor(agentId: string, action: "reload" | "replace" | "rewind" | "stop", detail?: string) {
+  constructor(
+    agentId: string,
+    action: "reload" | "replace" | "replace_team_lead" | "rewind" | "stop",
+    detail?: string,
+  ) {
+    const leadOnly = action === "replace_team_lead";
     super(
-      `Cannot ${action} agent ${agentId} because its active run cancellation was not acknowledged.${detail ? ` ${detail}.` : ""} Use the conversation's Recover runtime action, or kill_agent with force: true, to terminate only this runtime without deleting history. Completed side effects are not rolled back; inspect them before retrying.`,
+      leadOnly
+        ? `Could not confirm cancellation of Team leader ${agentId}'s turn. The message was not sent. Wait for the turn to settle, then retry.`
+        : `Cannot ${action} agent ${agentId} because its active run cancellation was not acknowledged.${detail ? ` ${detail}.` : ""} Use the conversation's Recover runtime action, or kill_agent with force: true, to terminate only this runtime without deleting history. Completed side effects are not rolled back; inspect them before retrying.`,
     );
+    this.code = leadOnly
+      ? "team_lead_cancellation_unacknowledged"
+      : "agent_cancellation_unacknowledged";
     this.name = "AgentRunCancellationError";
   }
 }
@@ -4271,11 +4281,11 @@ export class AgentManager {
     }
   }
 
-  private finishFailedReplacement(agent: ActiveManagedAgent, cancellationConfirmed: boolean): void {
+  private finishFailedReplacement(agent: ActiveManagedAgent, restoreIfIdle: boolean): void {
     const current = this.agents.get(agent.id);
     if (!current || current.session !== agent.session) return;
     current.pendingReplacement = false;
-    if (cancellationConfirmed) this.restoreIdleRunLifecycle(current);
+    if (restoreIfIdle) this.restoreIdleRunLifecycle(current);
   }
 
   private restoreIdleRunLifecycle(agent: ActiveManagedAgent, cancelReplacement = false): void {
@@ -4360,7 +4370,7 @@ export class AgentManager {
     if (result.reason !== "unsupported") {
       return result;
     }
-    if (isTeamLead || options?.replaceOnUnavailable === false) {
+    if (options?.replaceOnUnavailable === false) {
       return result;
     }
 
@@ -4378,6 +4388,7 @@ export class AgentManager {
         agent,
         expectedTurnId,
         prompt,
+        isTeamLead,
         stripSteerOptions(options),
       ),
     };
@@ -4437,6 +4448,7 @@ export class AgentManager {
     agent: ActiveManagedAgent,
     expectedTurnId: string,
     prompt: AgentPromptInput,
+    isTeamLead: boolean,
     options?: AgentRunOptions,
   ): Promise<AsyncGenerator<AgentStreamEvent>> {
     this.assertSteerAdmissionOwnsTurn(agent, expectedTurnId);
@@ -4449,13 +4461,37 @@ export class AgentManager {
 
     let cancellationConfirmed = false;
     try {
-      await this.cancelAgentRunBefore(agent.id, "replace");
+      if (isTeamLead) {
+        await this.cancelTeamLeadTurnBeforeReplace(agent, expectedTurnId);
+      } else {
+        await this.cancelAgentRunBefore(agent.id, "replace");
+      }
       cancellationConfirmed = true;
       this.assertRunAdmission(admission, agent.id);
       return this.streamAgent(agent.id, prompt, options, workingStartedAt);
     } catch (error) {
-      this.finishFailedReplacement(agent, cancellationConfirmed);
+      // The Lead may already have published its terminal event before interrupt()
+      // rejected or the event drain timed out. Never leave that idle Lead held busy.
+      this.finishFailedReplacement(agent, isTeamLead || cancellationConfirmed);
+      if (isTeamLead) this.teamService?.kick(agent.id);
       throw error;
+    }
+  }
+
+  private async cancelTeamLeadTurnBeforeReplace(
+    agent: ActiveManagedAgent,
+    expectedTurnId: string,
+  ): Promise<void> {
+    const deadline = Date.now() + this.rescueTimeouts.interruptSessionMs;
+    const result = await this.cancelAgentRunInForegroundLane(
+      agent.id,
+      "replacement",
+      agent.session,
+      deadline,
+      expectedTurnId,
+    );
+    if (result.status !== "settled") {
+      throw new AgentRunCancellationError(agent.id, "replace_team_lead");
     }
   }
 
@@ -4857,12 +4893,18 @@ export class AgentManager {
     reason: AgentInterruptReason,
     expectedSession: AgentSession,
     deadline: number,
+    expectedTurnId?: string,
   ): Promise<AgentRunCancellationResult> {
     let result: AgentRunCancellationResult = { status: "refused" };
     const cancellation = this.runForegroundMutation(agentId, async () => {
       if (Date.now() >= deadline) return { status: "refused" } as const;
       if (this.agents.get(agentId)?.session !== expectedSession) {
         return { status: "not_running" } as const;
+      }
+      if (expectedTurnId !== undefined) {
+        const run = this.runs.getPendingRun(agentId);
+        if (run?.turnId !== expectedTurnId) return { status: "not_running" } as const;
+        run.interruptedForReplacement = true;
       }
       return this.cancelAgentRunNow(agentId, reason, deadline);
     }).then((outcome) => {
@@ -6449,11 +6491,11 @@ export class AgentManager {
         if (terminalDisposition !== "stale") {
           this.markUnresolvedSubmittedPromptsUnavailable(agent, eventTurnId);
         }
-        const leadToken =
+        const leadRun =
           isForegroundEvent &&
           terminalDisposition !== "stale" &&
           agent.config.featureValues?.[OMP_WORKFLOW_FEATURE_ID] === "team"
-            ? this.runs.getPendingRun(agent.id)?.token
+            ? this.runs.getPendingRun(agent.id)
             : undefined;
         this.runs.settleTerminalRun(agent.id, eventTurnId);
         if (isForegroundEvent) {
@@ -6463,14 +6505,16 @@ export class AgentManager {
             event.type === "turn_completed" && terminalDisposition !== "stale",
           );
         }
-        if (leadToken) {
+        if (leadRun) {
           const error =
             event.type === "turn_failed"
               ? event.error
               : event.type === "turn_canceled"
                 ? event.reason
                 : null;
-          await this.teamService?.settleLead(agent.id, leadToken, error);
+          await this.teamService?.settleLead(agent.id, leadRun.token, error, {
+            replaced: event.type === "turn_canceled" && leadRun.interruptedForReplacement === true,
+          });
         }
       }
 
@@ -6875,6 +6919,7 @@ export class AgentManager {
       agent,
       event.provider,
       this.formatTurnFailedMessage(event),
+      eventTurnId,
       options,
     );
     this.resolvePendingPermissionsForAgent(agent, event.provider, options, "Turn failed");
@@ -7246,6 +7291,7 @@ export class AgentManager {
     agent: ActiveManagedAgent,
     provider: AgentProvider,
     message: string,
+    turnId: string | undefined,
     options?: { fromHistory?: boolean },
   ): Promise<void> {
     if (options?.fromHistory) {
@@ -7264,21 +7310,7 @@ export class AgentManager {
     }
 
     const item: AgentTimelineItem = { type: "assistant_message", text };
-    const row = this.recordTimeline(agent.id, item);
-    this.dispatchStream(
-      agent.id,
-      {
-        type: "timeline",
-        item,
-        provider,
-      },
-      {
-        seq: row.seq,
-        contentVersion: row.contentVersion,
-        epoch: this.timelineStore.getEpoch(agent.id),
-        timestamp: row.timestamp,
-      },
-    );
+    this.recordAndDispatchTimelineItem(agent.id, item, provider, turnId);
   }
 
   private formatTurnFailedMessage(

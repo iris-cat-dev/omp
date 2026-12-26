@@ -303,6 +303,8 @@ export const zhCN: TranslationResources = {
       recoverTitle: "停止未获确认",
       recoverRuntime: "恢复运行时",
       waitingForCleanup: "正在停止任务，等待子任务清理…",
+      interruptingTeamLead: "正在中断团队负责人的当前任务，Worker 将继续工作…",
+      teamLeadMessageRetained: "未能确认团队负责人是否已中断。消息已保留，尚未发送。请稍后重试。",
       messageRetained: "任务尚未停止，新消息未发送。消息已保留，可等待任务结束后重试。",
       taskNotStopped: "任务尚未停止，可等待清理完成，或恢复运行时。",
       runtimeRecovered: "运行时已恢复，消息未自动重发。",

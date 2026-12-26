@@ -9248,8 +9248,9 @@ export class Session {
     if (teamSelected && this.serviceOrigin) {
       throw new Error("Only an interactive session can send prompts to a Team leader");
     }
-    const activeTurnBehavior =
-      msg.activeTurnBehavior ?? (msg.sourceKind || teamSelected ? "steer" : "interrupt");
+    const activeTurnBehavior = teamSelected
+      ? "steer"
+      : (msg.activeTurnBehavior ?? (msg.sourceKind ? "steer" : "interrupt"));
     return sendPromptToAgent({
       agentManager: this.agentManager,
       agentStorage: this.agentStorage,
@@ -9263,7 +9264,7 @@ export class Session {
       activeTurnBehavior,
       clearPendingPermissions: !msg.sourceKind,
       replaceOnSteerUnavailable: teamSelected
-        ? false
+        ? true
         : msg.sourceKind
           ? true
           : activeTurnBehavior === "steer"
@@ -9281,20 +9282,32 @@ export class Session {
     if (!resolved.ok) throw new Error(resolved.error);
     const agentId = resolved.agentId;
     const timeline: AgentTimelineItem[] = [];
-    let canceled = false;
-    let submitted = false;
+    let turnId: string | undefined;
+    let outcome: "idle" | "error" | "permission" | "timeout" | "canceled";
+    const turnDone = Promise.withResolvers<typeof outcome>();
     // Subscribe before dispatch: a provider may complete before send admission returns.
     const unsubscribe = this.agentManager.subscribe(
       (event) => {
         if (event.type !== "agent_stream") return;
-        if (event.event.type === "timeline") {
-          const item = event.event.item;
-          if (item.type === "user_message" && item.clientMessageId === msg.messageId)
-            submitted = true;
-          if (submitted) timeline.push(item);
-        } else if (submitted && event.event.type === "turn_canceled") {
-          canceled = true;
+        const stream = event.event;
+        if (
+          !turnId &&
+          stream.type === "timeline" &&
+          stream.item.type === "user_message" &&
+          stream.item.clientMessageId === msg.messageId
+        ) {
+          turnId = stream.turnId;
         }
+        if (!turnId || getAgentStreamEventTurnId(stream) !== turnId) return;
+        if (stream.type === "timeline") {
+          timeline.push(stream.item);
+          return;
+        }
+        if (stream.type === "turn_completed") turnDone.resolve("idle");
+        else if (stream.type === "turn_failed") turnDone.resolve("error");
+        else if (stream.type === "turn_canceled") turnDone.resolve("canceled");
+        else return;
+        unsubscribe();
       },
       { agentId, replayState: false },
     );
@@ -9303,40 +9316,49 @@ export class Session {
     try {
       await this.dispatchAgentMessage(msg, agentId);
       if (msg.timeoutMs && msg.timeoutMs > 0)
-        timeout = setTimeout(() => controller.abort("timeout"), msg.timeoutMs);
-      let status: "idle" | "error" | "permission" | "timeout";
-      let lastMessage: string | null = null;
-      try {
-        const result = await this.agentManager.waitForAgentEvent(agentId, {
+        timeout = setTimeout(() => turnDone.resolve("timeout"), msg.timeoutMs);
+      // Replacement holds the agent busy across turns, so idle may not arrive for this run.
+      const result = await Promise.race([
+        turnDone.promise,
+        this.agentManager.waitForAgentEvent(agentId, {
           waitForActive: true,
           signal: controller.signal,
-        });
-        status = result.permission ? "permission" : result.status === "error" ? "error" : "idle";
-        lastMessage = result.lastMessage;
-      } catch (error) {
-        if (!controller.signal.aborted) throw error;
-        status = "timeout";
+        }),
+      ]);
+      if (typeof result === "string") outcome = result;
+      else if (result.permission) outcome = "permission";
+      else if (
+        turnId &&
+        this.agentManager.getAgent(agentId)?.finalizedForegroundTurnIds.has(turnId)
+      ) {
+        // Finalization can publish idle before the Team has finished settling the terminal event.
+        outcome = await turnDone.promise;
+      } else {
+        outcome = result.status === "error" ? "error" : "idle";
       }
-      const final = await this.getAgentPayloadById(agentId);
-      if (!final) throw new Error(`Agent ${agentId} disappeared while waiting`);
-      const finalText = this.agentManager.getLastAssistantMessageFromTimeline(timeline) ?? "";
-      this.emit({
-        type: "run_agent_response",
-        payload: {
-          requestId: msg.requestId,
-          status,
-          final,
-          error: status === "timeout" ? null : resolveWaitForFinishError({ status, final }),
-          lastMessage,
-          canceled,
-          finalText,
-          output: curateAgentActivity(timeline),
-        },
-      });
     } finally {
       unsubscribe();
+      controller.abort();
       clearTimeout(timeout);
     }
+
+    const final = await this.getAgentPayloadById(agentId);
+    if (!final) throw new Error(`Agent ${agentId} disappeared while waiting`);
+    const status = outcome === "canceled" ? "idle" : outcome;
+    const lastMessage = this.agentManager.getLastAssistantMessageFromTimeline(timeline);
+    this.emit({
+      type: "run_agent_response",
+      payload: {
+        requestId: msg.requestId,
+        status,
+        final,
+        error: status === "timeout" ? null : resolveWaitForFinishError({ status, final }),
+        lastMessage: status === "timeout" ? null : lastMessage,
+        canceled: outcome === "canceled",
+        finalText: lastMessage ?? "",
+        output: curateAgentActivity(timeline),
+      },
+    });
   }
 
   // Reserve the command before the normal send path can queue, steer, or interrupt.

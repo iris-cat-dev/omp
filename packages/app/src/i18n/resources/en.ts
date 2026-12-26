@@ -305,6 +305,9 @@ export const en = {
       recoverTitle: "Stop was not acknowledged",
       recoverRuntime: "Recover runtime",
       waitingForCleanup: "Stopping the task, waiting for child tasks to clean up…",
+      interruptingTeamLead: "Interrupting only the team lead. Workers continue their tasks…",
+      teamLeadMessageRetained:
+        "Could not confirm that the team lead was interrupted. Your message was saved but not sent. Try again shortly.",
       messageRetained:
         "The task has not stopped, so the new message was not sent. Your message is saved; wait for the task to finish, then retry.",
       taskNotStopped: "The task has not stopped. Wait for cleanup, or recover its runtime.",
