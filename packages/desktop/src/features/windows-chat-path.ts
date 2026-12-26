@@ -2,7 +2,12 @@ import { open, realpath, stat } from "node:fs/promises";
 import type { BigIntStats } from "node:fs";
 import { win32 } from "node:path";
 import { clipboard, dialog, shell, type IpcMainInvokeEvent } from "electron";
-import { isSystemMediaFilePath } from "@omp-desktop/protocol/path-utils";
+import {
+  imagePreviewMimeTypeForExtension,
+  isSystemMediaFilePath,
+  MAX_LOCAL_IMAGE_PREVIEW_BYTES,
+  MAX_LOCAL_TEXT_PREVIEW_BYTES,
+} from "@omp-desktop/protocol/path-utils";
 import { getMainWindowDocumentVersion, getMainWindows } from "../window/main-windows.js";
 import { getWindowsChatPathCopy, type WindowsChatPathCopy } from "./windows-chat-path-copy.js";
 
@@ -86,7 +91,7 @@ function isMissing(error: unknown): boolean {
   return code === "ENOENT" || code === "ENOTDIR";
 }
 
-async function readTextChatPreview(
+async function readChatPreview(
   source: string,
   { target, info }: ResolvedChatPath,
   copy: WindowsChatPathCopy,
@@ -95,21 +100,22 @@ async function readTextChatPreview(
   if (win32.resolve(source).toLowerCase() !== target.toLowerCase()) {
     throw new Error(copy.redirected);
   }
-  if (!info.isFile() || !TEXT_DOCUMENT.test(target)) {
+  const image = imagePreviewMimeTypeForExtension(win32.extname(target)) !== undefined;
+  if (!info.isFile() || (!image && !TEXT_DOCUMENT.test(target))) {
     return { error: "unsupported" as const };
   }
-  const limit = 2 * 1024 * 1024;
-  if (info.size > BigInt(limit)) return { error: "tooLarge" as const };
+  const limit = image ? MAX_LOCAL_IMAGE_PREVIEW_BYTES : MAX_LOCAL_TEXT_PREVIEW_BYTES;
+  if (info.size > limit) return { error: image ? "imageTooLarge" : "tooLarge" } as const;
   const handle = await open(target, "r");
   try {
     const before = await handle.stat({ bigint: true });
     if (!sameFile(info, before)) throw new Error(copy.changed);
-    const buffer = Buffer.allocUnsafe(Number(before.size));
-    const { bytesRead } = await handle.read({ buffer, length: buffer.length, position: 0 });
-    if (bytesRead !== buffer.length || !sameFile(before, await handle.stat({ bigint: true }))) {
+    const bytes = new Uint8Array(Number(before.size));
+    const { bytesRead } = await handle.read({ buffer: bytes, length: bytes.length, position: 0 });
+    if (bytesRead !== bytes.length || !sameFile(before, await handle.stat({ bigint: true }))) {
       throw new Error(copy.changed);
     }
-    return isCurrent() ? { bytes: new Uint8Array(buffer) } : undefined;
+    return isCurrent() ? { bytes } : undefined;
   } finally {
     await handle.close();
   }
@@ -163,7 +169,11 @@ export function createWindowsChatPathHandler(
   return async (
     event: IpcMainInvokeEvent,
     input: unknown,
-  ): Promise<{ bytes: Uint8Array<ArrayBuffer> } | { error: "unsupported" | "tooLarge" } | void> => {
+  ): Promise<
+    | { bytes: Uint8Array<ArrayBuffer> }
+    | { error: "unsupported" | "tooLarge" | "imageTooLarge" }
+    | void
+  > => {
     const { sender, senderFrame } = event;
     const owner = getMainWindows().find((window) => window.webContents === sender);
     if (!owner || !senderFrame || senderFrame !== sender.mainFrame) {
@@ -185,7 +195,7 @@ export function createWindowsChatPathHandler(
     });
     if (!resolved) throw new Error(copy.invalid);
     if (!isCurrent()) return;
-    if (preview === true) return readTextChatPreview(source, resolved, copy, isCurrent);
+    if (preview === true) return readChatPreview(source, resolved, copy, isCurrent);
 
     const kind = classifyChatPath(source, resolved);
     let prompt: ChatPathPrompt;

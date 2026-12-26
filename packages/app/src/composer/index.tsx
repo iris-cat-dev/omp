@@ -1528,11 +1528,8 @@ function ComposerContentImpl({
     [client, composerTarget, cwd, onAttentionPromptSend, serverId, supportsForgeSearch, t],
   );
 
-  const teamSendBehavior = teamSelected
-    ? agentState.provider === "antigravity"
-      ? "interrupt"
-      : "steer"
-    : undefined;
+  const leadSendBehavior = agentState.provider === "antigravity" ? "interrupt" : "steer";
+  const teamSendBehavior = teamSelected ? leadSendBehavior : undefined;
   const activeTurnBehavior =
     teamSendBehavior ?? (appSettings.sendBehavior === "steer" ? "steer" : "interrupt");
 

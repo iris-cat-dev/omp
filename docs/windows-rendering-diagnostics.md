@@ -105,6 +105,26 @@ If changing screens would hide the problem or Settings is unresponsive, use **Vi
 
 ### Reading slow interactions
 
+A slow `keydown` or `input` batch also requests a `slow-input` metadata sample
+(at most once per window per 10 seconds, never overlapping a pending query).
+It arrives after the interaction. `window-events.firstEventEpochMs` marks
+the first event in the batch, `resizeCount` counts resize notifications, and
+`batchDelayMs` measures delay beyond the normal 250 ms coalescing window.
+`poll-delayed` flags periodic callbacks at least 250 ms late. These are timer
+delays, not proof of a blocked thread: sleep and native window loops also
+delay callbacks.
+
+With extended Windows runtime diagnostics, align each native event to local
+logs using `sampleEpochMs + (timeUs - sampleTimeUs) / 1000` from its own
+role. Match source and frame IDs across `paint-to-submit`, `submit-to-ready`,
+`source-imported`/`source-replaced`, `ready-to-ack`, `first-present`,
+`priming-ready` and window-wide `attachment-commit`. New backings and stages
+of at least 32 ms carry `elapsedUs`. These intervals overlap; do not sum them.
+Compare `partialPaints`, `unexpectedCanvasStates`, `pendingStageUs`, fence
+completion versus release, and `lastFlipFrameId` versus `presentedFrameId`
+before and after resizing. A successful flip is not a pixel check. Older
+runtimes omit these fields; absence is not a zero-duration measurement.
+
 The isolated preload observes Event Timing entries of at least 64 ms and browser-reported long tasks (50 ms or more). It does not run a frame loop or attach a key listener. A two-second batch starts only on a qualifying entry. It retains the count and the slowest sample per category: `keydown`, `input`, `pointerdown`, `click`, `filesClick`, `changesClick`, `longtask`. Tree labels use fixed container/row selectors, not the file name or element text. A removed or unrecognizable target can appear as a generic click. Multiple entries can represent the same interaction; counts are not counts of user actions.
 
 Match `startEpochMs` to the marker, not just the JSONL write time. `inputDelayMs` is the interval from the browser's event start to processing; `processingMs` is the interval spent dispatching the event. `durationMs` is the browser's rounded end-to-next-paint timing, not a physical display measurement. The remainder includes work after dispatch and rounding, not necessarily GPU time. A nearby `longtask` suggests renderer-thread contention. `queryElapsedMs` measures the main process's elapsed native query time, **not** input latency. A blocked renderer may deliver a batch late or lose it on navigation or exit. Allow several seconds for the batch to arrive before copying logs.

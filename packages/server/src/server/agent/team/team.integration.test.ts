@@ -2595,6 +2595,12 @@ describe("OMP Team over the Desktop daemon", () => {
     const { client, runtime, antigravity, agentManager } = fixture;
     const profileId = "00000000-0000-4000-8000-000000000032";
     try {
+      const model = "gemini-4-neon";
+      vi.spyOn(antigravity, "fetchCatalog").mockResolvedValue({
+        models: [{ provider: "antigravity", id: model, label: model, isDefault: true }],
+        modes: [],
+        defaultModeId: null,
+      });
       const leadId = await fixture.createLead({
         workers: [{ id: profileId, name: "Antigravity", provider: "antigravity", modelId: null }],
         modelRouting: "manual",
@@ -2609,7 +2615,12 @@ describe("OMP Team over the Desktop daemon", () => {
       await vi.advanceTimersByTimeAsync(31_000);
       expect(agentManager.getAgent(workerId)?.lifecycle).toBe("running");
       await first.finish("First attempt delivered.");
-      await waitForTeam(client, leadId, (view) => worker(view, workerId).phase === "completed");
+      const settled = await waitForTeam(
+        client,
+        leadId,
+        (view) => worker(view, workerId).phase === "completed",
+      );
+      expect(worker(settled, workerId).modelId).toBe(model);
       await vi.advanceTimersByTimeAsync(31_000);
       await agentManager.flush();
       expect(agentManager.getAgent(workerId)).toBeNull();
@@ -2626,6 +2637,7 @@ describe("OMP Team over the Desktop daemon", () => {
         assignment: "Verify the delivery.",
       });
       const second = await antigravity.turn(workerId, 2);
+      expect(second.config.model).toBe(model);
       expect(agentManager.getAgent(workerId)?.persistence?.sessionId).toBe(sessionId);
       expect(second.prompt).toContain("Verify the delivery.");
       await getTeam(client, { op: "cancelWorker", leadId, workerId });

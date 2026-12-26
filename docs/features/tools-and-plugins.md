@@ -105,7 +105,7 @@ The editor fits images to the canvas when they open. Zoom in and scroll to inspe
 
 The editor supports points, rectangles, arrows, freehand strokes, editable numbered notes, annotation movement, rectangle resizing, and undo/redo. Replacing or removing an image clears incompatible annotations and history after confirmation. Failed submissions preserve edits in the open editor; in-progress editor drafts are not persisted across a renderer reload. Completed manual feedback cards are saved with the composer draft, including their body, requested changes, notes, and local references to both images.
 
-The original and annotated preview are saved as separate binary image attachments. The imported original keeps its exact file bytes; the preview is generated separately.
+The original and annotated preview are saved as separate binary image attachments. Imported or dropped files and pasted images up to 8 MiB keep their exact bytes. For larger clipboard images (up to 128 MiB), the editor compresses the image locally to JPEG without cropping or resizing. The compressed image becomes the original for annotation and submission. The editor rejects the paste if it cannot fit within 8 MiB. The 8 MiB input limit still applies to file imports and drops.
 
 For a failed submission, search the desktop application log (`main.log`) or the web browser console for `[visual-feedback] Submit failed`. The entry identifies the failed step and includes image dimensions and byte counts, annotation count, and recognized error names, codes, or validation fields. It does not include feedback text, annotation notes, image contents, or local paths.
 

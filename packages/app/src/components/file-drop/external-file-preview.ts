@@ -1,5 +1,8 @@
-import { MAX_WORKSPACE_FILE_BYTES } from "@omp-desktop/protocol/messages";
-import { imagePreviewMimeTypeForExtension } from "@omp-desktop/protocol/path-utils";
+import {
+  imagePreviewMimeTypeForExtension,
+  MAX_LOCAL_IMAGE_PREVIEW_BYTES,
+  MAX_LOCAL_TEXT_PREVIEW_BYTES,
+} from "@omp-desktop/protocol/path-utils";
 import { WORKSPACE_FILE_DRAG_MIME } from "@/attachments/workspace-file-drag";
 import {
   decodePreviewText,
@@ -7,7 +10,6 @@ import {
   type LegacyTextEncoding,
 } from "@/file-pane/text-preview-encoding";
 
-export const EXTERNAL_FILE_PREVIEW_MAX_BYTES = 2 * 1024 * 1024;
 const TEXT_SAMPLE_BYTES = 8 * 1024;
 
 export type ExternalFilePreviewError =
@@ -59,12 +61,13 @@ export async function readExternalPreviewFile(
     const dot = file.name.lastIndexOf(".");
     const mimeType = dot > 0 ? imagePreviewMimeTypeForExtension(file.name.slice(dot)) : undefined;
     if (mimeType) {
-      if (file.size > MAX_WORKSPACE_FILE_BYTES) return { status: "error", error: "imageTooLarge" };
+      if (file.size > MAX_LOCAL_IMAGE_PREVIEW_BYTES)
+        return { status: "error", error: "imageTooLarge" };
       // The OS can omit or mislabel File.type. Set the decoder MIME without reading or copying bytes.
       const blob = file.type === mimeType ? file : file.slice(0, file.size, mimeType);
       return { status: "ready", kind: "image", blob };
     }
-    if (file.size > EXTERNAL_FILE_PREVIEW_MAX_BYTES) return { status: "error", error: "tooLarge" };
+    if (file.size > MAX_LOCAL_TEXT_PREVIEW_BYTES) return { status: "error", error: "tooLarge" };
 
     const sample = await file.slice(0, TEXT_SAMPLE_BYTES).arrayBuffer();
     if (!isCurrent()) return null;

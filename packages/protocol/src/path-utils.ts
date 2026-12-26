@@ -24,7 +24,11 @@ export function isSystemMediaFilePath(filePath: string): boolean {
   return dot !== -1 && SYSTEM_MEDIA_FILE_EXTENSIONS[filePath.slice(dot).toLowerCase()] === true;
 }
 
-/** Formats served directly to the workspace and local-drop image viewers. */
+// Local previews must enforce the same limits before desktop IPC and on file drops.
+export const MAX_LOCAL_IMAGE_PREVIEW_BYTES = 16 * 1024 * 1024;
+export const MAX_LOCAL_TEXT_PREVIEW_BYTES = 2 * 1024 * 1024;
+
+/** Formats served directly to the workspace and local image viewers. */
 export function imagePreviewMimeTypeForExtension(extension: string): string | undefined {
   switch (extension.toLowerCase()) {
     case ".apng":

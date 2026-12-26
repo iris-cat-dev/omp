@@ -73,14 +73,17 @@ export interface TeamLeaderSpec {
   modelId: string | null;
   thinkingOptionId: string | null;
 }
-type WorkerSpeedCheck = () => Promise<void>;
+interface WorkerLaunch {
+  resolvedModelId?: string;
+  verifySpeed?: () => Promise<void>;
+}
 
 export interface TeamRuntime {
   leaderModel(leadId: string): Promise<string | null>;
   leaderSpec?(leadId: string): Promise<TeamLeaderSpec | null>;
   isProviderAvailable?(provider: TeamWorkerProvider): Promise<boolean>;
   supportsAccountSelection?(): boolean;
-  openWorker(ticket: TeamWorkerTicket, worker: TeamWorker): Promise<WorkerSpeedCheck | void>;
+  openWorker(ticket: TeamWorkerTicket, worker: TeamWorker): Promise<WorkerLaunch | void>;
   streamWorker(
     ticket: TeamWorkerTicket,
     assignment: string,
@@ -200,7 +203,7 @@ function recordNotifications(cycle: TeamCycle, { urgentSeq, failureRevision }: N
 export class TeamService {
   private readonly listeners = new Set<ChangeListener>();
   private readonly workerTickets = new Map<string, TeamWorkerTicket>();
-  private readonly registrations = new Map<TeamWorkerTicket, Promise<WorkerSpeedCheck | void>>();
+  private readonly registrations = new Map<TeamWorkerTicket, Promise<WorkerLaunch | void>>();
   private readonly leadTurns = new Map<string, LeadTurn>();
   private readonly reviews = new Map<string, ReviewTicket>();
   private readonly kickQueue = new Map<string, { again: boolean }>();
@@ -543,31 +546,28 @@ export class TeamService {
         return true;
       }
       cycle.error = error;
-      if (error && (turn.review === "notifications" || turn.review === "collaboration")) {
-        if (!cycle.workers.length) cycle.phase = "ready";
-        return true;
-      }
       if (error) {
-        // No dispatch means there is no work to pause or require the user to stop.
-        cycle.phase = cycle.workers.length ? "pausing" : "ready";
-        cycle.pauseIntent = cycle.workers.length ? "pause" : null;
+        if (!cycle.workers.length) {
+          cycle.phase = "ready";
+          cycle.pauseIntent = null;
+        } else if (turn.review !== "notifications" && turn.review !== "collaboration") {
+          cycle.phase = "pausing";
+          cycle.pauseIntent = "pause";
+        }
         return true;
       }
       if (turn.review === "results")
         cycle.reviewedRevision = Math.max(cycle.reviewedRevision, turn.revision);
+      if (hasUnfinishedWorkers(cycle)) return true;
       const gate = reviewGateStatus(cycle);
-      if (finish && !hasUnfinishedWorkers(cycle) && (!gate || gate.state === "passed")) {
+      if (finish && (!gate || gate.state === "passed")) {
         cycle.phase = "completed";
         cycle.summary = finish.summary;
-      } else if (turn.awaitingUser && !hasUnfinishedWorkers(cycle)) {
+      } else if (turn.awaitingUser) {
         cycle.phase = "awaiting_user";
       } else if (!cycle.workers.length) {
         cycle.phase = "ready";
-      } else if (
-        turn.review === "results" &&
-        !hasUnfinishedWorkers(cycle) &&
-        cycle.resultRevision === cycle.reviewedRevision
-      ) {
+      } else if (turn.review === "results" && cycle.resultRevision === cycle.reviewedRevision) {
         cycle.phase = "paused";
         cycle.error =
           "The leader finished reviewing without ending the Team or requesting user input. Continue to review again, or stop the Team.";
@@ -1311,23 +1311,24 @@ export class TeamService {
   private async runWorker(
     ticket: TeamWorkerTicket,
     worker: TeamWorker,
-    open: Promise<WorkerSpeedCheck | void>,
+    open: Promise<WorkerLaunch | void>,
     cycleAtLaunch: TeamCycle,
   ): Promise<void> {
     let phase: "completed" | "failed" | "canceled" = "failed";
     let turnCompleted = false;
     let summary = "";
     let error: string | null = "Worker finished without a result";
-    let verifySpeed: WorkerSpeedCheck | void;
+    let launch: WorkerLaunch | void;
     let speedWarning: string | null = null;
     try {
       const { requestedSpeed } = worker;
       try {
-        verifySpeed = await open;
+        launch = await open;
       } finally {
         this.registrations.delete(ticket);
       }
       if (!this.hasWorkerTicket(worker.id, ticket)) return;
+      const { verifySpeed, resolvedModelId } = launch ?? {};
       if (requestedSpeed && !verifySpeed)
         throw new Error(`Worker speed was not confirmed: ${worker.requestedSpeed}`);
       const workerProvider = worker.provider ?? "omp";
@@ -1424,6 +1425,7 @@ export class TeamService {
               )
                 return false;
               current.phase = "running";
+              if (current.modelId === null && resolvedModelId) current.modelId = resolvedModelId;
               if (requestedSpeed) current.effectiveSpeed = requestedSpeed;
               return true;
             });

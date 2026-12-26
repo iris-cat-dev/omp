@@ -11,7 +11,7 @@ const en = {
   removeImage: "Remove image",
   emptyTitle: "Show exactly what you mean",
   emptyDescription:
-    "Import, paste, or drop a PNG, JPEG, or WebP image (up to 8 MB), or take a screenshot. You can also submit text only.",
+    "Import or drop a PNG, JPEG, or WebP image (up to 8 MiB). Larger pasted images are compressed automatically. You can also take a screenshot or submit text only.",
   select: "Select / move",
   point: "Point",
   rectangle: "Rectangle",
@@ -44,7 +44,7 @@ const en = {
   replaced: "Image changed. Annotations and annotation history were cleared.",
   maxAnnotations: "You can add up to 200 annotations.",
   invalidImage:
-    "Use a valid PNG, JPEG, or WebP image, up to 8 MB, 32768 pixels per side, and 33.5 megapixels in total.",
+    "Use a valid PNG, JPEG, or WebP image up to 32768 pixels per side and 33.5 megapixels total. The limit is 8 MiB after compression for pasted images (128 MiB before compression) and 8 MiB for files.",
   imageLoadError:
     "This image could not be decoded. Import another image or remove it to continue with text only.",
   previewError: "Could not export the annotated image. Try a smaller image.",
@@ -67,7 +67,7 @@ const zhCN: Translations = {
   removeImage: "移除图片",
   emptyTitle: "直观表达你的想法",
   emptyDescription:
-    "导入、粘贴或拖入 PNG、JPEG 或 WebP 图片（最大 8 MB），也可以截屏或仅提交文字。",
+    "导入或拖入 PNG、JPEG 或 WebP 图片（最大 8 MiB）。粘贴大图时会自动压缩。也可以截屏或仅提交文字。",
   select: "选择 / 移动",
   point: "标记点",
   rectangle: "矩形",
@@ -98,7 +98,7 @@ const zhCN: Translations = {
   replaced: "图片已更换，标注及其历史已清空。",
   maxAnnotations: "最多可添加 200 个标注。",
   invalidImage:
-    "请使用有效的 PNG、JPEG 或 WebP 图片，大小不超过 8 MB，每边不超过 32768 像素，总像素不超过 3350 万。",
+    "请使用有效的 PNG、JPEG 或 WebP 图片，每边不超过 32768 像素，总像素不超过 3350 万。导入或拖入上限为 8 MiB，粘贴上限为 128 MiB，压缩后须在 8 MiB 以内。",
   imageLoadError: "无法解码此图片。请导入其他图片，或移除图片后继续编辑文字。",
   previewError: "无法导出标注图片，请尝试较小的图片。",
   captureError: "无法截取屏幕。",

@@ -66,6 +66,7 @@ interface RecordedAcpSession {
   newRequest: NewSessionRequest;
   prompts: Array<{
     request: PromptRequest;
+    model: string;
     finish: (text: string) => void;
     cancel: () => void;
     canceled: boolean;
@@ -83,6 +84,7 @@ describe("Antigravity CLI (agy) as Team Leader via real stdio MCP bridge", () =>
   let acpSessions: RecordedAcpSession[];
   let reopened: LoadSessionRequest[];
   let resumed: ResumeSessionRequest[];
+  let acpDefaultModel: string;
   let sessionSeq = 0;
 
   async function setUpTeam() {
@@ -90,6 +92,7 @@ describe("Antigravity CLI (agy) as Team Leader via real stdio MCP bridge", () =>
     acpSessions = [];
     reopened = [];
     resumed = [];
+    acpDefaultModel = "gemini-4-neon";
     sessionSeq = 0;
     root = await mkdtemp(join(tmpdir(), "agy-team-lead-"));
     vi.mocked(resolveAgyExecutable).mockResolvedValue(join(root, "fake-agy"));
@@ -101,7 +104,7 @@ describe("Antigravity CLI (agy) as Team Leader via real stdio MCP bridge", () =>
     });
 
     vi.mocked(openAcpProcess).mockImplementation(async ({ app }) => {
-      let model = "gemini-4-neon";
+      let model = acpDefaultModel;
       let thinking = "medium";
       let memberSession = false;
       function configOptions(): SessionConfigOption[] {
@@ -173,6 +176,7 @@ describe("Antigravity CLI (agy) as Team Leader via real stdio MCP bridge", () =>
           >();
           const entry = {
             request: params,
+            model,
             canceled: false,
             finish: (text: string) => done.resolve({ kind: "reply", text }),
             cancel: () => {
@@ -375,6 +379,99 @@ describe("Antigravity CLI (agy) as Team Leader via real stdio MCP bridge", () =>
     agentManager.setPaseoToolsEnabled(false);
     await agentManager.createAgent({ provider: "antigravity", cwd: root }, undefined, {});
     expect(acpSessions.at(-1)?.newRequest.mcpServers).toEqual([]);
+  });
+
+  async function startWorkerAndUnload(modelId: string | null) {
+    const setup: TeamSetup = {
+      workers: [{ id: INHERIT_PROFILE_ID, name: "Reader", provider: "antigravity", modelId }],
+      modelRouting: "manual",
+    };
+    await agentManager.createAgent(
+      {
+        provider: "antigravity",
+        cwd: root,
+        model: "gemini-4-neon",
+        featureValues: { workflow_mode: "team", team_setup: setup },
+      },
+      LEAD_ID,
+      { workspaceId: WORKSPACE_ID, persistSession: true, sourceKind: "user" },
+    );
+    await teamService.admitLead(LEAD_ID, "lead-turn", "Check the notes.", { sourceKind: "user" });
+    const [{ workerId }] = await teamService.dispatch(LEAD_ID, [
+      {
+        key: "read",
+        name: "Reader",
+        assignment: "Read the notes.",
+        dependsOn: [],
+        files: [],
+        readOnly: true,
+      },
+    ]);
+    await vi.waitFor(() => expect(acpSessions[1]?.prompts).toHaveLength(1));
+    const session = acpSessions[1]!;
+    session.prompts[0]!.finish("Read the notes.");
+    await vi.waitFor(async () => {
+      expect((await teamService.workerRole(LEAD_ID, workerId))?.phase).toBe("completed");
+    });
+    await agentManager.closeAgent(workerId, { teamCleanup: true });
+    return { workerId, session };
+  }
+
+  async function verifyFollowup(workerId: string, session: RecordedAcpSession, model: string) {
+    await teamService.followup(LEAD_ID, workerId, "verify", "Verify the notes.");
+    await vi.waitFor(() => expect(session.prompts).toHaveLength(2));
+    expect(reopened[0]?.sessionId).toBe(session.sessionId);
+    expect(session.prompts[1]!.model).toBe(model);
+    session.prompts[1]!.finish("Verified.");
+    await vi.waitFor(async () => {
+      expect(await teamService.workerRole(LEAD_ID, workerId)).toMatchObject({
+        phase: "completed",
+        modelId: model,
+      });
+    });
+    expect((await teamService.get(LEAD_ID))?.setup.workers[0]?.modelId).toBeNull();
+  }
+
+  test.each([
+    { reason: "unavailable", exitCode: 1, stdout: "" },
+    { reason: "stale", exitCode: 0, stdout: "retired-model\tRetired" },
+  ])("pins the ACP Worker model when the CLI catalog is $reason", async ({ exitCode, stdout }) => {
+    vi.mocked(listAgyModels).mockResolvedValue({ exitCode, stdout, stderr: "" });
+    const { workerId, session } = await startWorkerAndUnload(null);
+    expect(session.prompts[0]!.model).toBe("gemini-4-neon");
+    expect((await teamService.workerRole(LEAD_ID, workerId))?.modelId).toBe("gemini-4-neon");
+    acpDefaultModel = "gemini-4-carbon";
+    await verifyFollowup(workerId, session, "gemini-4-neon");
+  });
+
+  test("backfills a legacy default Worker from its last ACP model, not its stale config", async () => {
+    const { workerId, session } = await startWorkerAndUnload(null);
+    expect(session.prompts[0]!.model).toBe("gemini-4-carbon");
+    await teamService.store.update(LEAD_ID, ({ cycle }) => {
+      cycle!.workers[0]!.modelId = null;
+      return true;
+    });
+    await agentStorage.updateRecord(workerId, (record) => ({
+      ...record,
+      config: { ...record.config, model: "retired-model" },
+    }));
+    await verifyFollowup(workerId, session, "gemini-4-carbon");
+  });
+
+  test("rejects a conflicting saved model before reopening an explicit Worker", async () => {
+    const { workerId } = await startWorkerAndUnload("gemini-4-neon");
+    await agentStorage.updateRecord(workerId, (record) => ({
+      ...record,
+      config: { ...record.config, model: "gemini-4-carbon" },
+    }));
+    await teamService.followup(LEAD_ID, workerId, "verify", "Verify the notes.");
+    await vi.waitFor(async () => {
+      expect(await teamService.workerRole(LEAD_ID, workerId)).toMatchObject({
+        phase: "failed",
+        error: expect.stringContaining("Worker persistence does not match"),
+      });
+    });
+    expect(reopened).toHaveLength(0);
   });
 
   test("dispatches mixed Workers over the Antigravity Lead MCP bridge and completes the cycle", async () => {

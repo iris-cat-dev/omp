@@ -9,6 +9,7 @@ const QUEUE_BYTES = 512 * 1024;
 const POLL_MS = 30_000;
 const QUERY_TIMEOUT_MS = 5_000;
 const EVENT_COALESCE_MS = 250;
+const SLOW_INPUT_SAMPLE_INTERVAL_MS = 10_000;
 const SHUTDOWN_TIMEOUT_MS = 2_000;
 
 type Metadata = Record<string, unknown>;
@@ -185,6 +186,8 @@ interface ObservedWindow {
   unsupported: boolean;
   listeners: Array<() => void>;
   reasons: Set<string>;
+  resizeCount: number;
+  nextInputSampleAt: number;
   eventTimer: NodeJS.Timeout | undefined;
   eventSequences: Map<string, string>;
 }
@@ -314,6 +317,21 @@ const NATIVE_BOOLEANS = [
 const NATIVE_IDS = [
   "seq",
   "timeUs",
+  "elapsedUs",
+  "sampleTimeUs",
+  "sampleEpochMs",
+  "damageSourceId",
+  "fullPaints",
+  "partialPaints",
+  "emptyPaints",
+  "unexpectedCanvasStates",
+  "unconsumedFrames",
+  "pendingStageUs",
+  "fenceCompletedValue",
+  "releaseValue",
+  "lastFlipSourceId",
+  "lastFlipFrameId",
+  "lastFlipTimeUs",
   "identity",
   "sourceId",
   "frameId",
@@ -394,8 +412,13 @@ export class RenderingDiagnostics {
   constructor(private readonly options: RenderingDiagnosticsOptions) {
     this.enabled = options.enabled;
     this.writer = new RenderingJsonlWriter(options);
+    let previousPoll = performance.now();
     this.timer = this.enabled
       ? setInterval(() => {
+          const now = performance.now();
+          const delayMs = Math.round(now - previousPoll - POLL_MS);
+          previousPoll = now;
+          if (delayMs >= EVENT_COALESCE_MS) void this.record("poll-delayed", { delayMs });
           for (const state of this.windows.values()) this.sample(state, "periodic");
         }, POLL_MS)
       : undefined;
@@ -475,6 +498,15 @@ export class RenderingDiagnostics {
       }
     }
     if (Object.keys(timings).length) void this.record("renderer-slow", { timings }, state);
+    // The renderer sends a delayed batch. Collect recent native history, not
+    // a claim that the current frame was the one displayed during the input.
+    if (timings.keydown || timings.input) {
+      const now = performance.now();
+      if (now >= state.nextInputSampleAt && !state.pending && !state.unsupported) {
+        state.nextInputSampleAt = now + SLOW_INPUT_SAMPLE_INTERVAL_MS;
+        this.sample(state, "slow-input");
+      }
+    }
   }
 
   observeWindow(window: BrowserWindow): void {
@@ -488,6 +520,8 @@ export class RenderingDiagnostics {
       unsupported: false,
       listeners: [],
       reasons: new Set(),
+      resizeCount: 0,
+      nextInputSampleAt: 0,
       eventTimer: undefined,
       eventSequences: new Map(),
     };
@@ -526,6 +560,7 @@ export class RenderingDiagnostics {
         state.documentId += 1n;
         state.unsupported = false;
         state.eventSequences.clear();
+        state.nextInputSampleAt = 0;
         this.scheduleEvent(state, "document-started");
       },
     );
@@ -601,12 +636,22 @@ export class RenderingDiagnostics {
   private scheduleEvent(state: ObservedWindow, reason: string): void {
     if (this.stopped || !state.window) return;
     state.reasons.add(reason);
+    if (reason === "resize") state.resizeCount++;
     if (state.eventTimer) return;
+    const firstEventEpochMs = Date.now();
+    const started = performance.now();
     state.eventTimer = setTimeout(() => {
       state.eventTimer = undefined;
       const events = [...state.reasons];
       state.reasons.clear();
-      void this.record("window-events", { events, ...this.windowMetadata(state) }, state);
+      const resizeCount = state.resizeCount;
+      state.resizeCount = 0;
+      const batchDelayMs = Math.max(0, Math.round(performance.now() - started - EVENT_COALESCE_MS));
+      void this.record(
+        "window-events",
+        { events, firstEventEpochMs, batchDelayMs, resizeCount, ...this.windowMetadata(state) },
+        state,
+      );
       this.sample(state, "lifecycle");
     }, EVENT_COALESCE_MS);
     state.eventTimer.unref();

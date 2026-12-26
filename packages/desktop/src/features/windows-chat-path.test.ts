@@ -100,6 +100,25 @@ describe("Windows chat path opener", () => {
     expect(dialog.showMessageBox).not.toHaveBeenCalled();
   });
 
+  it("previews a workspace-external PNG as binary data without launching it", async () => {
+    const png = await fs.readFile(new URL("../../assets/64x64.png", import.meta.url));
+    const target = path.join(fixture, "Downloads", "海滩 全景.PNG");
+    await fs.writeFile(target, png);
+    const result = await handle(event, { path: toWindows(target), preview: true });
+    expect(result).toEqual({ bytes: new Uint8Array(png) });
+    expect(shell.openPath).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["photo.webp", 16, "imageTooLarge"],
+    ["notes.txt", 2, "tooLarge"],
+  ] as const)("rejects %s above its preview limit before reading it", async (name, mib, error) => {
+    const target = await file(`Downloads/${name}`);
+    await fs.truncate(toDisk(target), mib * 1024 * 1024 + 1);
+    expect(await handle(event, { path: target, preview: true })).toEqual({ error });
+    expect(fs.open).not.toHaveBeenCalled();
+  });
+
   it("does not expose installer bytes through preview", async () => {
     const target = await file("Downloads/installer.exe");
     expect(await handle(event, { path: target, preview: true })).toEqual({ error: "unsupported" });

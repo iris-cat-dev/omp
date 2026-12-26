@@ -21,7 +21,7 @@ import { TurnMetricContributions, useTurnMetricContributions } from "@/plugins/t
 import type { RegisteredPluginContribution } from "@/plugins/registry";
 import type { Theme } from "@/styles/theme";
 import { isMousePointerEvent } from "@/utils/device-input";
-import { formatDuration } from "@/utils/time";
+import { formatTurnDuration } from "./turn-duration";
 import { getCompletedTurnOutputRate, TurnOutputSpeedValue } from "./turn-output-speed";
 import { deriveTurnTokenStats } from "./turn-token-stats";
 
@@ -29,22 +29,6 @@ const ThemedClock = withUnistyles(Clock);
 const ThemedChevron = withUnistyles(ChevronDown);
 const mutedIcon = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 const PREVIEW_CLOSE_DELAY_MS = 150;
-
-function formatElapsed(ms: number, locale: string, unitDisplay: "narrow" | "long"): string {
-  // Use the short h/m/s notation on Chinese footers; the panel spells out the localized units.
-  const unitLocale = unitDisplay === "narrow" && locale.startsWith("zh") ? "en" : locale;
-  if (ms > 0 && ms < 1000) {
-    const milliseconds = new Intl.NumberFormat(unitLocale, {
-      style: "unit",
-      unit: "millisecond",
-      unitDisplay,
-    }).format(Math.max(1, Math.floor(ms)));
-    return ms < 1 ? `<${milliseconds}` : milliseconds;
-  }
-  return formatDuration(ms, (value, unit) =>
-    new Intl.NumberFormat(unitLocale, { style: "unit", unit, unitDisplay }).format(value),
-  );
-}
 
 interface TurnStatsSummaryProps {
   durationMs?: number;
@@ -78,9 +62,9 @@ export const TurnStatsSummary = memo(function TurnStatsSummary({
   const elapsed = useMemo(
     () =>
       durationMs !== undefined && Number.isFinite(durationMs) && durationMs >= 0
-        ? formatElapsed(durationMs, locale, "narrow")
+        ? formatTurnDuration(durationMs, locale, "narrow", t)
         : null,
-    [durationMs, locale],
+    [durationMs, locale, t],
   );
   const completed = completedAt && Number.isFinite(completedAt.getTime()) ? completedAt : undefined;
   const { metrics, overridesOutputSpeed } = useTurnMetricContributions(metricProps?.hostId);
@@ -308,7 +292,7 @@ function TurnStatsPanel({
         ) : null}
         {durationMs !== undefined ? (
           <StatsRow label={t("agentStream.turnMetadata.elapsedTime", { defaultValue: "Duration" })}>
-            {formatElapsed(durationMs, locale, "long")}
+            {formatTurnDuration(durationMs, locale, "long", t)}
           </StatsRow>
         ) : null}
         {tokenTotalLabel || tokens ? (
