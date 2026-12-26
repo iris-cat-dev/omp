@@ -65,7 +65,11 @@ Opening a sidebar conversation preserves existing tabs in that project. Its draf
 
 A workspace without a conversation opens its own overview rather than showing a sibling conversation. The overview shows name, branch, changes, **New conversation**, and **View changes**. On desktop splits, changes open **Changes** in the side panel once per overview tab. A draft already containing text/attachments is focused instead; untouched drafts become the overview, so repeated clicks do not stack tabs. Titled empty workspaces (including those from `create_workspace`) retain titled sidebar rows; only untitled drafts are **New workspace**.
 
-Archiving closes only that conversation's tabs, without creating drafts or relabeling surviving entries. Another focused conversation in the same project stays focused and navigation uses its owner. Workspace-open intents are page-scoped so consumed parent-route intents cannot reopen archived conversations elsewhere. Notification navigation likewise reveals/adds in the owning project while preserving tabs, order, and splits, never changing ownership.
+The sidebar hides a conversation while its archive request is pending. Its tabs stay open until the server confirms the archive. On failure the conversation returns to the sidebar; a batch closes tabs only for successful items.
+
+Confirmation closes and unpins that conversation across workspaces on the same server, including on other subscribed clients. Other conversations keep their names and focus. Closing the last conversation leaves the new-tab page instead of creating a draft. You can still reopen an archived conversation from history.
+
+Workspace-open intents are page-scoped so consumed parent-route intents cannot reopen archived conversations elsewhere. Notification navigation likewise reveals/adds in the owning project while preserving tabs, order, and splits, never changing ownership.
 
 ## Empty workspaces and drafts
 

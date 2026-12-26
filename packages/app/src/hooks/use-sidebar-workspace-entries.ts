@@ -10,6 +10,7 @@ import {
   type SidebarWorkspacePlacement,
   type SidebarWorkspaceSession,
 } from "./sidebar-workspaces-view-model";
+import { usePendingArchiveAgentIdsByServer } from "./use-archive-agent";
 
 const EMPTY_ENTRIES = new Map<string, SidebarWorkspaceEntry>();
 const EMPTY_SESSIONS: SidebarWorkspaceSession[] = [];
@@ -29,6 +30,7 @@ export function useSidebarWorkspaceEntries(
       enabled ? selectSidebarWorkspaceSessions(state.sessions, serverIds) : EMPTY_SESSIONS,
     areSidebarWorkspaceSessionsEqual,
   );
+  const pendingArchiveIdsByServer = usePendingArchiveAgentIdsByServer(serverIds, enabled);
   const pendingCreateAttempts = useCreateFlowStore((state) =>
     enabled ? state.pendingByDraftId : EMPTY_PENDING_CREATE_ATTEMPTS,
   );
@@ -48,10 +50,11 @@ export function useSidebarWorkspaceEntries(
     const entries = buildSidebarWorkspaceEntries({
       placements,
       sessions,
+      pendingArchiveIdsByServer,
       pendingCreateAttempts,
       previousEntries: previousEntriesRef.current,
     });
     previousEntriesRef.current = entries;
     return entries;
-  }, [enabled, pendingCreateAttempts, placements, sessions]);
+  }, [enabled, pendingArchiveIdsByServer, pendingCreateAttempts, placements, sessions]);
 }

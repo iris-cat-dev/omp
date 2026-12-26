@@ -146,6 +146,14 @@ describe("workspace message schemas", () => {
     });
   });
 
+  test("preserves confirmed archive timestamps and accepts legacy agent removals", () => {
+    const removal = { kind: "remove", agentId: "agent-1" };
+    for (const payload of [removal, { ...removal, archivedAt: "2026-04-04T00:00:00.000Z" }]) {
+      const message = { type: "agent_update", payload };
+      expect(SessionOutboundMessageSchema.parse(message)).toEqual(message);
+    }
+  });
+
   test("parses agent_update without project placement", () => {
     const result = SessionOutboundMessageSchema.safeParse({
       type: "agent_update",

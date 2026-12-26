@@ -253,6 +253,24 @@ export function createAgentUpdatesService(deps: AgentUpdatesServiceDeps): AgentU
     return subscription !== null;
   }
 
+  function projectedRemoval(
+    agent: AgentSnapshotPayload,
+    project: ProjectPlacementPayload | null,
+    filter?: AgentUpdatesFilter,
+  ): AgentUpdatePayload {
+    // A removal can evict a stale entry even outside the current scope. Only
+    // disclose the archive to clients otherwise allowed to see this agent.
+    if (
+      agent.archivedAt &&
+      deps.isProviderVisibleToClient(agent.provider) &&
+      (!filter ||
+        matchesAgentUpdatesFilter({ agent, project, filter: { ...filter, includeArchived: true } }))
+    ) {
+      return { kind: "remove", agentId: agent.id, archivedAt: agent.archivedAt };
+    }
+    return { kind: "remove", agentId: agent.id };
+  }
+
   async function emitStoredRecord(record: StoredAgentRecord): Promise<AgentSnapshotPayload> {
     const payload = deps.buildStoredAgentPayload(record);
     const sub = subscription;
@@ -266,7 +284,7 @@ export function createAgentUpdatesService(deps: AgentUpdatesServiceDeps): AgentU
     if (!project && !deps.includeProjectlessAgents) {
       bufferOrEmit(
         sub,
-        sequence(sub, { kind: "remove", agentId: payload.id }, null, null, payload.id),
+        sequence(sub, projectedRemoval(payload, null, sub.filter), null, null, payload.id),
       );
       return payload;
     }
@@ -286,10 +304,7 @@ export function createAgentUpdatesService(deps: AgentUpdatesServiceDeps): AgentU
               agent: payload,
               project,
             }
-          : {
-              kind: "remove",
-              agentId: payload.id,
-            },
+          : projectedRemoval(payload, project, sub.filter),
         payload,
         project,
         payload.id,
@@ -309,7 +324,7 @@ export function createAgentUpdatesService(deps: AgentUpdatesServiceDeps): AgentU
         if (!project && !deps.includeProjectlessAgents) {
           bufferOrEmit(
             sub,
-            sequence(sub, { kind: "remove", agentId: payload.id }, null, null, payload.id),
+            sequence(sub, projectedRemoval(payload, null, sub.filter), null, null, payload.id),
           );
         } else {
           const matches = matchesAgentUpdatesFilter({
@@ -338,10 +353,7 @@ export function createAgentUpdatesService(deps: AgentUpdatesServiceDeps): AgentU
               sub,
               sequence(
                 sub,
-                {
-                  kind: "remove",
-                  agentId: payload.id,
-                },
+                projectedRemoval(payload, project, sub.filter),
                 payload,
                 project,
                 payload.id,

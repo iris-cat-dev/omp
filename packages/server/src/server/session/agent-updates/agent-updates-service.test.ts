@@ -518,17 +518,16 @@ describe("emitStoredRecord", () => {
     expect(h.agentUpdates()).toEqual([{ kind: "remove", agentId: "a" }]);
   });
 
-  test("emits a remove when the record no longer matches the filter", async () => {
+  test("reports the confirmed archive timestamp to active-only subscribers", async () => {
     const h = buildHarness();
     h.service.beginSubscription({ subscriptionId: "sub", filter: { includeArchived: false } });
     h.service.flushBootstrapped("sub");
-    h.register(
-      makeAgentPayload({ id: "a", workspaceId: "ws-1", archivedAt: "2026-03-02T00:00:00.000Z" }),
-    );
+    const archivedAt = "2026-03-02T00:00:00.000Z";
+    h.register(makeAgentPayload({ id: "a", workspaceId: "ws-1", archivedAt }));
 
     await h.service.emitStoredRecord(h.stored("a"));
 
-    expect(h.agentUpdates()).toEqual([{ kind: "remove", agentId: "a" }]);
+    expect(h.agentUpdates()).toEqual([{ kind: "remove", agentId: "a", archivedAt }]);
   });
 
   test("returns the payload but emits nothing when there is no subscription", async () => {
@@ -540,6 +539,41 @@ describe("emitStoredRecord", () => {
     expect(payload.id).toBe("a");
     expect(h.agentUpdates()).toEqual([]);
   });
+});
+
+test("live and stored archive updates retain their timestamp without project placement", async () => {
+  const h = buildHarness();
+  h.service.beginSubscription({ subscriptionId: "sub", filter: { workspaceIds: ["ws-1"] } });
+  const archivedAt = "2026-03-02T00:00:00.000Z";
+  h.register(makeAgentPayload({ id: "live", workspaceId: "ws-1", archivedAt }), null);
+  h.register(makeAgentPayload({ id: "stored", workspaceId: "ws-1", archivedAt }), null);
+
+  await h.service.forwardLiveAgent(h.managed("live"));
+  await h.service.forwardStoredRecord(h.stored("stored"));
+  h.service.flushBootstrapped("sub");
+
+  expect(h.agentUpdates()).toEqual([
+    { kind: "remove", agentId: "live", archivedAt },
+    { kind: "remove", agentId: "stored", archivedAt },
+  ]);
+});
+
+test("removals outside the subscription or provider scope do not expose archive state", async () => {
+  const h = buildHarness();
+  h.service.beginSubscription({ subscriptionId: "sub", filter: { workspaceIds: ["ws-1"] } });
+  h.service.flushBootstrapped("sub");
+  h.setProviderVisible((provider) => provider === "codex");
+  const archivedAt = "2026-03-02T00:00:00.000Z";
+  h.register(makeAgentPayload({ id: "other", workspaceId: "ws-2", archivedAt }));
+  h.register(makeAgentPayload({ id: "hidden", workspaceId: "ws-1", provider: "pi", archivedAt }));
+
+  await h.service.forwardLiveAgent(h.managed("other"));
+  await h.service.forwardStoredRecord(h.stored("hidden"));
+
+  expect(h.agentUpdates()).toEqual([
+    { kind: "remove", agentId: "other" },
+    { kind: "remove", agentId: "hidden" },
+  ]);
 });
 
 describe("bootstrap buffering", () => {

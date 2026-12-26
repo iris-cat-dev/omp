@@ -12,10 +12,15 @@ import {
   buildWorkspaceAttachmentScopeKey,
   useWorkspaceAttachmentsStore,
 } from "@/attachments/workspace-attachments-store";
+import { layoutKeyScopeForServer } from "@/workspace-tabs/model";
 import { ensureProjectLayoutsMigrated } from "@/workspace-tabs/project-scope";
 import { isWorkspaceSidePanelToolTarget } from "@/workspace-tabs/side-panel-target";
 import { isDraftTabInUse } from "@/workspace/draft-tab-usage";
 import { useWorkspaceDraftSubmissionStore } from "@/stores/workspace-draft-submission-store";
+import {
+  captureWorkspaceTabCleanup,
+  closeWorkspaceAgentTabs,
+} from "@/workspace/workspace-tab-cleanup";
 
 export interface WorkspaceArchiveTarget {
   serverId: string;
@@ -102,6 +107,7 @@ export async function archiveWorkspaceOptimistically(input: {
   client: WorkspaceArchiveClient;
   workspace: WorkspaceArchiveTarget;
 }): Promise<void> {
+  const tabCleanup = captureWorkspaceTabCleanup(input.workspace);
   const snapshot = hideWorkspaceOptimistically(input.workspace);
 
   try {
@@ -117,6 +123,7 @@ export async function archiveWorkspaceOptimistically(input: {
     });
     throw error;
   }
+  closeWorkspaceAgentTabs(tabCleanup);
 }
 
 function hasProtectedWorkspaceContent(input: {
@@ -133,7 +140,7 @@ function hasProtectedWorkspaceContent(input: {
     if (attachments[workspaceScope]?.length) return true;
     ensureProjectLayoutsMigrated(serverId);
     for (const [key, layout] of Object.entries(useWorkspaceLayoutStore.getState().layoutByWorkspace)) {
-      if (!key.startsWith(`${serverId}:project:`)) continue;
+      if (layoutKeyScopeForServer(key, serverId) !== "project") continue;
       for (const tab of collectAllTabs(layout.root)) {
         if (tab.target.workspaceId !== workspaceId) continue;
         if (tab.target.kind === "agent") return true;
@@ -221,11 +228,10 @@ export async function archiveEmptyWorkspace(input: {
 function removeUnusedWorkspaceTabs(input: { serverId: string; workspaceId: string }): void {
   const { serverId, workspaceId } = input;
   useSessionStore.getState().removeWorkspace(serverId, workspaceId);
-  const prefix = `${serverId}:project:`;
   for (const [workspaceKey, layout] of Object.entries(
     useWorkspaceLayoutStore.getState().layoutByWorkspace,
   )) {
-    if (!workspaceKey.startsWith(prefix)) continue;
+    if (layoutKeyScopeForServer(workspaceKey, serverId) !== "project") continue;
     for (const tab of collectAllTabs(layout.root)) {
       if (
         tab.target.workspaceId === workspaceId &&

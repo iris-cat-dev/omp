@@ -16,7 +16,11 @@ import {
   buildDeterministicWorkspaceTabId,
   normalizeWorkspaceTabTarget,
 } from "@/workspace-tabs/identity";
-import { buildProjectLayoutKey, type WorkspaceTab } from "@/workspace-tabs/model";
+import {
+  buildProjectLayoutKey,
+  layoutKeyScopeForServer,
+  type WorkspaceTab,
+} from "@/workspace-tabs/model";
 import { isWorkspaceSidePanelToolTarget } from "@/workspace-tabs/side-panel-target";
 
 export function resolveProjectLayoutKeyFromWorkspaces(input: {
@@ -201,16 +205,15 @@ function correctKnownProjectResourceOwners(input: MigrationInput): {
 } {
   let result = input.layouts;
   let sidePanelPaneIds = input.sidePanelPaneIds ?? {};
-  const prefix = `${input.serverId}:project:`;
   const incoming: Array<{ projectKey: string; sourceKey: string; layout: WorkspaceLayout }> = [];
   const occupied = new Map<string, Set<string>>();
   for (const [key, layout] of Object.entries(input.layouts)) {
-    if (key.startsWith(prefix)) {
+    if (layoutKeyScopeForServer(key, input.serverId) === "project") {
       occupied.set(key, new Set(collectAllTabs(layout.root).map((tab) => tab.tabId)));
     }
   }
   for (const [sourceKey, original] of Object.entries(input.layouts)) {
-    if (!sourceKey.startsWith(prefix)) continue;
+    if (layoutKeyScopeForServer(sourceKey, input.serverId) !== "project") continue;
     const allTabs = collectAllTabs(original.root);
     const retained = new Map<string, WorkspaceTab>();
     const moving = new Map<string, Map<string, WorkspaceTab>>();
@@ -288,7 +291,7 @@ export function migrateLegacyProjectLayouts(input: MigrationInput): {
   const currentLayouts = corrected.layouts;
   const prefix = `${input.serverId}:`;
   const legacyEntries = Object.entries(input.layouts).filter(
-    ([key]) => key.startsWith(prefix) && !key.startsWith(`${prefix}project:`),
+    ([key]) => layoutKeyScopeForServer(key, input.serverId, input.workspaces) === "legacy",
   );
   if (!legacyEntries.length) {
     return {
@@ -307,7 +310,7 @@ export function migrateLegacyProjectLayouts(input: MigrationInput): {
   const tabsByLayout = new Map<WorkspaceLayout, Map<string, TabLocation>>();
   const projectTabIds = new Map<string, Set<string>>();
   for (const [key, layout] of Object.entries(currentLayouts)) {
-    if (!key.startsWith(`${prefix}project:`)) continue;
+    if (layoutKeyScopeForServer(key, input.serverId) !== "project") continue;
     const tabIds = new Set<string>();
     const localTabs = new Map<string, TabLocation>();
     for (const tab of collectAllTabs(layout.root)) {
@@ -607,7 +610,7 @@ function recoverOrphanedProjectToolBindings(input: {
   );
   let next = input.layouts;
   for (const [key, layout] of Object.entries(input.layouts)) {
-    if (!key.startsWith(`${input.serverId}:project:`)) continue;
+    if (layoutKeyScopeForServer(key, input.serverId) !== "project") continue;
     const tabs = collectAllTabs(layout.root);
     const orphaned = tabs.filter(
       ({ target }) =>
@@ -670,7 +673,7 @@ export function prunePlaceholderTabsOwnedByMissingWorkspaces(input: {
 
   let next = input.layouts;
   for (const [key, layout] of Object.entries(input.layouts)) {
-    if (!key.startsWith(`${input.serverId}:project:`)) continue;
+    if (layoutKeyScopeForServer(key, input.serverId) !== "project") continue;
     const deadTabIds = collectAllTabs(layout.root)
       .filter(
         (tab) =>

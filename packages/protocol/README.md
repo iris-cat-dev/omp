@@ -164,6 +164,14 @@ payloads share current state. Server-only detached text-edit checkpoints preserv
 the tool summaries and task logs visible at message/fork boundaries; normal
 timeline responses do not expose those checkpoints.
 
+## Archive notifications
+
+`agent_archived` acknowledges the request on the requesting client. Active-only
+subscribers receive an `agent_update` with `kind: "remove"`, `agentId`, and the
+confirmed `archivedAt` timestamp. A removal without `archivedAt` may reflect
+filtering or an older daemon. Neither that removal nor absence from a snapshot
+confirms an archive.
+
 ## Runtime resource lifecycle
 
 Clients use `getAgentRuntimeResources`, `releaseAgentRuntimeResource`, and

@@ -436,7 +436,10 @@ function resolveStructuralWorkspaceIdentity(input: {
   };
 }
 
-function buildSidebarWorkspaceAgentIndex(agents: ReadonlyMap<string, Agent> | undefined): {
+function buildSidebarWorkspaceAgentIndex(
+  agents: ReadonlyMap<string, Agent> | undefined,
+  pendingArchiveIds: ReadonlySet<string> | undefined,
+): {
   rootAgents: Map<string, SidebarWorkspaceRootAgent[]>;
   hasOnlySubagents: Map<string, boolean>;
   associatedWorkspaceIds: Set<string>;
@@ -448,7 +451,7 @@ function buildSidebarWorkspaceAgentIndex(agents: ReadonlyMap<string, Agent> | un
   for (const agent of agents.values()) {
     const workspaceId = normalizeWorkspaceOpaqueId(agent.workspaceId);
     if (workspaceId) associatedWorkspaceIds.add(workspaceId);
-    if (agent.archivedAt || !workspaceId) {
+    if (agent.archivedAt || !workspaceId || pendingArchiveIds?.has(agent.id)) {
       continue;
     }
     const isRoot = isWorkspaceRootAgent(
@@ -489,6 +492,7 @@ function buildSidebarWorkspaceAgentIndex(agents: ReadonlyMap<string, Agent> | un
 export function buildSidebarWorkspaceEntries(input: {
   placements: readonly SidebarWorkspacePlacement[];
   sessions: SidebarWorkspaceSession[];
+  pendingArchiveIdsByServer?: ReadonlyMap<string, ReadonlySet<string>>;
   pendingCreateAttempts?: Record<string, PendingCreateAttempt>;
   previousEntries?: ReadonlyMap<string, SidebarWorkspaceEntry>;
 }): Map<string, SidebarWorkspaceEntry> {
@@ -500,7 +504,10 @@ export function buildSidebarWorkspaceEntries(input: {
   const agentsByServerId = new Map(
     input.sessions.map((session) => [
       session.serverId,
-      buildSidebarWorkspaceAgentIndex(session.agents),
+      buildSidebarWorkspaceAgentIndex(
+        session.agents,
+        input.pendingArchiveIdsByServer?.get(session.serverId),
+      ),
     ]),
   );
   const entries = new Map<string, SidebarWorkspaceEntry>();

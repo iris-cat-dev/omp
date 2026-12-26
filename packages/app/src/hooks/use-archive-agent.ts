@@ -8,6 +8,7 @@ import {
 } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { useSessionStore } from "@/stores/session-store";
+import { closeArchivedAgentTabs } from "@/workspace/workspace-tab-cleanup";
 import { agentHistoryQueryKey, allAgentHistoryQueryRootKey } from "./agent-history-query-key";
 
 export const ARCHIVE_AGENT_PENDING_QUERY_KEY = ["archive-agent-pending"] as const;
@@ -53,7 +54,7 @@ export function toArchiveKey(input: ArchiveAgentInput): string {
   if (!serverId || !agentId) {
     return "";
   }
-  return `${serverId}:${agentId}`;
+  return `${encodeURIComponent(serverId)}:${agentId}`;
 }
 
 export function readPendingState(queryClient: QueryClient): ArchiveAgentPendingState {
@@ -69,7 +70,7 @@ export function selectPendingArchiveAgentIds(
     return EMPTY_PENDING_ARCHIVE_AGENT_IDS;
   }
 
-  const prefix = `${normalizedServerId}:`;
+  const prefix = `${encodeURIComponent(normalizedServerId)}:`;
   let agentIds: string[] | null = null;
   for (const key of Object.keys(pendingState)) {
     if (!key.startsWith(prefix)) {
@@ -235,41 +236,6 @@ interface ArchivedAgentListCacheSnapshot {
   allAgentHistory: Array<[QueryKey, AgentHistoryQueryData | undefined]>;
 }
 
-interface ArchiveAgentMutationContext {
-  agent: ReturnType<typeof getStoredAgentSnapshot>;
-  lists: ArchivedAgentListCacheSnapshot;
-}
-
-function getStoredAgentSnapshot(input: ArchiveAgentInput) {
-  return useSessionStore.getState().sessions[input.serverId]?.agents.get(input.agentId);
-}
-
-function restoreAgentSnapshot(
-  input: ArchiveAgentInput & { agent: ReturnType<typeof getStoredAgentSnapshot> },
-): void {
-  const setAgents = useSessionStore.getState().setAgents;
-  setAgents(input.serverId, (prev) => {
-    const hasAgent = prev.has(input.agentId);
-    if (!input.agent) {
-      if (!hasAgent) {
-        return prev;
-      }
-      const next = new Map(prev);
-      next.delete(input.agentId);
-      return next;
-    }
-
-    const current = prev.get(input.agentId);
-    if (current === input.agent) {
-      return prev;
-    }
-
-    const next = new Map(prev);
-    next.set(input.agentId, input.agent);
-    return next;
-  });
-}
-
 function getArchivedAgentListCacheSnapshot(
   queryClient: QueryClient,
   serverId: string,
@@ -340,6 +306,7 @@ function markAgentArchivedInStore(input: ArchiveAgentInput & { archivedAt: strin
     });
     return next;
   });
+  closeArchivedAgentTabs(input.serverId, input.agentId);
 }
 
 interface ApplyArchivedAgentCloseResultsInput {
@@ -387,9 +354,10 @@ export function applyArchivedAgentCloseResults(input: ApplyArchivedAgentCloseRes
   }
 }
 
-function useArchiveAgentPendingQuery() {
+function useArchiveAgentPendingQuery(subscribed = true) {
   return useQuery({
     queryKey: ARCHIVE_AGENT_PENDING_QUERY_KEY,
+    subscribed,
     queryFn: async (): Promise<ArchiveAgentPendingState> => ({}),
     initialData: {} as ArchiveAgentPendingState,
     staleTime: Infinity,
@@ -403,6 +371,21 @@ export function usePendingArchiveAgentIds(serverId: string): ReadonlySet<string>
     () => selectPendingArchiveAgentIds(pendingQuery.data ?? {}, serverId),
     [pendingQuery.data, serverId],
   );
+}
+
+export function usePendingArchiveAgentIdsByServer(
+  serverIds: readonly string[],
+  enabled: boolean,
+): ReadonlyMap<string, ReadonlySet<string>> {
+  const { data } = useArchiveAgentPendingQuery(enabled);
+  return useMemo(() => {
+    const byServer = new Map<string, ReadonlySet<string>>();
+    for (const serverId of serverIds) {
+      const ids = selectPendingArchiveAgentIds(data, serverId);
+      if (ids.size > 0) byServer.set(serverId, ids);
+    }
+    return byServer;
+  }, [data, serverIds]);
 }
 
 export function useArchiveAgent() {
@@ -420,17 +403,12 @@ export function useArchiveAgent() {
       return await client.archiveAgent(input.agentId);
     },
     onMutate: (input) => {
-      const context: ArchiveAgentMutationContext = {
-        agent: getStoredAgentSnapshot(input),
-        lists: getArchivedAgentListCacheSnapshot(queryClient, input.serverId),
-      };
-      const archivedAt = new Date().toISOString();
-
-      applyArchivedAgentCloseResults({
-        queryClient,
-        serverId: input.serverId,
-        results: [{ agentId: input.agentId, archivedAt }],
-        invalidateQueries: false,
+      // 仅乐观更新列表。提前写入 archivedAt 会让布局在请求失败前移除标签。
+      const context = getArchivedAgentListCacheSnapshot(queryClient, input.serverId);
+      removeAgentFromCachedLists(queryClient, input);
+      markAgentArchivedInHistoryCache(queryClient, {
+        ...input,
+        archivedAt: new Date().toISOString(),
       });
       setAgentArchiving({
         queryClient,
@@ -441,22 +419,18 @@ export function useArchiveAgent() {
       return context;
     },
     onSuccess: (result, input) => {
-      markAgentArchivedInStore({
+      applyArchivedAgentCloseResults({
+        queryClient,
         serverId: input.serverId,
-        agentId: input.agentId,
-        archivedAt: result.archivedAt,
+        results: [{ agentId: input.agentId, archivedAt: result.archivedAt }],
+        invalidateQueries: false,
       });
     },
     onError: (_error, input, context) => {
       if (!context) {
         return;
       }
-      restoreAgentSnapshot({
-        serverId: input.serverId,
-        agentId: input.agentId,
-        agent: context.agent,
-      });
-      restoreArchivedAgentListCacheSnapshot(queryClient, input.serverId, context.lists);
+      restoreArchivedAgentListCacheSnapshot(queryClient, input.serverId, context);
     },
     onSettled: (_result, _error, input) => {
       clearArchiveAgentPending({

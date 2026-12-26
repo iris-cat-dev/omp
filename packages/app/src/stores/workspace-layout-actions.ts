@@ -10,7 +10,7 @@ import {
   normalizeWorkspaceTabTarget,
   workspaceTabTargetsEqual,
 } from "@/workspace-tabs/identity";
-import { createNewWorkspaceTab } from "@/workspace-tabs/new-tab";
+import { ARCHIVE_LAUNCHER_STATE, createNewWorkspaceTab } from "@/workspace-tabs/new-tab";
 import { generateDraftId } from "@/stores/draft-keys";
 import { isWorkspaceSidePanelToolTarget } from "@/workspace-tabs/side-panel-target";
 
@@ -2409,7 +2409,7 @@ function seedDraftForEmptyWorkspace(input: {
     input.snapshot.hasActivePendingTerminalCreate === true;
   const hasWorkspaceEntities = input.activeAgentIds.size > 0 || input.knownTerminalIds.size > 0;
   const hasContentTab = collectAllTabs(input.layout.root).some(
-    (tab) => tab.target.kind !== "new_tab",
+    (tab) => tab.target.kind !== "new_tab" || tab.state === ARCHIVE_LAUNCHER_STATE,
   );
   if (!ready || creatingContent || hasWorkspaceEntities || hasContentTab) {
     return input.layout;

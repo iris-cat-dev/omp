@@ -727,6 +727,20 @@ describe("archiveWorkspacesOptimistically", () => {
       name: "workspace-2",
     });
     useSessionStore.getState().mergeWorkspaces(SERVER_ID, [first, second]);
+    useWorkspaceLayoutStore.setState(useWorkspaceLayoutStore.getInitialState(), true);
+    const layouts = useWorkspaceLayoutStore.getState();
+    const workspaceKey = buildProjectLayoutKey({
+      serverId: SERVER_ID,
+      projectId: first.projectId,
+    })!;
+    for (const { id } of [first, second]) {
+      layouts.openTab({
+        workspaceKey,
+        target: { kind: "agent", agentId: id, workspaceId: id },
+        intent: "reveal",
+      });
+      layouts.pinAgent(workspaceKey, id);
+    }
     const client = createClient(
       vi.fn(async (workspaceId) =>
         archivePayload({
@@ -745,6 +759,14 @@ describe("archiveWorkspacesOptimistically", () => {
     expect(failures[0]?.workspaceId).toBe(second.id);
     expect(storedWorkspace(first.id)).toBeUndefined();
     expect(storedWorkspace(second.id)).toEqual(second);
+    expect(
+      layouts
+        .getWorkspaceTabs(workspaceKey)
+        .flatMap(({ target: tab }) => (tab.kind === "agent" ? [tab.agentId] : [])),
+    ).toEqual([second.id]);
+    expect(useWorkspaceLayoutStore.getState().pinnedAgentIdsByWorkspace[workspaceKey]).toEqual(
+      new Set([second.id]),
+    );
   });
 
   it("archives each workspace through its own server client", async () => {
