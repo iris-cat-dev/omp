@@ -253,6 +253,98 @@ describe("rendering metadata query lifecycle", () => {
     expect(JSON.stringify(events)).not.toContain("private-");
   });
 
+  it("records resize bursts separately from delayed main-loop callbacks", async () => {
+    vi.useFakeTimers();
+    const { root, diagnostics } = await recorder();
+    const fixture = new WindowFixture(() => ({ diagnostics: { schemaVersion: 1 } }));
+    diagnostics.observeWindow(browserWindow(fixture));
+    await vi.advanceTimersByTimeAsync(29_900);
+    const firstEventEpochMs = Date.now();
+    fixture.emit("unmaximize");
+    fixture.emit("resize");
+    fixture.emit("resize");
+    // Both timer callbacks are serviced at the same late monotonic time.
+    const clock = vi.spyOn(performance, "now").mockReturnValue(performance.now() + 3_000);
+    try {
+      await vi.advanceTimersByTimeAsync(250);
+    } finally {
+      clock.mockRestore();
+    }
+    fixture.emit("move");
+    await vi.advanceTimersByTimeAsync(250);
+    await diagnostics.flush();
+    const entries = await records(root);
+    expect(entries.find((entry) => entry.type === "poll-delayed")).toMatchObject({
+      delayMs: 2_900,
+    });
+    const batches = entries.filter((entry) => entry.type === "window-events");
+    expect(batches[1]).toMatchObject({
+      firstEventEpochMs,
+      resizeCount: 2,
+      batchDelayMs: 2_750,
+      events: ["unmaximize", "resize"],
+    });
+    expect(batches[2]).toMatchObject({ resizeCount: 0, batchDelayMs: 0 });
+  });
+
+  it("samples slow input history without overlapping, flooding, or replaying old events", async () => {
+    vi.useFakeTimers();
+    const { root, diagnostics } = await recorder();
+    const response = Promise.withResolvers<unknown>();
+    const query = vi.fn(() => response.promise);
+    const fixture = new WindowFixture(query);
+    const window = browserWindow(fixture);
+    diagnostics.observeWindow(window);
+    const input = {
+      count: 1,
+      startEpochMs: Date.now(),
+      durationMs: 80,
+      inputDelayMs: 0,
+      processingMs: 4,
+    };
+    diagnostics.recordRendererTimings(window, { longtask: input });
+    expect(query).not.toHaveBeenCalled();
+    diagnostics.recordRendererTimings(window, { input });
+    diagnostics.recordRendererTimings(window, { keydown: input });
+    expect(query).toHaveBeenCalledTimes(1);
+    response.resolve({
+      diagnostics: {
+        schemaVersion: 1,
+        producer: {
+          sampleTimeUs: "1200000",
+          sampleEpochMs: "1797296711000",
+          partialPaints: "15",
+          pendingStageUs: "not-a-duration",
+          events: [{ seq: "1", type: "submit-to-ready", elapsedUs: "64000", text: "private" }],
+        },
+        consumer: { releaseValue: "97", fenceCompletedValue: "18446744073709551615" },
+        presenter: { layers: [{ lastFlipFrameId: "48", lastFlipTimeUs: "1199000" }] },
+      },
+    });
+    await vi.advanceTimersByTimeAsync(500);
+    diagnostics.recordRendererTimings(window, { input });
+    await vi.advanceTimersByTimeAsync(9_500);
+    diagnostics.recordRendererTimings(window, { keydown: input });
+    await vi.advanceTimersByTimeAsync(0);
+    await diagnostics.flush();
+    const snapshots = (await records(root)).filter(
+      (entry) => entry.type === "native-snapshot" && entry.reason === "slow-input",
+    );
+    expect(snapshots).toHaveLength(2);
+    expect(snapshots[0]?.diagnostics).toEqual({
+      schemaVersion: 1,
+      producer: {
+        sampleTimeUs: "1200000",
+        sampleEpochMs: "1797296711000",
+        partialPaints: "15",
+        events: [{ seq: "1", type: "submit-to-ready", elapsedUs: "64000" }],
+      },
+      consumer: { releaseValue: "97", fenceCompletedValue: "18446744073709551615" },
+      presenter: { layers: [{ lastFlipFrameId: "48", lastFlipTimeUs: "1199000" }] },
+    });
+    expect(snapshots[1]?.diagnostics).toMatchObject({ producer: { events: [] } });
+  });
+
   it("excludes page data from native replies while retaining exact resource identities", async () => {
     vi.useFakeTimers();
     const { root, diagnostics } = await recorder();
