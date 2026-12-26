@@ -188,6 +188,10 @@ export const ptBR: TranslationResources = {
       recoverTitle: "A parada não foi confirmada",
       recoverRuntime: "Recuperar ambiente",
       waitingForCleanup: "Parando a tarefa, aguardando a limpeza das subtarefas…",
+      interruptingTeamLead:
+        "Interrompendo apenas o líder da equipe. Os agentes continuam trabalhando…",
+      teamLeadMessageRetained:
+        "Não foi possível confirmar a interrupção do líder da equipe. Sua mensagem foi salva, mas não foi enviada. Tente novamente em instantes.",
       messageRetained:
         "A tarefa ainda não parou, então a nova mensagem não foi enviada. Sua mensagem foi mantida; aguarde o fim da tarefa e tente novamente.",
       taskNotStopped: "A tarefa ainda não parou. Aguarde a limpeza ou recupere o ambiente.",

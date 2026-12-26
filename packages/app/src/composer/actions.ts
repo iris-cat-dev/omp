@@ -195,6 +195,14 @@ export function isAgentCancellationUnacknowledged(
   );
 }
 
+export function isTeamLeadCancellationUnacknowledged(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    "code" in error &&
+    error.code === "team_lead_cancellation_unacknowledged"
+  );
+}
+
 export async function withRetainedComposerImages<T>(
   attachments: readonly ComposerAttachment[],
   submit: () => Promise<T>,
@@ -420,9 +428,10 @@ export async function sendQueuedComposerMessageNow(
     return { status: "submitted" };
   } catch (error) {
     recordSendFailure(timing);
-    const retainedItem = isAgentCancellationUnacknowledged(error)
-      ? { ...item, requiresManualRetry: true }
-      : item;
+    const retainedItem =
+      isAgentCancellationUnacknowledged(error) || isTeamLeadCancellationUnacknowledged(error)
+        ? { ...item, requiresManualRetry: true }
+        : item;
     input.queue.write((prev) => {
       const next = new Map(prev);
       next.set(input.agentId, [retainedItem, ...(prev.get(input.agentId) ?? [])]);

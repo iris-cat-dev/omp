@@ -3492,7 +3492,7 @@ describe("HostRuntimeStore", () => {
         ["other", [{ id: "other-1", text: "independent work", attachments: [] }]],
       ]),
     );
-    const requestId = state.beginAgentCancellation(host.serverId, "stopping");
+    const requestId = state.beginAgentCancellation(host.serverId, "stopping", "manual_stop");
     try {
       store.reevaluateQueuedAgentMessages(host.serverId);
       await fakeClient.waitForSentMessages(1);

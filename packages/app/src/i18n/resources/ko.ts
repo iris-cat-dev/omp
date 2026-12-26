@@ -188,6 +188,9 @@ export const ko: TranslationResources = {
       recoverTitle: "중지를 확인하지 못했습니다",
       recoverRuntime: "런타임 복구",
       waitingForCleanup: "작업을 중지하고 하위 작업의 정리를 기다리는 중…",
+      interruptingTeamLead: "팀 리더의 작업만 중단하는 중입니다. 작업자들은 계속 작업합니다…",
+      teamLeadMessageRetained:
+        "팀 리더의 작업이 중단되었는지 확인할 수 없습니다. 메시지는 전송되지 않고 저장되었습니다. 잠시 후 다시 시도하세요.",
       messageRetained:
         "작업이 아직 중지되지 않아 새 메시지를 보내지 않았습니다. 메시지는 보관되어 있으니 작업이 끝난 후 다시 시도하세요.",
       taskNotStopped:

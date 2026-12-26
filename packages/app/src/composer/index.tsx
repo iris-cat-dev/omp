@@ -72,6 +72,7 @@ import {
   dispatchComposerAgentMessage,
   editQueuedComposerMessage,
   isAgentCancellationUnacknowledged,
+  isTeamLeadCancellationUnacknowledged,
   findGithubItemByOption,
   isAttachmentSelectedForGithubItem,
   openComposerAttachment,
@@ -283,7 +284,11 @@ function buildAgentStateSelector(serverId: string, agentId: string) {
     const session = state.sessions[serverId];
     const agent = session?.agents.get(agentId) ?? session?.agentDetails.get(agentId) ?? null;
     const usage = agent?.lastUsage ?? EMPTY_AGENT_USAGE;
+    const turn = selectAgentTurnPresentation(session, agentId);
     return {
+      isAgentRunning: turn.isActive,
+      isCancellingAgent: turn.isCancelling,
+      cancellationKind: turn.cancellationKind,
       status: agent?.status ?? null,
       usage,
       usageRetained:
@@ -1124,7 +1129,7 @@ function ComposerContentImpl({
   const { settings: appSettings } = useAppSettings();
 
   const agentState = useSessionStore(useShallow(buildAgentStateSelector(serverId, agentId)));
-  const { teamSelected } = agentState;
+  const { teamSelected, isAgentRunning, isCancellingAgent } = agentState;
   const supportsRuntimePreparation = useHostFeature(serverId, "agentRuntimePreparation");
 
   const queuedMessagesRaw = useSessionStore((state) =>
@@ -1523,7 +1528,13 @@ function ComposerContentImpl({
     [client, composerTarget, cwd, onAttentionPromptSend, serverId, supportsForgeSearch, t],
   );
 
-  const teamUsesInterrupt = teamSelected && agentState.provider === "antigravity";
+  const teamSendBehavior = teamSelected
+    ? agentState.provider === "antigravity"
+      ? "interrupt"
+      : "steer"
+    : undefined;
+  const activeTurnBehavior =
+    teamSendBehavior ?? (appSettings.sendBehavior === "steer" ? "steer" : "interrupt");
 
   const submitMessage = useCallback(
     async (
@@ -1541,18 +1552,15 @@ function ComposerContentImpl({
         return;
       }
       const timing = queuedTiming ?? beginSendTiming(actionTime, "send");
-      const activeTurnBehavior = teamSelected
-        ? teamUsesInterrupt
-          ? "interrupt"
-          : "steer"
-        : appSettings.sendBehavior === "steer"
-          ? "steer"
-          : "interrupt";
       const store = useSessionStore.getState();
       const cancellationRequestId =
         activeTurnBehavior === "interrupt" &&
         selectAgentTurnPresentation(store.sessions[serverId], agentId).isActive
-          ? store.beginAgentCancellation(serverId, agentId)
+          ? store.beginAgentCancellation(
+              serverId,
+              agentId,
+              teamSendBehavior === "interrupt" ? "team_lead_interrupt" : "interrupt",
+            )
           : null;
       try {
         await sendAgentMessage(
@@ -1573,27 +1581,19 @@ function ComposerContentImpl({
       }
     },
     [
+      activeTurnBehavior,
       agentId,
-      appSettings.sendBehavior,
       cwd,
       onMessageSent,
       onSubmitMessage,
       sendAgentMessage,
       serverId,
-      teamSelected,
-      teamUsesInterrupt,
+      teamSendBehavior,
     ],
   );
 
-  const hasActiveTurn = useSessionStore(
-    (state) => selectAgentTurnPresentation(state.sessions[serverId], agentId).isActive,
-  );
-  const isCancellingAgent = useSessionStore(
-    (state) => selectAgentTurnPresentation(state.sessions[serverId], agentId).isCancelling,
-  );
   const beginAgentCancellation = useSessionStore((state) => state.beginAgentCancellation);
   const settleAgentCancellation = useSessionStore((state) => state.settleAgentCancellation);
-  const isAgentRunning = hasActiveTurn;
   const hasUnconfirmedMessage = useSessionStore(
     (state) =>
       state.sessions[serverId]?.messageSubmissions
@@ -1642,11 +1642,8 @@ function ComposerContentImpl({
     }
     return false;
   });
-  const activeSendBehavior = teamSelected
-    ? teamUsesInterrupt
-      ? "interrupt"
-      : "steer"
-    : resolveActiveSendBehavior(appSettings.sendBehavior, hasPendingPermission);
+  const activeSendBehavior =
+    teamSendBehavior ?? resolveActiveSendBehavior(appSettings.sendBehavior, hasPendingPermission);
   const hasAgent = agentState.status !== null;
 
   const supportsOmpToolCommands =
@@ -2098,7 +2095,7 @@ function ComposerContentImpl({
       return;
     }
     setSendError(null);
-    const requestId = beginAgentCancellation(serverId, agentId, true);
+    const requestId = beginAgentCancellation(serverId, agentId, "manual_stop");
     void cancellation
       .catch((error) => {
         console.error("[Composer] Failed to stop agent:", error);
@@ -2134,7 +2131,7 @@ function ComposerContentImpl({
     )
       return;
     setIsProcessing(true);
-    const requestId = beginAgentCancellation(serverId, agentId);
+    const requestId = beginAgentCancellation(serverId, agentId, "recovery");
     try {
       const confirmed = await confirmDialog({
         title: t("composer.cancel.recoverTitle"),
@@ -2722,22 +2719,25 @@ function ComposerContentImpl({
   let queuedSendKey = "composer.input.sendMessage";
   if (isAgentRunning) {
     queuedSendKey =
-      (teamSelected && !teamUsesInterrupt) ||
-      (!teamSelected && appSettings.sendBehavior === "steer")
+      activeTurnBehavior === "steer"
         ? "composer.input.sendAndSteer"
         : "composer.input.sendAndInterrupt";
   }
   const cancellationUnacknowledged = isAgentCancellationUnacknowledged(sendError);
+  let cancellationMessage: string | undefined;
+  if (cancellationUnacknowledged) {
+    cancellationMessage = t(
+      sendFailure?.source === "stop"
+        ? "composer.cancel.taskNotStopped"
+        : "composer.cancel.messageRetained",
+    );
+  } else if (sendFailure?.source === "send" && isTeamLeadCancellationUnacknowledged(sendError)) {
+    cancellationMessage = t("composer.cancel.teamLeadMessageRetained");
+  }
   const sendErrorNode = sendError ? (
     <View style={styles.sendFeedback}>
       <Text accessibilityRole="alert" style={styles.sendErrorText}>
-        {cancellationUnacknowledged
-          ? t(
-              sendFailure?.source === "stop"
-                ? "composer.cancel.taskNotStopped"
-                : "composer.cancel.messageRetained",
-            )
-          : (resolveErrorMessage(sendError) ?? String(sendError))}
+        {cancellationMessage ?? resolveErrorMessage(sendError) ?? String(sendError)}
       </Text>
       {cancellationUnacknowledged ? (
         <Button
@@ -2802,7 +2802,11 @@ function ComposerContentImpl({
             {sendErrorNode}
             {isCancellingAgent ? (
               <Text role="status" accessibilityLiveRegion="polite" style={styles.sendStatusText}>
-                {t("composer.cancel.waitingForCleanup")}
+                {t(
+                  agentState.cancellationKind === "team_lead_interrupt"
+                    ? "composer.cancel.interruptingTeamLead"
+                    : "composer.cancel.waitingForCleanup",
+                )}
               </Text>
             ) : null}
             {!isCancellingAgent && recoveredTarget === composerTarget ? (

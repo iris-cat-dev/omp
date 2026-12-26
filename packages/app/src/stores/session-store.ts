@@ -68,6 +68,7 @@ import {
   resolveTurnPresentation,
   TURN_LIVENESS_IDLE,
   type ActiveTurnIdentity,
+  type TurnCancellationKind,
   type TurnLiveness,
   type TurnPresentation,
   type TurnLivenessTransition,
@@ -608,7 +609,7 @@ interface SessionStoreActions {
     turnId: string,
     usage: AgentUsage,
   ) => void;
-  beginAgentCancellation: (serverId: string, agentId: string, manualStop?: boolean) => number;
+  beginAgentCancellation: (serverId: string, agentId: string, kind: TurnCancellationKind) => number;
   settleAgentCancellation: (serverId: string, agentId: string, requestId: number) => void;
   clearAgentTurnLiveness: (serverId: string) => void;
   beginAgentMessageSubmission: (
@@ -1418,13 +1419,13 @@ export const useSessionStore = create<SessionStore>()(
         });
       },
 
-      beginAgentCancellation: (serverId, agentId, manualStop) => {
+      beginAgentCancellation: (serverId, agentId, kind) => {
         nextCancellationRequestId += 1;
         const requestId = nextCancellationRequestId;
         get().applyAgentTurnLiveness(serverId, agentId, {
           type: "cancellation_started",
           requestId,
-          manualStop,
+          kind,
         });
         return requestId;
       },
@@ -2192,7 +2193,8 @@ export const useSessionStore = create<SessionStore>()(
           if (session?.pendingPermissions.get(permissionKey)?.request.kind !== "question") {
             return state;
           }
-          const current = session.questionFormDrafts.get(permissionKey) ?? EMPTY_QUESTION_FORM_DRAFT;
+          const current =
+            session.questionFormDrafts.get(permissionKey) ?? EMPTY_QUESTION_FORM_DRAFT;
           const draft = update(current);
           if (draft === current) return state;
           const questionFormDrafts = new Map(session.questionFormDrafts).set(permissionKey, draft);

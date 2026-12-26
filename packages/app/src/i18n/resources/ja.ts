@@ -188,6 +188,9 @@ export const ja: TranslationResources = {
       recoverTitle: "停止を確認できませんでした",
       recoverRuntime: "ランタイムを復旧",
       waitingForCleanup: "タスクを停止中です。子タスクの後処理を待っています…",
+      interruptingTeamLead: "チームリーダーのみを中断しています。ワーカーは作業を続けます…",
+      teamLeadMessageRetained:
+        "チームリーダーの中断を確認できませんでした。メッセージは送信されず、保存されました。少し待ってから再試行してください。",
       messageRetained:
         "タスクがまだ停止していないため、新しいメッセージは送信されませんでした。メッセージは保持されています。タスクの終了後に再試行してください。",
       taskNotStopped:

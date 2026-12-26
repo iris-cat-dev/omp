@@ -32,7 +32,10 @@ import type * as DesktopHost from "@/desktop/host";
 const { storage, reevaluateQueue, sendSettings, host, preferenceListeners } = vi.hoisted(() => ({
   storage: new Map<string, string>(),
   reevaluateQueue: vi.fn(),
-  sendSettings: { sendBehavior: "interrupt" as "interrupt" | "steer", composerPrediction: false },
+  sendSettings: {
+    sendBehavior: "interrupt" as "interrupt" | "steer" | "queue",
+    composerPrediction: false,
+  },
   preferenceListeners: new Set<() => void>(),
   host: { client: null as DaemonClient | null, desktop: false },
 }));
@@ -372,6 +375,156 @@ it("does not send or clear an unsupported draft /btw invocation", async () => {
   expect(textarea().value).toBe("/btw Why?");
   expect(draft.attachments).toEqual(initialAttachments);
   await expect.element(page.getByText(i18n.t("agentBtw.unsupported"))).toBeVisible();
+});
+
+function fixtureAgent(now: Date): Agent {
+  return {
+    serverId,
+    id: "agent-a",
+    provider: "omp",
+    status: "idle",
+    activeTurn: null,
+    createdAt: now,
+    updatedAt: now,
+    lastActivityAt: now,
+    lastUserMessageAt: null,
+    capabilities: {
+      supportsStreaming: true,
+      supportsReasoningStream: true,
+      supportsSessionPersistence: true,
+      supportsDynamicModes: false,
+      supportsMcpServers: false,
+      supportsToolInvocations: true,
+    },
+    currentModeId: null,
+    availableModes: [],
+    pendingPermissions: [],
+    persistence: null,
+    title: "OMP conversation",
+    cwd: "/isolated",
+    model: null,
+    parentAgentId: null,
+    labels: {},
+  };
+}
+
+async function showActiveTeam(provider: "antigravity" | "omp") {
+  sendSettings.sendBehavior = "queue";
+  const send = Promise.withResolvers<void>();
+  const stop = Promise.withResolvers<void>();
+  const sendAgentMessage = vi.fn(() => send.promise);
+  const cancelAgent = vi.fn(() => stop.promise);
+  host.client = {
+    sendAgentMessage,
+    cancelAgent,
+    directoryExists: async () => true,
+    setAgentFeature: async () => {},
+  } as unknown as DaemonClient;
+  const now = new Date();
+  const turn = { turnId: "lead-turn", startedAt: now };
+  const agent: Agent = {
+    ...fixtureAgent(now),
+    provider,
+    status: "running",
+    activeTurn: turn,
+    features: [
+      {
+        id: "workflow_mode",
+        type: "select",
+        label: "Workflow",
+        value: "team",
+        options: [{ id: "team", label: "Team" }],
+      },
+    ],
+  };
+  const store = useSessionStore.getState();
+  store.initializeSession(serverId, host.client);
+  store.setAgents(serverId, new Map([[agent.id, agent]]));
+  store.applyAgentTurnLiveness(serverId, agent.id, { type: "stream_open", turn });
+  await act(async () => root.render(<Harness agentId={agent.id} directSend />));
+  const session = () => useSessionStore.getState().sessions[serverId]!;
+  return { agentId: agent.id, send, stop, sendAgentMessage, cancelAgent, session };
+}
+
+it("interrupts only the Antigravity Team lead and retains a refused send for manual retry", async () => {
+  const { agentId, send, sendAgentMessage, cancelAgent, session } =
+    await showActiveTeam("antigravity");
+  act(() => edit("Replace this turn"));
+  await expect
+    .element(page.getByRole("button", { name: i18n.t("composer.input.sendAndInterrupt") }))
+    .toBeVisible();
+  await act(async () => enter());
+  expect(sendAgentMessage).toHaveBeenCalledExactlyOnceWith(
+    agentId,
+    "Replace this turn",
+    expect.objectContaining({ activeTurnBehavior: "interrupt" }),
+  );
+  expect(cancelAgent).not.toHaveBeenCalled();
+  const [message] = session().agentStreamHead.get(agentId)!;
+  expect(message).toMatchObject({ kind: "user_message", text: "Replace this turn" });
+  expect(message).not.toHaveProperty("turnId");
+  const interrupting = page.getByText(i18n.t("composer.cancel.interruptingTeamLead"));
+  await expect.element(interrupting).toBeVisible();
+  await expect
+    .element(page.getByText(i18n.t("composer.cancel.waitingForCleanup")))
+    .not.toBeInTheDocument();
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  await act(async () => {
+    send.reject(
+      Object.assign(new Error("Still running"), { code: "team_lead_cancellation_unacknowledged" }),
+    );
+  });
+  await expect.element(interrupting).not.toBeInTheDocument();
+  await expect
+    .element(page.getByRole("alert"))
+    .toHaveTextContent(i18n.t("composer.cancel.teamLeadMessageRetained"));
+  await expect
+    .element(page.getByText(i18n.t("composer.cancel.recoverRuntime")))
+    .not.toBeInTheDocument();
+  expect(textarea().value).toBe("Replace this turn");
+  expect(session().queuedMessages.get(agentId) ?? []).toEqual([]);
+  expect(session().agentStreamHead.get(agentId) ?? []).toEqual([]);
+});
+
+it("keeps full cleanup and recovery for an explicit Antigravity Team Stop", async () => {
+  const { agentId, stop, cancelAgent, sendAgentMessage } = await showActiveTeam("antigravity");
+  const button = page.getByRole("button", { name: i18n.t("composer.cancel.stopAgent") });
+  await act(async () => button.click());
+  expect(cancelAgent).toHaveBeenCalledExactlyOnceWith(agentId);
+  expect(sendAgentMessage).not.toHaveBeenCalled();
+  const cleanup = page.getByText(i18n.t("composer.cancel.waitingForCleanup"));
+  await expect.element(cleanup).toBeVisible();
+  await expect
+    .element(page.getByText(i18n.t("composer.cancel.interruptingTeamLead")))
+    .not.toBeInTheDocument();
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  await act(async () => {
+    stop.reject(
+      Object.assign(new Error("Still running"), { code: "agent_cancellation_unacknowledged" }),
+    );
+  });
+  await expect.element(cleanup).not.toBeInTheDocument();
+  await expect
+    .element(page.getByRole("alert"))
+    .toHaveTextContent(i18n.t("composer.cancel.taskNotStopped"));
+  await expect.element(page.getByText(i18n.t("composer.cancel.recoverRuntime"))).toBeVisible();
+});
+
+it("steers an active OMP Team turn instead of queueing or interrupting", async () => {
+  const { agentId, send, sendAgentMessage, session } = await showActiveTeam("omp");
+  act(() => edit("Keep going"));
+  await expect
+    .element(page.getByRole("button", { name: i18n.t("composer.input.sendAndSteer") }))
+    .toBeVisible();
+  await act(async () => enter());
+  expect(sendAgentMessage).toHaveBeenCalledExactlyOnceWith(
+    agentId,
+    "Keep going",
+    expect.objectContaining({ activeTurnBehavior: "steer" }),
+  );
+  expect(session().agentStreamHead.get(agentId)).toMatchObject([{ turnId: "lead-turn" }]);
+  expect(session().queuedMessages.get(agentId) ?? []).toEqual([]);
+  await act(async () => send.resolve());
 });
 
 it("switches from Stop to normal Enter while the last message is still unconfirmed", async () => {
@@ -775,34 +928,7 @@ function predictionHost() {
   const store = useSessionStore.getState();
   store.initializeSession(serverId, host.client);
   const now = new Date();
-  const agent: Agent = {
-    serverId,
-    id: "agent-a",
-    provider: "omp",
-    status: "idle",
-    activeTurn: null,
-    createdAt: now,
-    updatedAt: now,
-    lastActivityAt: now,
-    lastUserMessageAt: null,
-    capabilities: {
-      supportsStreaming: true,
-      supportsReasoningStream: true,
-      supportsSessionPersistence: true,
-      supportsDynamicModes: false,
-      supportsMcpServers: false,
-      supportsToolInvocations: true,
-    },
-    currentModeId: null,
-    availableModes: [],
-    pendingPermissions: [],
-    persistence: null,
-    title: "OMP conversation",
-    cwd: "/isolated",
-    model: null,
-    parentAgentId: null,
-    labels: {},
-  };
+  const agent = fixtureAgent(now);
   store.setAgents(serverId, new Map([[agent.id, agent]]));
   function emit(message: SessionOutboundMessage) {
     for (const handle of listeners.get(message.type) ?? []) handle(message);

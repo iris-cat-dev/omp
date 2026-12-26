@@ -574,7 +574,15 @@ export class TeamService {
       }
       return true;
     });
-    if (replaced) return;
+    // A resumed review can cover results whose revision was already consumed.
+    // Keep its replay reason until the review settles or the cycle leaves running.
+    if (replaced) {
+      if (!this.leadBusy(leadId)) this.kick(leadId);
+      return;
+    }
+    if (turn.review === "results" || state.cycle?.phase !== "running") {
+      this.forcedReview.delete(leadId);
+    }
     if (
       error &&
       state.cycle?.phase === "pausing" &&
@@ -1176,6 +1184,18 @@ export class TeamService {
     );
   }
 
+  private leadBusy(leadId: string): boolean {
+    return this.runtime?.busy(leadId) || this.leadTurns.has(leadId) || this.reviews.has(leadId);
+  }
+
+  private settleEmptyCycle(leadId: string, cycle: TeamCycle): boolean {
+    // A refused replacement and its terminal event can arrive in either order.
+    // Only retire the empty cycle once neither turn owns it.
+    if (this.leadBusy(leadId) || this.forcedReview.has(leadId)) return false;
+    cycle.phase = "ready";
+    return true;
+  }
+
   private async schedule(leadId: string): Promise<void> {
     const runtime = this.runtime!;
     const reserved: Array<{ ticket: TeamWorkerTicket; worker: TeamWorker }> = [];
@@ -1183,6 +1203,7 @@ export class TeamService {
     const state = await this.update(leadId, ({ cycle }) => {
       if (!this.accepting || this.frozenLeaders.has(leadId) || cycle?.phase !== "running")
         return false;
+      if (!cycle.workers.length) return this.settleEmptyCycle(leadId, cycle);
       const { launches, waiting, blocked } = planWorkerLaunches(cycle);
       let changed = false;
       for (const worker of cycle.workers) {
@@ -1239,14 +1260,7 @@ export class TeamService {
       );
     }
     const cycle = state.cycle;
-    if (
-      !cycle ||
-      cycle.phase !== "running" ||
-      runtime.busy(leadId) ||
-      this.leadTurns.has(leadId) ||
-      this.reviews.has(leadId)
-    )
-      return;
+    if (cycle?.phase !== "running" || this.leadBusy(leadId)) return;
     const notice = notifications(cycle, leadId);
     const forced = this.forcedReview.get(leadId);
     const resumeReason = forced?.cycle === cycle.number ? forced.reason : undefined;
@@ -1260,7 +1274,6 @@ export class TeamService {
       notifications: notice?.cursor,
       resumeReason,
     };
-    if (ticket.kind === "results") this.forcedReview.delete(leadId);
     this.reviews.set(leadId, ticket);
     void runtime
       .review(

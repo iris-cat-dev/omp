@@ -1175,51 +1175,57 @@ describe("sendQueuedComposerMessageNow", () => {
     expect(state?.map((m) => m.id)).toEqual(["msg-1", "msg-2"]);
   });
 
-  it("retains a cancellation-rejected message and attachments for manual retry without touching another agent", async () => {
-    const image = { kind: "image" as const, metadata: imageMetadata };
-    const first = { id: "msg-1", text: "interrupt", attachments: [image], workflowLocale: "zh-CN" };
-    const second = { id: "msg-2", text: "next", attachments: [] };
-    const independent = { id: "root-message", text: "other root", attachments: [] };
-    const queue = createFakeQueue(
-      new Map([
-        ["agent", [first, second]],
-        ["other-root", [independent]],
-      ]),
-    );
-    const failure = Object.assign(new Error("Subtasks are still cleaning up"), {
-      code: "agent_cancellation_unacknowledged",
-    });
-    const pending = Promise.withResolvers<void>();
-    const sending = sendQueuedComposerMessageNow({
-      agentId: "agent",
-      messageId: first.id,
-      queue,
-      submitMessage: () => pending.promise,
-    });
-    expect(queue.read("agent")).toEqual([second]);
-    pending.reject(failure);
-    await expect(sending).resolves.toEqual({
-      status: "failed",
-      error: failure,
-      errorMessage: failure.message,
-    });
-    expect(queue.read("agent")).toEqual([{ ...first, requiresManualRetry: true }, second]);
-    expect(queue.read("agent")[0]?.attachments[0]).toBe(image);
-    expect(queue.read("other-root")).toEqual([independent]);
-
-    const retry = vi.fn(async () => {});
-    await expect(
-      sendQueuedComposerMessageNow({
+  it.each(["agent_cancellation_unacknowledged", "team_lead_cancellation_unacknowledged"])(
+    "retains the message and attachments for manual retry on %s",
+    async (code) => {
+      const image = { kind: "image" as const, metadata: imageMetadata };
+      const first = {
+        id: "msg-1",
+        text: "interrupt",
+        attachments: [image],
+        workflowLocale: "zh-CN",
+      };
+      const second = { id: "msg-2", text: "next", attachments: [] };
+      const independent = { id: "root-message", text: "other root", attachments: [] };
+      const queue = createFakeQueue(
+        new Map([
+          ["agent", [first, second]],
+          ["other-root", [independent]],
+        ]),
+      );
+      const failure = Object.assign(new Error("Cancellation refused"), { code });
+      const pending = Promise.withResolvers<void>();
+      const sending = sendQueuedComposerMessageNow({
         agentId: "agent",
         messageId: first.id,
         queue,
-        submitMessage: retry,
-      }),
-    ).resolves.toEqual({ status: "submitted" });
-    expect(retry).toHaveBeenCalledOnce();
-    expect(queue.read("agent")).toEqual([second]);
-    expect(queue.read("other-root")).toEqual([independent]);
-  });
+        submitMessage: () => pending.promise,
+      });
+      expect(queue.read("agent")).toEqual([second]);
+      pending.reject(failure);
+      await expect(sending).resolves.toEqual({
+        status: "failed",
+        error: failure,
+        errorMessage: failure.message,
+      });
+      expect(queue.read("agent")).toEqual([{ ...first, requiresManualRetry: true }, second]);
+      expect(queue.read("agent")[0]?.attachments[0]).toBe(image);
+      expect(queue.read("other-root")).toEqual([independent]);
+
+      const retry = vi.fn(async () => {});
+      await expect(
+        sendQueuedComposerMessageNow({
+          agentId: "agent",
+          messageId: first.id,
+          queue,
+          submitMessage: retry,
+        }),
+      ).resolves.toEqual({ status: "submitted" });
+      expect(retry).toHaveBeenCalledOnce();
+      expect(queue.read("agent")).toEqual([second]);
+      expect(queue.read("other-root")).toEqual([independent]);
+    },
+  );
 });
 
 describe("removeComposerAttachmentAtIndex", () => {

@@ -150,7 +150,7 @@ afterEach(async () => {
   try {
     await closeAgentAndFlush();
   } finally {
-    await rm(root, { recursive: true, force: true });
+    await rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
   }
 });
 

@@ -9,8 +9,11 @@ interface TurnTerminal {
   outcome: "completed" | "failed" | "user_stopped" | "interrupted";
 }
 
+export type TurnCancellationKind = "manual_stop" | "team_lead_interrupt" | "interrupt" | "recovery";
+
 export type TurnLiveness = {
   cancellationRequestId: number | null;
+  cancellationKind?: TurnCancellationKind;
   manualStopTurnId?: string;
 } & (
   | { phase: "idle"; terminal?: TurnTerminal }
@@ -27,7 +30,7 @@ export type TurnLivenessTransition =
   | { type: "stream_open"; turn: ActiveTurnIdentity }
   | ({ type: "stream_close" } & TurnTerminal)
   | { type: "working_intent"; turnId: string; intent: string }
-  | { type: "cancellation_started"; requestId: number; manualStop?: boolean }
+  | { type: "cancellation_started"; requestId: number; kind: TurnCancellationKind }
   | { type: "cancellation_settled"; requestId: number };
 
 export const TURN_LIVENESS_IDLE: TurnLiveness = {
@@ -63,6 +66,7 @@ export function applyTurnLivenessTransition(
 export interface TurnPresentation {
   isActive: boolean;
   isCancelling: boolean;
+  cancellationKind?: TurnCancellationKind;
   startedAt: Date | null;
   turnId: string | null;
   workingIntent?: string;
@@ -74,6 +78,7 @@ export function resolveTurnPresentation(liveness: TurnLiveness): TurnPresentatio
     return {
       isActive: true,
       isCancelling: liveness.cancellationRequestId !== null,
+      cancellationKind: liveness.cancellationKind,
       startedAt: liveness.startedAt,
       turnId: liveness.turnId,
       ...(liveness.workingIntent ? { workingIntent: liveness.workingIntent } : {}),
@@ -82,6 +87,7 @@ export function resolveTurnPresentation(liveness: TurnLiveness): TurnPresentatio
   return {
     isActive: false,
     isCancelling: liveness.cancellationRequestId !== null,
+    cancellationKind: liveness.cancellationKind,
     startedAt: null,
     turnId: null,
     ...(liveness.terminal ? { terminal: liveness.terminal } : {}),
@@ -123,6 +129,7 @@ function openTurn(current: TurnLiveness, activeTurn: ActiveTurnIdentity): TurnLi
         ? current.workingIntent
         : undefined
       : activeTurn.workingIntent || undefined;
+  const keepCancellation = sameTurn || current.phase === "idle";
   return {
     phase: "open",
     turnId: activeTurn.turnId,
@@ -131,8 +138,8 @@ function openTurn(current: TurnLiveness, activeTurn: ActiveTurnIdentity): TurnLi
     ...(current.manualStopTurnId === activeTurn.turnId
       ? { manualStopTurnId: current.manualStopTurnId }
       : {}),
-    cancellationRequestId:
-      sameTurn || current.phase === "idle" ? current.cancellationRequestId : null,
+    cancellationRequestId: keepCancellation ? current.cancellationRequestId : null,
+    cancellationKind: keepCancellation ? current.cancellationKind : undefined,
   };
 }
 
@@ -145,14 +152,22 @@ export function reduceTurnLiveness(
     return {
       ...current,
       cancellationRequestId: transition.requestId,
+      cancellationKind: transition.kind,
       manualStopTurnId:
-        transition.manualStop && current.phase === "open" ? (current.turnId ?? undefined) : undefined,
+        transition.kind === "manual_stop" && current.phase === "open"
+          ? (current.turnId ?? undefined)
+          : undefined,
     };
   }
 
   if (transition.type === "cancellation_settled") {
     if (current.cancellationRequestId !== transition.requestId) return current;
-    return { ...current, cancellationRequestId: null, manualStopTurnId: undefined };
+    return {
+      ...current,
+      cancellationRequestId: null,
+      cancellationKind: undefined,
+      manualStopTurnId: undefined,
+    };
   }
 
   if (transition.type === "working_intent") {
@@ -183,6 +198,7 @@ export function reduceTurnLiveness(
       return {
         phase: "idle",
         cancellationRequestId: current.cancellationRequestId,
+        cancellationKind: current.cancellationKind,
         manualStopTurnId: current.manualStopTurnId,
       };
     }

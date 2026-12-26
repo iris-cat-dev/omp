@@ -16,6 +16,8 @@ export interface PendingForegroundRun {
   stagedEvents: AgentStreamEvent[];
   turnId: string | null;
   started: boolean;
+  /** Survives the caller's deadline until this specific turn reaches a terminal event. */
+  interruptedForReplacement?: true;
   settled: boolean;
   settledPromise: Promise<void>;
   resolveSettled: () => void;
