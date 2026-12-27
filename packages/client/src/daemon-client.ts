@@ -14,6 +14,8 @@ import type {
 import type {
   AgentBtwRequestMessage,
   AgentBtwResponseMessage,
+  AgentComposerPrediction,
+  AgentComposerPredictionOptions,
 } from "@omp-desktop/protocol/messages";
 import type { TeamRequest, TeamResult, TeamView } from "@omp-desktop/protocol/agent-team";
 import {
@@ -2148,16 +2150,26 @@ export class DaemonClient {
     });
   }
 
-  async predictAgentNextMessage(agentId: string, turnId: string): Promise<string | null> {
+  supportsCurrentComposerPrediction(): boolean {
+    return this.lastServerInfoMessage?.features?.agentComposerPredictionCurrentTurn === true;
+  }
+
+  async predictAgentNextMessage(
+    agentId: string,
+    { turnId, excludeTurnId }: AgentComposerPredictionOptions = {},
+  ): Promise<AgentComposerPrediction | null> {
     if (this.lastServerInfoMessage?.features?.agentComposerPrediction !== true) return null;
-    const { text } = await this.sendCorrelatedSessionRequest({
-      message: { type: "agent.composer_prediction.request", agentId, turnId },
+    if (turnId === undefined && !this.supportsCurrentComposerPrediction()) return null;
+    const { turnId: resolvedTurnId, text } = await this.sendCorrelatedSessionRequest({
+      message: { type: "agent.composer_prediction.request", agentId, turnId, excludeTurnId },
       responseType: "agent.composer_prediction.response",
       timeout: 20_000,
       selectPayload: (payload) =>
-        payload.agentId === agentId && payload.turnId === turnId ? payload : null,
+        payload.agentId === agentId && (turnId === undefined || payload.turnId === turnId)
+          ? payload
+          : null,
     });
-    return text;
+    return resolvedTurnId === null ? null : { turnId: resolvedTurnId, text };
   }
 
   private async requestAgentBtw<const Action extends AgentBtwRequestMessage["action"]>(

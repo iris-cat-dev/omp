@@ -2920,11 +2920,22 @@ export type AgentBtwRequestMessage = z.infer<typeof AgentBtwRequestMessageSchema
 export const AgentComposerPredictionRequestSchema = z.object({
   type: z.literal("agent.composer_prediction.request"),
   agentId: z.string().min(1),
-  turnId: z.string().min(1),
+  turnId: z.string().min(1).optional(),
+  // A current-turn lookup must not generate a suggestion the editor already dismissed.
+  excludeTurnId: z.string().min(1).optional(),
   requestId: z.string(),
 });
 
 export type AgentComposerPredictionRequest = z.infer<typeof AgentComposerPredictionRequestSchema>;
+export type AgentComposerPredictionOptions = Pick<
+  AgentComposerPredictionRequest,
+  "turnId" | "excludeTurnId"
+>;
+
+export interface AgentComposerPrediction {
+  turnId: string;
+  text: string | null;
+}
 
 const CheckoutErrorCodeSchema = z.enum([
   "NOT_GIT_REPO",
@@ -4622,6 +4633,8 @@ export const ServerInfoStatusPayloadSchema = z
         providerSubagents: z.boolean().optional(),
         agentBtw: z.boolean().optional(),
         agentComposerPrediction: z.boolean().optional(),
+        // Older hosts require a turn ID even when they support composer predictions.
+        agentComposerPredictionCurrentTurn: z.boolean().optional(),
         // COMPAT(workspacePinning): added in v0.1.107, remove gate after 2027-01-12.
         workspacePinning: z.boolean().optional(),
         // COMPAT(hubRelationship): added in v0.1.X, drop the gate when floor >= v0.1.X.
@@ -6135,7 +6148,7 @@ export const AgentComposerPredictionResponseSchema = z.object({
   type: z.literal("agent.composer_prediction.response"),
   payload: z.object({
     agentId: z.string(),
-    turnId: z.string(),
+    turnId: z.string().nullable(),
     requestId: z.string(),
     text: z.string().nullable(),
   }),

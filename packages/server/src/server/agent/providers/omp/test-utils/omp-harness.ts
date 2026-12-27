@@ -3,7 +3,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setImmediate as waitForImmediate } from "node:timers/promises";
 import pino from "pino";
-import type { AgentGoalLimits } from "@omp-desktop/protocol/messages";
+import type {
+  AgentComposerPredictionOptions,
+  AgentGoalLimits,
+} from "@omp-desktop/protocol/messages";
 
 import type {
   AgentLaunchContext,
@@ -738,6 +741,10 @@ export class OmpHarness {
 
   runtime() {
     return this.omp.latestSession();
+  }
+
+  predictNextMessage(options?: AgentComposerPredictionOptions) {
+    return this.requireSession().predictNextMessage(options);
   }
 
   runningToolCallIds(): string[] {
