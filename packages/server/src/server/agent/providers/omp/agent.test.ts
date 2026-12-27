@@ -1650,6 +1650,168 @@ describe("OMP agent client and session", () => {
     );
   });
 
+  test.each([
+    { role: "lead", worker: undefined },
+    { role: "read-only worker", worker: { readOnly: true } },
+    { role: "writable worker", worker: { readOnly: false } },
+  ])(
+    "retains the $role allowlist across turns while native cleanup is pending",
+    async ({ worker }) => {
+      const omp = new OmpHarness({ teamAvailable: true });
+      await omp.start(
+        { modeId: "full", featureValues: { workflow_mode: worker ? "standard" : "team" } },
+        createToolCatalog(),
+        { available: true, worker, tools: createToolCatalog("team_list") },
+      );
+      const runtime = omp.runtime();
+      const activate = vi.spyOn(runtime, "setActiveTools");
+      const register = vi.spyOn(runtime, "setHostTools");
+      // Terminal output and get_state can report idle before native prompt cleanup
+      // releases its snapshot-mutation gate. Prompt admission itself remains supported.
+      runtime.holdNextPrompt();
+      await omp.requireStartTurn("first", { desktopTeamBrief: "Trusted Team instructions" });
+      runtime.beginTurn();
+      runtime.acceptPrompt(runtime.prompts.at(-1)!.message, "first-user");
+      runtime.finishTurn({ role: "assistant", content: [{ type: "text", text: "first done" }] });
+      await vi.waitFor(() => expect(omp.completedTurnCount()).toBe(1));
+      runtime.setActiveToolsError = new Error("Desktop Team tool presentation denied");
+
+      for (const input of ["second", "third"]) {
+        await omp.requireStartTurn(input, { desktopTeamBrief: "Trusted Team instructions" });
+        runtime.beginTurn();
+        runtime.acceptPrompt(runtime.prompts.at(-1)!.message, `${input}-user`);
+        runtime.finishTurn({
+          role: "assistant",
+          content: [{ type: "text", text: `${input} done` }],
+        });
+        await vi.waitFor(() => expect(omp.completedTurnCount()).toBe(input === "second" ? 2 : 3));
+      }
+      await runtime.releaseHeldPrompt();
+      expect(runtime.prompts).toHaveLength(3);
+      expect(activate).not.toHaveBeenCalled();
+      expect(register).not.toHaveBeenCalled();
+      expect(runtime.activeToolRoles).toEqual([worker ? "worker" : "lead"]);
+      expect(runtime.activeToolSetRequests).toHaveLength(1);
+    },
+  );
+
+  test("refreshes Team registration when catalog names or same-name schemas change", async () => {
+    const omp = new OmpHarness({ teamAvailable: true });
+    const team = createToolCatalog("team_list");
+    await omp.start({ featureValues: { workflow_mode: "team" } }, undefined, {
+      available: true,
+      tools: team,
+    });
+    const runtime = omp.runtime();
+    team.tools = new Map([...team.tools, ...createToolCatalog("team_read_mailbox").tools]);
+    await omp.requireStartTurn("read mailbox", { desktopTeamBrief: "Lead" });
+    expect(runtime.hostToolSetRequests.at(-1)?.map((tool) => tool.name)).toEqual([
+      "team_list",
+      "team_read_mailbox",
+    ]);
+    expect(runtime.activeToolSetRequests.at(-1)).toContain("team_read_mailbox");
+    runtime.beginTurn();
+    runtime.acceptPrompt(runtime.prompts.at(-1)!.message, "mailbox-user");
+    runtime.finishTurn({ role: "assistant", content: [{ type: "text", text: "done" }] });
+    await vi.waitFor(() => expect(omp.completedTurnCount()).toBe(1));
+
+    team.tools.get("team_read_mailbox")!.inputJsonSchema = {
+      type: "object",
+      properties: { after: { type: "integer" } },
+    };
+    await omp.requireStartTurn("read next page", { desktopTeamBrief: "Lead" });
+    expect(runtime.hostToolSetRequests).toHaveLength(3);
+    expect(runtime.hostToolSetRequests.at(-1)).toContainEqual(
+      expect.objectContaining({
+        name: "team_read_mailbox",
+        parameters: team.tools.get("team_read_mailbox")!.inputJsonSchema,
+      }),
+    );
+    expect(runtime.activeToolSetRequests).toHaveLength(3);
+  });
+
+  test("preserves confirmed Team tools when a preflight state read fails without mutation", async () => {
+    const omp = new OmpHarness({ teamAvailable: true });
+    await omp.start({ featureValues: { workflow_mode: "team" } }, undefined, {
+      available: true,
+      tools: createToolCatalog("team_list"),
+    });
+    const runtime = omp.runtime();
+    runtime.getStateError = new Error("State read unavailable");
+    await expect(omp.startTurn("first", { desktopTeamBrief: "Lead" })).rejects.toThrow(
+      "State read unavailable",
+    );
+    expect(runtime.prompts).toEqual([]);
+    runtime.getStateError = null;
+    await omp.requireStartTurn("second", { desktopTeamBrief: "Lead" });
+    expect(runtime.activeToolSetRequests).toHaveLength(1);
+    expect(runtime.prompts).toHaveLength(1);
+  });
+
+  test.each(["extra tool", "missing tool", "changed session", "missing inventory"] as const)(
+    "does not reuse Team confirmation after native %s",
+    async (change) => {
+      const omp = new OmpHarness({ teamAvailable: true });
+      await omp.start({ featureValues: { workflow_mode: "team" } }, undefined, {
+        available: true,
+        tools: createToolCatalog("team_list"),
+      });
+      const runtime = omp.runtime();
+      if (change === "extra tool") runtime.state.dumpTools!.push({ name: "task" });
+      if (change === "missing tool") {
+        runtime.state.dumpTools = runtime.state.dumpTools!.filter(
+          (tool) => tool.name !== "team_list",
+        );
+      }
+      if (change === "changed session") runtime.state.sessionId = "different-native-session";
+      if (change === "missing inventory") delete runtime.state.dumpTools;
+      runtime.setActiveToolsError = new Error("Desktop Team tool presentation denied");
+      await expect(omp.startTurn("dispatch", { desktopTeamBrief: "Lead" })).rejects.toThrow(
+        "Desktop Team tool presentation denied",
+      );
+      await expect(omp.startTurn("dispatch", { desktopTeamBrief: "Lead" })).rejects.toThrow(
+        "Team tool configuration is not ready",
+      );
+      expect(runtime.prompts).toEqual([]);
+    },
+  );
+
+  test("reconfigures the native allowlist when a Worker's read-only policy changes", async () => {
+    const omp = new OmpHarness({ teamAvailable: true });
+    const worker = { readOnly: false };
+    await omp.start({ modeId: "full" }, undefined, {
+      available: true,
+      worker,
+      tools: createToolCatalog("team_list"),
+    });
+    const runtime = omp.runtime();
+    expect(runtime.activeToolSetRequests[0]).toContain("write");
+    worker.readOnly = true;
+    await omp.requireStartTurn("inspect", { desktopTeamBrief: "Read-only Worker" });
+    expect(runtime.activeToolSetRequests).toHaveLength(2);
+    expect(runtime.activeToolSetRequests.at(-1)).toEqual([
+      "read",
+      "glob",
+      "grep",
+      "ask",
+      "team_list",
+    ]);
+  });
+
+  test("does not reuse a Lead presentation on a native Worker session", async () => {
+    const omp = new OmpHarness({ teamAvailable: true });
+    await omp.start({ featureValues: { workflow_mode: "team" } }, undefined, {
+      available: true,
+      tools: createToolCatalog("team_list"),
+    });
+    const runtime = omp.runtime();
+    runtime.state.desktopTeamWorker = true;
+    await expect(omp.startTurn("dispatch", { desktopTeamBrief: "Lead" })).rejects.toThrow(
+      "Team Worker support",
+    );
+    expect(runtime.prompts).toEqual([]);
+  });
+
   test("requires native Team Worker capability and YOLO before prompting", async () => {
     const context = {
       available: true,
@@ -1717,7 +1879,7 @@ describe("OMP agent client and session", () => {
     await omp.close();
   });
 
-  test("does not admit a Team prompt when native activation reports an extra tool", async () => {
+  test("keeps Team reconfiguration fail-closed on extra tools and recovers only after confirmation", async () => {
     const omp = new OmpHarness({ teamAvailable: true });
     await omp.start({ featureValues: { workflow_mode: "team" } }, undefined, {
       available: true,
@@ -1725,10 +1887,16 @@ describe("OMP agent client and session", () => {
     });
     const runtime = omp.runtime();
     vi.spyOn(runtime, "setActiveTools").mockResolvedValueOnce(["read", "team_list", "task"]);
+    await expect(omp.setFeature("workflow_mode", "team")).rejects.toThrow("Team tool allowlist");
     await expect(omp.startTurn("dispatch", { desktopTeamBrief: "Lead" })).rejects.toThrow(
-      "Team tool allowlist",
+      "Team tool configuration is not ready",
     );
     expect(runtime.prompts).toEqual([]);
+    await omp.setFeature("workflow_mode", "team");
+    await omp.requireStartTurn("dispatch", { desktopTeamBrief: "Lead" });
+    expect(runtime.activeToolSetRequests).toHaveLength(2);
+    expect(runtime.hostToolSetRequests).toHaveLength(3);
+    expect(runtime.prompts).toHaveLength(1);
   });
 
   test("steers a running turn without aborting it", async () => {

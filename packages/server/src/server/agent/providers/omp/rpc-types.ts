@@ -233,6 +233,8 @@ export const OmpSessionStateSchema = z
     goalReviewSupported: z.boolean().optional(),
     isSettled: z.boolean().optional(),
     todoPhases: z.unknown().optional(),
+    /** Active native presentation, used to confirm Team tools without mutating them. */
+    dumpTools: z.array(z.object({ name: z.string() }).passthrough()).optional(),
   })
   .passthrough();
 

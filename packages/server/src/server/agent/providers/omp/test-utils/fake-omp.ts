@@ -654,6 +654,7 @@ export class FakeOmpSession implements OmpRuntimeSession {
     if (this.setActiveToolsError) throw this.setActiveToolsError;
     this.activeToolSetRequests.push(tools === null ? null : [...tools]);
     this.activeToolRoles.push(desktopTeamRole);
+    this.state = { ...this.state, dumpTools: (tools ?? []).map((name) => ({ name })) };
     return tools === null ? [] : [...tools];
   }
 

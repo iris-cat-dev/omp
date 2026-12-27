@@ -97,6 +97,18 @@ npm installation. Management uses OMP's existing stores. Selecting the SDK
 backend does not provision or enable plugins; explicit install/link/enable
 commands retain their existing CLI behavior.
 
+## OMP Team tool presentation
+
+Team admission checks the current native role, Worker approval mode and Goal
+state on every turn. It reuses a confirmed tool presentation when the native
+session, active tool names, role, host definitions and builtin allowlist are
+unchanged: native post-generation cleanup can still reject tool mutations after
+the provider reports idle.
+Catalog changes and explicit workflow selection register and activate tools
+again. A rejected mutation or invalid native allowlist keeps admission and
+host-tool routing disabled until an explicit reconfiguration succeeds; it
+never falls back to ordinary tools.
+
 ## OMP Team Codex account routing
 
 Team Lead, Reviewer and Worker account choices are opt-in. An explicit choice

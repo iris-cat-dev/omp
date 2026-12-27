@@ -21,6 +21,19 @@ test("accepts Persistent in native thinking updates and state readback", () => {
   expect(OmpSessionStateSchema.parse(state)).toEqual(state);
 });
 
+test("retains native active tool metadata while validating Team name readback", () => {
+  const state = {
+    sessionId: "session",
+    isStreaming: false,
+    isCompacting: false,
+    messageCount: 0,
+    queuedMessageCount: 0,
+    dumpTools: [{ name: "team_list", description: "Team status", parameters: { type: "object" } }],
+  };
+  expect(OmpSessionStateSchema.parse(state)).toEqual(state);
+  expect(OmpSessionStateSchema.safeParse({ ...state, dumpTools: [{}] }).success).toBe(false);
+});
+
 test("normalizes goal timestamps on native state and nested child updates", () => {
   const goal = { id: "old-goal", createdAt: 1720000000000, status: "paused" };
   const expected = { ...goal, createdAt: new Date(goal.createdAt).toISOString() };
