@@ -128,7 +128,7 @@ const OMP_BACKGROUND_JOBS_COMMAND_PATTERN = /^desktop-background-jobs-[0-9a-f-]+
 const OMP_CODEX_CATALOG_PRELOAD_BRIDGE =
   "data:text/javascript,await%20import(process%2Eenv%2EOMP_DESKTOP_CODEX_CATALOG_PRELOAD_URL)";
 const OmpToolInventorySchema = z.object({
-  dumpTools: z.array(z.object({ name: z.string() })),
+  dumpTools: OmpSessionStateSchema.shape.dumpTools.unwrap(),
 });
 
 interface BackgroundJobsEndpoint {

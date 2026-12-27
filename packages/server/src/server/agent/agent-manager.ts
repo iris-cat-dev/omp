@@ -4319,16 +4319,7 @@ export class AgentManager {
     if (!agent.session.steerActiveTurn) {
       return { status: "unavailable", reason: "unsupported" };
     }
-    const result = await this.runSteerAdmission(agent, expectedTurnId, async () => {
-      const admission = await agent.session.steerActiveTurn!(prompt, {
-        ...options,
-        expectedTurnId,
-      });
-      if (admission.status === "accepted") {
-        await this.recordAcceptedSteer(agent, prompt, options, expectedTurnId, admission);
-      }
-      return admission;
-    });
+    const result = await this.runSteerAdmission(agent, expectedTurnId, prompt, options);
     // An unavailable answer is only safe to fall back from while this admission
     // still owns the active turn. Never let an A admission replace a later B.
     if (result.status === "unavailable" && agent.activeTurnId !== expectedTurnId) {
@@ -4353,16 +4344,7 @@ export class AgentManager {
     }
 
     const result = agent.session.steerActiveTurn
-      ? await this.runSteerAdmission(agent, expectedTurnId, async () => {
-          const admission = await agent.session.steerActiveTurn!(prompt, {
-            ...options,
-            expectedTurnId,
-          });
-          if (admission.status === "accepted") {
-            await this.recordAcceptedSteer(agent, prompt, options, expectedTurnId, admission);
-          }
-          return admission;
-        })
+      ? await this.runSteerAdmission(agent, expectedTurnId, prompt, options)
       : { status: "unavailable" as const, reason: "unsupported" as const };
     if (result.status === "accepted") {
       return { status: "steered" };
@@ -4400,12 +4382,17 @@ export class AgentManager {
     }
   }
 
-  private async runSteerAdmission<T>(
+  private async runSteerAdmission(
     agent: ActiveManagedAgent,
     expectedTurnId: string,
-    operation: () => Promise<T>,
-  ): Promise<T> {
+    prompt: AgentPromptInput,
+    options?: AgentSteerOptions,
+  ): Promise<SteerResult> {
     const admission = this.captureRunAdmission(agent.id);
+    const onConsumed =
+      options?.sourceKind === "user" && options.clientMessageId
+        ? this.teamService?.bindUserReply(agent.id)
+        : undefined;
     return this.runForegroundMutation(agent.id, async () => {
       await this.drainSessionEvents(agent.id);
       this.assertRunAdmission(admission, agent.id);
@@ -4414,7 +4401,15 @@ export class AgentManager {
       const barrier: SteerEventBarrier = { events: [] };
       this.steerEventBarriers.set(agent.id, barrier);
       try {
-        return await operation();
+        const result = await agent.session.steerActiveTurn!(prompt, {
+          ...options,
+          expectedTurnId,
+          onConsumed,
+        });
+        if (result.status === "accepted") {
+          await this.recordAcceptedSteer(agent, prompt, options, expectedTurnId, result);
+        }
+        return result;
       } finally {
         if (this.steerEventBarriers.get(agent.id) === barrier) {
           this.steerEventBarriers.delete(agent.id);
@@ -7182,6 +7177,15 @@ export class AgentManager {
     }
   }
 
+  private consumePromptKind(agentId: string, clientMessageId: string) {
+    const kinds = this.pendingPromptKinds.get(agentId);
+    if (!kinds) return;
+    const kind = kinds.get(clientMessageId);
+    kinds.delete(clientMessageId);
+    if (kinds.size === 0) this.pendingPromptKinds.delete(agentId);
+    return kind;
+  }
+
   private reconcileSubmittedPromptEcho(
     agent: ActiveManagedAgent,
     item: Extract<AgentTimelineItem, { type: "user_message" }>,
@@ -7195,13 +7199,10 @@ export class AgentManager {
     const sourceAgentId = item.sourceAgentId ?? sources?.get(clientMessageId);
     sources?.delete(clientMessageId);
     if (sources?.size === 0) this.pendingPromptSources.delete(agent.id);
-    const kinds = this.pendingPromptKinds.get(agent.id);
     const sourceKind =
-      kinds?.get(clientMessageId) ??
+      this.consumePromptKind(agent.id, clientMessageId) ??
       (existing?.item.type === "user_message" ? existing.item.sourceKind : undefined) ??
       (sourceAgentId ? "agent" : undefined);
-    kinds?.delete(clientMessageId);
-    if (kinds?.size === 0) this.pendingPromptKinds.delete(agent.id);
     if (!existing) {
       const prompt: AgentPromptInput = item.images?.length
         ? [

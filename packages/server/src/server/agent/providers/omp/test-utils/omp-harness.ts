@@ -13,7 +13,7 @@ import type {
   AgentInterruptReason,
   AgentPromptInput,
   AgentRunOptions,
-  AgentSteerOptions,
+  SteerActiveTurnOptions,
   AgentRunResult,
   AgentSessionConfig,
   AgentStreamEvent,
@@ -712,7 +712,7 @@ export class OmpHarness {
   async steerActiveTurn(
     message: string,
     expectedTurnId: string,
-    options?: Omit<AgentSteerOptions, "expectedTurnId">,
+    options?: Omit<SteerActiveTurnOptions, "expectedTurnId">,
   ) {
     return await this.requireSession().steerActiveTurn(message, { ...options, expectedTurnId });
   }

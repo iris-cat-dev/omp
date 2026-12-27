@@ -74,9 +74,7 @@ interface FinishNotificationScenario {
   finishChildAndReadParentPrompt(): Promise<string>;
   closeChildAndReadParentPrompt(): Promise<string>;
   parentPrompts(): string[];
-  steerAttemptCount(): number;
   wasParentPrompted(): boolean;
-  steerOptions(): unknown;
 }
 
 function createFinishNotificationScenario(
@@ -88,8 +86,6 @@ function createFinishNotificationScenario(
   };
   let resolveParentPrompt: ((prompt: string) => void) | null = null;
   let parentPrompted = false;
-  let steerAttemptCount = 0;
-  let steerOptions: unknown;
   const parentPrompts: string[] = [];
 
   const childAgent: ManagedAgent = Object.create(null);
@@ -131,15 +127,7 @@ function createFinishNotificationScenario(
   });
   Reflect.set(agentManager, "tryRunOutOfBand", () => false);
   Reflect.set(agentManager, "hasInFlightRun", () => Boolean(options?.parentPromptError));
-  Reflect.set(
-    agentManager,
-    "steerOrReplaceActiveTurn",
-    async (_agentId: string, _prompt: unknown, steerDispatchOptions: unknown) => {
-      steerAttemptCount += 1;
-      steerOptions = steerDispatchOptions;
-      return { status: "inactive" };
-    },
-  );
+  Reflect.set(agentManager, "steerOrReplaceActiveTurn", async () => ({ status: "inactive" }));
   Reflect.set(agentManager, "streamAgent", (_agentId: string, prompt: string) => {
     parentPrompted = true;
     parentPrompts.push(prompt);
@@ -277,12 +265,6 @@ function createFinishNotificationScenario(
     parentPrompts() {
       return parentPrompts;
     },
-    steerAttemptCount() {
-      return steerAttemptCount;
-    },
-    steerOptions() {
-      return steerOptions;
-    },
     wasParentPrompted() {
       return parentPrompted;
     },
@@ -294,21 +276,33 @@ test("isSystemInjectedEnvelope matches the envelope formatSystemNotificationProm
   expect(isSystemInjectedEnvelope("hello world")).toBe(false);
 });
 
-test("finish notifications tell the parent the child's last assistant message", async () => {
-  const scenario = createFinishNotificationScenario({
-    childLastAssistantMessage: "Implemented the cleanup and all checks pass.",
-  });
-
-  scenario.startWatchingChild();
-  const parentPrompt = await scenario.finishChildAndReadParentPrompt();
-
-  expect(parentPrompt).toEqual(
-    formatSystemNotificationPrompt(
-      "Agent child-agent (Child Agent) finished.\n\n<agent-response>\nImplemented the cleanup and all checks pass.\n</agent-response>",
-    ),
-  );
-  expect(scenario.steerAttemptCount()).toBe(1);
-  expect(scenario.steerOptions()).toEqual({ replaceOnUnavailable: false });
+test("a child finish notification cannot replace an active parent without steering", async () => {
+  const scenario = await createAdmissionScenario();
+  const { manager, storage, first, second, sessions, send } = scenario;
+  const captured = createCapturedLogger();
+  try {
+    for (const session of sessions) session.startGate.resolve();
+    await send(first.id, "Keep working");
+    const parent = sessions[0]!;
+    const turnId = parent.turnId;
+    parent.steerUnavailable = "unsupported";
+    setupFinishNotification({
+      agentManager: manager,
+      agentStorage: storage,
+      childAgentId: second.id,
+      callerAgentId: first.id,
+      logger: captured.logger,
+    });
+    await send(second.id, "Check the draft");
+    sessions[1]!.finish();
+    await captured.nextRecord;
+    expect(captured.records[0]).toMatchObject({ childAgentId: second.id, callerAgentId: first.id });
+    expect(parent.turnId).toBe(turnId);
+    expect(parent.interruptCount).toBe(0);
+    expect(parent.received).toEqual(["Keep working"]);
+  } finally {
+    await scenario.cleanup();
+  }
 });
 
 test("finish notifications truncate oversized child responses", async () => {

@@ -280,6 +280,8 @@ export type SteerResult =
 
 export interface SteerActiveTurnOptions extends AgentSteerOptions {
   expectedTurnId: string;
+  /** Called once on an identified live consumption, never for enqueue, history or withdrawal. */
+  onConsumed?: () => void;
 }
 
 export const TOOL_CALL_ICON_NAMES = [

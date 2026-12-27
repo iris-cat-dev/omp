@@ -1556,6 +1556,8 @@ interface OmpSteeredUserMessage {
   text: string;
   displayText: string;
   clientMessageId: string | null;
+  turnId: string;
+  onConsumed?: () => void;
   images?: Array<{ type: "image"; data: string; mimeType: string }>;
 }
 
@@ -2338,6 +2340,10 @@ export class OmpAgentSession implements AgentSession {
   // Null indicates that a Team transition or verification has not been confirmed.
   private toolPresentation: OmpToolPresentation | null = "default";
   private activeHostTools?: PaseoToolCatalog;
+  private confirmedTeamToolPresentation: {
+    definition: string;
+    activeTools: readonly string[];
+  } | null = null;
   private teamWorkflowChanging = false;
   /** Undefined means a control failed and native state must be confirmed before prompting. */
   private desktopTeamAccountId: number | null | undefined;
@@ -2971,12 +2977,16 @@ export class OmpAgentSession implements AgentSession {
       text: payload.text,
       displayText,
       clientMessageId: options.clientMessageId ?? null,
+      turnId: options.expectedTurnId,
+      onConsumed: options.onConsumed,
       images: payload.images,
     };
     this.pendingSteeredUserMessages.push(submittedMessage);
     if (options.clientMessageId) {
       this.submittedUserMessages.set(options.clientMessageId, {
-        ...submittedMessage,
+        text: payload.text,
+        displayText,
+        images: payload.images,
         nativeState: "submitted",
       });
     }
@@ -3375,6 +3385,7 @@ export class OmpAgentSession implements AgentSession {
     if (!this.activeTurnId && !this.pendingTurnAdmission) {
       await this.syncToolPresentation(
         selection === "team" ? "team-lead" : selection === "chat" ? "chat" : "default",
+        true,
       );
     }
     this.config.featureValues = migrateOmpWorkflowValues({
@@ -3505,15 +3516,19 @@ export class OmpAgentSession implements AgentSession {
   private invalidateToolPresentation(): void {
     this.toolPresentation = null;
     this.activeHostTools = undefined;
+    this.confirmedTeamToolPresentation = null;
   }
 
-  private async syncToolPresentation(next: OmpToolPresentation): Promise<void> {
+  private async syncToolPresentation(
+    next: OmpToolPresentation,
+    reconfigure = false,
+  ): Promise<void> {
     const previous = this.toolPresentation;
     const team = isOmpTeamToolPresentation(next);
     if (!team && (this.config.sandbox || previous === next)) return;
 
     if (team || isOmpTeamToolPresentation(previous) || previous === null) {
-      await this.setTeamToolPresentation(next);
+      await this.setTeamToolPresentation(next, reconfigure);
       return;
     }
     if (!this.runtimeSession.setActiveTools && next === "chat") {
@@ -3523,27 +3538,66 @@ export class OmpAgentSession implements AgentSession {
     this.toolPresentation = next;
   }
 
-  /** Team mutations revoke host routing until both registration and native activation are proven. */
-  private async setTeamToolPresentation(next: OmpToolPresentation): Promise<void> {
-    const previous = this.toolPresentation;
+  private async resolveTeamToolPresentation(next: OmpToolPresentation) {
     const team = isOmpTeamToolPresentation(next);
     const catalog = team ? this.desktopTeam?.tools : this.paseoTools;
-    this.invalidateToolPresentation();
-
-    if (!this.runtimeSession.setActiveTools) throw new Error(OMP_TEAM_BACKEND_REQUIRED);
-    const required = team ? await this.readDesktopTeamToolNames(next) : [];
-    if (next !== previous) {
-      const { setOmpHostTools } = await loadOmpHostToolsModule();
-      const registered = await setOmpHostTools(this.runtimeSession, catalog, team);
-      const expected = catalog?.tools;
-      if (
-        registered.some((name) => !expected?.has(name)) ||
-        (expected && [...expected.keys()].some((name) => !registered.includes(name)))
-      ) {
-        throw new Error("OMP did not register the selected Desktop host tools");
-      }
-    }
+    // Keep role/approval/Goal checks live, without rewriting an already confirmed
+    // presentation during the native prompt's post-generation cleanup.
+    const teamState = team ? await this.readDesktopTeamToolState(next) : undefined;
+    const required = teamState?.required ?? [];
+    const { serializeOmpHostTools } = await loadOmpHostToolsModule();
+    const hostTools = catalog ? serializeOmpHostTools(catalog, team) : [];
     const available = team ? [...this.desktopTeamBuiltInTools(next), ...required] : undefined;
+    const definition = teamState
+      ? JSON.stringify([teamState.state.sessionId, hostTools, available])
+      : null;
+    return {
+      catalog,
+      required,
+      hostTools,
+      available,
+      definition,
+      nativeTools: teamState?.state.dumpTools,
+    };
+  }
+
+  private matchesConfirmedTools(definition: string | null, tools: OmpSessionState["dumpTools"]) {
+    const confirmed = this.confirmedTeamToolPresentation;
+    if (!confirmed || confirmed.definition !== definition || !tools) return false;
+    const names = new Set(tools.map((tool) => tool.name));
+    return (
+      names.size === tools.length &&
+      names.size === confirmed.activeTools.length &&
+      confirmed.activeTools.every((name) => names.has(name))
+    );
+  }
+
+  /** Team mutations revoke host routing until both registration and native activation are proven. */
+  private async setTeamToolPresentation(
+    next: OmpToolPresentation,
+    reconfigure: boolean,
+  ): Promise<void> {
+    if (!this.runtimeSession.setActiveTools) throw new Error(OMP_TEAM_BACKEND_REQUIRED);
+    const { catalog, required, hostTools, available, definition, nativeTools } =
+      await this.resolveTeamToolPresentation(next);
+    if (
+      !reconfigure &&
+      this.toolPresentation === next &&
+      this.activeHostTools === catalog &&
+      this.matchesConfirmedTools(definition, nativeTools)
+    )
+      return;
+    this.invalidateToolPresentation();
+    // A changed catalog (including schemas under the same names) needs fresh
+    // registration even when the Team role itself has not changed.
+    const registered = await this.runtimeSession.setHostTools(hostTools);
+    const expected = catalog?.tools;
+    if (
+      registered.some((name) => !expected?.has(name)) ||
+      (expected && [...expected.keys()].some((name) => !registered.includes(name)))
+    ) {
+      throw new Error("OMP did not register the selected Desktop host tools");
+    }
     const active = await this.runtimeSession.setActiveTools(
       available ?? (next === "chat" ? OMP_CHAT_TOOL_NAMES : null),
       next === "team-lead" ? "lead" : next === "team-worker" ? "worker" : undefined,
@@ -3557,9 +3611,12 @@ export class OmpAgentSession implements AgentSession {
     }
     this.activeHostTools = catalog;
     this.toolPresentation = next;
+    this.confirmedTeamToolPresentation = definition ? { definition, activeTools: active } : null;
   }
 
-  private async readDesktopTeamToolNames(role: OmpTeamToolPresentation): Promise<string[]> {
+  private async readDesktopTeamToolState(
+    role: OmpTeamToolPresentation,
+  ): Promise<{ state: OmpSessionState; required: string[] }> {
     const team = this.desktopTeam;
     if (
       !team?.available ||
@@ -3572,8 +3629,9 @@ export class OmpAgentSession implements AgentSession {
     }
     const state = await this.runtimeSession.getState();
     if (
-      role === "team-worker" &&
-      (state.approvalMode !== "yolo" || state.desktopTeamWorker !== true)
+      role === "team-worker"
+        ? state.approvalMode !== "yolo" || state.desktopTeamWorker !== true
+        : state.desktopTeamWorker === true
     ) {
       throw new Error(OMP_TEAM_BACKEND_REQUIRED);
     }
@@ -3585,7 +3643,7 @@ export class OmpAgentSession implements AgentSession {
     if (this.activeWorkflowMode || state.goal?.enabled || state.goal?.goal?.status === "active") {
       throw new Error("Exit native OMP Plan and Goal modes before using Team");
     }
-    return [...team.tools.tools.keys()];
+    return { state, required: [...team.tools.tools.keys()] };
   }
 
   private desktopTeamBuiltInTools(role: OmpTeamToolPresentation): string[] {
@@ -6631,11 +6689,12 @@ export class OmpAgentSession implements AgentSession {
   }
 
   private acceptUserMessageSubmission(
-    clientMessageId: string | null,
-    submittedSteer: OmpSteeredUserMessage | undefined,
+    identity: OmpLiveUserMessageIdentity,
+    turnId: string | undefined,
     nativeClientMessageId: string | undefined,
     withdrawnFromQueue: boolean | undefined,
   ): OmpSubmittedUserMessage | undefined {
+    const { clientMessageId, submittedSteer } = identity;
     const submitted = clientMessageId ? this.submittedUserMessages.get(clientMessageId) : undefined;
     if (submitted) {
       if (withdrawnFromQueue) submitted.nativeState = "withdrawn";
@@ -6649,6 +6708,17 @@ export class OmpAgentSession implements AgentSession {
     if (submittedSteer) {
       const index = this.pendingSteeredUserMessages.indexOf(submittedSteer);
       if (index >= 0) this.pendingSteeredUserMessages.splice(index, 1);
+      // Journal ID lookup and timeline deduplication can finish out of order.
+      // Only the first live, identified consumption can answer a question.
+      if (
+        nativeClientMessageId &&
+        !identity.previous &&
+        submitted?.nativeState === "accepted_identified" &&
+        submittedSteer.turnId === turnId &&
+        this.activeTurnId === turnId
+      ) {
+        submittedSteer.onConsumed?.();
+      }
     }
     return submitted;
   }
@@ -6678,8 +6748,8 @@ export class OmpAgentSession implements AgentSession {
     const nativeMessage = message as OmpAgentMessage & { id?: unknown; entryId?: unknown };
     const messageId = readNativeMessageId(nativeMessage);
     const submitted = this.acceptUserMessageSubmission(
-      clientMessageId,
-      submittedSteer,
+      identity,
+      turnId,
       message.clientMessageId,
       withdrawnFromQueue,
     );
