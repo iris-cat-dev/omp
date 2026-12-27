@@ -1738,16 +1738,18 @@ describe("OMP Team over the Desktop daemon", () => {
 
       const review = await runtime.turn(leadId, 2);
       expect(review.prompt).toContain(summary);
-      await review.finish("The draft is ready."); // No finish, new work, or explicit confirmation request.
+      await review.finish("The draft is ready.");
+      await waitForTeam(client, leadId, ({ cycle }) => cycle?.phase === "awaiting_user");
+      await getTeam(client, { op: "pause", leadId });
       const paused = await waitForTeam(client, leadId, ({ cycle }) => cycle?.phase === "paused");
-      expect(paused.cycle?.error).toBeTruthy();
+      expect(paused.cycle).toMatchObject({ number: 1, error: null });
 
       await getTeam(client, { op: "resume", leadId });
       const replay = await runtime.turn(leadId, 3);
       const context = JSON.parse(
         /^<desktop-team-context>(.+)<\/desktop-team-context>/.exec(replay.prompt)![1]!,
       );
-      expect(context).toContain(paused.cycle!.error!);
+      expect(context).toContain("The Team cycle was paused.");
       expect(context).toContain(summary);
       expect(context).toContain('"reviewGate":{"required":2,"passed":0,"state":"waiting"}');
 
@@ -1799,6 +1801,135 @@ describe("OMP Team over the Desktop daemon", () => {
         cycle: { number: 1, phase: "running", workers: [{ id: draft!.workerId }] },
       });
       await collaboration.finish("I will revise it first.");
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  test.each(["automatic", "pause intent", "different error", "unreviewed result"] as const)(
+    "migrates only a legacy automatic pause on a user reply (%s)",
+    async (scenario) => {
+      const fixture = await createTeamFixture(models);
+      const { client, runtime, agentManager } = fixture;
+      try {
+        const leadId = await fixture.createLead(manualSetup);
+        const lead = await runtime.turn(leadId);
+        const [draft] = await dispatch(lead, assignment("draft"));
+        await (await runtime.turn(draft!.workerId)).finish("Prepared the draft.");
+        await lead.finish("Ready for review.");
+        await (await runtime.turn(leadId, 2)).finish("Tell me when the external setup is ready.");
+        await waitForTeam(client, leadId, ({ cycle }) => cycle?.phase === "awaiting_user");
+        await agentManager.getTeamService()!.store.update(leadId, (state) => {
+          const cycle = state.cycle!;
+          cycle.phase = "paused";
+          cycle.pauseIntent = scenario === "pause intent" ? "pause" : null;
+          cycle.error =
+            "The leader finished reviewing without ending the Team or requesting user input. Continue to review again, or stop the Team.";
+          if (scenario === "different error") cycle.error = `Team review failed: ${cycle.error}`;
+          if (scenario === "unreviewed result") cycle.reviewedRevision = 0;
+          return true;
+        });
+        if (scenario !== "automatic") {
+          await expect(client.sendMessage(leadId, "The setup is ready.")).rejects.toThrow(
+            /continue or stop/i,
+          );
+          expect((await getTeam(client, { op: "get", leadId })).cycle?.phase).toBe("paused");
+        } else {
+          await client.sendMessage(leadId, "The setup is ready.");
+          const resumed = await runtime.turn(leadId, 3);
+          expect((await getTeam(client, { op: "get", leadId })).cycle).toMatchObject({
+            number: 1,
+            phase: "running",
+            error: null,
+            workers: [{ id: draft!.workerId, phase: "completed" }],
+          });
+          await resumed.finish("Which verification should run next?");
+          await waitForTeam(client, leadId, ({ cycle }) => cycle?.phase === "awaiting_user");
+        }
+      } finally {
+        await fixture.close();
+      }
+    },
+  );
+
+  test("an omitted wait tool preserves the reviewed cycle and review gate across user replies", async () => {
+    const fixture = await createTeamFixture(models);
+    const { client, runtime } = fixture;
+    try {
+      const leadId = await fixture.createLead({ ...manualSetup, reviewGate: true });
+      const lead = await runtime.turn(leadId);
+      const [draft] = await dispatch(lead, assignment("draft"));
+      await lead.finish("The Worker is preparing a draft.");
+      expect((await getTeam(client, { op: "get", leadId })).cycle?.phase).toBe("running");
+      await (await runtime.turn(draft!.workerId)).finish("Prepared the draft.");
+      const review = await runtime.turn(leadId, 2);
+      await review.finish("Open the draft and tell me which option you prefer.");
+      const waiting = await waitForTeam(
+        client,
+        leadId,
+        ({ cycle }) => cycle?.phase === "awaiting_user",
+      );
+      expect(waiting.cycle).toMatchObject({
+        number: 1,
+        error: null,
+        summary: null,
+        reviewGate: { required: 2, passed: 0, state: "waiting" },
+        workers: [{ id: draft!.workerId, phase: "completed" }],
+      });
+      expect(runtime.turns.filter((turn) => turn.agentId === leadId)).toHaveLength(2);
+
+      await client.sendMessage(leadId, "Explain the alternatives; do not implement either.");
+      const explanation = await runtime.turn(leadId, 3);
+      await hostReject(explanation, "team_finish", { summary: "Delivered." }, /review/i);
+      await explanation.finish("Option A preserves the current layout; B changes it.");
+      expect(
+        (await waitForTeam(client, leadId, ({ cycle }) => cycle?.phase === "awaiting_user")).cycle,
+      ).toMatchObject({ number: 1, error: null, summary: null });
+
+      await client.sendMessage(leadId, "Revise the draft for option A.");
+      const revision = await runtime.turn(leadId, 4);
+      await hostResult(revision, "team_followup", {
+        workerId: draft!.workerId,
+        key: "revise",
+        assignment: "Revise for option A.",
+      });
+      await (await runtime.turn(draft!.workerId, 2)).finish("Revised for option A.");
+      await revision.finish("The updated draft is ready for review.");
+      const nextReview = await runtime.turn(leadId, 5);
+      await nextReview.finish("Please inspect the revised draft.");
+      expect(
+        (await waitForTeam(client, leadId, ({ cycle }) => cycle?.phase === "awaiting_user")).cycle,
+      ).toMatchObject({
+        number: 1,
+        error: null,
+        summary: null,
+        workers: [{ id: draft!.workerId, phase: "completed" }],
+      });
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  test("a pre-dispatch question without the wait tool resumes the same cycle", async () => {
+    const fixture = await createTeamFixture(models);
+    const { client, runtime } = fixture;
+    try {
+      const leadId = await fixture.createLead(manualSetup);
+      await (await runtime.turn(leadId)).finish("Which file should the Worker inspect?");
+      expect(
+        (await waitForTeam(client, leadId, ({ cycle }) => cycle?.phase === "ready")).cycle,
+      ).toMatchObject({ number: 1, workers: [], error: null });
+      await client.sendMessage(leadId, "Inspect the sample.");
+      const lead = await runtime.turn(leadId, 2);
+      const [assigned] = await dispatch(lead, assignment("sample"));
+      await (await runtime.turn(assigned!.workerId)).finish("Inspected the sample.");
+      await lead.finish("Inspection is ready.");
+      const review = await runtime.turn(leadId, 3);
+      await hostResult(review, "team_finish", { summary: "Inspection verified." });
+      await review.finish("Inspection verified.");
+      expect(
+        (await waitForTeam(client, leadId, ({ cycle }) => cycle?.phase === "completed")).cycle,
+      ).toMatchObject({ number: 1, summary: "Inspection verified." });
     } finally {
       await fixture.close();
     }
@@ -3326,6 +3457,8 @@ describe("OMP Team over the Desktop daemon", () => {
       await workerTurn.finish("Draft complete");
       await firstLeadTurn.finish("Review the draft");
       await (await antigravity.turn(leadId, 2)).finish("No final decision");
+      await waitForTeam(client, leadId, ({ cycle }) => cycle?.phase === "awaiting_user");
+      await getTeam(client, { op: "pause", leadId });
       await waitForTeam(client, leadId, ({ cycle }) => cycle?.phase === "paused");
       await vi.waitFor(() => expect(agentManager.hasInFlightRun(leadId)).toBe(false));
       await getTeam(client, { op: "resume", leadId });

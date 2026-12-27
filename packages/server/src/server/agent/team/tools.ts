@@ -181,7 +181,7 @@ export function createTeamToolCatalog(
   if (isLead) {
     define(
       "team_wait_for_user",
-      "Call with {} when all Workers have settled and you need the user's confirmation or a decision before continuing. Ask the question in your final reply; the next user message resumes this cycle. This is not completion and does not require independent reviews.",
+      "Call with {} when all Workers have settled and you need the user's confirmation, decision, information, or an external action before continuing. State what is needed in your final reply; the next user message resumes this cycle. This is not completion and does not require independent reviews.",
       z.object({}).strict(),
       async (_input, signal) => {
         await service.waitForUser(leadId, signal);
