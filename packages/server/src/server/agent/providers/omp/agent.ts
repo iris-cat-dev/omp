@@ -1556,6 +1556,8 @@ interface OmpSteeredUserMessage {
   text: string;
   displayText: string;
   clientMessageId: string | null;
+  turnId: string;
+  onConsumed?: () => void;
   images?: Array<{ type: "image"; data: string; mimeType: string }>;
 }
 
@@ -2975,12 +2977,16 @@ export class OmpAgentSession implements AgentSession {
       text: payload.text,
       displayText,
       clientMessageId: options.clientMessageId ?? null,
+      turnId: options.expectedTurnId,
+      onConsumed: options.onConsumed,
       images: payload.images,
     };
     this.pendingSteeredUserMessages.push(submittedMessage);
     if (options.clientMessageId) {
       this.submittedUserMessages.set(options.clientMessageId, {
-        ...submittedMessage,
+        text: payload.text,
+        displayText,
+        images: payload.images,
         nativeState: "submitted",
       });
     }
@@ -6683,11 +6689,12 @@ export class OmpAgentSession implements AgentSession {
   }
 
   private acceptUserMessageSubmission(
-    clientMessageId: string | null,
-    submittedSteer: OmpSteeredUserMessage | undefined,
+    identity: OmpLiveUserMessageIdentity,
+    turnId: string | undefined,
     nativeClientMessageId: string | undefined,
     withdrawnFromQueue: boolean | undefined,
   ): OmpSubmittedUserMessage | undefined {
+    const { clientMessageId, submittedSteer } = identity;
     const submitted = clientMessageId ? this.submittedUserMessages.get(clientMessageId) : undefined;
     if (submitted) {
       if (withdrawnFromQueue) submitted.nativeState = "withdrawn";
@@ -6701,6 +6708,17 @@ export class OmpAgentSession implements AgentSession {
     if (submittedSteer) {
       const index = this.pendingSteeredUserMessages.indexOf(submittedSteer);
       if (index >= 0) this.pendingSteeredUserMessages.splice(index, 1);
+      // Journal ID lookup and timeline deduplication can finish out of order.
+      // Only the first live, identified consumption can answer a question.
+      if (
+        nativeClientMessageId &&
+        !identity.previous &&
+        submitted?.nativeState === "accepted_identified" &&
+        submittedSteer.turnId === turnId &&
+        this.activeTurnId === turnId
+      ) {
+        submittedSteer.onConsumed?.();
+      }
     }
     return submitted;
   }
@@ -6730,8 +6748,8 @@ export class OmpAgentSession implements AgentSession {
     const nativeMessage = message as OmpAgentMessage & { id?: unknown; entryId?: unknown };
     const messageId = readNativeMessageId(nativeMessage);
     const submitted = this.acceptUserMessageSubmission(
-      clientMessageId,
-      submittedSteer,
+      identity,
+      turnId,
       message.clientMessageId,
       withdrawnFromQueue,
     );
@@ -6766,15 +6784,7 @@ export class OmpAgentSession implements AgentSession {
       const emitted = { item, nativeText: text, turnId: existing?.turnId ?? turnId };
       if (clientMessageId) this.emittedClientUserMessages.set(clientMessageId, emitted);
       this.lastEmittedLiveUserMessage = emitted;
-      this.emit({
-        type: "timeline",
-        provider: this.provider,
-        turnId: emitted.turnId,
-        item,
-        ...(submittedSteer && submitted?.nativeState === "accepted_identified"
-          ? { consumedSteer: true }
-          : {}),
-      });
+      this.emit({ type: "timeline", provider: this.provider, turnId: emitted.turnId, item });
     };
     if (withdrawnFromQueue || submitted?.nativeState === "withdrawn") {
       emitUserMessage();

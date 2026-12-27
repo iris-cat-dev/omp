@@ -1920,13 +1920,14 @@ describe("OMP agent client and session", () => {
     const runtime = omp.runtime();
     runtime.beginTurn();
     runtime.acceptPrompt("keep working", "initial-message");
-    await omp.steerActiveTurn("继续", turnId, { clientMessageId: "queued-client" });
+    const onConsumed = vi.fn();
+    await omp.steerActiveTurn("继续", turnId, { clientMessageId: "queued-client", onConsumed });
     runtime.restoredQueue = { steering: [{ text: "继续" }], followUp: [] };
 
     await omp.interrupt();
 
     expect(runtime.abortAndRestoreQueueRequested).toBe(true);
-    expect(omp.streamEvents()).not.toContainEqual(expect.objectContaining({ consumedSteer: true }));
+    expect(onConsumed).not.toHaveBeenCalled();
     expect(
       omp.timeline().filter((item) => item.type === "user_message" && item.text === "继续"),
     ).toEqual([expect.objectContaining({ clientMessageId: "queued-client" })]);

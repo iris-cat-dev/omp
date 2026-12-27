@@ -87,7 +87,7 @@ type LeadTurn = {
   cycle: number;
   review: ReviewTicket["kind"] | "collaboration" | null;
   revision: number;
-  awaitingUser?: true;
+  awaitingUser?: symbol;
 };
 type ChangeListener = (leadId: string, revision: number) => void;
 type CancelOutcome = "not_running" | "settled" | "refused";
@@ -279,6 +279,16 @@ export class TeamService {
     lead?: TeamLeaderSpec,
   ): Promise<TeamState> {
     const prior = await this.store.read(leadId);
+    // Existing Teams are configured here only on entry from another workflow.
+    // Keep the old objective and notes in history, not in the next user's brief.
+    if (prior?.cycle?.phase === "ready" && !prior.cycle.error) {
+      return this.update(leadId, ({ cycle }) => {
+        if (cycle?.phase !== "ready" || cycle.number !== prior.cycle?.number || cycle.error)
+          return false;
+        cycle.phase = "stopped";
+        return true;
+      });
+    }
     if (prior) return prior;
     await this.validateSetup(setup, undefined, lead ?? leadId);
     const state = await this.store.create(leadId, setup);
@@ -575,6 +585,15 @@ export class TeamService {
         } else if (turn.review !== "notifications" && turn.review !== "collaboration") {
           cycle.phase = "pausing";
           cycle.pauseIntent = "pause";
+        } else if (
+          turn.review === "collaboration" &&
+          cycle.resultRevision === cycle.reviewedRevision &&
+          this.forcedReview.get(leadId)?.cycle !== cycle.number &&
+          !hasUnfinishedWorkers(cycle)
+        ) {
+          // No Worker or pending results review can wake this Lead. Continue
+          // must replay the reviewed results with the failure reason.
+          cycle.phase = "paused";
         }
         return true;
       }
@@ -1165,16 +1184,21 @@ export class TeamService {
       if (hasUnfinishedWorkers(work))
         throw new Error("Wait until all Team Workers have settled before requesting user input");
       if (work.pendingFinish) throw new Error("Team completion is already pending for this turn");
-      this.leadTurns.get(leadId)!.awaitingUser = true;
+      this.leadTurns.get(leadId)!.awaitingUser = Symbol();
       return false;
     });
   }
 
-  /** Only the Lead turn that accepted this user steer can resume its wait. */
-  resumeUserWait(leadId: string, token: string): void {
-    if (this.getLeadToken(leadId) !== token) return;
-    const turn = this.leadTurns.get(leadId)!;
-    delete turn.awaitingUser;
+  /** Bind at submission: two replies to one question cannot answer the next one. */
+  bindUserReply(leadId: string): (() => void) | undefined {
+    const wait = this.leadTurns.get(leadId)?.awaitingUser;
+    if (!wait) return;
+    return () => {
+      const turn = this.leadTurns.get(leadId);
+      if (turn?.awaitingUser === wait && this.getLeadToken(leadId) === turn.token) {
+        delete turn.awaitingUser;
+      }
+    };
   }
 
   async finish(leadId: string, summary: string): Promise<void> {

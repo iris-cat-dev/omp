@@ -1910,6 +1910,63 @@ describe("OMP Team over the Desktop daemon", () => {
     }
   });
 
+  test("a failed reply after review pauses with the error and can resume the review", async () => {
+    const fixture = await createTeamFixture(models);
+    const { client, runtime, agentManager } = fixture;
+    try {
+      const leadId = await fixture.createLead(manualSetup);
+      const lead = await runtime.turn(leadId);
+      const [draft] = await dispatch(lead, assignment("draft"));
+      await lead.finish("Preparing the draft.");
+      await (await runtime.turn(draft!.workerId)).finish("Prepared draft A.");
+      await (await runtime.turn(leadId, 2)).finish("How should I proceed?");
+      await waitForTeam(client, leadId, ({ cycle }) => cycle?.phase === "awaiting_user");
+
+      runtime.nextPromptError = new Error("Quota exhausted");
+      await expect(client.sendAgentMessage(leadId, "Explain the draft.")).rejects.toThrow();
+      const failed = await waitForTeam(
+        client,
+        leadId,
+        ({ cycle }) => cycle?.error === "Quota exhausted" && cycle.phase !== "pausing",
+      );
+      expect(failed.cycle).toMatchObject({ number: 1, phase: "paused", summary: null });
+      await vi.waitFor(() => expect(agentManager.hasInFlightRun(leadId)).toBe(false));
+      await getTeam(client, { op: "resume", leadId });
+      const resumed = await runtime.turn(leadId, 3);
+      expect(resumed.prompt).toContain("Prepared draft A.");
+      expect(resumed.prompt).toContain("Quota exhausted");
+      await hostResult(resumed, "team_finish", { summary: "Checked draft A." });
+      await resumed.finish("Checked draft A.");
+      await waitForTeam(client, leadId, ({ cycle }) => cycle?.phase === "completed");
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  test("leaving and re-entering Team isolates an unassigned cycle and its notes", async () => {
+    const fixture = await createTeamFixture(models);
+    const { client, runtime } = fixture;
+    try {
+      const leadId = await fixture.createLead(manualSetup, "Prepare release A.");
+      const first = await runtime.turn(leadId);
+      await hostResult(first, "team_notes", { action: "set", key: "target", value: "release A" });
+      await first.finish("Which platform?");
+      await waitForTeam(client, leadId, ({ cycle }) => cycle?.phase === "ready");
+      await client.setAgentFeature(leadId, "workflow_mode", "standard");
+      await client.setAgentFeature(leadId, "workflow_mode", "team");
+      await client.sendAgentMessage(leadId, "Inspect project B.");
+      const next = await runtime.turn(leadId, 2);
+      const current = await getTeam(client, { op: "get", leadId });
+      expect(current.cycle).toMatchObject({ number: 2, objective: "Inspect project B." });
+      expect(await hostResult(next, "team_notes", { action: "list" })).toEqual({ notes: [] });
+      const history = await getTeam(client, { op: "get", leadId, cycle: 1 });
+      expect(history.cycle?.objective).toBe("Prepare release A.");
+      await next.finish("Which part of B?");
+    } finally {
+      await fixture.close();
+    }
+  });
+
   test("a pre-dispatch question without the wait tool resumes the same cycle", async () => {
     const fixture = await createTeamFixture(models);
     const { client, runtime } = fixture;
@@ -1990,6 +2047,78 @@ describe("OMP Team over the Desktop daemon", () => {
         ({ cycle }) => cycle?.phase === "awaiting_user",
       );
       expect(waiting.cycle?.number).toBe(1);
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  test.each(["before", "after"] as const)(
+    "a live steer consumed %s a question is independent of delayed journal ID lookup",
+    async (order) => {
+      const fixture = await createTeamFixture(models);
+      const { client, runtime } = fixture;
+      try {
+        const leadId = await fixture.createLead(manualSetup);
+        const lead = await runtime.turn(leadId);
+        const { session } = lead;
+        await client.setAgentTimelineSubscription([leadId]);
+        if (order === "after") await hostResult(lead, "team_wait_for_user");
+        await client.sendAgentMessage(leadId, "Use draft A.", { activeTurnBehavior: "steer" });
+        const clientMessageId = session.steerUserMessageOptions.at(-1)!.clientMessageId!;
+        const text = session.steerRequests.at(-1)!.message;
+        const lookup = Promise.withResolvers<typeof session.branchMessages>();
+        session.getBranchMessages = () => lookup.promise;
+        // Native steer messages have a client ID before their journal entry ID is available.
+        session.emit({
+          type: "message_end",
+          message: { role: "user", clientMessageId, content: text },
+        });
+        if (order === "before") {
+          await hostResult(lead, "team_wait_for_user");
+          const echo = socketEvent(
+            client,
+            "agent_stream",
+            ({ payload }) =>
+              payload.agentId === leadId &&
+              payload.event.type === "timeline" &&
+              payload.event.item.type === "user_message" &&
+              payload.event.item.clientMessageId === clientMessageId,
+          );
+          lookup.resolve([{ text, clientMessageId, entryId: "draft-a" }]);
+          await echo;
+          await hostReject(lead, "team_finish", { summary: "Done" }, /waiting for user input/i);
+          await lead.finish("Publish draft A?");
+          await waitForTeam(client, leadId, ({ cycle }) => cycle?.phase === "awaiting_user");
+        } else {
+          // ID enrichment can overtake the lookup. Neither should control the wait.
+          session.acceptPrompt(text, "draft-a", clientMessageId);
+          await hostResult(lead, "team_finish", { summary: "Draft A selected." });
+          lookup.resolve([{ text, clientMessageId, entryId: "draft-a" }]);
+          await lead.finish("Draft A selected.");
+          await waitForTeam(client, leadId, ({ cycle }) => cycle?.phase === "completed");
+        }
+      } finally {
+        await fixture.close();
+      }
+    },
+  );
+
+  test("two steers for the first question cannot release a second wait in the same turn", async () => {
+    const fixture = await createTeamFixture(models);
+    const { client, runtime } = fixture;
+    try {
+      const leadId = await fixture.createLead(manualSetup);
+      const lead = await runtime.turn(leadId);
+      await hostResult(lead, "team_wait_for_user");
+      await client.sendAgentMessage(leadId, "Select A.");
+      await client.sendAgentMessage(leadId, "A is the short version.");
+      const [first, second] = lead.session.steerUserMessageOptions;
+      lead.session.acceptPrompt("Select A.", "first", first!.clientMessageId);
+      await hostResult(lead, "team_wait_for_user");
+      lead.session.acceptPrompt("A is the short version.", "second", second!.clientMessageId);
+      await hostReject(lead, "team_finish", { summary: "Delivered" }, /waiting for user input/i);
+      await lead.finish("Should I deliver A?");
+      await waitForTeam(client, leadId, ({ cycle }) => cycle?.phase === "awaiting_user");
     } finally {
       await fixture.close();
     }
