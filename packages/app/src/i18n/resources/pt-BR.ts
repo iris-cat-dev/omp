@@ -523,9 +523,13 @@ export const ptBR: TranslationResources = {
       selectAll: "Selecionar tudo",
       clearSelection: "Limpar seleção",
       archive: "Arquivar",
+      unarchive: "Desarquivar",
       delete: "Excluir",
       archiveTitle: "Arquivar {{count}} conversas?",
       archiveMessage: "As conversas em execução serão interrompidas.",
+      unarchiveTitle: "Desarquivar {{count}} conversas?",
+      unarchiveMessage:
+        "As conversas arquivadas selecionadas e quaisquer espaços de trabalho arquivados aos quais pertençam serão restaurados.",
       deleteTitle: "Excluir {{count}} conversas?",
       deleteMessage: "Isso exclui permanentemente o histórico das conversas selecionadas.",
       failed: "Não foi possível processar {{count}} conversas",

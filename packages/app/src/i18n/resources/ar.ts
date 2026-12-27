@@ -513,9 +513,13 @@ export const ar: TranslationResources = {
       selectAll: "تحديد الكل",
       clearSelection: "مسح التحديد",
       archive: "أرشفة",
+      unarchive: "إلغاء الأرشفة",
       delete: "حذف",
       archiveTitle: "أرشفة {{count}} محادثة؟",
       archiveMessage: "سيتم إيقاف المحادثات قيد التشغيل.",
+      unarchiveTitle: "إلغاء أرشفة {{count}} محادثة؟",
+      unarchiveMessage:
+        "ستتم استعادة المحادثات المؤرشفة المحددة وأي مساحات عمل مؤرشفة تنتمي إليها.",
       deleteTitle: "حذف {{count}} محادثة؟",
       deleteMessage: "يؤدي هذا إلى حذف سجل المحادثات المحددة نهائيًا.",
       failed: "تعذرت معالجة {{count}} محادثة",

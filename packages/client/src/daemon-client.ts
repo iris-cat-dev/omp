@@ -3296,6 +3296,18 @@ export class DaemonClient {
     }
   }
 
+  async unarchiveAgent(agentId: string): Promise<void> {
+    const payload = await this.sendNamespacedCorrelatedSessionRequest<"agent.unarchive.response">({
+      message: {
+        type: "agent.unarchive.request",
+        agentId,
+      },
+    });
+    if (!payload.accepted) {
+      throw new Error(payload.error ?? "unarchiveAgent rejected");
+    }
+  }
+
   async updateAgent(
     agentId: string,
     updates: { name?: string; labels?: Record<string, string> },

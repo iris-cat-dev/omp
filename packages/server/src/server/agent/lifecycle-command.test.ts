@@ -12,6 +12,7 @@ import {
   closeAgentCommand,
   detachAgentCommand,
   setAgentModeCommand,
+  unarchiveAgentCommand,
   updateAgentCommand,
   type LifecycleAgentSnapshot,
   type LifecycleAgentManager,
@@ -46,6 +47,7 @@ class FakeLifecycleAgentManager implements LifecycleAgentManager {
   readonly notifiedAgentIds: string[] = [];
   readonly modeUpdates: Array<{ agentId: string; modeId: string }> = [];
   readonly detachedAgentIds: string[] = [];
+  readonly unarchivedAgentIds: string[] = [];
   inFlightAgentIds = new Set<string>();
   readonly settledDuringCancellationAgentIds = new Set<string>();
   readonly rejectedCancellationAgentIds = new Set<string>();
@@ -101,6 +103,20 @@ class FakeLifecycleAgentManager implements LifecycleAgentManager {
     };
     this.storage.records.set(agentId, archived);
     return archived;
+  }
+
+  async unarchiveSnapshot(agentId: string): Promise<boolean> {
+    this.unarchivedAgentIds.push(agentId);
+    const existing = this.storage.records.get(agentId);
+    if (!existing || !existing.archivedAt) {
+      return false;
+    }
+    this.storage.records.set(agentId, {
+      ...existing,
+      archivedAt: null,
+      updatedAt: "2026-05-10T10:35:00.000Z",
+    });
+    return true;
   }
 
   async closeAgent(agentId: string): Promise<void> {
@@ -172,7 +188,6 @@ class FakeLifecycleAgentManager implements LifecycleAgentManager {
 const logger = createTestLogger();
 
 describe("agent lifecycle commands", () => {
-
   test("cancels an agent with an in-flight run", async () => {
     const storage = new FakeLifecycleAgentStorage();
     const manager = new FakeLifecycleAgentManager(storage);
@@ -409,6 +424,53 @@ describe("agent lifecycle commands", () => {
     ).resolves.toEqual({ modeId: "plan", notice: null });
 
     expect(manager.modeUpdates).toEqual([{ agentId: "agent-1", modeId: "plan" }]);
+  });
+
+  test("unarchives an archived stored agent", async () => {
+    const storage = new FakeLifecycleAgentStorage();
+    storage.records.set("agent-1", {
+      ...storedAgent("agent-1"),
+      archivedAt: "2026-05-10T09:30:00.000Z",
+    });
+    const manager = new FakeLifecycleAgentManager(storage);
+
+    await expect(
+      unarchiveAgentCommand({ agentManager: manager, agentStorage: storage }, "agent-1"),
+    ).resolves.toEqual({
+      agentId: "agent-1",
+      didUnarchive: true,
+      live: false,
+      record: {
+        ...storedAgent("agent-1"),
+        archivedAt: null,
+        updatedAt: "2026-05-10T10:35:00.000Z",
+      },
+    });
+    expect(manager.unarchivedAgentIds).toEqual(["agent-1"]);
+  });
+
+  test("unarchive is idempotent when the agent is already active", async () => {
+    const storage = new FakeLifecycleAgentStorage();
+    storage.records.set("agent-1", storedAgent("agent-1"));
+    const manager = new FakeLifecycleAgentManager(storage);
+
+    await expect(
+      unarchiveAgentCommand({ agentManager: manager, agentStorage: storage }, "agent-1"),
+    ).resolves.toEqual({
+      agentId: "agent-1",
+      didUnarchive: false,
+      live: false,
+      record: storedAgent("agent-1"),
+    });
+  });
+
+  test("unarchive rejects unknown agents", async () => {
+    const storage = new FakeLifecycleAgentStorage();
+    const manager = new FakeLifecycleAgentManager(storage);
+
+    await expect(
+      unarchiveAgentCommand({ agentManager: manager, agentStorage: storage }, "missing"),
+    ).rejects.toThrow("Agent not found: missing");
   });
 });
 

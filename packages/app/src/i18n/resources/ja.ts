@@ -518,9 +518,13 @@ export const ja: TranslationResources = {
       selectAll: "すべて選択",
       clearSelection: "選択を解除",
       archive: "アーカイブ",
+      unarchive: "アーカイブ解除",
       delete: "削除",
       archiveTitle: "{{count}}件の会話をアーカイブしますか？",
       archiveMessage: "実行中の会話は停止します。",
+      unarchiveTitle: "{{count}}件の会話のアーカイブを解除しますか？",
+      unarchiveMessage:
+        "選択したアーカイブ済みの会話と、それらが属するアーカイブ済みのワークスペースが復元されます。",
       deleteTitle: "{{count}}件の会話を削除しますか？",
       deleteMessage: "選択した会話の履歴を完全に削除します。",
       failed: "{{count}}件の会話を処理できませんでした",

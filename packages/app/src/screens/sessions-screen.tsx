@@ -5,6 +5,7 @@ import { router, useLocalSearchParams } from "expo-router";
 import { StyleSheet, useUnistyles } from "react-native-unistyles";
 import {
   Archive,
+  ArchiveRestore,
   CheckSquare,
   ChevronLeft,
   History,
@@ -27,6 +28,7 @@ import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import { useHosts } from "@/runtime/host-runtime";
 import { buildOpenProjectRoute } from "@/utils/host-routes";
 import { useArchiveAgent } from "@/hooks/use-archive-agent";
+import { useUnarchiveAgent } from "@/hooks/use-unarchive-agent";
 import { useDeleteAgent } from "@/hooks/use-delete-agent";
 import { useToast } from "@/contexts/toast-context";
 import { confirmDialog } from "@/utils/confirm-dialog";
@@ -106,10 +108,11 @@ function SessionsScreenContent() {
   );
   const toast = useToast();
   const { archiveAgent } = useArchiveAgent();
+  const { unarchiveAgent } = useUnarchiveAgent();
   const { deleteAgent } = useDeleteAgent();
   const [selectionMode, setSelectionMode] = useState(false);
   const [selectedAgentKeys, setSelectedAgentKeys] = useState<Set<string>>(() => new Set());
-  const [bulkAction, setBulkAction] = useState<"archive" | "delete" | null>(null);
+  const [bulkAction, setBulkAction] = useState<"archive" | "unarchive" | "delete" | null>(null);
   const [searchInput, setSearchInput] = useState("");
   const search = useDebouncedValue(searchInput, SEARCH_DEBOUNCE_MS).trim();
   const historyServerId = selectedHost === ALL_HOSTS_OPTION_ID ? null : selectedHost;
@@ -180,6 +183,7 @@ function SessionsScreenContent() {
     () => agents.filter((agent) => selectedAgentKeys.has(agentSelectionKey(agent))),
     [agents, selectedAgentKeys],
   );
+  const canUnarchive = selectedAgents.some((agent) => bulkAction === null && !!agent.archivedAt);
   const beginSelection = useCallback(() => setSelectionMode(true), []);
   const cancelSelection = useCallback(() => {
     setSelectionMode(false);
@@ -228,6 +232,30 @@ function SessionsScreenContent() {
     setBulkAction(null);
     finishBulkAction(failed);
   }, [archiveAgent, bulkAction, finishBulkAction, selectedAgents, t]);
+  const handleBulkUnarchive = useCallback(async () => {
+    const candidates = selectedAgents.filter((agent) => Boolean(agent.archivedAt));
+    if (candidates.length === 0 || bulkAction) return;
+    const confirmed = await confirmDialog({
+      title: t("sessions.bulk.unarchiveTitle", { count: candidates.length }),
+      message: t("sessions.bulk.unarchiveMessage", { count: candidates.length }),
+      confirmLabel: t("sessions.bulk.unarchive"),
+      cancelLabel: t("common.actions.cancel"),
+    });
+    if (!confirmed) return;
+    setBulkAction("unarchive");
+    const results = await Promise.allSettled(
+      candidates.map((agent) =>
+        unarchiveAgent({
+          serverId: agent.serverId,
+          agentId: agent.id,
+          workspaceId: agent.workspaceId,
+        }),
+      ),
+    );
+    const failed = candidates.filter((_, index) => results[index]?.status === "rejected");
+    setBulkAction(null);
+    finishBulkAction(failed);
+  }, [bulkAction, finishBulkAction, selectedAgents, t, unarchiveAgent]);
   const handleBulkDelete = useCallback(async () => {
     if (selectedAgents.length === 0 || bulkAction) return;
     const confirmed = await confirmDialog({
@@ -361,6 +389,17 @@ function SessionsScreenContent() {
               testID="sessions-bulk-archive"
             >
               {t("sessions.bulk.archive")}
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              leftIcon={ArchiveRestore}
+              onPress={handleBulkUnarchive}
+              disabled={!canUnarchive}
+              loading={bulkAction === "unarchive"}
+              testID="sessions-bulk-unarchive"
+            >
+              {t("sessions.bulk.unarchive")}
             </Button>
             <Button
               variant="ghost"

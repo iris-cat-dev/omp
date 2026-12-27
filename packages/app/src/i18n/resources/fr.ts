@@ -520,9 +520,13 @@ export const fr: TranslationResources = {
       selectAll: "Tout sélectionner",
       clearSelection: "Effacer la sélection",
       archive: "Archiver",
+      unarchive: "Désarchiver",
       delete: "Supprimer",
       archiveTitle: "Archiver {{count}} conversations ?",
       archiveMessage: "Les conversations en cours seront arrêtées.",
+      unarchiveTitle: "Désarchiver {{count}} conversations ?",
+      unarchiveMessage:
+        "Les conversations archivées sélectionnées et les espaces de travail archivés auxquels elles appartiennent seront restaurés.",
       deleteTitle: "Supprimer {{count}} conversations ?",
       deleteMessage: "Cela supprime définitivement l’historique des conversations sélectionnées.",
       failed: "{{count}} conversations n’ont pas pu être traitées",

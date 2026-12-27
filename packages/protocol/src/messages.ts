@@ -2745,6 +2745,17 @@ export const AgentDetachResponseMessageSchema = z.object({
   payload: AgentActionResponsePayloadSchema,
 });
 
+export const AgentUnarchiveRequestMessageSchema = z.object({
+  type: z.literal("agent.unarchive.request"),
+  agentId: z.string(),
+  requestId: z.string(),
+});
+
+export const AgentUnarchiveResponseMessageSchema = z.object({
+  type: z.literal("agent.unarchive.response"),
+  payload: AgentActionResponsePayloadSchema,
+});
+
 export const AgentRewindModeSchema = z.enum(["conversation", "files", "both"]);
 export const AgentRewindErrorCodeSchema = z.enum([
   "message_pending",
@@ -4312,6 +4323,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   ControlAgentGoalRequestMessageSchema,
   AgentConfigApplyRequestMessageSchema,
   AgentDetachRequestMessageSchema,
+  AgentUnarchiveRequestMessageSchema,
   AgentRewindRequestMessageSchema,
   AgentRewindSyncRequestMessageSchema,
   AgentPermissionResponseMessageSchema,
@@ -4619,6 +4631,7 @@ export const ServerInfoStatusPayloadSchema = z
         ompStats: z.boolean().optional(),
         // COMPAT(agentDetach): added in v0.1.98, remove gate after 2026-12-19 once daemon floor >= v0.1.98.
         agentDetach: z.boolean().optional(),
+        agentUnarchive: z.boolean().optional(),
         // COMPAT(agentThinkingUpdate): added in v0.2.4, remove gate after 2027-01-28.
         agentThinkingUpdate: z.boolean().optional(),
         // COMPAT(daemonDiagnostics): added in v0.1.100, remove gate after 2026-12-25 once daemon floor >= v0.1.100.
@@ -8554,6 +8567,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   ControlAgentGoalResponseMessageSchema,
   AgentConfigApplyResponseMessageSchema,
   AgentDetachResponseMessageSchema,
+  AgentUnarchiveResponseMessageSchema,
   AgentRewindResponseMessageSchema,
   AgentRewindSyncResponseMessageSchema,
   UpdateAgentResponseMessageSchema,
@@ -8832,6 +8846,7 @@ export type SetAgentGoalObjectiveResponseMessage = z.infer<
 export type ControlAgentGoalResponseMessage = z.infer<typeof ControlAgentGoalResponseMessageSchema>;
 export type AgentConfigApplyResponseMessage = z.infer<typeof AgentConfigApplyResponseMessageSchema>;
 export type AgentDetachResponseMessage = z.infer<typeof AgentDetachResponseMessageSchema>;
+export type AgentUnarchiveResponseMessage = z.infer<typeof AgentUnarchiveResponseMessageSchema>;
 export type AgentRewindResponseMessage = z.infer<typeof AgentRewindResponseMessageSchema>;
 export type AgentRewindSyncResponseMessage = z.infer<typeof AgentRewindSyncResponseMessageSchema>;
 export type AgentRewindErrorCode = z.infer<typeof AgentRewindErrorCodeSchema>;
@@ -9162,6 +9177,7 @@ export type SetAgentGoalObjectiveRequestMessage = z.infer<
 export type ControlAgentGoalRequestMessage = z.infer<typeof ControlAgentGoalRequestMessageSchema>;
 export type AgentConfigApplyRequestMessage = z.infer<typeof AgentConfigApplyRequestMessageSchema>;
 export type AgentDetachRequestMessage = z.infer<typeof AgentDetachRequestMessageSchema>;
+export type AgentUnarchiveRequestMessage = z.infer<typeof AgentUnarchiveRequestMessageSchema>;
 export type AgentPermissionResponseMessage = z.infer<typeof AgentPermissionResponseMessageSchema>;
 export type CheckoutStatusRequest = z.infer<typeof CheckoutStatusRequestSchema>;
 export type CheckoutStatusResponse = z.infer<typeof CheckoutStatusResponseSchema>;

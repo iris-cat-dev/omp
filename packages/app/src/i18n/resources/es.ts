@@ -523,9 +523,13 @@ export const es: TranslationResources = {
       selectAll: "Seleccionar todo",
       clearSelection: "Borrar selección",
       archive: "Archivar",
+      unarchive: "Desarchivar",
       delete: "Eliminar",
       archiveTitle: "¿Archivar {{count}} conversaciones?",
       archiveMessage: "Las conversaciones en ejecución se detendrán.",
+      unarchiveTitle: "¿Desarchivar {{count}} conversaciones?",
+      unarchiveMessage:
+        "Se restaurarán las conversaciones archivadas seleccionadas y los espacios de trabajo archivados a los que pertenezcan.",
       deleteTitle: "¿Eliminar {{count}} conversaciones?",
       deleteMessage:
         "Esto elimina permanentemente el historial de las conversaciones seleccionadas.",
