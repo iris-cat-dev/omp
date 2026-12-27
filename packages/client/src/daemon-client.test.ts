@@ -246,6 +246,83 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
+test("only sends pinned composer predictions to hosts that require a turn ID", async () => {
+  const mock = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "pinned_prediction_test",
+    transportFactory: () => mock.transport,
+    reconnect: { enabled: false },
+  });
+  clients.push(client);
+  const connected = client.connect();
+  mock.triggerOpen({ features: { agentComposerPrediction: true } });
+  await connected;
+  await expect(client.predictAgentNextMessage("agent-a")).resolves.toBeNull();
+  expect(mock.sent).toHaveLength(0);
+  const pinned = client.predictAgentNextMessage("agent-a", "turn-a");
+  const request = parseSentFrame(mock.sent.at(-1));
+  expect(request).toMatchObject({
+    type: "agent.composer_prediction.request",
+    agentId: "agent-a",
+    turnId: "turn-a",
+  });
+  mock.triggerMessage(
+    wrapSessionMessage({
+      type: "agent.composer_prediction.response",
+      payload: { agentId: "agent-a", requestId: request.requestId, turnId: "turn-a", text: null },
+    }),
+  );
+  await expect(pinned).resolves.toEqual({ turnId: "turn-a", text: null });
+});
+
+test("correlates current and pinned composer predictions and accepts an unavailable current turn", async () => {
+  const mock = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "prediction_test",
+    transportFactory: () => mock.transport,
+    reconnect: { enabled: false },
+  });
+  clients.push(client);
+  const connected = client.connect();
+  mock.triggerOpen({
+    features: { agentComposerPrediction: true, agentComposerPredictionCurrentTurn: true },
+  });
+  await connected;
+  const current = client.predictAgentNextMessage("agent-a");
+  const currentRequest = parseSentFrame(mock.sent.at(-1));
+  expect(currentRequest).not.toHaveProperty("turnId");
+  const pinned = client.predictAgentNextMessage("agent-a", "pinned-turn");
+  const pinnedRequest = parseSentFrame(mock.sent.at(-1));
+  for (const [request, turnId, text] of [
+    [pinnedRequest, "pinned-turn", "Pinned suggestion"],
+    [currentRequest, "current-turn", "Current suggestion"],
+  ] as const) {
+    mock.triggerMessage(
+      wrapSessionMessage({
+        type: "agent.composer_prediction.response",
+        payload: { agentId: "agent-a", requestId: request.requestId, turnId, text },
+      }),
+    );
+  }
+  await expect(current).resolves.toEqual({ turnId: "current-turn", text: "Current suggestion" });
+  await expect(pinned).resolves.toEqual({ turnId: "pinned-turn", text: "Pinned suggestion" });
+  const unavailable = client.predictAgentNextMessage("agent-a");
+  mock.triggerMessage(
+    wrapSessionMessage({
+      type: "agent.composer_prediction.response",
+      payload: {
+        agentId: "agent-a",
+        requestId: parseSentFrame(mock.sent.at(-1)).requestId,
+        turnId: null,
+        text: null,
+      },
+    }),
+  );
+  await expect(unavailable).resolves.toBeNull();
+});
+
 test("traces WebSocket frames, message types, and JSON parse duration", async () => {
   const mock = createMockTransport();
   const recorder = createTraceRecorder();

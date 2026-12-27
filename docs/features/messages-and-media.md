@@ -34,7 +34,11 @@ After sending, click the attachment card in the message to read its complete sav
 
 Follow-up suggestions are on by default in the Desktop app. To turn them off, go to **Settings → Chat behavior → Suggest a follow-up message**. In the focused OMP conversation, a successful reply can produce a gray suggestion when the composer is empty. Keep typing a matching prefix to see the rest, or press **Tab** or **Right Arrow** at the end to fill the draft without sending it.
 
-Each suggestion uses one additional request to the conversation's current model and can add to token usage, even if you do not accept it. The prediction itself is not saved as a chat message. This feature requires a host with the updated OMP SDK; it does not run in other providers or terminal input.
+Switching conversations or panes keeps each suggestion with its original conversation, including any matching text you typed. If a reply finished while you were away, the app checks for a suggestion when you return. The host reuses a pending or finished suggestion for that turn, or generates one if needed. Hidden conversations do not start generating suggestions on their own.
+
+Typing something different dismisses the suggestion for that turn. Starting a new turn, changing the model or thinking level, rewinding, compacting, or restarting the host clears the old suggestion.
+
+Each suggestion uses one additional request to the conversation's current model and can add to token usage, even if you do not accept it. Suggestions are not saved or sent as chat messages. They require a host with the updated OMP SDK and are unavailable in other providers, terminal input, Team workers, and conversations with an active Goal.
 
 ## Long input messages
 

@@ -8,7 +8,7 @@ import {
 } from "react";
 import { withUnistyles } from "react-native-unistyles";
 import type { DaemonClient } from "@omp-desktop/client/internal/daemon-client";
-import type { AgentStreamEventPayload } from "@omp-desktop/protocol/messages";
+import { getComposerPredictionCache, type ComposerPredictionCache } from "./prediction-cache";
 import type { EditingTextInputHandle } from "@/components/ui/text-input";
 
 interface PredictionOptions {
@@ -16,6 +16,7 @@ interface PredictionOptions {
   agentId: string | undefined;
   model: string | null | undefined;
   enabled: boolean;
+  active: boolean;
   blocked: boolean;
   readOnly: boolean;
   textInputRef: RefObject<EditingTextInputHandle | null>;
@@ -25,24 +26,6 @@ export interface PredictionGhost {
   textarea: HTMLTextAreaElement;
   text: string;
   prefix: string;
-}
-
-function invalidatesPrediction(event: AgentStreamEventPayload): boolean {
-  switch (event.type) {
-    case "thread_started":
-    case "turn_started":
-    case "turn_failed":
-    case "turn_canceled":
-      return true;
-    case "timeline":
-      return (
-        event.item.type === "compaction" ||
-        (event.item.type === "system_notice" &&
-          (event.item.notice === "model_changed" || event.item.notice === "thinking_changed"))
-      );
-    default:
-      return false;
-  }
 }
 
 function prefixAtEnd(textarea: HTMLTextAreaElement, suggestion: string): string | null {
@@ -59,29 +42,29 @@ export function useComposerPrediction({
   client,
   agentId,
   enabled,
+  active,
   blocked,
   readOnly,
   model,
   textInputRef,
 }: PredictionOptions) {
   const [ghost, setGhost] = useState<PredictionGhost | null>(null);
+  const cacheRef = useRef<ComposerPredictionCache | null>(null);
   const composing = useRef(false);
-  const candidate = useRef<string | null>(null);
-  const generation = useRef(0);
   const blockedRef = useRef(blocked);
-  const lastCompleted = useRef<{ client: DaemonClient; agentId: string; turnId: string } | null>(
-    null,
-  );
   const invalidate = useCallback(() => {
-    generation.current++;
-    candidate.current = null;
+    if (agentId) cacheRef.current?.invalidate(agentId);
     setGhost(null);
-  }, []);
+  }, [agentId]);
 
   useLayoutEffect(() => {
     blockedRef.current = blocked;
     if (blocked) invalidate();
   }, [blocked, invalidate]);
+
+  useLayoutEffect(() => {
+    if (!enabled && agentId) cacheRef.current?.clear();
+  }, [agentId, enabled]);
 
   // Watch composition independently of opt-in: enabling the setting cannot make
   // an already-active IME session look like an empty editor.
@@ -106,98 +89,95 @@ export function useComposerPrediction({
   }, [agentId, invalidate, readOnly, textInputRef]);
 
   useLayoutEffect(() => {
+    setGhost(null);
     if (!enabled || !client || !agentId || readOnly) return;
     const textarea = textInputRef.current?.getNativeRef();
     if (!(textarea instanceof HTMLTextAreaElement)) return;
+    const cache = getComposerPredictionCache(client);
+    cacheRef.current = cache;
 
-    const canRequest = () =>
+    const canShow = () =>
+      active &&
       client.isConnected &&
       !textarea.ownerDocument.hidden &&
       !blockedRef.current &&
-      !composing.current &&
-      textarea.value === "";
+      !composing.current;
     const updateGhost = () => {
-      const text = candidate.current;
-      if (text === null) return;
-      const prefix = prefixAtEnd(textarea, text);
+      const text = cache.text(agentId);
+      const prefix = text !== null && canShow() ? prefixAtEnd(textarea, text) : null;
       setGhost((previous) => {
-        if (prefix === null) return null;
-        if (previous?.text === text && previous.prefix === prefix) return previous;
+        if (text === null || prefix === null) return null;
+        if (
+          previous?.textarea === textarea &&
+          previous.text === text &&
+          previous.prefix === prefix
+        ) {
+          return previous;
+        }
         return { textarea, text, prefix };
       });
     };
+    const restore = () => {
+      if (!canShow()) {
+        setGhost(null);
+        return;
+      }
+      const text = cache.text(agentId);
+      if (textarea.value === "" || text?.startsWith(textarea.value)) {
+        void cache.request(agentId, textarea.value === "");
+      } else {
+        invalidate();
+      }
+    };
+    const unsubscribe = cache.subscribe(agentId, model, (change) => {
+      if (change === "restore") {
+        restore();
+      } else if (change === "completion") {
+        if (!active || textarea.ownerDocument.hidden) return;
+        if (canShow() && textarea.value === "") void cache.request(agentId);
+        else invalidate();
+      } else {
+        updateGhost();
+      }
+    });
     const edit = () => {
-      const text = candidate.current;
+      const text = cache.text(agentId);
       if (text === null || text === textarea.value || !text.startsWith(textarea.value)) {
         invalidate();
       } else {
         updateGhost();
       }
     };
-    const requestPrediction = async (turnId: string) => {
-      const requested = generation.current;
-      // A prediction is optional; transport errors must not affect the composer.
-      const text = await client.predictAgentNextMessage(agentId, turnId).catch(() => null);
-      if (!text || requested !== generation.current || !canRequest()) return;
-      candidate.current = text;
-      updateGhost();
-    };
-    const unsubscribeStream = client.on("agent_stream", (message) => {
-      if (message.type !== "agent_stream" || message.payload.agentId !== agentId) return;
-      const { event } = message.payload;
-      if (event.provider !== "omp") return;
-      if (invalidatesPrediction(event)) {
-        invalidate();
-        return;
-      }
-      if (event.type !== "turn_completed" || !event.composerPrediction || !event.turnId) return;
-      const { turnId } = event;
-      const previous = lastCompleted.current;
-      if (
-        previous?.client === client &&
-        previous.agentId === agentId &&
-        previous.turnId === turnId
-      ) {
-        return;
-      }
-      lastCompleted.current = { client, agentId, turnId };
-      invalidate();
-      if (!canRequest()) return;
-      void requestPrediction(turnId);
-    });
-    const unsubscribeConnection = client.subscribeConnectionStatus(invalidate);
-    const unsubscribeRewind = client.on("agent.rewind.response", (message) => {
-      if (
-        message.type === "agent.rewind.response" &&
-        message.payload.agentId === agentId &&
-        message.payload.ok
-      ) {
-        invalidate();
-      }
-    });
     textarea.addEventListener("input", edit);
     textarea.addEventListener("selectionchange", updateGhost);
-    textarea.ownerDocument.addEventListener("visibilitychange", invalidate);
+    textarea.ownerDocument.addEventListener("visibilitychange", restore);
+    restore();
     return () => {
-      invalidate();
-      unsubscribeRewind();
-      unsubscribeConnection();
-      unsubscribeStream();
+      unsubscribe();
       textarea.removeEventListener("input", edit);
       textarea.removeEventListener("selectionchange", updateGhost);
-      textarea.ownerDocument.removeEventListener("visibilitychange", invalidate);
+      textarea.ownerDocument.removeEventListener("visibilitychange", restore);
     };
-  }, [agentId, client, enabled, invalidate, model, readOnly, textInputRef]);
+  }, [active, agentId, client, enabled, invalidate, model, readOnly, textInputRef]);
 
   function getAcceptableText(): string | null {
-    if (!enabled || blocked || composing.current || !ghost || candidate.current !== ghost.text) {
+    if (
+      !enabled ||
+      !active ||
+      blocked ||
+      composing.current ||
+      !ghost ||
+      !client ||
+      !agentId ||
+      cacheRef.current?.text(agentId) !== ghost.text
+    ) {
       return null;
     }
     if (prefixAtEnd(ghost.textarea, ghost.text) === null) return null;
     return ghost.text;
   }
 
-  return { ghost: enabled && !blocked ? ghost : null, getAcceptableText, invalidate };
+  return { ghost: enabled && active && !blocked ? ghost : null, getAcceptableText, invalidate };
 }
 
 const ghostStyle: CSSProperties = {

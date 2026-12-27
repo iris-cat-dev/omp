@@ -908,10 +908,8 @@ function resolvePredictionAvailability(
   activeComposer: boolean,
 ) {
   return {
-    enabled:
-      props.liveOmpAgentId !== undefined &&
-      activeComposer &&
-      props.composerPredictionEnabled === true,
+    active: activeComposer,
+    enabled: props.liveOmpAgentId !== undefined && props.composerPredictionEnabled === true,
     blocked:
       input.disabled ||
       input.hasExternalContent ||
@@ -1075,6 +1073,8 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     useEffect(() => {
       if (appliedTextReplacementKeyRef.current === textReplacementKey) return;
       appliedTextReplacementKeyRef.current = textReplacementKey;
+      // A redundant web replacement dispatches an input event and dismisses a pending suggestion.
+      if (isWeb && textInputRef.current?.getText() === value) return;
       invalidatePrediction();
       updateComposerHeightForText?.(valueRef.current, value);
       valueRef.current = value;

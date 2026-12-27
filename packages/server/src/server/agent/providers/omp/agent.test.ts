@@ -3041,6 +3041,106 @@ describe("OMP agent client and session", () => {
     expect(omp.completedTurnCount()).toBe(1);
   });
 
+  test("resolves the current composer prediction without a completion event and shares generation", async () => {
+    const omp = new OmpHarness();
+    await omp.start();
+    try {
+      const pending = deferred<string | null>();
+      const generate = vi.fn(() => pending.promise);
+      Object.assign(omp.runtime(), { predictNextMessage: generate });
+      await expect(omp.predictNextMessage()).resolves.toBeNull();
+      await omp.runPrompt("finish this task", "Done");
+      const turn = omp.streamEvents().findLast((event) => event.type === "turn_completed");
+      if (!turn?.turnId) throw new Error("Missing completed turn");
+      await expect(omp.predictNextMessage("another-turn")).resolves.toBeNull();
+      const current = omp.predictNextMessage();
+      const pinned = omp.predictNextMessage(turn.turnId);
+      pending.resolve("Explain the result");
+      const result = { turnId: turn.turnId, text: "Explain the result" };
+      await expect(current).resolves.toEqual(result);
+      await expect(pinned).resolves.toEqual(result);
+      await expect(omp.predictNextMessage()).resolves.toEqual(result);
+      expect(generate).toHaveBeenCalledOnce();
+    } finally {
+      await omp.close();
+    }
+  });
+
+  test("rejects a late current-turn prediction after the model changes", async () => {
+    const omp = new OmpHarness();
+    await omp.start();
+    try {
+      const pending = deferred<string | null>();
+      const generate = vi.fn(() => pending.promise);
+      Object.assign(omp.runtime(), { predictNextMessage: generate });
+      await omp.runPrompt("finish", "Done");
+      const prediction = omp.predictNextMessage();
+      await omp.setModel("custom-openai", "other");
+      pending.resolve("Stale suggestion");
+      await expect(prediction).resolves.toBeNull();
+      await expect(omp.predictNextMessage()).resolves.toBeNull();
+      expect(generate).toHaveBeenCalledOnce();
+    } finally {
+      await omp.close();
+    }
+  });
+
+  test("does not offer a composer prediction while a Goal is active", async () => {
+    const omp = new OmpHarness();
+    await omp.start({ featureValues: { workflow_mode: "goal", goal_objective: "Run checks" } });
+    try {
+      const generate = vi.fn(async () => "Review the result");
+      Object.assign(omp.runtime(), { predictNextMessage: generate });
+      await omp.runPrompt("Run the checks", "Working");
+      expect(omp.runtime().state.goal?.goal?.status).toBe("active");
+      const turn = omp.streamEvents().findLast((event) => event.type === "turn_completed");
+      expect(turn?.composerPrediction).toBeUndefined();
+      await expect(omp.predictNextMessage()).resolves.toBeNull();
+      expect(generate).not.toHaveBeenCalled();
+    } finally {
+      await omp.close();
+    }
+  });
+
+  test.each([undefined, true, false])(
+    "only the Team lead can generate a composer prediction, worker readOnly: %s",
+    async (readOnly) => {
+      const omp = new OmpHarness({ teamAvailable: true });
+      await omp.start(
+        {
+          modeId: "full",
+          featureValues: { workflow_mode: readOnly === undefined ? "team" : "standard" },
+        },
+        undefined,
+        {
+          available: true,
+          worker: readOnly === undefined ? undefined : { readOnly },
+          tools: createToolCatalog("team_list"),
+        },
+      );
+      try {
+        const generate = vi.fn(async () => "Review the result");
+        const runtime = omp.runtime();
+        Object.assign(runtime, { predictNextMessage: generate });
+        await omp.requireStartTurn("complete the task", { desktopTeamBrief: "Trusted Team task" });
+        runtime.beginTurn();
+        runtime.acceptPrompt(runtime.prompts.at(-1)!.message, "team-user");
+        runtime.finishTurn({ role: "assistant", content: [{ type: "text", text: "Done" }] });
+        await vi.waitFor(() => expect(omp.completedTurnCount()).toBe(1));
+        const prediction = await omp.predictNextMessage();
+        if (readOnly === undefined) {
+          expect(prediction?.text).toBe("Review the result");
+          expect(generate).toHaveBeenCalledOnce();
+        } else {
+          expect(prediction).toBeNull();
+          expect(generate).not.toHaveBeenCalled();
+        }
+      } finally {
+        await omp.close();
+      }
+    },
+  );
+
   test("streams OMP advisor messages as distinct tool-call blocks", async () => {
     const omp = new OmpHarness();
     await omp.start();

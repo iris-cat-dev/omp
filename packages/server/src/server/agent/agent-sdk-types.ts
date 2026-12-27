@@ -15,6 +15,7 @@ import type {
 } from "@omp-desktop/protocol/agent-types";
 import type {
   AgentAttachment,
+  AgentComposerPrediction,
   AgentGoalAction,
   AgentGoalLimits,
   AgentGoalSnapshot,
@@ -771,8 +772,8 @@ export interface AgentSession {
   readonly btw?: AgentBtwControls;
   /** Side-question work retains the runtime without occupying a foreground turn. */
   hasPendingBtw?(): boolean;
-  /** Predict only for the identified, still-current live completion. */
-  predictNextMessage?(turnId: string): Promise<string | null>;
+  /** Predict for the current live completion, optionally pinned to a known turn. */
+  predictNextMessage?(turnId?: string): Promise<AgentComposerPrediction | null>;
   run(prompt: AgentPromptInput, options?: AgentRunOptions): Promise<AgentRunResult>;
   startTurn(prompt: AgentPromptInput, options?: AgentRunOptions): Promise<{ turnId: string }>;
   steerActiveTurn?(prompt: AgentPromptInput, options: SteerActiveTurnOptions): Promise<SteerResult>;

@@ -8813,16 +8813,19 @@ export class Session {
     // Never load or resume a conversation merely to suggest a message.
     const agent = this.agentManager.getAgent(agentId);
     const session = agent?.session;
-    let text: string | null = null;
+    let prediction: { turnId: string | null; text: string | null } = {
+      turnId: turnId ?? null,
+      text: null,
+    };
     if (agent?.provider === "omp" && !agent.internal && session?.predictNextMessage) {
       const record = await this.agentStorage.get(agentId);
       if (!record?.archivedAt && this.agentManager.getAgent(agentId)?.session === session) {
-        text = await session.predictNextMessage(turnId);
-        if (this.agentManager.getAgent(agentId)?.session !== session) text = null;
+        const result = await session.predictNextMessage(turnId);
+        if (result && this.agentManager.getAgent(agentId)?.session === session) prediction = result;
       }
     }
     this.emitForSource(
-      { type: responseType, payload: { agentId, turnId, requestId, text } },
+      { type: responseType, payload: { agentId, requestId, ...prediction } },
       source,
     );
   }

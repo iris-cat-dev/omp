@@ -740,6 +740,10 @@ export class OmpHarness {
     return this.omp.latestSession();
   }
 
+  predictNextMessage(turnId?: string) {
+    return this.requireSession().predictNextMessage(turnId);
+  }
+
   runningToolCallIds(): string[] {
     const statusByCall = new Map<string, string>();
     for (const item of this.timeline()) {

@@ -2828,6 +2828,9 @@ function ComposerContentImpl({
               {/* MessageInput handles text, attachments, and actions. */}
               <RenderProfile id="MessageInput">
                 <StableMessageInput
+                  key={
+                    liveAgentComposer && isElectronRuntime() ? `${serverId}:${agentId}` : undefined
+                  }
                   ref={messageInputRef}
                   value={userInput}
                   onChangeText={handleUserInputChange}

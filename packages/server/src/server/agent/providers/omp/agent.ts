@@ -19,6 +19,7 @@ import stripAnsi from "strip-ansi";
 import { z } from "zod";
 import type { AgentBtwEvent } from "@omp-desktop/protocol/agent-btw";
 import type {
+  AgentComposerPrediction,
   AgentGoalAction,
   AgentGoalLimits,
   AgentGoalSnapshot,
@@ -2517,11 +2518,11 @@ export class OmpAgentSession implements AgentSession {
     return this.pendingBtwAsks > 0 || this.btwStream !== undefined;
   }
 
-  async predictNextMessage(turnId: string): Promise<string | null> {
+  async predictNextMessage(turnId?: string): Promise<AgentComposerPrediction | null> {
     const completion = this.composerPrediction;
     if (
       !completion ||
-      completion.turnId !== turnId ||
+      (turnId !== undefined && completion.turnId !== turnId) ||
       !this.runtimeSession.predictNextMessage ||
       !this.isCurrentComposerPrediction(completion)
     ) {
@@ -2532,7 +2533,9 @@ export class OmpAgentSession implements AgentSession {
       return null;
     });
     const text = await completion.result;
-    return this.isCurrentComposerPrediction(completion) ? text : null;
+    return this.isCurrentComposerPrediction(completion)
+      ? { turnId: completion.turnId, text }
+      : null;
   }
 
   private isCurrentComposerPrediction(
@@ -2542,6 +2545,7 @@ export class OmpAgentSession implements AgentSession {
       this.composerPrediction === completion &&
       completion.generation === this.activeTurnGeneration &&
       completion.modelRevision === this.modelControlRevision &&
+      !this.hasActiveGoal &&
       !this.activeTurnId &&
       !this.pendingTurnAdmission &&
       !this.closed &&
