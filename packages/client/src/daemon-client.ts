@@ -15,6 +15,7 @@ import type {
   AgentBtwRequestMessage,
   AgentBtwResponseMessage,
   AgentComposerPrediction,
+  AgentComposerPredictionOptions,
 } from "@omp-desktop/protocol/messages";
 import type { TeamRequest, TeamResult, TeamView } from "@omp-desktop/protocol/agent-team";
 import {
@@ -2155,12 +2156,12 @@ export class DaemonClient {
 
   async predictAgentNextMessage(
     agentId: string,
-    turnId?: string,
+    { turnId, excludeTurnId }: AgentComposerPredictionOptions = {},
   ): Promise<AgentComposerPrediction | null> {
     if (this.lastServerInfoMessage?.features?.agentComposerPrediction !== true) return null;
     if (turnId === undefined && !this.supportsCurrentComposerPrediction()) return null;
     const { turnId: resolvedTurnId, text } = await this.sendCorrelatedSessionRequest({
-      message: { type: "agent.composer_prediction.request", agentId, turnId },
+      message: { type: "agent.composer_prediction.request", agentId, turnId, excludeTurnId },
       responseType: "agent.composer_prediction.response",
       timeout: 20_000,
       selectPayload: (payload) =>

@@ -20,6 +20,7 @@ import { z } from "zod";
 import type { AgentBtwEvent } from "@omp-desktop/protocol/agent-btw";
 import type {
   AgentComposerPrediction,
+  AgentComposerPredictionOptions,
   AgentGoalAction,
   AgentGoalLimits,
   AgentGoalSnapshot,
@@ -2518,10 +2519,14 @@ export class OmpAgentSession implements AgentSession {
     return this.pendingBtwAsks > 0 || this.btwStream !== undefined;
   }
 
-  async predictNextMessage(turnId?: string): Promise<AgentComposerPrediction | null> {
+  async predictNextMessage({
+    turnId,
+    excludeTurnId,
+  }: AgentComposerPredictionOptions = {}): Promise<AgentComposerPrediction | null> {
     const completion = this.composerPrediction;
     if (
       !completion ||
+      completion.turnId === excludeTurnId ||
       (turnId !== undefined && completion.turnId !== turnId) ||
       !this.runtimeSession.predictNextMessage ||
       !this.isCurrentComposerPrediction(completion)

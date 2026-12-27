@@ -3052,14 +3052,39 @@ describe("OMP agent client and session", () => {
       await omp.runPrompt("finish this task", "Done");
       const turn = omp.streamEvents().findLast((event) => event.type === "turn_completed");
       if (!turn?.turnId) throw new Error("Missing completed turn");
-      await expect(omp.predictNextMessage("another-turn")).resolves.toBeNull();
+      await expect(omp.predictNextMessage({ turnId: "another-turn" })).resolves.toBeNull();
       const current = omp.predictNextMessage();
-      const pinned = omp.predictNextMessage(turn.turnId);
+      const pinned = omp.predictNextMessage({ turnId: turn.turnId });
       pending.resolve("Explain the result");
       const result = { turnId: turn.turnId, text: "Explain the result" };
       await expect(current).resolves.toEqual(result);
       await expect(pinned).resolves.toEqual(result);
       await expect(omp.predictNextMessage()).resolves.toEqual(result);
+      expect(generate).toHaveBeenCalledOnce();
+    } finally {
+      await omp.close();
+    }
+  });
+
+  test("excludes a dismissed composer prediction before generation but allows the next turn", async () => {
+    const omp = new OmpHarness();
+    await omp.start();
+    try {
+      const generate = vi.fn(async () => "Explain the second result");
+      Object.assign(omp.runtime(), { predictNextMessage: generate });
+      await omp.runPrompt("first", "Done");
+      const first = omp.streamEvents().findLast((event) => event.type === "turn_completed");
+      if (!first?.turnId) throw new Error("Missing first turn");
+      const filter = { excludeTurnId: first.turnId };
+      await expect(omp.predictNextMessage(filter)).resolves.toBeNull();
+      expect(generate).not.toHaveBeenCalled();
+
+      await omp.runPrompt("second", "Also done");
+      const second = omp.streamEvents().findLast((event) => event.type === "turn_completed");
+      await expect(omp.predictNextMessage(filter)).resolves.toEqual({
+        turnId: second?.turnId,
+        text: "Explain the second result",
+      });
       expect(generate).toHaveBeenCalledOnce();
     } finally {
       await omp.close();

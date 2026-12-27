@@ -53,7 +53,7 @@ export function useComposerPrediction({
   const composing = useRef(false);
   const blockedRef = useRef(blocked);
   const invalidate = useCallback(() => {
-    if (agentId) cacheRef.current?.invalidate(agentId);
+    if (agentId) cacheRef.current?.invalidate(agentId, "edit");
     setGhost(null);
   }, [agentId]);
 
@@ -122,8 +122,7 @@ export function useComposerPrediction({
         setGhost(null);
         return;
       }
-      const text = cache.text(agentId);
-      if (textarea.value === "" || text?.startsWith(textarea.value)) {
+      if (textarea.value === "" || cache.matches(agentId, textarea.value)) {
         void cache.request(agentId, textarea.value === "");
       } else {
         invalidate();
@@ -141,8 +140,7 @@ export function useComposerPrediction({
       }
     });
     const edit = () => {
-      const text = cache.text(agentId);
-      if (text === null || text === textarea.value || !text.startsWith(textarea.value)) {
+      if (!cache.matches(agentId, textarea.value)) {
         invalidate();
       } else {
         updateGhost();

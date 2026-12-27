@@ -8791,7 +8791,7 @@ export class Session {
   }
 
   private async handleAgentComposerPrediction(
-    { agentId, turnId, requestId }: AgentComposerPredictionRequest,
+    { agentId, turnId, excludeTurnId, requestId }: AgentComposerPredictionRequest,
     source?: object,
   ): Promise<void> {
     const responseType = "agent.composer_prediction.response";
@@ -8820,7 +8820,7 @@ export class Session {
     if (agent?.provider === "omp" && !agent.internal && session?.predictNextMessage) {
       const record = await this.agentStorage.get(agentId);
       if (!record?.archivedAt && this.agentManager.getAgent(agentId)?.session === session) {
-        const result = await session.predictNextMessage(turnId);
+        const result = await session.predictNextMessage({ turnId, excludeTurnId });
         if (result && this.agentManager.getAgent(agentId)?.session === session) prediction = result;
       }
     }

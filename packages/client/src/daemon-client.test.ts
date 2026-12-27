@@ -260,7 +260,7 @@ test("only sends pinned composer predictions to hosts that require a turn ID", a
   await connected;
   await expect(client.predictAgentNextMessage("agent-a")).resolves.toBeNull();
   expect(mock.sent).toHaveLength(0);
-  const pinned = client.predictAgentNextMessage("agent-a", "turn-a");
+  const pinned = client.predictAgentNextMessage("agent-a", { turnId: "turn-a" });
   const request = parseSentFrame(mock.sent.at(-1));
   expect(request).toMatchObject({
     type: "agent.composer_prediction.request",
@@ -290,10 +290,11 @@ test("correlates current and pinned composer predictions and accepts an unavaila
     features: { agentComposerPrediction: true, agentComposerPredictionCurrentTurn: true },
   });
   await connected;
-  const current = client.predictAgentNextMessage("agent-a");
+  const current = client.predictAgentNextMessage("agent-a", { excludeTurnId: "dismissed" });
   const currentRequest = parseSentFrame(mock.sent.at(-1));
   expect(currentRequest).not.toHaveProperty("turnId");
-  const pinned = client.predictAgentNextMessage("agent-a", "pinned-turn");
+  expect(currentRequest.excludeTurnId).toBe("dismissed");
+  const pinned = client.predictAgentNextMessage("agent-a", { turnId: "pinned-turn" });
   const pinnedRequest = parseSentFrame(mock.sent.at(-1));
   for (const [request, turnId, text] of [
     [pinnedRequest, "pinned-turn", "Pinned suggestion"],

@@ -16,6 +16,7 @@ import type {
 import type {
   AgentAttachment,
   AgentComposerPrediction,
+  AgentComposerPredictionOptions,
   AgentGoalAction,
   AgentGoalLimits,
   AgentGoalSnapshot,
@@ -772,8 +773,10 @@ export interface AgentSession {
   readonly btw?: AgentBtwControls;
   /** Side-question work retains the runtime without occupying a foreground turn. */
   hasPendingBtw?(): boolean;
-  /** Predict for the current live completion, optionally pinned to a known turn. */
-  predictNextMessage?(turnId?: string): Promise<AgentComposerPrediction | null>;
+  /** Apply the editor's turn filter before starting any model work. */
+  predictNextMessage?(
+    options?: AgentComposerPredictionOptions,
+  ): Promise<AgentComposerPrediction | null>;
   run(prompt: AgentPromptInput, options?: AgentRunOptions): Promise<AgentRunResult>;
   startTurn(prompt: AgentPromptInput, options?: AgentRunOptions): Promise<{ turnId: string }>;
   steerActiveTurn?(prompt: AgentPromptInput, options: SteerActiveTurnOptions): Promise<SteerResult>;

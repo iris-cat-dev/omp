@@ -24,6 +24,7 @@ import { i18n } from "@/i18n/i18next";
 import { createUserMessage } from "@/types/stream";
 import type { DaemonClient } from "@omp-desktop/client/internal/daemon-client";
 import type {
+  AgentComposerPredictionOptions,
   AgentStreamEventPayload,
   SessionOutboundMessage,
 } from "@omp-desktop/protocol/messages";
@@ -910,19 +911,26 @@ function predictionHost(supportsCurrentTurn = true) {
   const responses: ((text: string | null) => void)[] = [];
   const available = new Map<string, string>();
   const results = new Map<string, Promise<string | null>>();
+  let nextDelivery: Promise<void> | undefined;
   const generate = vi.fn(() => {
     const { promise, resolve } = Promise.withResolvers<string | null>();
     responses.push(resolve);
     return promise;
   });
-  const predict = vi.fn(async (agentId: string, requestedTurnId?: string) => {
+  const predict = vi.fn(async (agentId: string, options: AgentComposerPredictionOptions = {}) => {
+    const delivery = nextDelivery;
+    nextDelivery = undefined;
     const turnId = available.get(agentId);
-    if (!turnId || (requestedTurnId !== undefined && turnId !== requestedTurnId)) return null;
+    if (!turnId || turnId === options.excludeTurnId) return null;
+    if (options.turnId !== undefined && turnId !== options.turnId) return null;
     const key = `${agentId}:${turnId}`;
     let result = results.get(key);
     if (!result) results.set(key, (result = generate()));
     const text = await result;
-    return available.get(agentId) === turnId ? { turnId, text } : null;
+    const response = available.get(agentId) === turnId ? { turnId, text } : null;
+    // The host can no longer revoke a response once it is on the wire.
+    if (delivery) await delivery;
+    return response;
   });
   const client = {
     isConnected: true,
@@ -974,6 +982,11 @@ function predictionHost(supportsCurrentTurn = true) {
   return {
     predict,
     generate,
+    delayNextDelivery() {
+      const { promise, resolve } = Promise.withResolvers<void>();
+      nextDelivery = promise;
+      return resolve;
+    },
     forget: (agentId: string) => available.delete(agentId),
     completeSilently(turnId: string, agentId = agent.id) {
       available.set(agentId, turnId);
@@ -1164,6 +1177,42 @@ describe("Composer next-message prediction", () => {
     expect(fixture.generate).toHaveBeenCalledTimes(2);
   });
 
+  it.each(["extend", "switch again"])(
+    "keeps a matching draft when I %s during revalidation",
+    async (action) => {
+      const fixture = predictionHost();
+      setPredictionEnabled(true);
+      await act(async () => root.render(<Harness agentId="agent-a" liveAgentComposer />));
+      await act(async () => {
+        fixture.complete("turn-a");
+        fixture.respond("Please explain A");
+      });
+      act(() => edit("Please"));
+      publishAfterPaint();
+      await act(async () => root.render(<Harness agentId="agent-b" liveAgentComposer />));
+      const deliver = fixture.delayNextDelivery();
+      await act(async () => root.render(<Harness agentId="agent-a" liveAgentComposer />));
+      if (action === "extend") {
+        act(() => edit("Please ex"));
+        await expect.element(predictionGhost()).not.toBeInTheDocument();
+      } else {
+        await act(async () => root.render(<Harness agentId="agent-b" liveAgentComposer />));
+        await act(async () => root.render(<Harness agentId="agent-a" liveAgentComposer />));
+      }
+      await act(async () => deliver());
+      await act(async () => {
+        textarea().focus();
+        await userEvent.keyboard("{End}");
+      });
+      expect(textarea().value).toBe(action === "extend" ? "Please ex" : "Please");
+      expect(predictionGhost().element().textContent).toBe("Please explain A");
+      await act(async () => userEvent.keyboard("{Tab}"));
+      expect(textarea().value).toBe("Please explain A");
+      expect(submissions).toHaveLength(0);
+      expect(fixture.generate).toHaveBeenCalledOnce();
+    },
+  );
+
   it("revalidates the known turn on older hosts without sending an unpinned request", async () => {
     const fixture = predictionHost(false);
     setPredictionEnabled(true);
@@ -1176,10 +1225,9 @@ describe("Composer next-message prediction", () => {
     await act(async () => root.render(<Harness agentId="agent-b" liveAgentComposer />));
     await act(async () => root.render(<Harness agentId="agent-a" liveAgentComposer />));
     expect(predictionGhost().element().textContent).toBe("An older host");
-    expect(fixture.predict.mock.calls).toEqual([
-      ["agent-a", "turn-a"],
-      ["agent-a", "turn-a"],
-    ]);
+    for (const [, options] of fixture.predict.mock.calls) {
+      expect(options?.turnId).toBe("turn-a");
+    }
     expect(fixture.generate).toHaveBeenCalledOnce();
   });
 
@@ -1197,25 +1245,40 @@ describe("Composer next-message prediction", () => {
     expect(fixture.generate).toHaveBeenCalledTimes(1);
   });
 
-  it("shares the pending request when returning before the result arrives", async () => {
+  it("shares model generation when returning before the result arrives", async () => {
     const fixture = predictionHost();
     setPredictionEnabled(true);
     await act(async () => root.render(<Harness key="a" agentId="agent-a" liveAgentComposer />));
     act(() => fixture.complete("pending-a"));
     await act(async () => root.render(<Harness key="b" agentId="agent-b" liveAgentComposer />));
-    const requestsBeforeReturn = fixture.predict.mock.calls.length;
     await act(async () => root.render(<Harness key="a" agentId="agent-a" liveAgentComposer />));
     await act(async () => fixture.respond("One shared result"));
     expect(predictionGhost().element().textContent).toBe("One shared result");
-    expect(fixture.predict).toHaveBeenCalledTimes(requestsBeforeReturn);
     expect(fixture.generate).toHaveBeenCalledOnce();
   });
 
-  it("recovers a missed newer completion when the old request is still pending on return", async () => {
+  it("ignores an already dispatched response when a newer completion was missed", async () => {
+    const fixture = predictionHost();
+    setPredictionEnabled(true);
+    await act(async () => root.render(<Harness agentId="agent-a" liveAgentComposer />));
+    const deliverOld = fixture.delayNextDelivery();
+    act(() => fixture.complete("old-a"));
+    await act(async () => root.render(<Harness agentId="agent-b" liveAgentComposer />));
+    await act(async () => fixture.respond("Already on the wire"));
+    fixture.completeSilently("new-a");
+    await act(async () => root.render(<Harness agentId="agent-a" liveAgentComposer />));
+    await act(async () => deliverOld());
+    await expect.element(predictionGhost()).not.toBeInTheDocument();
+    await act(async () => fixture.respond("Latest result"));
+    expect(predictionGhost().element().textContent).toBe("Latest result");
+  });
+
+  it("recovers a missed completion after seeing the new turn start with an old request pending", async () => {
     const fixture = predictionHost();
     setPredictionEnabled(true);
     await act(async () => root.render(<Harness agentId="agent-a" liveAgentComposer />));
     act(() => fixture.complete("old-a"));
+    act(() => fixture.stream({ type: "turn_started", provider: "omp", turnId: "new-a" }));
     await act(async () => root.render(<Harness agentId="agent-b" liveAgentComposer />));
     fixture.completeSilently("new-a");
     await act(async () => root.render(<Harness agentId="agent-a" liveAgentComposer />));
@@ -1254,14 +1317,12 @@ describe("Composer next-message prediction", () => {
     setPredictionEnabled(true);
     fixture.completeSilently("missed-a");
     await act(async () => root.render(<Harness agentId="agent-a" liveAgentComposer />));
-    await act(async () => {
-      edit("My own draft");
-      edit("");
-      fixture.respond("Late suggestion");
-    });
+    act(() => edit("My own draft"));
+    act(() => edit(""));
     publishAfterPaint();
     await act(async () => root.render(<Harness agentId="agent-b" liveAgentComposer />));
     await act(async () => root.render(<Harness agentId="agent-a" liveAgentComposer />));
+    await act(async () => fixture.respond("Late suggestion"));
     await expect.element(predictionGhost()).not.toBeInTheDocument();
     expect(fixture.generate).toHaveBeenCalledOnce();
   });
@@ -1321,6 +1382,46 @@ describe("Composer next-message prediction", () => {
     await act(async () => root.render(<Harness agentId="agent-a" liveAgentComposer />));
     await expect.element(predictionGhost()).not.toBeInTheDocument();
     expect(fixture.generate).toHaveBeenCalledOnce();
+  });
+
+  it("skips generation for a dismissed turn without suppressing a newer missed turn", async () => {
+    const fixture = predictionHost();
+    setPredictionEnabled(true);
+    await act(async () => root.render(<Harness agentId="agent-a" liveAgentComposer />));
+    act(() => edit("My own reply"));
+    act(() => fixture.complete("dismissed"));
+    act(() => edit(""));
+    publishAfterPaint();
+    await act(async () => root.render(<Harness agentId="agent-b" liveAgentComposer />));
+    await act(async () => root.render(<Harness agentId="agent-a" liveAgentComposer />));
+    expect(fixture.generate).not.toHaveBeenCalled();
+    await act(async () => root.render(<Harness agentId="agent-b" liveAgentComposer />));
+    fixture.completeSilently("new-a");
+    await act(async () => root.render(<Harness agentId="agent-a" liveAgentComposer />));
+    await act(async () => fixture.respond("New reply"));
+    expect(predictionGhost().element().textContent).toBe("New reply");
+    expect(fixture.generate).toHaveBeenCalledOnce();
+  });
+
+  it("recovers only the focused pane after returning offline and reconnecting", async () => {
+    const fixture = predictionHost();
+    setPredictionEnabled(true);
+    act(() => fixture.connect(false));
+    fixture.completeSilently("missed-a");
+    fixture.completeSilently("missed-b", "agent-b");
+    await act(async () =>
+      root.render(
+        <>
+          <Harness agentId="agent-a" liveAgentComposer />
+          <Harness agentId="agent-b" liveAgentComposer isPaneFocused={false} />
+        </>,
+      ),
+    );
+    expect(fixture.generate).not.toHaveBeenCalled();
+    await act(async () => fixture.connect(true));
+    expect(fixture.generate).toHaveBeenCalledOnce();
+    await act(async () => fixture.respond("Recovered on reconnect"));
+    expect(predictionGhost().element().textContent).toBe("Recovered on reconnect");
   });
 
   it.each([

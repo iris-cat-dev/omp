@@ -2921,10 +2921,16 @@ export const AgentComposerPredictionRequestSchema = z.object({
   type: z.literal("agent.composer_prediction.request"),
   agentId: z.string().min(1),
   turnId: z.string().min(1).optional(),
+  // A current-turn lookup must not generate a suggestion the editor already dismissed.
+  excludeTurnId: z.string().min(1).optional(),
   requestId: z.string(),
 });
 
 export type AgentComposerPredictionRequest = z.infer<typeof AgentComposerPredictionRequestSchema>;
+export type AgentComposerPredictionOptions = Pick<
+  AgentComposerPredictionRequest,
+  "turnId" | "excludeTurnId"
+>;
 
 export interface AgentComposerPrediction {
   turnId: string;

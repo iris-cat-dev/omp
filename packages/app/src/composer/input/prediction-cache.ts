@@ -1,12 +1,19 @@
 import type { DaemonClient } from "@omp-desktop/client/internal/daemon-client";
-import type { AgentStreamEventPayload } from "@omp-desktop/protocol/messages";
+import type {
+  AgentComposerPrediction,
+  AgentStreamEventPayload,
+} from "@omp-desktop/protocol/messages";
+
+interface PendingPrediction {
+  state: "pinned" | "lookup" | "dismissed" | "restore";
+}
 
 interface ConversationPrediction {
   model: string | null | undefined;
   turnId?: string;
   text: string | null;
   dismissed: boolean;
-  pending?: { dismissed: boolean; returned: boolean };
+  pending?: PendingPrediction;
 }
 
 type PredictionChange = "completion" | "restore" | "change";
@@ -68,7 +75,14 @@ export class ComposerPredictionCache {
         this.notify(agentId, "completion");
       }
     });
-    client.subscribeConnectionStatus(() => this.clear());
+    client.subscribeConnectionStatus(() => {
+      if (!client.isConnected) {
+        this.clear();
+        return;
+      }
+      // A pane can become active offline without remounting when the socket reconnects.
+      for (const agentId of this.listeners.keys()) this.notify(agentId, "restore");
+    });
     client.on("agent.rewind.response", (message) => {
       if (message.type === "agent.rewind.response" && message.payload.ok) {
         this.invalidate(message.payload.agentId);
@@ -104,7 +118,14 @@ export class ComposerPredictionCache {
   }
 
   text(agentId: string): string | null {
-    return this.conversations.get(agentId)?.text ?? null;
+    const conversation = this.conversations.get(agentId);
+    return conversation?.pending ? null : (conversation?.text ?? null);
+  }
+
+  matches(agentId: string, draft: string): boolean {
+    // Keep the prefix for edits during validation, but don't render or accept it yet.
+    const text = this.conversations.get(agentId)?.text;
+    return text != null && draft.length < text.length && text.startsWith(draft);
   }
 
   async request(agentId: string, current = false): Promise<void> {
@@ -113,41 +134,63 @@ export class ComposerPredictionCache {
     // Only an empty editor can discover a missed completion. Matching drafts and
     // older daemons can revalidate the known turn but must not start a new one.
     const lookup = current && this.client.supportsCurrentComposerPrediction();
-    if (conversation.pending) {
-      conversation.pending.returned ||= lookup;
+    if (!lookup && (!conversation.turnId || conversation.dismissed)) return;
+    const previous = conversation.pending;
+    if (previous && (previous.state === "dismissed" || previous.state === "restore")) {
+      // An edit interrupted a lookup before we knew which turn to exclude.
+      previous.state = "restore";
       return;
     }
-    if (!lookup && (!conversation.turnId || conversation.dismissed)) return;
-    const pending = { dismissed: false, returned: false };
+    // A response can be valid when sent but superseded before delivery. Each return
+    // needs a fresh check; the host shares the model work for the same turn.
+    const pending: PendingPrediction = { state: lookup ? "lookup" : "pinned" };
     conversation.pending = pending;
-    conversation.text = null;
     this.notify(agentId, "change");
     const result = await this.client
-      .predictAgentNextMessage(agentId, lookup ? undefined : conversation.turnId)
-      .catch(() => undefined);
-    if (this.conversations.get(agentId) !== conversation) return;
+      .predictAgentNextMessage(
+        agentId,
+        lookup
+          ? { excludeTurnId: conversation.dismissed ? conversation.turnId : undefined }
+          : { turnId: conversation.turnId },
+      )
+      .catch(() => null);
+    this.applyResult(agentId, pending, result);
+  }
+
+  private applyResult(
+    agentId: string,
+    pending: PendingPrediction,
+    result: AgentComposerPrediction | null,
+  ): void {
+    const conversation = this.conversations.get(agentId);
+    if (conversation?.pending !== pending) return;
     conversation.pending = undefined;
-    // A previously pending turn may have been superseded while the pane was away.
-    // Ask the active editor to check the current turn only if that request yielded no text.
-    if (pending.returned && !pending.dismissed && result !== undefined && !result?.text) {
-      this.notify(agentId, "restore");
+    if (pending.state === "dismissed" || pending.state === "restore") {
+      if (result) conversation.turnId = result.turnId;
+      if (pending.state === "restore") this.notify(agentId, "restore");
       return;
     }
-    if (!result) return;
-    // Edits made during a lookup dismiss its turn even if we only learn its ID now.
-    conversation.dismissed =
-      pending.dismissed || (conversation.dismissed && result.turnId === conversation.turnId);
+    if (!result) {
+      conversation.text = null;
+      return;
+    }
+    conversation.dismissed = conversation.dismissed && result.turnId === conversation.turnId;
     conversation.turnId = result.turnId;
     conversation.text = conversation.dismissed ? null : result.text;
     this.notify(agentId, "change");
   }
 
-  invalidate(agentId: string): void {
+  invalidate(agentId: string, reason: "reset" | "edit" = "reset"): void {
     const conversation = this.conversations.get(agentId);
     if (!conversation) return;
     conversation.text = null;
     conversation.dismissed = true;
-    if (conversation.pending) conversation.pending.dismissed = true;
+    const pending = conversation.pending;
+    if (reason === "edit" && pending && pending.state !== "pinned") {
+      pending.state = "dismissed";
+    } else {
+      conversation.pending = undefined;
+    }
     this.notify(agentId, "change");
   }
 
