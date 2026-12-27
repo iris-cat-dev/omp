@@ -220,6 +220,7 @@ export const TeamWorkerViewSchema = z
   .object({
     id: TeamAgentIdSchema,
     name: z.string(),
+    profileName: TeamNameSchema.optional(),
     assignment: z.string().optional(),
     provider: TeamWorkerProviderSchema.optional(),
     modelId: ModelIdSchema.nullable(),
@@ -430,6 +431,7 @@ export const AgentTeamRequestMessageSchema = z.object({
   // Legacy daemons ignore unknown envelope fields; older clients omit this one.
   supportsAwaitingUser: z.literal(true).optional(),
   supportsWorkerSpeed: z.literal(true).optional(),
+  supportsWorkerProfileName: z.literal(true).optional(),
   input: TeamRequestSchema,
 });
 export const AgentTeamResponseMessageSchema = z.object({

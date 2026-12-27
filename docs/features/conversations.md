@@ -144,6 +144,8 @@ OMP's Team workflow requires **Host Settings → Agents → Enable OMP Desktop t
 
 The leader's name identifies them inside the Team. Applying a preset or editing that name does not rename the conversation. The sidebar follows the task's automatic title unless you [rename the workspace](workspaces-files-git.md#conversation-names-and-navigation) yourself.
 
+The model selector shows the selected thinking level in parentheses for both OMP and Antigravity, for example `GPT-5.4 (high)`.
+
 Before a round starts, select an OMP model for a Worker or a dedicated Reviewer. If the model supports thinking levels, choose one from **Thinking** or leave it at **Default**. Applying the setup or saving a preset keeps the choice. Reselecting the same model preserves the level; changing models resets it to **Default**. The level applies to new Reviewer sessions and to new Workers dispatched explicitly or by score. It does not change sessions already in progress.
 
 On a compatible host, open **Speed** in a Worker’s model menu. **Default** removes the profile’s speed preference; **Standard** explicitly turns acceleration off. **Fast** and **Ultrafast** may use more of your quota. The menu disables speeds the selected or inherited OMP model does not support. Antigravity CLI Workers can only use **Default**. Apply the setup to keep the preference in this conversation, or save a preset to reuse it.
@@ -200,7 +202,9 @@ After **Continue**, any unfinished Workers resume first. When the leader reviews
 
 The **Team** pill above the composer shows progress, pending approvals, unread messages, and shared-note changes. When the workbench is closed, it also previews the latest message. It stays separate from the **Subagents** pill. Open **Team activity** to see delegated tasks nested under their parent, independent reviewers, and review progress. The feed shows numbered messages alongside assignments, current work, checkpoints, and review decisions. It follows new activity until you scroll up. Use the down arrow to return to the latest message.
 
-Expand a member in place to inspect the complete assignment, engine, model, declared write scope, outcome or error, checkpoint, and review evidence. You can stop an active Worker or use **Open in split** to read its transcript alongside the leader's conversation. **Models & setup** stays separate from the live view.
+The live roster shows the leader’s and each Worker’s model and thinking level when available. The roster and feed pair the Worker profile name with the task, for example `Architect · Check dependencies`. Renaming a profile later won’t change names recorded in past rounds. Older rounds without a recorded profile name show the task alone.
+
+Expand a member in place to inspect the complete assignment, engine, full model ID, declared write scope, outcome or error, checkpoint, and review evidence. You can stop an active Worker or use **Open in split** to read its transcript alongside the leader's conversation. **Models & setup** stays separate from the live view.
 
 **History** switches between past and current cycles. Past cycles are read-only. **Pause** retains unfinished work and checkpoints. **Stop** cancels unfinished work, including delegated Workers and Workers waiting for approval. After a daemon restart, choose **Resume** to continue interrupted work or **Stop** to discard what remains. Once the Team shows **Stopped**, choose **Workflow → Standard** to keep chatting in the same conversation. Team history and completed results are retained; previous file changes are not undone. If the leader fails before assigning any work, retry or switch workflows without stopping a Team.
 

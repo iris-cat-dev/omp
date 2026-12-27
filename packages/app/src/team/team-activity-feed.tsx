@@ -29,6 +29,7 @@ import { identityForeground, identityTint } from "@/styles/identity-colors";
 import type { Theme } from "@/styles/theme";
 import type { TeamMemberPresentation } from "./team-worker-views";
 import type { TeamActivityState } from "./use-team-activity";
+import { teamWorkerDisplayName } from "./worker-name";
 
 interface FeedProps {
   activity: TeamActivityState;
@@ -159,7 +160,16 @@ export function TeamActivityFeed({
 }: FeedProps) {
   const { t } = useTranslation();
   const { data, markRead, unread } = activity;
-  const members = useMemo(() => new Map(workers.map((worker) => [worker.id, worker])), [workers]);
+  const members = useMemo(
+    () =>
+      new Map(
+        workers.map((worker) => [
+          worker.id,
+          { name: teamWorkerDisplayName(worker), role: worker.role },
+        ]),
+      ),
+    [workers],
+  );
   const name = useCallback(
     (id: string) => {
       if (id === TEAM_USER_SENDER_ID) return t("teamTrack.you");
@@ -182,7 +192,7 @@ export function TeamActivityFeed({
         signals.set(key, {
           key,
           kind: "assignment",
-          title: `${name(parentWorkerId ?? leadId)} → ${worker.name}`,
+          title: `${name(parentWorkerId ?? leadId)} → ${name(id)}`,
           text: assignment,
         });
       }
@@ -198,18 +208,14 @@ export function TeamActivityFeed({
         signals.set(key, {
           key,
           kind: "checkpoint",
-          title: `${worker.name} · ${t("teamTrack.checkpoint.title")}`,
+          title: `${name(id)} · ${t("teamTrack.checkpoint.title")}`,
           text,
           blocked: Boolean(checkpoint.blocker),
         });
       }
       if (reviewReport) {
         const key = `review-${id}`;
-        const title = [
-          worker.name,
-          t(`teamTrack.reviewVerdict.${reviewReport.verdict}`),
-          reviewFocus,
-        ]
+        const title = [name(id), t(`teamTrack.reviewVerdict.${reviewReport.verdict}`), reviewFocus]
           .filter(Boolean)
           .join(" · ");
         signals.set(key, {
@@ -223,7 +229,7 @@ export function TeamActivityFeed({
       const intent = liveWorkers?.get(id)?.workingIntent;
       if (intent && (worker.phase === "running" || worker.phase === "starting")) {
         const key = `intent-${id}`;
-        signals.set(key, { key, kind: "intent", title: worker.name, text: intent });
+        signals.set(key, { key, kind: "intent", title: name(id), text: intent });
       }
     }
     if (leadIntent)

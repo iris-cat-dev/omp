@@ -54,7 +54,13 @@ export class TeamSession {
   constructor(private readonly options: TeamSessionOptions) {}
 
   async handle(
-    { requestId, input, supportsAwaitingUser, supportsWorkerSpeed }: Request,
+    {
+      requestId,
+      input,
+      supportsAwaitingUser,
+      supportsWorkerSpeed,
+      supportsWorkerProfileName,
+    }: Request,
     source?: object,
   ): Promise<void> {
     if (!this.isAttached(source)) return;
@@ -63,6 +69,9 @@ export class TeamSession {
     try {
       result = await this.request(input, source, supportsWorkerSpeed === true);
       if (!supportsWorkerSpeed) omitWorkerSpeeds(result);
+      if (!supportsWorkerProfileName && result.kind === "team" && result.team?.cycle) {
+        for (const worker of result.team.cycle.workers) delete worker.profileName;
+      }
       if (
         !supportsAwaitingUser &&
         result.kind === "team" &&

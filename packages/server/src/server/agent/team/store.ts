@@ -30,6 +30,7 @@ const workerSchema = z
   .object({
     id: TeamAgentIdSchema,
     profileId: z.uuid(),
+    profileName: TeamNameSchema.optional(),
     provider: TeamWorkerProviderSchema.optional(),
     modelId: z.string().min(1).nullable(),
     accountId: TeamAccountIdSchema.optional(),

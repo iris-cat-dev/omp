@@ -45,9 +45,10 @@ import { toErrorMessage } from "@/utils/error-messages";
 import { TeamInlineApprovalCard } from "./team-approval-inline";
 import { TeamChannelPanel } from "./team-channel-panel";
 import { TeamSetupEditor, type TeamSetupSource } from "./team-setup-form";
-import { TeamWorkerCard, type TeamMemberPresentation } from "./team-worker-views";
+import { TeamMemberModel, TeamWorkerCard, type TeamMemberPresentation } from "./team-worker-views";
 import { useTeamActivity, type TeamActivityState } from "./use-team-activity";
 import type { TeamConnection, TeamControl } from "./use-agent-team";
+import { teamWorkerDisplayName } from "./worker-name";
 
 export type { TeamMemberPresentation };
 export type TeamWorkbenchTab = "live" | "setup";
@@ -202,6 +203,7 @@ function TeamLeadRow({
   const cyclePhase = cycle?.phase ?? "ready";
   const leadStatusText = resolveLeadStatusLabel({ cycle, liveLeadActive, cyclePhase, t });
   const waitingForReply = !isHistorical && cyclePhase === "awaiting_user";
+  const canExpand = Boolean(lead) && !isHistorical;
   const [expanded, setExpanded] = useState(false);
   const toggleLead = useCallback(() => setExpanded((open) => !open), []);
   const Chevron = expanded ? ThemedChevronDown : ThemedChevronRight;
@@ -209,8 +211,9 @@ function TeamLeadRow({
   return (
     <>
       <Pressable
-        accessibilityRole="button"
-        accessibilityState={disclosureState}
+        accessibilityRole={canExpand ? "button" : undefined}
+        accessibilityState={canExpand ? disclosureState : undefined}
+        disabled={!canExpand}
         onPress={toggleLead}
         style={styles.leadCard}
         testID="team-workbench-lead"
@@ -227,21 +230,16 @@ function TeamLeadRow({
           <Text style={styles.workerPhaseText} numberOfLines={1}>
             {leadStatusText}
           </Text>
-          <Chevron size={14} uniProps={mutedIconProps} />
+          {canExpand ? <Chevron size={14} uniProps={mutedIconProps} /> : null}
         </View>
+        {lead && canExpand ? (
+          <View style={styles.leadModel}>
+            <TeamMemberModel member={lead} expanded={expanded} />
+          </View>
+        ) : null}
         {liveLead?.workingIntent ? (
           <Text style={styles.leadHint} numberOfLines={expanded ? undefined : 1}>
             {liveLead.workingIntent}
-          </Text>
-        ) : null}
-        {expanded && lead ? (
-          <Text style={styles.leadHint}>
-            {t(
-              lead.provider === "antigravity"
-                ? "teamTrack.engineAntigravity"
-                : "teamTrack.engineOmp",
-            )}
-            {lead.modelId ? ` · ${lead.modelId}` : ""}
           </Text>
         ) : null}
       </Pressable>
@@ -793,7 +791,7 @@ function TeamLiveView({
   }, []);
 
   const workerNameById = useMemo(
-    () => new Map(workers.map((worker) => [worker.id, worker.name])),
+    () => new Map(workers.map((worker) => [worker.id, teamWorkerDisplayName(worker)])),
     [workers],
   );
   const leadDisplayName = shown?.setup.leadName || t("teamTrack.lead");
@@ -1439,6 +1437,7 @@ const styles = StyleSheet.create((theme) => ({
     fontSize: theme.fontSize.sm,
     fontWeight: theme.fontWeight.semibold,
   },
+  leadModel: { paddingStart: 23 },
   leadHint: {
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.sm,

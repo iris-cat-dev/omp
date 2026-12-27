@@ -4556,6 +4556,7 @@ export class DaemonClient {
       requestId,
       supportsAwaitingUser: true,
       supportsWorkerSpeed: true,
+      supportsWorkerProfileName: true,
       input,
     });
     const { result, error } = await this.sendRequest({

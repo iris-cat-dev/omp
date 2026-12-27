@@ -963,6 +963,8 @@ describe("OMP Team over the Desktop daemon", () => {
       const optIn = { leadId, includeAssignments: true } as const;
       const watching = await getTeam(client, { op: "watch", ...optIn });
       expect(worker(watching, activeId)).toMatchObject({
+        name: initial.name,
+        profileName: "Worker",
         phase: "running",
         assignment: initial.assignment,
       });
@@ -1032,7 +1034,7 @@ describe("OMP Team over the Desktop daemon", () => {
       const setup = await getTeam(client, {
         op: "setup",
         ...optIn,
-        setup: manualSetup,
+        setup: { ...manualSetup, workers: [{ ...manualSetup.workers[0]!, name: "New role" }] },
         expectedRevision: stopped.revision,
       });
       expect(worker(setup, activeId).assignment).toBe(followup);
@@ -1045,6 +1047,10 @@ describe("OMP Team over the Desktop daemon", () => {
       expect(history.availableCycles).toEqual([2, 1]);
       expect(history.cycle?.number).toBe(1);
       expect(worker(history, activeId).assignment).toBe(followup);
+      expect(worker(history, activeId)).toMatchObject({
+        name: initial.name,
+        profileName: "Worker",
+      });
       const legacyHistory = await getTeam(client, { op: "get", leadId, cycle: 1 });
       expect(worker(legacyHistory, activeId)).not.toHaveProperty("assignment");
       await expect(client.requestAgentTeam({ op: "stop", ...optIn })).rejects.toThrow(/archived/i);
@@ -1609,6 +1615,7 @@ describe("OMP Team over the Desktop daemon", () => {
         phase: "queued",
         waitingReason: expect.stringContaining(left!.workerId),
         modelId: modelId(complex),
+        profileName: complex.id,
         modelSelection: { kind: "score", difficulty: "complex", score: 80 },
       });
       expect(runtime.conversations.map(({ agentId }) => agentId)).not.toContain(overlap!.workerId);
@@ -1792,6 +1799,9 @@ describe("OMP Team over the Desktop daemon", () => {
         type: "agent.team.response",
         payload: { result: { team: { cycle: { number: 1, phase: "running", error: null } } } },
       });
+      expect(emit.mock.calls[0]![0].payload.result.team.cycle.workers[0]).not.toHaveProperty(
+        "profileName",
+      );
 
       const response = "Revise the draft before proceeding.";
       await client.sendMessage(leadId, response);

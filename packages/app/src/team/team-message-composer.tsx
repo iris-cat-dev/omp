@@ -18,6 +18,7 @@ import { EditingTextInput, type EditingTextInputHandle } from "@/components/ui/t
 import { isWeb } from "@/constants/platform";
 import { toErrorMessage } from "@/utils/error-messages";
 import { isImeComposingKeyboardEvent } from "@/utils/keyboard-ime";
+import { teamWorkerDisplayName } from "./worker-name";
 
 interface TeamMessageComposerProps {
   workers: readonly TeamWorkerView[];
@@ -140,8 +141,8 @@ export function TeamMessageComposer({
     ];
     for (const worker of workers) {
       if (worker.phase === "canceled") continue;
-      const label = worker.name.trim() || worker.id;
-      recipients.push({ id: worker.id, label, aliases: [label] });
+      const label = teamWorkerDisplayName(worker).trim() || worker.id;
+      recipients.push({ id: worker.id, label, aliases: [label, worker.name] });
     }
     for (const recipient of recipients) {
       recipient.aliases = recipient.aliases

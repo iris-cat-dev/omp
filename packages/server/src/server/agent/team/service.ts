@@ -7,6 +7,7 @@ import {
   type TeamCheckpoint,
   type TeamReviewReport,
   type TeamPhase,
+  type TeamProfile,
   type TeamSetup,
   type TeamView,
   type TeamWorkerProvider,
@@ -188,6 +189,14 @@ function shorten(text: string, max: number): string {
   let end = max;
   while (end > 0 && (bytes[end]! & 0xc0) === 0x80) end--;
   return bytes.toString("utf8", 0, end);
+}
+
+function projectedProfileName(worker: TeamWorker, cycle: TeamCycle, state: TeamState) {
+  if (worker.profileName || worker.role === "reviewer") return worker.profileName;
+  // Pre-upgrade Workers have no snapshot. Only an unfinished round still owns its setup.
+  if (cycle.number !== state.cycle?.number || canConfigureTeam(cycle.phase)) return undefined;
+  const profileId = worker.profileId.toLowerCase();
+  return state.setup.workers.find(({ id }) => id.toLowerCase() === profileId)?.name;
 }
 
 function notifications(cycle: TeamCycle, leadId: string) {
@@ -971,7 +980,7 @@ export class TeamService {
           if (role !== "reviewer" && dependency.role === "reviewer" && isPendingWorker(dependency))
             throw new Error("Implementation Workers cannot wait on a pending Reviewer");
         }
-        let profileSpeed: TeamWorkerSpeed | undefined;
+        let profile: TeamProfile | undefined;
         let selection: Pick<
           TeamWorker,
           "provider" | "modelId" | "thinkingOptionId" | "accountId" | "modelSelection" | "profileId"
@@ -989,26 +998,21 @@ export class TeamService {
           };
         } else if (assignment.difficulty !== undefined) {
           const scored = chooseScoredWorkerModel(setup, models, assignment.difficulty);
-          profileSpeed = scored.profile.speed;
+          profile = scored.profile;
           selection = {
             provider: "omp",
             modelId: scored.modelId,
-            ...(scored.profile.thinkingOptionId
-              ? { thinkingOptionId: scored.profile.thinkingOptionId }
-              : {}),
-            ...(scored.profile.accountId !== undefined
-              ? { accountId: scored.profile.accountId }
-              : {}),
+            ...(profile.thinkingOptionId ? { thinkingOptionId: profile.thinkingOptionId } : {}),
+            ...(profile.accountId !== undefined ? { accountId: profile.accountId } : {}),
             modelSelection: scored.modelSelection,
-            profileId: scored.profile.id,
+            profileId: profile.id,
           };
         } else {
-          const profile = setup.workers.find(({ id }) => id.toLowerCase() === profileId);
+          profile = setup.workers.find(({ id }) => id.toLowerCase() === profileId);
           if (!profile)
             throw new Error(
               "Unknown Worker profile. Call team_list with {} and use an ID from profiles.",
             );
-          profileSpeed = profile.speed;
           const inheritedFromAgyLead =
             profile.provider === undefined &&
             profile.modelId === null &&
@@ -1039,7 +1043,8 @@ export class TeamService {
             };
           }
         }
-        const requestedSpeed = assignment.speed ?? (role === "reviewer" ? undefined : profileSpeed);
+        const requestedSpeed =
+          assignment.speed ?? (role === "reviewer" ? undefined : profile?.speed);
         validateAssignmentTarget(assignment, selection, models, requestedSpeed);
         const resolvedName =
           role === "reviewer" && reviewerName
@@ -1052,6 +1057,8 @@ export class TeamService {
           ...(requestedSpeed && { requestedSpeed }),
           id: randomUUID(),
           name: resolvedName,
+          // Keep the dispatch-time identity even if a later round renames this profile.
+          ...(role !== "reviewer" && profile ? { profileName: profile.name } : {}),
           dependsOn,
           files,
           readOnly,
@@ -1778,6 +1785,7 @@ export class TeamService {
         workers: cycle.workers.map((worker) => ({
           id: worker.id,
           name: worker.name,
+          profileName: projectedProfileName(worker, cycle, state),
           ...(includeAssignments ? { assignment: worker.assignment } : {}),
           provider: worker.provider ?? "omp",
           modelId: worker.modelId,

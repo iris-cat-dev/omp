@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useState, type ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
@@ -21,9 +21,11 @@ import { StatusRing } from "@/components/status-ring";
 import { Button } from "@/components/ui/button";
 import { isWeb } from "@/constants/platform";
 import type { Theme } from "@/styles/theme";
+import { teamWorkerDisplayName } from "./worker-name";
 
 export interface TeamMemberPresentation {
   modelId: string | null;
+  thinkingOptionId?: string | null;
   workingIntent: string | null;
   startedAt: Date | null;
   canOpen: boolean;
@@ -91,6 +93,58 @@ function DetailField({
   );
 }
 
+type MemberModel = Pick<TeamMemberPresentation, "provider" | "modelId" | "thinkingOptionId">;
+
+function workerModel(worker: TeamWorkerView, live?: TeamMemberPresentation): MemberModel {
+  return {
+    provider: worker.provider ?? live?.provider,
+    modelId: live?.modelId ?? worker.modelId,
+    thinkingOptionId: live?.thinkingOptionId ?? worker.thinkingOptionId,
+  };
+}
+
+export function TeamMemberModel({
+  member,
+  expanded,
+  children,
+}: {
+  member: MemberModel;
+  expanded?: boolean;
+  children?: ReactNode;
+}) {
+  const { t } = useTranslation();
+  const isAgy = member.provider === "antigravity";
+  const model = member.modelId ?? (isAgy ? t("teamTrack.antigravityDefaultModel") : null);
+  const thinking = member.thinkingOptionId;
+  if (expanded) {
+    return (
+      <Text style={styles.metadata} selectable>
+        <Text style={styles.engine}>
+          {t(isAgy ? "teamTrack.engineAntigravity" : "teamTrack.engineOmp")}
+        </Text>
+        {model ? ` · ${model}` : null}
+        {thinking ? ` · ${thinking}` : null}
+        {children}
+      </Text>
+    );
+  }
+  if (!model && !thinking) return null;
+  return (
+    <View style={styles.modelRow}>
+      {model ? (
+        <Text style={styles.modelName} numberOfLines={1}>
+          {model.slice(model.lastIndexOf("/") + 1) || model}
+        </Text>
+      ) : null}
+      {thinking ? (
+        <Text style={styles.thinking} numberOfLines={1}>
+          {model ? ` · ${thinking}` : thinking}
+        </Text>
+      ) : null}
+    </View>
+  );
+}
+
 function WorkerMetadata({
   worker,
   live,
@@ -99,10 +153,6 @@ function WorkerMetadata({
   live?: TeamMemberPresentation;
 }) {
   const { t } = useTranslation();
-  const isAgy = (worker.provider ?? live?.provider) === "antigravity";
-  const engine = isAgy ? t("teamTrack.engineAntigravity") : t("teamTrack.engineOmp");
-  const model =
-    live?.modelId ?? worker.modelId ?? (isAgy ? t("teamTrack.antigravityDefaultModel") : null);
   const selection = worker.modelSelection;
   const started = formatStartTime(live?.startedAt ?? null);
   let scope = t("teamTrack.wholeWorkspace");
@@ -111,10 +161,7 @@ function WorkerMetadata({
 
   return (
     <>
-      <Text style={styles.metadata} selectable>
-        <Text style={styles.engine}>{engine}</Text>
-        {model ? ` · ${model}` : null}
-        {worker.thinkingOptionId ? ` · ${worker.thinkingOptionId}` : null}
+      <TeamMemberModel member={workerModel(worker, live)} expanded>
         {worker.effectiveSpeed
           ? ` · ${t("teamSetup.speed.label")}: ${t(`teamSetup.speed.${worker.effectiveSpeed}`)}`
           : null}
@@ -122,7 +169,7 @@ function WorkerMetadata({
           ? ` · ${t(`teamTrack.difficulty.${selection.difficulty}`)} · ${selection.score}`
           : null}
         {started ? ` · ${t("teamTrack.started", { time: started })}` : null}
-      </Text>
+      </TeamMemberModel>
       <DetailField title={t("teamTrack.writeScope")} value={scope} />
     </>
   );
@@ -177,6 +224,8 @@ function WorkerToggle({
 }) {
   const { t } = useTranslation();
   const accessibilityState = useMemo(() => ({ expanded }), [expanded]);
+  const displayName = teamWorkerDisplayName(worker);
+  const model = workerModel(worker, live);
   const { phase, reviewer, verdict, approval, subtitle, status } = workerLabels(
     t,
     worker,
@@ -188,7 +237,15 @@ function WorkerToggle({
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={[worker.name, phase, reviewer, verdict, approval]
+      accessibilityLabel={[
+        displayName,
+        phase,
+        reviewer,
+        verdict,
+        approval,
+        model.modelId,
+        model.thinkingOptionId,
+      ]
         .filter(Boolean)
         .join(", ")}
       accessibilityState={accessibilityState}
@@ -200,7 +257,7 @@ function WorkerToggle({
       <View style={styles.content}>
         <View style={styles.titleRow}>
           <Text style={styles.name} numberOfLines={expanded ? undefined : 1}>
-            {worker.name}
+            {displayName}
           </Text>
           {reviewer ? <ThemedShieldCheck size={13} uniProps={primaryIconProps} /> : null}
           {status ? (
@@ -212,6 +269,7 @@ function WorkerToggle({
             </Text>
           ) : null}
         </View>
+        {!expanded ? <TeamMemberModel member={model} /> : null}
         <Text
           style={[
             styles.secondary,
@@ -245,9 +303,10 @@ function WorkerDetails({
   const { t } = useTranslation();
   const stopWorker = canStop ? onStop : undefined;
   const stop = useCallback(() => stopWorker?.(worker.id), [stopWorker, worker.id]);
+  const displayName = teamWorkerDisplayName(worker);
   const feedback = useCallback(
-    () => onFeedbackToLead(worker.name),
-    [onFeedbackToLead, worker.name],
+    () => onFeedbackToLead(displayName),
+    [onFeedbackToLead, displayName],
   );
   const verdict =
     worker.reviewReport && t(`teamTrack.reviewVerdict.${worker.reviewReport.verdict}`);
@@ -273,7 +332,7 @@ function WorkerDetails({
               leftIcon={Square}
               disabled={pendingBusy}
               loading={stopping}
-              accessibilityLabel={t("teamTrack.stopWorker", { name: worker.name })}
+              accessibilityLabel={t("teamTrack.stopWorker", { name: displayName })}
               onPress={stop}
               testID={`team-worker-stop-${worker.id}`}
             >
@@ -412,6 +471,22 @@ const styles = StyleSheet.create((theme) => ({
     lineHeight: 18,
   },
   secondary: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm, lineHeight: 18 },
+  modelRow: { flexDirection: "row", alignItems: "center", gap: theme.spacing[1] },
+  modelName: {
+    flexShrink: 1,
+    minWidth: 0,
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
+    lineHeight: 16,
+  },
+  thinking: {
+    flexShrink: 0,
+    maxWidth: "50%",
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
+    fontWeight: theme.fontWeight.medium,
+    lineHeight: 16,
+  },
   openButton: { width: 36, minHeight: 36, paddingHorizontal: 0 },
   details: {
     paddingStart: theme.spacing[4] + theme.spacing[1],

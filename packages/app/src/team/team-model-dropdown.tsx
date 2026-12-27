@@ -83,8 +83,7 @@ function formatTriggerLabel(input: {
 }): string {
   const { value, modelRows, allowInherit, inheritLabel, t } = input;
   if (value.provider === "antigravity") {
-    const base = value.modelId ? `agy · ${value.modelId}` : t("teamSetup.agyDefaultShort");
-    return value.thinkingOptionId ? `${base} (${value.thinkingOptionId})` : base;
+    return value.modelId ? `agy · ${value.modelId}` : t("teamSetup.agyDefaultShort");
   }
   if (!value.modelId) {
     return allowInherit
@@ -472,13 +471,16 @@ export function TeamModelDropdown({
       ? groups.find((group) => group.id === providerDraft.id)
       : undefined;
   const selectedGroup = pendingGroup ?? activeGroup;
-  const triggerLabel =
-    pendingGroup && pendingGroup !== activeGroup
-      ? t("teamSetup.selectModelPlaceholder")
-      : formatTriggerLabel({ value, modelRows, allowInherit, inheritLabel, t });
+  const isActiveSelection = selectedGroup === activeGroup;
+  const triggerLabel = isActiveSelection
+    ? formatTriggerLabel({ value, modelRows, allowInherit, inheritLabel, t })
+    : t("teamSetup.selectModelPlaceholder");
   const isInheritActive = allowInherit && value.provider === "omp" && value.modelId === null;
   const isAgyActive = value.provider === "antigravity";
-  const isActiveSelection = selectedGroup === activeGroup;
+  const thinkingSuffix =
+    isActiveSelection && (isAgyActive || value.modelId) && value.thinkingOptionId
+      ? ` (${value.thinkingOptionId})`
+      : "";
   const ompThinkingOptions =
     allowOmpThinking && isActiveSelection && !isAgyActive && value.modelId
       ? modelRows.get(value.modelId)?.thinkingOptions
@@ -640,20 +642,30 @@ export function TeamModelDropdown({
         <MenuTrigger
           disabled={disabled || (!selectedGroup && !isAgyActive)}
           accessibilityRole="button"
-          accessibilityLabel={accessibilityLabel}
+          accessibilityLabel={`${accessibilityLabel}: ${triggerLabel}${thinkingSuffix}`}
           style={triggerStyle}
           testID={testID}
         >
-          <Text
-            style={[
-              styles.triggerText,
-              isAgyActive ? styles.triggerTextAgy : null,
-              !value.modelId && !allowInherit ? styles.triggerPlaceholder : null,
-            ]}
-            numberOfLines={1}
-          >
-            {triggerLabel}
-          </Text>
+          <View style={styles.modelLabel}>
+            <Text
+              style={[
+                styles.modelLabelText,
+                isAgyActive ? styles.triggerTextAgy : null,
+                !value.modelId && !allowInherit ? styles.triggerPlaceholder : null,
+              ]}
+              numberOfLines={1}
+            >
+              {triggerLabel}
+            </Text>
+            {thinkingSuffix ? (
+              <Text
+                style={[styles.modelLabelText, isAgyActive && styles.triggerTextAgy]}
+                numberOfLines={1}
+              >
+                {thinkingSuffix}
+              </Text>
+            ) : null}
+          </View>
           <ThemedChevronDown size={14} uniProps={mutedIconProps} />
         </MenuTrigger>
 
@@ -817,6 +829,18 @@ const styles = StyleSheet.create((theme) => ({
   triggerText: {
     flex: 1,
     minWidth: 0,
+    color: theme.colors.foreground,
+    fontSize: theme.fontSize.sm,
+  },
+  modelLabel: {
+    flex: 1,
+    minWidth: 0,
+    flexDirection: "row",
+    flexWrap: "wrap",
+    columnGap: theme.spacing[1],
+  },
+  modelLabelText: {
+    maxWidth: "100%",
     color: theme.colors.foreground,
     fontSize: theme.fontSize.sm,
   },

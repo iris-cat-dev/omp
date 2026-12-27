@@ -18,6 +18,7 @@ import type { Theme } from "@/styles/theme";
 import type { SidebarStateBucket } from "@/utils/sidebar-agent-state";
 import { countTeamWorkers, type TeamMemberPresentation } from "./team-workbench";
 import type { TeamConnection } from "./use-agent-team";
+import { teamWorkerDisplayName } from "./worker-name";
 
 export type { TeamMemberPresentation };
 
@@ -163,7 +164,10 @@ function activitySummary(t: TFunction, props: TeamTrackProps) {
   let senderLabel;
   if (sender === TEAM_USER_SENDER_ID) senderLabel = t("teamTrack.you");
   else if (sender === view?.leadId) senderLabel = view?.setup.leadName || t("teamTrack.lead");
-  else senderLabel = view?.cycle?.workers.find((worker) => worker.id === sender)?.name;
+  else {
+    const worker = view?.cycle?.workers.find((member) => member.id === sender);
+    if (worker) senderLabel = teamWorkerDisplayName(worker);
+  }
   const preview =
     !workbenchOpen && latestMessage
       ? `${senderLabel ? `${senderLabel}: ` : ""}${latestMessage.text.replace(/\s+/g, " ").slice(0, 80)}`

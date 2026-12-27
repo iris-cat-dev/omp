@@ -134,6 +134,7 @@ import {
 } from "@/team/team-workbench";
 import { useAgentTeam } from "@/team/use-agent-team";
 import { useTeamActivity } from "@/team/use-team-activity";
+import { teamWorkerDisplayName } from "@/team/worker-name";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
 import { getInitDeferred, getInitKey } from "@/utils/agent-initialization";
 import { normalizeAgentSnapshot } from "@/utils/agent-snapshots";
@@ -191,6 +192,7 @@ function presentTeamMember(session: SessionState, agent: Agent): TeamMemberPrese
   const turn = selectAgentTurnPresentation(session, agent.id);
   return {
     modelId: agent.runtimeInfo?.model ?? agent.model,
+    thinkingOptionId: agent.runtimeInfo?.thinkingOptionId ?? agent.thinkingOptionId ?? null,
     workingIntent: turn.isActive ? (turn.workingIntent ?? null) : null,
     startedAt: turn.isActive ? turn.startedAt : null,
     canOpen: !session.agentHistoryUnavailable.has(agent.id),
@@ -1518,7 +1520,8 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
     [client, serverId],
   );
   const leadPresentation: TeamMemberPresentation = liveWorkers.get(agentId) ?? {
-    modelId: effectiveAgent.runtimeInfo?.model ?? effectiveAgent.model ?? null,
+    modelId: leadModelId,
+    thinkingOptionId: leadThinkingOptionId,
     workingIntent: null,
     startedAt: null,
     canOpen: false,
@@ -1543,7 +1546,9 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
   const invitedPermissionSources = useMemo(() => {
     if (!teamSupported || !teamSelected || !teamReady || agentState.archivedAt) return undefined;
     const waiting = team.view?.cycle?.workers.filter((worker) => worker.approvalStage === "human");
-    return waiting?.length ? new Map(waiting.map((worker) => [worker.id, worker.name])) : undefined;
+    return waiting?.length
+      ? new Map(waiting.map((worker) => [worker.id, teamWorkerDisplayName(worker)]))
+      : undefined;
   }, [agentState.archivedAt, team.view, teamReady, teamSelected, teamSupported]);
   const workerApprovalStage = team.view?.cycle?.workers.find(
     (worker) => worker.id === agentId,
