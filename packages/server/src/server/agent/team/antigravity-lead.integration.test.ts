@@ -16,6 +16,10 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { TeamSetup } from "@omp-desktop/protocol/agent-team";
 import { createTestLogger } from "../../../test-utils/test-logger.js";
+import {
+  createPersistedWorkspaceRecord,
+  FileBackedWorkspaceRegistry,
+} from "../../workspace-registry.js";
 import { AgentManager } from "../agent-manager.js";
 import { sendPromptToAgent } from "../agent-prompt.js";
 import { AgentStorage } from "../agent-storage.js";
@@ -263,10 +267,28 @@ describe("Antigravity CLI (agy) as Team Leader via real stdio MCP bridge", () =>
 
   test("replaces the scoped stdio catalog on workflow switches without exposing it to history", async () => {
     const { manager: providerSnapshotManager } = createProviderSnapshotManagerStub();
+    const workspaceRegistry = new FileBackedWorkspaceRegistry(
+      join(root, "workspaces.json"),
+      logger,
+    );
+    const now = new Date().toISOString();
+    await workspaceRegistry.upsert(
+      createPersistedWorkspaceRecord({
+        workspaceId: WORKSPACE_ID,
+        projectId: "prj-lead",
+        cwd: root,
+        kind: "local_checkout",
+        displayName: "main",
+        createdAt: now,
+        updatedAt: now,
+      }),
+    );
     agentManager.setPaseoToolCatalogFactory(({ callerAgentId }) =>
       createPaseoToolCatalog({
         agentManager,
         agentStorage,
+        workspaceRegistry,
+        emitWorkspaceUpdatesForWorkspaceIds: vi.fn(),
         providerSnapshotManager,
         callerAgentId,
         daemonConfigStore: {
@@ -341,6 +363,21 @@ describe("Antigravity CLI (agy) as Team Leader via real stdio MCP bridge", () =>
         expect(teamTools).toEqual(expect.arrayContaining(["team_dispatch", ...BROWSER_TOOLS]));
         expect(teamTools).not.toContain("create_agent");
         expect(teamTools).not.toContain("send_agent_prompt");
+        expect(teamTools).not.toContain("archive_workspace");
+        const redirected = await team.callTool({
+          name: "rename_workspace",
+          arguments: { workspaceId: WORKSPACE_ID, title: "指定工作区" },
+        });
+        expect(redirected.isError).toBe(true);
+        const renamed = await team.callTool({
+          name: "rename_workspace",
+          arguments: { title: "核对工作区标题" },
+        });
+        expect(renamed.isError).not.toBe(true);
+        expect(await workspaceRegistry.get(WORKSPACE_ID)).toMatchObject({
+          title: "核对工作区标题",
+          titleSource: "user",
+        });
         await finishTeam();
         await agentManager.trySetOmpWorkflow(
           LEAD_ID,
