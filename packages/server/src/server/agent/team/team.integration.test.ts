@@ -1804,6 +1804,104 @@ describe("OMP Team over the Desktop daemon", () => {
     }
   });
 
+  test("a consumed user steer releases a Team wait without an extra user turn", async () => {
+    const fixture = await createTeamFixture(models);
+    const { client, runtime, agentManager } = fixture;
+    try {
+      const leadId = await fixture.createLead(manualSetup);
+      const lead = await runtime.turn(leadId);
+      await client.setAgentTimelineSubscription([leadId]);
+      await hostResult(lead, "team_wait_for_user");
+      const clientMessageId = randomUUID();
+      const reply = "Revise the draft instead of delivering it.";
+      await expect(
+        agentManager.steerAgentRun(leadId, reply, { sourceKind: "user", clientMessageId }),
+      ).resolves.toMatchObject({ status: "accepted" });
+      // Admission alone is not consumption: work stays held until the model receives the reply.
+      await hostReject(
+        lead,
+        "team_dispatch",
+        { assignments: [assignment("revised-draft")] },
+        /waiting for user input/i,
+      );
+      const consumed = socketEvent(
+        client,
+        "agent_stream",
+        ({ payload }) =>
+          payload.agentId === leadId &&
+          payload.event.type === "timeline" &&
+          payload.event.item.type === "user_message" &&
+          payload.event.item.clientMessageId === clientMessageId,
+      );
+      lead.session.acceptPrompt(reply, "consumed-reply", clientMessageId);
+      await consumed;
+      const [revision] = await dispatch(lead, assignment("revised-draft"));
+      await (await runtime.turn(revision!.workerId)).finish("Draft revised, not delivered.");
+      await waitForTeam(
+        client,
+        leadId,
+        (view) => worker(view, revision!.workerId).phase === "completed",
+      );
+      expect(runtime.turns.filter((turn) => turn.agentId === leadId)).toEqual([lead]);
+      await hostResult(lead, "team_wait_for_user");
+      // A duplicate echo of that reply must not answer the next question.
+      lead.session.acceptPrompt(reply, "consumed-reply", clientMessageId);
+      await hostReject(
+        lead,
+        "team_followup",
+        { workerId: revision!.workerId, key: "deliver", assignment: "Deliver the draft." },
+        /waiting for user input/i,
+      );
+      await lead.finish("Please review the revision.");
+      const waiting = await waitForTeam(
+        client,
+        leadId,
+        ({ cycle }) => cycle?.phase === "awaiting_user",
+      );
+      expect(waiting.cycle?.number).toBe(1);
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  test("a late echo from a previous Lead turn cannot answer a new question", async () => {
+    const fixture = await createTeamFixture(models);
+    const { client, runtime, agentManager } = fixture;
+    try {
+      const leadId = await fixture.createLead(manualSetup);
+      const first = await runtime.turn(leadId);
+      await client.setAgentTimelineSubscription([leadId]);
+      await hostResult(first, "team_wait_for_user");
+      const clientMessageId = randomUUID();
+      const reply = "Use the first draft.";
+      await expect(
+        agentManager.steerAgentRun(leadId, reply, { sourceKind: "user", clientMessageId }),
+      ).resolves.toMatchObject({ status: "accepted" });
+      await first.finish("Which draft should I use?");
+      await waitForTeam(client, leadId, ({ cycle }) => cycle?.phase === "awaiting_user");
+
+      await client.sendMessage(leadId, "Actually, use the second draft.");
+      const second = await runtime.turn(leadId, 2);
+      await hostResult(second, "team_wait_for_user");
+      const echo = socketEvent(
+        client,
+        "agent_stream",
+        ({ payload }) =>
+          payload.agentId === leadId &&
+          payload.event.type === "timeline" &&
+          payload.event.item.type === "user_message" &&
+          payload.event.item.clientMessageId === clientMessageId,
+      );
+      second.session.acceptPrompt(reply, "late-reply", clientMessageId);
+      await echo;
+      await hostReject(second, "team_finish", { summary: "Done." }, /waiting for user input/i);
+      await second.finish("Should I publish the second draft?");
+      await waitForTeam(client, leadId, ({ cycle }) => cycle?.phase === "awaiting_user");
+    } finally {
+      await fixture.close();
+    }
+  });
+
   test("only members can read their own mail; native prompts belong to the user and exact Worker", async () => {
     const fixture = await createTeamFixture(models);
     const { client, runtime } = fixture;

@@ -1137,6 +1137,13 @@ export class TeamService {
     });
   }
 
+  /** Only the Lead turn that accepted this user steer can resume its wait. */
+  resumeUserWait(leadId: string, token: string): void {
+    if (this.getLeadToken(leadId) !== token) return;
+    const turn = this.leadTurns.get(leadId)!;
+    delete turn.awaitingUser;
+  }
+
   async finish(leadId: string, summary: string): Promise<void> {
     const turnToken = this.getLeadToken(leadId);
     await this.update(leadId, ({ cycle }) => {

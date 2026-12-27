@@ -1926,6 +1926,7 @@ describe("OMP agent client and session", () => {
     await omp.interrupt();
 
     expect(runtime.abortAndRestoreQueueRequested).toBe(true);
+    expect(omp.streamEvents()).not.toContainEqual(expect.objectContaining({ consumedSteer: true }));
     expect(
       omp.timeline().filter((item) => item.type === "user_message" && item.text === "继续"),
     ).toEqual([expect.objectContaining({ clientMessageId: "queued-client" })]);

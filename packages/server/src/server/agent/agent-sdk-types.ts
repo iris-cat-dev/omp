@@ -534,6 +534,8 @@ export type AgentStreamEvent =
       provider: AgentProvider;
       turnId?: string;
       timestamp?: string;
+      /** Provider-only receipt for a consumed steer, not a queued or withdrawn prompt. */
+      consumedSteer?: true;
     }
   | {
       type: "permission_requested";

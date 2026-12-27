@@ -897,7 +897,7 @@ export class AgentManager {
   private readonly pendingPromptSources = new Map<string, Map<string, string>>();
   private readonly pendingPromptKinds = new Map<
     string,
-    Map<string, "user" | "service" | "agent">
+    Map<string, { kind: "user" | "service" | "agent"; turnId: string; teamTurnToken?: string }>
   >();
   private readonly foregroundMutationTails = new Map<string, Promise<void>>();
   private readonly runs = new AgentRunState();
@@ -4507,7 +4507,12 @@ export class AgentManager {
     if (admission.userMessageEcho === "provider") {
       if (options?.sourceKind) {
         const kinds = this.pendingPromptKinds.get(agent.id) ?? new Map();
-        kinds.set(clientMessageId, options.sourceKind);
+        kinds.set(clientMessageId, {
+          kind: options.sourceKind,
+          turnId: expectedTurnId,
+          teamTurnToken:
+            options.sourceKind === "user" ? this.teamService?.getLeadToken(agent.id) : undefined,
+        });
         this.pendingPromptKinds.set(agent.id, kinds);
       }
       if (options?.sourceAgentId) {
@@ -6817,11 +6822,7 @@ export class AgentManager {
       return;
     }
 
-    if (
-      event.item.type === "user_message" &&
-      event.item.clientMessageId &&
-      this.reconcileSubmittedPromptEcho(agent, event.item, event.turnId)
-    ) {
+    if (this.reconcileSubmittedPromptEcho(agent, event, options)) {
       flags.shouldDispatchEvent = false;
       flags.shouldNotifyWaiters = false;
       return;
@@ -7182,11 +7183,34 @@ export class AgentManager {
     }
   }
 
+  private consumePromptKind(
+    agent: ActiveManagedAgent,
+    clientMessageId: string,
+    event: Extract<AgentStreamEvent, { type: "timeline" }>,
+    options?: HandleStreamEventOptions,
+  ) {
+    const kinds = this.pendingPromptKinds.get(agent.id);
+    const pending = kinds?.get(clientMessageId);
+    if (!kinds || !pending) return;
+    // A replay or a different turn must not consume a live Team reply.
+    if (pending.teamTurnToken) {
+      if (options?.fromHistory || pending.turnId !== event.turnId) return pending.kind;
+      if (event.consumedSteer && event.turnId === agent.activeTurnId) {
+        this.teamService?.resumeUserWait(agent.id, pending.teamTurnToken);
+      }
+    }
+    kinds.delete(clientMessageId);
+    if (kinds.size === 0) this.pendingPromptKinds.delete(agent.id);
+    return pending.kind;
+  }
+
   private reconcileSubmittedPromptEcho(
     agent: ActiveManagedAgent,
-    item: Extract<AgentTimelineItem, { type: "user_message" }>,
-    turnId?: string,
+    event: Extract<AgentStreamEvent, { type: "timeline" }>,
+    options?: HandleStreamEventOptions,
   ): AgentTimelineRow | null {
+    const { item, turnId } = event;
+    if (item.type !== "user_message") return null;
     const { clientMessageId, messageId } = item;
     if (!clientMessageId) return null;
     let existing = this.timelineStore.getSubmittedUserMessage(agent.id, clientMessageId);
@@ -7195,13 +7219,10 @@ export class AgentManager {
     const sourceAgentId = item.sourceAgentId ?? sources?.get(clientMessageId);
     sources?.delete(clientMessageId);
     if (sources?.size === 0) this.pendingPromptSources.delete(agent.id);
-    const kinds = this.pendingPromptKinds.get(agent.id);
     const sourceKind =
-      kinds?.get(clientMessageId) ??
+      this.consumePromptKind(agent, clientMessageId, event, options) ??
       (existing?.item.type === "user_message" ? existing.item.sourceKind : undefined) ??
       (sourceAgentId ? "agent" : undefined);
-    kinds?.delete(clientMessageId);
-    if (kinds?.size === 0) this.pendingPromptKinds.delete(agent.id);
     if (!existing) {
       const prompt: AgentPromptInput = item.images?.length
         ? [

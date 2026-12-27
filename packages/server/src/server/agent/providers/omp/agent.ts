@@ -6766,7 +6766,15 @@ export class OmpAgentSession implements AgentSession {
       const emitted = { item, nativeText: text, turnId: existing?.turnId ?? turnId };
       if (clientMessageId) this.emittedClientUserMessages.set(clientMessageId, emitted);
       this.lastEmittedLiveUserMessage = emitted;
-      this.emit({ type: "timeline", provider: this.provider, turnId: emitted.turnId, item });
+      this.emit({
+        type: "timeline",
+        provider: this.provider,
+        turnId: emitted.turnId,
+        item,
+        ...(submittedSteer && submitted?.nativeState === "accepted_identified"
+          ? { consumedSteer: true }
+          : {}),
+      });
     };
     if (withdrawnFromQueue || submitted?.nativeState === "withdrawn") {
       emitUserMessage();
