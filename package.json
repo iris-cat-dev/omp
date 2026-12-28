@@ -1,6 +1,6 @@
 {
   "name": "omp-desktop",
-  "version": "0.7.15",
+  "version": "0.7.16",
   "private": true,
   "description": "Desktop client for local Oh My Pi coding agents",
   "keywords": [
@@ -82,14 +82,14 @@
     "cli": "./scripts/dev-home.sh npx tsx packages/cli/src/index.js"
   },
   "devDependencies": {
-    "@omp-desktop/plugin": "0.7.15",
     "@babel/parser": "^7.28.5",
-    "esbuild": "0.28.2",
+    "@omp-desktop/plugin": "0.7.16",
     "@types/ws": "^8.5.14",
     "@typescript/native-preview": "7.0.0-dev.20260423.1",
     "@vercel/nft": "^1.5.0",
     "concurrently": "^9.2.1",
     "cross-env": "^10.1.0",
+    "esbuild": "0.28.2",
     "get-port-cli": "^3.0.0",
     "js-yaml": "^4.1.1",
     "knip": "^5.82.1",
@@ -107,10 +107,10 @@
     "@iriscat/mini-electron": "0.1.12"
   },
   "overrides": {
-    "esbuild": "0.28.2",
     "@babel/parser": "^7.28.5",
     "@codemirror/language": "6.12.4",
     "@codemirror/view": "6.43.6",
+    "esbuild": "0.28.2",
     "lightningcss": "1.30.1",
     "react": "19.1.0",
     "react-dom": "19.1.0",

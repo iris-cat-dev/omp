@@ -1,8 +1,13 @@
 {
   "name": "@omp-desktop/plugin",
-  "version": "0.7.15",
+  "version": "0.7.16",
   "description": "OMP Desktop unified plugin SDK",
-  "files": ["dist", "src", "!src/**/*.test.*", "!dist/**/*.map"],
+  "files": [
+    "dist",
+    "src",
+    "!src/**/*.test.*",
+    "!dist/**/*.map"
+  ],
   "type": "module",
   "exports": {
     ".": {
@@ -19,8 +24,20 @@
       "require": "./dist/cjs/server.js",
       "default": "./dist/esm/server.js"
     },
-    "./compiler": { "types": "./dist/types/compiler-entry.d.ts", "source": "./src/compiler-entry.ts", "import": "./dist/esm/compiler-entry.js", "require": "./dist/cjs/compiler-entry.js", "default": "./dist/esm/compiler-entry.js" },
-    "./worker": { "types": "./dist/types/worker.d.ts", "source": "./src/worker.ts", "import": "./dist/esm/worker.js", "require": "./dist/cjs/worker.js", "default": "./dist/esm/worker.js" },
+    "./compiler": {
+      "types": "./dist/types/compiler-entry.d.ts",
+      "source": "./src/compiler-entry.ts",
+      "import": "./dist/esm/compiler-entry.js",
+      "require": "./dist/cjs/compiler-entry.js",
+      "default": "./dist/esm/compiler-entry.js"
+    },
+    "./worker": {
+      "types": "./dist/types/worker.d.ts",
+      "source": "./src/worker.ts",
+      "import": "./dist/esm/worker.js",
+      "require": "./dist/cjs/worker.js",
+      "default": "./dist/esm/worker.js"
+    },
     "./host": {
       "types": "./dist/types/host.d.ts",
       "source": "./src/host.ts",
@@ -47,8 +64,8 @@
     "use-sync-external-store": "^1.6.0"
   },
   "devDependencies": {
-    "@omp-desktop/client": "0.7.15",
-    "@omp-desktop/protocol": "0.7.15",
+    "@omp-desktop/client": "0.7.16",
+    "@omp-desktop/protocol": "0.7.16",
     "@types/node": "^20.9.0",
     "@types/react": "~19.2.0",
     "react": "19.1.0",
@@ -57,8 +74,8 @@
     "zod": "^4.4.3"
   },
   "peerDependencies": {
-    "@omp-desktop/client": "0.7.15",
-    "@omp-desktop/protocol": "0.7.15",
+    "@omp-desktop/client": "0.7.16",
+    "@omp-desktop/protocol": "0.7.16",
     "react": "19.1.0",
     "zod": "^4.4.3"
   }

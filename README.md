@@ -2,7 +2,7 @@
 
 A [mini-electron](https://github.com/iris-cat-dev/mini-electron) and Web client for [Oh My Pi](https://github.com/can1357/oh-my-pi). It runs a private daemon on your machine and talks to `omp --mode rpc-ui` through OMP's native JSONL RPC protocol. Web clients can control a remote daemon through an end-to-end encrypted relay.
 
-Current source version: **0.7.15**. Released builds are available from [GitHub Releases](https://github.com/iris-cat-dev/omp-desktop/releases).
+Current source version: **0.7.16**. Released builds are available from [GitHub Releases](https://github.com/iris-cat-dev/omp-desktop/releases).
 
 ## Features
 
@@ -51,13 +51,13 @@ Installer builds default to `--publish never` and write to `packages/desktop/rel
 
 ## Documentation
 
-| Guide                                            | Contents                                                                                          |
-| ------------------------------------------------ | ------------------------------------------------------------------------------------------------- |
-| [All guides](docs/README.md) | Conversations, models, usage, workspaces, files, Git, appearance, tools, plugins, and media |
-| [Development](docs/development.md)               | Local setup, workspace packages, runtime notes, and verification                                  |
-| [Packaging](docs/packaging.md)                   | Build entry points, mini-electron, signing, installers, updates, and bundled OMP                  |
-| [SSH remote hosts](docs/remote-hosts.md)         | Provisioning, pairing, managed updates, and credential handling                                   |
-| [Web and relay deployment](docs/deployment.md)   | Web exports, Cloudflare Pages, self-hosting, and relay configuration                              |
+| Guide                                          | Contents                                                                                    |
+| ---------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| [All guides](docs/README.md)                   | Conversations, models, usage, workspaces, files, Git, appearance, tools, plugins, and media |
+| [Development](docs/development.md)             | Local setup, workspace packages, runtime notes, and verification                            |
+| [Packaging](docs/packaging.md)                 | Build entry points, mini-electron, signing, installers, updates, and bundled OMP            |
+| [SSH remote hosts](docs/remote-hosts.md)       | Provisioning, pairing, managed updates, and credential handling                             |
+| [Web and relay deployment](docs/deployment.md) | Web exports, Cloudflare Pages, self-hosting, and relay configuration                        |
 
 ## License
 
