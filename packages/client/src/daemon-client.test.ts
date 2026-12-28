@@ -5667,7 +5667,8 @@ test("detaches an agent through the namespaced detach RPC", async () => {
   await expect(promise).resolves.toBeUndefined();
 });
 
-test("sends agent.unarchive.request and resolves on accepted response", async () => {
+test("unarchive waits for a slow worktree rebuild beyond the normal RPC deadline", async () => {
+  useHeartbeatClock();
   const logger = createMockLogger();
   const mock = createMockTransport();
 
@@ -5693,6 +5694,7 @@ test("sends agent.unarchive.request and resolves on accepted response", async ()
     agentId: "archived-agent",
   });
   expect(typeof request.requestId).toBe("string");
+  await vi.advanceTimersByTimeAsync(90_000);
 
   mock.triggerMessage(
     wrapSessionMessage({

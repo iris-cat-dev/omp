@@ -69,7 +69,9 @@ The sidebar hides a conversation while its archive request is pending. Its tabs 
 
 Confirmation closes and unpins that conversation across workspaces on the same server, including on other subscribed clients. Other conversations keep their names and focus. Closing the last conversation leaves the new-tab page instead of creating a draft. You can still reopen an archived conversation from history.
 
-In conversation history, select one or more archived conversations and choose **Unarchive**. Confirm to restore them and their archived workspaces. Active conversations in a mixed selection are left alone. If only some restorations succeed, the failed conversations remain selected for retry. A Team Worker cannot be restored separately from its team.
+In **History**, choose **Select** and **Unarchive** to restore archived conversations and their workspaces. If several workspaces share a removed Git worktree, the host rebuilds it once and checks each workspace's own directory. A missing subdirectory leaves that workspace archived.
+
+Older hosts without a dedicated unarchive operation use a session reload. Desktop checks the current conversation before reloading and skips conversations that have already reopened. If the provider cannot reload, Desktop checks whether the host still saved the unarchive. A restored conversation may need its provider installed before you can send another message.
 
 Workspace-open intents are page-scoped so consumed parent-route intents cannot reopen archived conversations elsewhere. Notification navigation likewise reveals/adds in the owning project while preserving tabs, order, and splits, never changing ownership.
 

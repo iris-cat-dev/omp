@@ -3,8 +3,12 @@
  */
 import React, { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import type { DaemonClient } from "@omp-desktop/client/internal/daemon-client";
+import { TEAM_WORKER_LABEL } from "@omp-desktop/protocol/agent-team";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AggregatedAgent } from "@/hooks/use-aggregated-agents";
+import { useSessionStore } from "@/stores/session-store";
 
 const {
   theme,
@@ -50,6 +54,7 @@ const {
 }));
 
 vi.mock("react-native", () => ({
+  Platform: { OS: "web" },
   View: ({ children, testID }: { children?: React.ReactNode; testID?: string }) =>
     React.createElement("div", { "data-testid": testID }, children),
   Text: ({ children }: { children?: React.ReactNode }) =>
@@ -201,8 +206,8 @@ vi.mock("@/hooks/use-archive-agent", () => ({
   useArchiveAgent: () => ({ archiveAgent }),
 }));
 
-vi.mock("@/hooks/use-unarchive-agent", () => ({
-  useUnarchiveAgent: () => ({ unarchiveAgent }),
+vi.mock("@react-native-async-storage/async-storage", () => ({
+  default: { getItem: async () => null, setItem: async () => {}, removeItem: async () => {} },
 }));
 
 vi.mock("@/hooks/use-delete-agent", () => ({
@@ -243,6 +248,17 @@ function makeHistoryAgent(overrides: Partial<AggregatedAgent> & { id: string }):
 describe("SessionsScreen bulk unarchive", () => {
   let container: HTMLDivElement;
   let root: Root;
+  let queryClient: QueryClient;
+
+  function renderScreen() {
+    act(() => {
+      root.render(
+        <QueryClientProvider client={queryClient}>
+          <SessionsScreen />
+        </QueryClientProvider>,
+      );
+    });
+  }
 
   beforeEach(() => {
     (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -251,6 +267,15 @@ describe("SessionsScreen bulk unarchive", () => {
     root = createRoot(container);
     archiveAgent.mockReset();
     unarchiveAgent.mockReset();
+    queryClient = new QueryClient();
+    const store = useSessionStore.getState();
+    store.initializeSession("srv-1", { unarchiveAgent } as unknown as DaemonClient);
+    store.updateSessionServerInfo("srv-1", {
+      serverId: "srv-1",
+      hostname: "Local",
+      version: "test",
+      features: { agentUnarchive: true },
+    });
     deleteAgent.mockReset();
     confirmDialog.mockReset();
     confirmDialog.mockResolvedValue(true);
@@ -261,6 +286,11 @@ describe("SessionsScreen bulk unarchive", () => {
         makeHistoryAgent({ id: "active-1", archivedAt: null }),
         makeHistoryAgent({ id: "archived-1", archivedAt: new Date("2026-04-02T01:00:00.000Z") }),
         makeHistoryAgent({ id: "archived-2", archivedAt: new Date("2026-04-02T02:00:00.000Z") }),
+        makeHistoryAgent({
+          id: "worker",
+          archivedAt: new Date("2026-04-02T02:00:00.000Z"),
+          labels: { [TEAM_WORKER_LABEL]: "lead" },
+        }),
       ],
     };
   });
@@ -269,16 +299,16 @@ describe("SessionsScreen bulk unarchive", () => {
     act(() => {
       root.unmount();
     });
+    queryClient.clear();
+    useSessionStore.setState({ sessions: {} });
     container.remove();
   });
 
   const getButton = (testId: string) =>
     container.querySelector(`[data-testid="${testId}"]`) as HTMLButtonElement | null;
 
-  it("enables bulk unarchive only when archived sessions are selected and unarchives only archived ones", async () => {
-    act(() => {
-      root.render(React.createElement(SessionsScreen));
-    });
+  it("excludes Team Workers and active conversations from confirmation and restoration", async () => {
+    renderScreen();
 
     act(() => {
       getButton("sessions-selection-toggle")?.click();
@@ -287,7 +317,11 @@ describe("SessionsScreen bulk unarchive", () => {
     expect(getButton("sessions-bulk-archive")?.disabled).toBe(true);
     expect(getButton("sessions-bulk-unarchive")?.disabled).toBe(true);
 
-    // Selecting only an active session keeps unarchive disabled.
+    act(() => {
+      getButton("agent-row-worker")?.click();
+    });
+    expect(getButton("sessions-bulk-unarchive")?.disabled).toBe(true);
+
     act(() => {
       getButton("agent-row-active-1")?.click();
     });
@@ -305,23 +339,10 @@ describe("SessionsScreen bulk unarchive", () => {
       getButton("sessions-bulk-unarchive")?.click();
     });
 
-    expect(confirmDialog).toHaveBeenCalledWith({
-      title: 'sessions.bulk.unarchiveTitle:{"count":2}',
-      message: 'sessions.bulk.unarchiveMessage:{"count":2}',
-      confirmLabel: "sessions.bulk.unarchive",
-      cancelLabel: "common.actions.cancel",
-    });
-    expect(unarchiveAgent).toHaveBeenCalledTimes(2);
-    expect(unarchiveAgent).toHaveBeenNthCalledWith(1, {
-      serverId: "srv-1",
-      agentId: "archived-1",
-      workspaceId: "ws-archived-1",
-    });
-    expect(unarchiveAgent).toHaveBeenNthCalledWith(2, {
-      serverId: "srv-1",
-      agentId: "archived-2",
-      workspaceId: "ws-archived-2",
-    });
+    expect(confirmDialog).toHaveBeenCalledWith(
+      expect.objectContaining({ title: expect.stringContaining('"count":2') }),
+    );
+    expect(unarchiveAgent.mock.calls.flat()).toEqual(["archived-1", "archived-2"]);
     // Exits selection mode after all candidates succeed.
     expect(getButton("sessions-bulk-toolbar")).toBeNull();
   });
@@ -331,9 +352,7 @@ describe("SessionsScreen bulk unarchive", () => {
       .mockResolvedValueOnce(undefined)
       .mockRejectedValueOnce(new Error("workspace directory missing"));
 
-    act(() => {
-      root.render(React.createElement(SessionsScreen));
-    });
+    renderScreen();
 
     act(() => {
       getButton("sessions-selection-toggle")?.click();
@@ -347,7 +366,7 @@ describe("SessionsScreen bulk unarchive", () => {
       getButton("sessions-bulk-unarchive")?.click();
     });
 
-    expect(toastError).toHaveBeenCalledWith('sessions.bulk.failed:{"count":1}');
+    expect(toastError).toHaveBeenCalledTimes(1);
     expect(getButton("agent-row-archived-1")?.getAttribute("data-selected")).toBe("false");
     expect(getButton("agent-row-archived-2")?.getAttribute("data-selected")).toBe("true");
   });

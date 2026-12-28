@@ -9,14 +9,16 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 
 import { afterEach, describe, expect, test } from "vitest";
 
-import { createWorktree } from "../../../utils/worktree.js";
+import { createTestLogger } from "../../../test-utils/test-logger.js";
+import { computeWorktreePath, createWorktree } from "../../../utils/worktree.js";
 import {
   createPersistedProjectRecord,
   createPersistedWorkspaceRecord,
+  FileBackedWorkspaceRegistry,
   type PersistedProjectRecord,
   type PersistedWorkspaceRecord,
 } from "../../workspace-registry.js";
@@ -87,6 +89,48 @@ function createHarness(input?: {
     },
   });
   return { service, unarchived };
+}
+
+async function createSharedWorktreeRecovery() {
+  const { tempDir, repoDir } = createGitRepository();
+  const paseoHome = join(tempDir, "paseo-home");
+  const worktreesRoot = join(realpathSync(tempDir), "worktrees");
+  const branch = "feature/shared";
+  mkdirSync(join(repoDir, "nested"));
+  writeFileSync(join(repoDir, "nested", "README.md"), "nested\n");
+  execFileSync("git", ["add", "."], { cwd: repoDir, stdio: "pipe" });
+  execFileSync("git", ["commit", "-m", "add nested"], { cwd: repoDir, stdio: "pipe" });
+  execFileSync("git", ["branch", branch], { cwd: repoDir, stdio: "pipe" });
+
+  const worktreeRoot = await computeWorktreePath(repoDir, "shared", paseoHome, worktreesRoot);
+  const project = createProject({ rootPath: repoDir });
+  const root = createWorkspace({
+    workspaceId: "ws-root",
+    cwd: worktreeRoot,
+    worktreeRoot,
+    mainRepoRoot: repoDir,
+    branch,
+  });
+  const nested = createWorkspace({
+    ...root,
+    workspaceId: "ws-nested",
+    cwd: join(worktreeRoot, "nested"),
+    worktreeRoot: worktreeRoot + sep,
+  });
+  const registryPath = join(tempDir, "workspaces.json");
+  const registry = new FileBackedWorkspaceRegistry(registryPath, createTestLogger());
+  await registry.upsert(root);
+  await registry.upsert(nested);
+  const deps = {
+    paseoHome,
+    worktreesRoot,
+    getWorkspace: (workspaceId: string) => registry.get(workspaceId),
+    getProject: async (projectId: string) => (projectId === project.projectId ? project : null),
+    isDirectory: async (path: string) => existsSync(path) && statSync(path).isDirectory(),
+    unarchiveWorkspace: (record: PersistedWorkspaceRecord) =>
+      registry.upsert({ ...record, archivedAt: null }),
+  };
+  return { deps, root, nested, registry, registryPath };
 }
 
 describe("workspace recovery", () => {
@@ -189,6 +233,56 @@ describe("workspace recovery", () => {
     expect(existsSync(worktreeRoot)).toBe(true);
     expect(existsSync(workspaceCwd)).toBe(true);
     expect(unarchived).toEqual([workspace.workspaceId]);
+  });
+
+  test("restores one shared worktree and persists both archived workspaces", async () => {
+    const { deps, root, nested, registryPath } = await createSharedWorktreeRecovery();
+    const service = createWorkspaceRecoveryService(deps);
+    const results = await Promise.all([
+      service.restore(root.workspaceId),
+      service.restore(nested.workspaceId),
+    ]);
+
+    expect(results.map((result) => result.action).sort()).toEqual(["restore", "unarchive"]);
+    const saved = new FileBackedWorkspaceRegistry(registryPath, createTestLogger());
+    for (const workspace of [root, nested]) {
+      expect(await saved.get(workspace.workspaceId)).toEqual({ ...workspace, archivedAt: null });
+      expect(
+        execFileSync("git", ["branch", "--show-current"], {
+          cwd: workspace.cwd,
+          encoding: "utf8",
+        }).trim(),
+      ).toBe(workspace.branch);
+    }
+  });
+
+  test("waits for an unfinished checkout to roll back before restoring its root", async () => {
+    const { deps, root, nested, registry } = await createSharedWorktreeRecovery();
+    const missing = { ...nested, cwd: join(root.cwd, "missing") };
+    await registry.upsert(missing);
+    const checking = Promise.withResolvers<void>();
+    const finishCheck = Promise.withResolvers<void>();
+    const first = createWorkspaceRecoveryService({
+      ...deps,
+      isDirectory: async (path) => {
+        if (path === missing.cwd && existsSync(root.cwd)) {
+          checking.resolve();
+          await finishCheck.promise;
+        }
+        return deps.isDirectory(path);
+      },
+    });
+    const second = createWorkspaceRecoveryService(deps);
+    const failed = first.restore(missing.workspaceId);
+    await checking.promise;
+    const restored = second.restore(root.workspaceId);
+    finishCheck.resolve();
+
+    await expect(failed).rejects.toThrow("Selected project directory is missing");
+    await expect(restored).resolves.toEqual({ workspaceId: root.workspaceId, action: "restore" });
+    expect(await registry.get(missing.workspaceId)).toEqual(missing);
+    expect(await registry.get(root.workspaceId)).toEqual({ ...root, archivedAt: null });
+    expect(existsSync(join(root.cwd, "README.md"))).toBe(true);
   });
 
   test("keeps an exact-subdirectory workspace archived when its branch lacks that directory", async () => {

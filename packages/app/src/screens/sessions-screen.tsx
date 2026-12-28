@@ -15,6 +15,7 @@ import {
 } from "lucide-react-native";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
+import { TEAM_WORKER_LABEL } from "@omp-desktop/protocol/agent-team";
 import { MenuHeader } from "@/components/headers/menu-header";
 import { Button } from "@/components/ui/button";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
@@ -28,7 +29,7 @@ import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import { useHosts } from "@/runtime/host-runtime";
 import { buildOpenProjectRoute } from "@/utils/host-routes";
 import { useArchiveAgent } from "@/hooks/use-archive-agent";
-import { useUnarchiveAgent } from "@/hooks/use-unarchive-agent";
+import { useUnarchiveAgents } from "@/hooks/use-unarchive-agents";
 import { useDeleteAgent } from "@/hooks/use-delete-agent";
 import { useToast } from "@/contexts/toast-context";
 import { confirmDialog } from "@/utils/confirm-dialog";
@@ -108,7 +109,7 @@ function SessionsScreenContent() {
   );
   const toast = useToast();
   const { archiveAgent } = useArchiveAgent();
-  const { unarchiveAgent } = useUnarchiveAgent();
+  const unarchiveAgents = useUnarchiveAgents();
   const { deleteAgent } = useDeleteAgent();
   const [selectionMode, setSelectionMode] = useState(false);
   const [selectedAgentKeys, setSelectedAgentKeys] = useState<Set<string>>(() => new Set());
@@ -183,7 +184,12 @@ function SessionsScreenContent() {
     () => agents.filter((agent) => selectedAgentKeys.has(agentSelectionKey(agent))),
     [agents, selectedAgentKeys],
   );
-  const canUnarchive = selectedAgents.some((agent) => bulkAction === null && !!agent.archivedAt);
+  const unarchiveCandidates = useMemo(() => {
+    if (bulkAction !== null) return [];
+    return selectedAgents.filter(
+      (agent) => agent.archivedAt && !Object.hasOwn(agent.labels, TEAM_WORKER_LABEL),
+    );
+  }, [bulkAction, selectedAgents]);
   const beginSelection = useCallback(() => setSelectionMode(true), []);
   const cancelSelection = useCallback(() => {
     setSelectionMode(false);
@@ -233,29 +239,22 @@ function SessionsScreenContent() {
     finishBulkAction(failed);
   }, [archiveAgent, bulkAction, finishBulkAction, selectedAgents, t]);
   const handleBulkUnarchive = useCallback(async () => {
-    const candidates = selectedAgents.filter((agent) => Boolean(agent.archivedAt));
-    if (candidates.length === 0 || bulkAction) return;
+    const count = unarchiveCandidates.length;
+    if (count === 0) return;
     const confirmed = await confirmDialog({
-      title: t("sessions.bulk.unarchiveTitle", { count: candidates.length }),
-      message: t("sessions.bulk.unarchiveMessage", { count: candidates.length }),
+      title: t("sessions.bulk.unarchiveTitle", { count }),
+      message: t("sessions.bulk.unarchiveMessage", { count }),
       confirmLabel: t("sessions.bulk.unarchive"),
       cancelLabel: t("common.actions.cancel"),
     });
     if (!confirmed) return;
     setBulkAction("unarchive");
-    const results = await Promise.allSettled(
-      candidates.map((agent) =>
-        unarchiveAgent({
-          serverId: agent.serverId,
-          agentId: agent.id,
-          workspaceId: agent.workspaceId,
-        }),
-      ),
-    );
-    const failed = candidates.filter((_, index) => results[index]?.status === "rejected");
-    setBulkAction(null);
-    finishBulkAction(failed);
-  }, [bulkAction, finishBulkAction, selectedAgents, t, unarchiveAgent]);
+    try {
+      finishBulkAction(await unarchiveAgents(unarchiveCandidates));
+    } finally {
+      setBulkAction(null);
+    }
+  }, [finishBulkAction, t, unarchiveAgents, unarchiveCandidates]);
   const handleBulkDelete = useCallback(async () => {
     if (selectedAgents.length === 0 || bulkAction) return;
     const confirmed = await confirmDialog({
@@ -395,7 +394,7 @@ function SessionsScreenContent() {
               size="sm"
               leftIcon={ArchiveRestore}
               onPress={handleBulkUnarchive}
-              disabled={!canUnarchive}
+              disabled={unarchiveCandidates.length === 0}
               loading={bulkAction === "unarchive"}
               testID="sessions-bulk-unarchive"
             >

@@ -1139,6 +1139,8 @@ function toTimeoutError(error: unknown, label: string, timeoutMs: number): Error
 const DEFAULT_RECONNECT_BASE_DELAY_MS = 1500;
 const DEFAULT_RECONNECT_MAX_DELAY_MS = 30000;
 const DEFAULT_SESSION_RPC_TIMEOUT_MS = 60_000;
+// Both restore paths may need to prune stale registrations and recreate a Git worktree.
+const WORKSPACE_RECOVERY_TIMEOUT_MS = 150_000;
 const PUSH_TOKEN_REVOCATION_TIMEOUT_MS = 2_000;
 const DEFAULT_CONNECT_TIMEOUT_MS = 15_000;
 const DEFAULT_LIVENESS_TIMEOUT_MS = 5000;
@@ -3302,6 +3304,7 @@ export class DaemonClient {
         type: "agent.unarchive.request",
         agentId,
       },
+      timeout: WORKSPACE_RECOVERY_TIMEOUT_MS,
     });
     if (!payload.accepted) {
       throw new Error(payload.error ?? "unarchiveAgent rejected");
@@ -3453,7 +3456,7 @@ export class DaemonClient {
           type: "workspace.recovery.restore.request",
           workspaceId,
         },
-        timeout: 150_000,
+        timeout: WORKSPACE_RECOVERY_TIMEOUT_MS,
       });
     if (!payload.accepted) {
       throw new Error(payload.error ?? "Workspace recovery was rejected by the host");
