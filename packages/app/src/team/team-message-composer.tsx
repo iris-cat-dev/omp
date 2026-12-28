@@ -1,4 +1,10 @@
-import type { TeamActivity, TeamMessage, TeamWorkerView } from "@omp-desktop/protocol/agent-team";
+import {
+  TEAM_MESSAGE_MAX_BYTES,
+  teamTextBytes,
+  type TeamActivity,
+  type TeamMessage,
+  type TeamWorkerView,
+} from "@omp-desktop/protocol/agent-team";
 import { Send } from "lucide-react-native";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -112,6 +118,23 @@ function RecipientOption({
   );
 }
 
+export function TeamByteBudget({ bytes, limit }: { bytes: number; limit: number }) {
+  const { t } = useTranslation();
+  if (bytes === 0) return null;
+  const overBudget = bytes > limit;
+  return (
+    <Text
+      style={overBudget ? styles.error : styles.budget}
+      accessibilityRole={overBudget ? "alert" : undefined}
+    >
+      {t(overBudget ? "teamTrack.channel.overByteBudget" : "teamTrack.channel.byteBudget", {
+        bytes,
+        limit,
+      })}
+    </Text>
+  );
+}
+
 export function TeamMessageComposer({
   workers,
   leadName,
@@ -164,6 +187,8 @@ export function TeamMessageComposer({
   const to = target?.id;
   const urgent = wake && wake.id === to ? wake.value : to === "lead";
   const message = text.trim();
+  const bytes = useMemo(() => teamTextBytes(message), [message]);
+  const overBudget = bytes > TEAM_MESSAGE_MAX_BYTES;
 
   const replaceDraft = useCallback((next: string, isLiteral: boolean) => {
     setDraft(next);
@@ -213,7 +238,7 @@ export function TeamMessageComposer({
   );
 
   const send = useCallback(() => {
-    if (!to || !message || inFlight.current) return;
+    if (!to || !message || overBudget || inFlight.current) return;
     inFlight.current = true;
     setSending(true);
     setError(null);
@@ -231,7 +256,7 @@ export function TeamMessageComposer({
         setSending(false);
       }
     })();
-  }, [message, onActivity, onSendMessage, replaceDraft, to, urgent]);
+  }, [message, onActivity, onSendMessage, overBudget, replaceDraft, to, urgent]);
 
   const handleKeyPress = useCallback(
     (event: WebKeyPressEvent) => {
@@ -315,12 +340,13 @@ export function TeamMessageComposer({
           accessibilityLabel={
             sending ? t("teamTrack.channel.sending") : t("teamTrack.channel.send")
           }
-          disabled={!to || !message}
+          disabled={!to || !message || overBudget}
           loading={sending}
           onPress={send}
           testID="team-channel-send-button"
         />
       </View>
+      <TeamByteBudget bytes={bytes} limit={TEAM_MESSAGE_MAX_BYTES} />
     </View>
   );
 }
@@ -411,6 +437,11 @@ const styles = StyleSheet.create((theme) => ({
     color: theme.colors.foreground,
     fontSize: theme.fontSize.sm,
     lineHeight: 18,
+  },
+  budget: {
+    alignSelf: "flex-end",
+    color: theme.colors.foregroundMuted,
+    fontSize: theme.fontSize.sm,
   },
   error: {
     color: theme.colors.destructive,

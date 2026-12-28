@@ -186,6 +186,12 @@ A Worker keeps its final result when native retry recovery, context compaction, 
 
 The **Team workbench** combines the roster and mailbox in **Team activity**. Expand **Shared notes** above the feed to read, add, edit, or delete notes during an active or paused cycle. OMP teammates can read these notes, and newly launched Antigravity CLI Workers receive them automatically. The same mailbox and notes are available through `team_send_message`, `team_read_mailbox`, and `team_notes`.
 
+The workbench counts **UTF-8 bytes**, not characters. A message can contain 8,192 bytes (8 KiB) after trimming; a shared note can contain 16,384 bytes (16 KiB), including whitespace. If you go over the limit, the draft stays editable. For longer reports, send a summary and a reference to the full report rather than splitting it across messages.
+
+Each cycle has 1,024 shared message slots, then 64 more reserved for user messages. Reading the mailbox does not free slots. Once the shared slots are full, agents can still retry an identical message with the same key or update shared notes. A cycle holds 64 note keys; to add another, delete an obsolete note first. `team_list` reports remaining capacity and warns when 10% or less remains.
+
+`team_read_mailbox` returns up to 20 messages per page, even if you request more. When `hasMore` is true, pass `nextCursor` as `after` to continue.
+
 Start a message with `@` to pick a recipient, or type `@name` followed by a space and your message. Messages to the leader wake an idle leader by default. Messages to everyone or to an individual Worker do not. Open the recipient picker to change the wake setting for the leader or everyone. **Send feedback to lead** keeps the selected Worker's name in the message but addresses it to the leader. You can also send follow-up instructions in the leader's conversation without interrupting running Workers.
 
 Sending a message while the leader is working keeps the current Team cycle and its Workers running. OMP steers the active turn. Antigravity interrupts only the leader's turn, then starts a new turn with your message. If Desktop cannot confirm the interruption, it keeps your message for manual retry. **Stop** still cancels the entire Team. Interrupting a resumed results review does not discard the review: the leader picks it up again if the cycle still needs it.

@@ -3,6 +3,11 @@ import { Ajv } from "ajv";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import {
   defaultTeamSetup,
+  TEAM_CYCLE_MESSAGE_LIMIT,
+  TEAM_MAILBOX_PAGE_SIZE,
+  TEAM_NOTE_LIMIT,
+  TEAM_SHARED_MESSAGE_LIMIT,
+  TEAM_USER_MESSAGE_RESERVE,
   type TeamActivity,
   type TeamRequest,
   type TeamSetup,
@@ -2167,6 +2172,156 @@ describe("OMP Team over the Desktop daemon", () => {
       await hostReject(second, "team_finish", { summary: "Done." }, /waiting for user input/i);
       await second.finish("Should I publish the second draft?");
       await waitForTeam(client, leadId, ({ cycle }) => cycle?.phase === "awaiting_user");
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  test("applies UTF-8 budgets to tool and user writes without truncating the original", async () => {
+    const fixture = await createTeamFixture(models);
+    const { client, runtime } = fixture;
+    try {
+      const leadId = await fixture.createLead(manualSetup);
+      const lead = await runtime.turn(leadId);
+      const [reporter] = await dispatch(lead, assignment("reporter"));
+      const sender = await runtime.turn(reporter!.workerId);
+      const text = "汉".repeat(2730) + "é";
+      const value = "  " + text + "汉".repeat(2730);
+      const message = { key: "report", to: "lead", text };
+      const note = { action: "set", key: "evidence", value };
+      await hostReject(
+        sender,
+        "team_send_message",
+        { ...message, text: text + "x" },
+        /text.*8193.*8192/i,
+      );
+      await hostReject(lead, "team_notes", { ...note, value: value + "x" }, /value.*16385.*16384/i);
+      await hostResult(sender, "team_send_message", message);
+      await hostResult(lead, "team_notes", note);
+      expect(await client.requestAgentTeam({ op: "activity", leadId, cycle: 1 })).toMatchObject({
+        activity: { messages: [{ seq: 1, text }], notes: [{ key: note.key, value }] },
+      });
+
+      const send = { op: "sendMessage", leadId, to: "lead", urgent: false, text } as const;
+      const set = { op: "setNote", leadId, key: note.key, value } as const;
+      await expect(client.requestAgentTeam({ ...send, text: text + "x" })).rejects.toThrow(
+        /8193.*8192/,
+      );
+      await expect(client.requestAgentTeam({ ...set, value: value + "x" })).rejects.toThrow(
+        /16385.*16384/,
+      );
+      await client.requestAgentTeam(send);
+      await client.requestAgentTeam({ ...set, value: value.trimStart() + "  " });
+      expect(await hostResult(lead, "team_read_mailbox", { after: 1 })).toMatchObject({
+        messages: [{ seq: 2, senderId: "user", text }],
+      });
+      expect(await hostResult(sender, "team_notes", { action: "get", key: note.key })).toEqual({
+        note: { key: note.key, value: value.trimStart() + "  " },
+      });
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  test("resumes a full legacy mailbox, preserves retries and reserves space to wake the Lead", async () => {
+    const fixture = await createTeamFixture(models);
+    try {
+      const leadId = await fixture.createLead(manualSetup);
+      const lead = await fixture.runtime.turn(leadId);
+      const [reporter] = await dispatch(lead, assignment("reporter"));
+      const senderId = reporter!.workerId;
+      await fixture.runtime.turn(senderId);
+      await lead.finish("Collecting reports.");
+      const fillTo = (count: number) =>
+        fixture.agentManager.getTeamService()!.store.update(leadId, ({ cycle }) => {
+          const { messages } = cycle!;
+          while (messages.length < count) {
+            const seq = messages.length + 1;
+            messages.push({
+              key: `report-${seq}`,
+              seq,
+              senderId: seq > TEAM_SHARED_MESSAGE_LIMIT ? "user" : senderId,
+              to: "lead",
+              recipients: [leadId],
+              text: `Report ${seq}`,
+            });
+          }
+          return true;
+        });
+      await fillTo(256);
+      await fixture.restart();
+      const { client, runtime } = fixture;
+      await getTeam(client, { op: "resume", leadId });
+      const sender = await runtime.turn(senderId);
+      const retry = { key: "report-1", to: "lead", text: "Report 1" };
+      const original = await hostResult(sender, "team_send_message", retry);
+      expect(original).toMatchObject({ message: { seq: 1 } });
+      const next = await hostResult(sender, "team_send_message", { ...retry, key: "new" });
+      expect(next).toMatchObject({ message: { seq: 257 } });
+      await fillTo(TEAM_SHARED_MESSAGE_LIMIT - 1);
+      expect(await hostResult(sender, "team_list")).toMatchObject({
+        capacity: { messages: { remaining: 1, warning: expect.any(String) } },
+      });
+      await hostResult(sender, "team_send_message", { ...retry, key: "last" });
+      await hostReject(
+        sender,
+        "team_send_message",
+        { ...retry, key: "full", text: "x" },
+        /message quota.*1024/i,
+      );
+      await client.requestAgentTeam({ op: "sendMessage", leadId, to: "lead", text: "Review now." });
+      const notification = await runtime.turn(leadId);
+      expect(notification.prompt).toContain("Review now.");
+      expect(await hostResult(notification, "team_list")).toMatchObject({
+        capacity: { messages: { remaining: 0 }, userMessageReserve: TEAM_USER_MESSAGE_RESERVE - 1 },
+      });
+      const after = TEAM_SHARED_MESSAGE_LIMIT - TEAM_MAILBOX_PAGE_SIZE;
+      const page = await hostResult<TeamActivity>(notification, "team_read_mailbox", {
+        after,
+        limit: 100,
+      });
+      expect(page.messages.map(({ seq }) => seq)).toEqual(
+        Array.from({ length: TEAM_MAILBOX_PAGE_SIZE }, (_, i) => after + i + 1),
+      );
+      expect(page).toMatchObject({ hasMore: true, nextCursor: TEAM_SHARED_MESSAGE_LIMIT });
+      expect(
+        await hostResult(notification, "team_read_mailbox", { after: page.nextCursor, limit: 100 }),
+      ).toMatchObject({ messages: [{ text: "Review now.", urgent: true }], hasMore: false });
+      await fillTo(TEAM_CYCLE_MESSAGE_LIMIT);
+      await expect(
+        client.requestAgentTeam({ op: "sendMessage", leadId, to: "lead", text: "x" }),
+      ).rejects.toThrow(/message quota.*1088/i);
+      expect(await hostResult(sender, "team_send_message", retry)).toEqual(original);
+      await hostReject(sender, "team_send_message", { ...retry, text: "x" }, /different content/i);
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  test("a full note key pool allows replacement and releases only deleted keys", async () => {
+    const fixture = await createTeamFixture(models);
+    try {
+      const leadId = await fixture.createLead(manualSetup);
+      const lead = await fixture.runtime.turn(leadId);
+      await fixture.agentManager.getTeamService()!.store.update(leadId, ({ cycle }) => {
+        for (let i = 0; i < TEAM_NOTE_LIMIT; i++) {
+          cycle!.notes.push({ key: `key-${i}`, value: "draft" });
+        }
+        return true;
+      });
+      const note = { action: "set", key: "extra", value: "new" };
+      await hostReject(lead, "team_notes", note, /note key quota.*64/i);
+      await fixture.client.requestAgentTeam({ op: "setNote", leadId, key: "key-0", value: "edit" });
+      expect(await hostResult(lead, "team_notes", { action: "get", key: "key-0" })).toMatchObject({
+        note: { value: "edit" },
+      });
+      expect(await hostResult(lead, "team_list")).toMatchObject({
+        capacity: { noteKeys: { remaining: 0, warning: expect.any(String) } },
+      });
+      await hostResult(lead, "team_notes", { action: "delete", key: "key-1" });
+      expect(await hostResult(lead, "team_notes", note)).toEqual({
+        note: { key: "extra", value: "new" },
+      });
     } finally {
       await fixture.close();
     }

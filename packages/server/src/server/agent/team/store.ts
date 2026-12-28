@@ -4,6 +4,8 @@ import path from "node:path";
 import { z } from "zod";
 import {
   isTeamCodexModel,
+  TEAM_CYCLE_MESSAGE_LIMIT,
+  TEAM_NOTE_LIMIT,
   TeamAccountIdSchema,
   TeamAgentIdSchema,
   TeamCheckpointSchema,
@@ -82,8 +84,8 @@ const cycleSchema = z
     phase: TeamPhaseSchema,
     error: z.string().nullable(),
     workers: z.array(workerSchema).max(64),
-    messages: z.array(TeamMessageSchema.extend({ key: z.string() })).max(256),
-    notes: z.array(TeamNoteSchema).max(64),
+    messages: z.array(TeamMessageSchema.extend({ key: z.string() })).max(TEAM_CYCLE_MESSAGE_LIMIT),
+    notes: z.array(TeamNoteSchema).max(TEAM_NOTE_LIMIT),
     resultRevision: revision,
     reviewedRevision: revision,
     reviewGate: z.literal(true).optional(),

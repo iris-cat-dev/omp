@@ -1,7 +1,16 @@
 import { randomUUID } from "node:crypto";
 import {
+  TEAM_CYCLE_MESSAGE_LIMIT,
+  TEAM_MAILBOX_PAGE_SIZE,
+  TEAM_NOTE_LIMIT,
+  TEAM_NOTE_MAX_BYTES,
+  TEAM_SHARED_MESSAGE_LIMIT,
+  TEAM_USER_MESSAGE_RESERVE,
   TEAM_USER_SENDER_ID,
   TeamAgentIdSchema,
+  TeamMessageTextSchema,
+  TeamNoteValueSchema,
+  TeamPageLimitSchema,
   type TeamActivity,
   type TeamMessage,
 } from "@omp-desktop/protocol/agent-team";
@@ -9,9 +18,6 @@ import { z } from "zod";
 import type { TeamService } from "./service.js";
 import type { TeamCycle, TeamState } from "./store.js";
 
-const MAX_MESSAGES = 256;
-const MAX_NOTES = 64;
-const MAX_PAGE_SIZE = 20;
 const KeySchema = z.string().min(1).max(80);
 const PageSchema = z
   .object({
@@ -22,14 +28,12 @@ const PageSchema = z
       .transform((value) => value ?? undefined)
       .optional()
       .describe("The previous mailbox nextCursor. Omit or pass null to read from the beginning."),
-    limit: z
-      .int()
-      .min(1)
-      .max(MAX_PAGE_SIZE)
-      .nullable()
+    limit: TeamPageLimitSchema.nullable()
       .transform((value) => value ?? undefined)
       .optional()
-      .describe(`Maximum messages to return. Omit or pass null for ${MAX_PAGE_SIZE}.`),
+      .describe(
+        `Positive page size. Omit or pass null for ${TEAM_MAILBOX_PAGE_SIZE}; larger values are capped at ${TEAM_MAILBOX_PAGE_SIZE}.`,
+      ),
   })
   .strict();
 
@@ -45,22 +49,9 @@ export const TeamSendMessageSchema = z
       .describe(
         'Omit or pass null for an ordinary message. Only Workers sending to "lead" may use true.',
       ),
-    text: z
-      .string()
-      .trim()
-      .min(1)
-      .refine((value) => Buffer.byteLength(value) <= 2048, {
-        message: "A Team message may contain at most 2048 UTF-8 bytes",
-      }),
+    text: TeamMessageTextSchema,
   })
   .strict();
-
-const NoteValueSchema = z
-  .string()
-  .min(1)
-  .refine((value) => Buffer.byteLength(value) <= 4096, {
-    message: "A Team note may contain at most 4096 UTF-8 bytes",
-  });
 
 export const TeamReadMailboxSchema = PageSchema;
 
@@ -75,7 +66,7 @@ export const TeamNotesSchema = z.discriminatedUnion("action", [
     .object({
       action: z.literal("set"),
       key: KeySchema,
-      value: NoteValueSchema,
+      value: TeamNoteValueSchema,
     })
     .strict(),
   z.object({ action: z.literal("delete"), key: KeySchema, value: UnusedNoteFieldSchema }).strict(),
@@ -90,8 +81,8 @@ export const TeamNotesToolParameters = z.toJSONSchema(
       key: KeySchema.nullish().describe(
         'Required for "get", "set", and "delete". Omit or pass null for "list".',
       ),
-      value: NoteValueSchema.nullish().describe(
-        'Required for "set". Omit or pass null for all other actions.',
+      value: TeamNoteValueSchema.nullish().describe(
+        `Required for "set" (at most ${TEAM_NOTE_MAX_BYTES} UTF-8 bytes). Omit or pass null for all other actions.`,
       ),
     })
     .strict(),
@@ -115,7 +106,7 @@ function projectMessage({
 
 function pageMessages(
   messages: readonly StoredMessage[],
-  { after = 0, limit = MAX_PAGE_SIZE }: PageInput,
+  { after = 0, limit = TEAM_MAILBOX_PAGE_SIZE }: PageInput,
   recipientId?: string,
 ): Pick<TeamActivity, "messages" | "nextCursor" | "hasMore"> {
   const page: TeamMessage[] = [];
@@ -136,7 +127,51 @@ function pageMessages(
 }
 
 function orderedNotes(cycle: TeamCycle): TeamCycle["notes"] {
-  return [...cycle.notes].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+  return [...cycle.notes].sort((a, b) => {
+    if (a.key === b.key) return 0;
+    return a.key < b.key ? -1 : 1;
+  });
+}
+
+const messageAdvice = "Reading the mailbox does not free space. Use shared notes or a new cycle.";
+const noteAdvice = "Update an existing key or delete an obsolete note before adding a new key.";
+
+function capacity(used: number, limit: number, advice: string) {
+  const remaining = limit - used;
+  return { used, limit, remaining, ...(remaining <= limit / 10 && { warning: advice }) };
+}
+
+export function teamCommunicationCapacity(cycle: TeamCycle) {
+  const shared = Math.min(cycle.messages.length, TEAM_SHARED_MESSAGE_LIMIT);
+  return {
+    messages: capacity(shared, TEAM_SHARED_MESSAGE_LIMIT, messageAdvice),
+    userMessageReserve: TEAM_USER_MESSAGE_RESERVE - (cycle.messages.length - shared),
+    noteKeys: capacity(cycle.notes.length, TEAM_NOTE_LIMIT, noteAdvice),
+  };
+}
+
+function requireMessageSpace(cycle: TeamCycle, limit: number) {
+  if (cycle.messages.length >= limit) {
+    throw new Error(
+      `Team cycle message quota exhausted (${cycle.messages.length} messages, limit: ${limit}). Shorter text will not help. ${messageAdvice}`,
+    );
+  }
+}
+
+function setNote(cycle: TeamCycle, key: string, value: string): boolean {
+  const existing = cycle.notes.find((note) => note.key === key);
+  if (existing) {
+    if (existing.value === value) return false;
+    existing.value = value;
+    return true;
+  }
+  if (cycle.notes.length >= TEAM_NOTE_LIMIT) {
+    throw new Error(
+      `Team cycle note key quota exhausted (${cycle.notes.length} keys, limit: ${TEAM_NOTE_LIMIT}). ${noteAdvice}`,
+    );
+  }
+  cycle.notes.push({ key, value });
+  return true;
 }
 
 /** Bind authorization before any filesystem wait; an old call must not inherit a new turn. */
@@ -211,7 +246,7 @@ export async function sendTeamMessage(
   await service.update(leadId, (draft) => {
     const cycle = authorize(draft);
     const existing = cycle.messages.find(
-      (message) => message.senderId === agentId && message.key === key,
+      (candidate) => candidate.senderId === agentId && candidate.key === key,
     );
     if (existing) {
       if (existing.to !== to || existing.text !== text || Boolean(existing.urgent) !== urgent)
@@ -219,7 +254,7 @@ export async function sendTeamMessage(
       message = existing;
       return false;
     }
-    if (cycle.messages.length >= MAX_MESSAGES) throw new Error("Team message limit reached");
+    requireMessageSpace(cycle, TEAM_SHARED_MESSAGE_LIMIT);
     const recipients = resolveRecipients(cycle, leadId, agentId, to);
     const seq = (cycle.messages.at(-1)?.seq ?? 0) + 1;
     message = { key, seq, senderId: agentId, to, recipients, text, ...(urgent ? { urgent } : {}) };
@@ -259,25 +294,15 @@ export async function readWriteTeamNotes(
   let deleted = false;
   await service.update(leadId, (draft) => {
     const cycle = authorize(draft);
+    if (input.action === "set") return setNote(cycle, input.key, input.value);
     const index = cycle.notes.findIndex(({ key }) => key === input.key);
-    if (input.action === "delete") {
-      if (index < 0) return false;
-      cycle.notes.splice(index, 1);
-      deleted = true;
-      return true;
-    }
-    if (index >= 0) {
-      if (cycle.notes[index].value === input.value) return false;
-      cycle.notes[index].value = input.value;
-      return true;
-    }
-    if (cycle.notes.length >= MAX_NOTES) throw new Error("Team note limit reached");
-    cycle.notes.push({ key: input.key, value: input.value });
+    if (index < 0) return false;
+    cycle.notes.splice(index, 1);
+    deleted = true;
     return true;
   });
   return input.action === "delete" ? { deleted } : { note: { key: input.key, value: input.value } };
 }
-
 
 function requireCollaborativeCycle(state: TeamState | null): TeamCycle {
   const cycle = state?.cycle;
@@ -292,17 +317,13 @@ export async function sendUserTeamMessage(
   leadId: string,
   input: { to: TeamMessage["to"]; text: string; urgent?: boolean },
 ): Promise<number> {
-  const text = input.text.trim();
-  if (!text) throw new Error("Team message cannot be empty");
-  if (Buffer.byteLength(text) > 2048) {
-    throw new Error("A Team message may contain at most 2048 UTF-8 bytes");
-  }
+  const text = TeamMessageTextSchema.parse(input.text);
   const urgent = input.urgent ?? input.to === "lead";
   let wakeLead = false;
   let cycleNumber = 0;
   await service.update(leadId, (draft) => {
     const cycle = requireCollaborativeCycle(draft);
-    if (cycle.messages.length >= MAX_MESSAGES) throw new Error("Team message limit reached");
+    requireMessageSpace(cycle, TEAM_CYCLE_MESSAGE_LIMIT);
     const recipients = resolveRecipients(cycle, leadId, TEAM_USER_SENDER_ID, input.to);
     if (urgent && !recipients.includes(leadId)) {
       throw new Error("Urgent user messages must include the Team leader");
@@ -331,20 +352,12 @@ export async function setUserTeamNote(
   input: { key: string; value: string },
 ): Promise<number> {
   const key = KeySchema.parse(input.key.trim());
-  const value = NoteValueSchema.parse(input.value);
+  const value = TeamNoteValueSchema.parse(input.value);
   let cycleNumber = 0;
   await service.update(leadId, (draft) => {
     const cycle = requireCollaborativeCycle(draft);
     cycleNumber = cycle.number;
-    const index = cycle.notes.findIndex((note) => note.key === key);
-    if (index >= 0) {
-      if (cycle.notes[index]!.value === value) return false;
-      cycle.notes[index]!.value = value;
-      return true;
-    }
-    if (cycle.notes.length >= MAX_NOTES) throw new Error("Team note limit reached");
-    cycle.notes.push({ key, value });
-    return true;
+    return setNote(cycle, key, value);
   });
   return cycleNumber;
 }

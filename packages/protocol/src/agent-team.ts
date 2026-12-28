@@ -179,7 +179,11 @@ export type TeamApprovalStage = z.output<typeof TeamApprovalStageSchema>;
 export type TeamModelSelection = z.output<typeof TeamModelSelectionSchema>;
 
 const MAX_REVIEW_EVIDENCE_BYTES = 4096;
-const reviewEvidenceEncoder = new TextEncoder();
+const teamTextEncoder = new TextEncoder();
+
+export function teamTextBytes(text: string): number {
+  return teamTextEncoder.encode(text).byteLength;
+}
 
 export const TeamReviewFocusSchema = z.string().trim().min(1).max(80);
 export const TeamReviewReportSchema = z
@@ -192,7 +196,7 @@ export const TeamReviewReportSchema = z
       .refine(
         (text) =>
           text.length <= MAX_REVIEW_EVIDENCE_BYTES &&
-          reviewEvidenceEncoder.encode(text).byteLength <= MAX_REVIEW_EVIDENCE_BYTES,
+          teamTextBytes(text) <= MAX_REVIEW_EVIDENCE_BYTES,
         `Evidence must be at most ${MAX_REVIEW_EVIDENCE_BYTES} UTF-8 bytes`,
       ),
   })
@@ -267,17 +271,56 @@ export type TeamWorkerView = z.output<typeof TeamWorkerViewSchema>;
 export type TeamCycleView = z.output<typeof TeamCycleViewSchema>;
 export type TeamView = z.output<typeof TeamViewSchema>;
 
+export const TEAM_MESSAGE_MAX_BYTES = 8 * 1024;
+export const TEAM_NOTE_MAX_BYTES = 16 * 1024;
+export const TEAM_SHARED_MESSAGE_LIMIT = 1024;
+export const TEAM_USER_MESSAGE_RESERVE = 64;
+export const TEAM_CYCLE_MESSAGE_LIMIT = TEAM_SHARED_MESSAGE_LIMIT + TEAM_USER_MESSAGE_RESERVE;
+export const TEAM_NOTE_LIMIT = 64;
+export const TEAM_MAILBOX_PAGE_SIZE = 20;
+
+function checkTeamBytes(field: string, limit: number) {
+  return (text: string, ctx: z.RefinementCtx) => {
+    // Avoid encoding short strings on every cycle read: at most 3 bytes per UTF-16 code unit.
+    if (text.length * 3 <= limit) return;
+    const bytes = teamTextBytes(text);
+    if (bytes > limit) {
+      ctx.addIssue({
+        code: "custom",
+        message: `${field} is ${bytes} UTF-8 bytes (limit: ${limit}). Shorten it or send a summary with a reference to the full report.`,
+      });
+    }
+  };
+}
+
+const checkMessageBytes = checkTeamBytes("Team message text", TEAM_MESSAGE_MAX_BYTES);
+export const TeamMessageTextSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .superRefine(checkMessageBytes)
+  .describe(`Message text, at most ${TEAM_MESSAGE_MAX_BYTES} UTF-8 bytes after trimming.`);
+export const TeamNoteValueSchema = z
+  .string()
+  .min(1)
+  .superRefine(checkTeamBytes("Team note value", TEAM_NOTE_MAX_BYTES))
+  .describe(`Shared note value, at most ${TEAM_NOTE_MAX_BYTES} UTF-8 bytes.`);
+export const TeamPageLimitSchema = z
+  .int()
+  .positive()
+  .transform((limit) => Math.min(limit, TEAM_MAILBOX_PAGE_SIZE));
+
 export const TeamMessageSchema = z
   .object({
     seq: z.int().positive(),
     senderId: TeamSenderIdSchema,
     to: z.union([z.literal("lead"), z.literal("all"), TeamAgentIdSchema]),
     recipients: z.array(TeamAgentIdSchema),
-    text: z.string(),
+    text: z.string().superRefine(checkMessageBytes),
     urgent: z.boolean().optional(),
   })
   .strict();
-export const TeamNoteSchema = z.object({ key: z.string(), value: z.string() }).strict();
+export const TeamNoteSchema = z.object({ key: z.string(), value: TeamNoteValueSchema }).strict();
 export const TeamActivitySchema = z
   .object({
     cycle: CycleNumberSchema,
@@ -346,7 +389,7 @@ export const TeamRequestSchema = z.discriminatedUnion("op", [
       leadId: TeamAgentIdSchema,
       cycle: CycleNumberSchema,
       after: CursorSchema.optional(),
-      limit: z.int().min(1).max(20).optional(),
+      limit: TeamPageLimitSchema.optional(),
     })
     .strict(),
   z
@@ -375,7 +418,7 @@ export const TeamRequestSchema = z.discriminatedUnion("op", [
       op: z.literal("sendMessage"),
       leadId: TeamAgentIdSchema,
       to: z.union([z.literal("lead"), z.literal("all"), TeamAgentIdSchema]),
-      text: z.string().trim().min(1).max(2048),
+      text: TeamMessageTextSchema,
       urgent: z.boolean().optional(),
     })
     .strict(),
@@ -384,7 +427,7 @@ export const TeamRequestSchema = z.discriminatedUnion("op", [
       op: z.literal("setNote"),
       leadId: TeamAgentIdSchema,
       key: z.string().trim().min(1).max(80),
-      value: z.string().min(1).max(4096),
+      value: TeamNoteValueSchema,
     })
     .strict(),
   z

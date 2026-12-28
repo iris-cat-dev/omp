@@ -1,5 +1,10 @@
 import { z } from "zod";
 import {
+  TEAM_MAILBOX_PAGE_SIZE,
+  TEAM_MESSAGE_MAX_BYTES,
+  TEAM_NOTE_LIMIT,
+  TEAM_NOTE_MAX_BYTES,
+  TEAM_SHARED_MESSAGE_LIMIT,
   TeamAgentIdSchema,
   TeamCheckpointSchema,
   TeamReviewReportSchema,
@@ -16,6 +21,7 @@ import {
   readTeamMailbox,
   readWriteTeamNotes,
   sendTeamMessage,
+  teamCommunicationCapacity,
 } from "./communication.js";
 
 function boundedText(maxBytes: number) {
@@ -56,7 +62,7 @@ export function createTeamToolCatalog(
   };
   define(
     "team_list",
-    "Call with {} to inspect Team status, the review gate, and the first page of Workers. Dispatchers also see profiles with optional speed defaults and modelRouting. Only effectiveSpeed confirms a Worker speed. Pass a real workerId from this Team cycle only to get that Worker's details.",
+    "Call with {} to inspect Team status, remaining message and note capacity, the review gate, and the first page of Workers. Dispatchers also see profiles with optional speed defaults and modelRouting. Only effectiveSpeed confirms a Worker speed. Pass a real workerId from this Team cycle only to get that Worker's details.",
     z
       .object({
         workerId: TeamAgentIdSchema.nullish().describe(
@@ -72,9 +78,7 @@ export function createTeamToolCatalog(
     async ({ workerId, after }) => {
       const state = await service.store.read(leadId);
       const cycle = service.authorizeActor(state?.cycle ?? null, leadId, agentId);
-      const worker =
-        workerId == null ? undefined : cycle.workers.find((candidate) => candidate.id === workerId);
-      if (workerId != null && !worker)
+      if (workerId != null && !cycle.workers.some((candidate) => candidate.id === workerId))
         throw new Error(
           "Worker does not belong to this Team cycle. Omit workerId to inspect Team status, profiles, and all Workers.",
         );
@@ -84,6 +88,7 @@ export function createTeamToolCatalog(
       return {
         leadId,
         cycle: cycle.number,
+        capacity: teamCommunicationCapacity(cycle),
         reviewGate: rows.cycle!.reviewGate,
         ...(canDelegate && {
           modelRouting: state!.setup.modelRouting,
@@ -97,28 +102,29 @@ export function createTeamToolCatalog(
           reviewerThinkingOptionId: state!.setup.reviewerThinkingOptionId ?? null,
           profiles: state!.setup.workers,
         }),
-        workers: worker
-          ? visible.filter((item) => item.id === worker.id)
-          : visible.slice(offset, offset + 16),
-        nextCursor: !worker && visible.length > offset + 16 ? offset + 16 : null,
+        workers:
+          workerId != null
+            ? visible.filter((item) => item.id === workerId)
+            : visible.slice(offset, offset + 16),
+        nextCursor: workerId == null && visible.length > offset + 16 ? offset + 16 : null,
       };
     },
   );
   define(
     "team_send_message",
-    'Send a private or broadcast message. Omit urgent or pass null for an ordinary message, which does not start or interrupt turns. A Worker can set urgent:true only when sending directly to "lead"; it wakes the Lead once idle.',
+    `Send a private or broadcast message (text: up to ${TEAM_MESSAGE_MAX_BYTES} UTF-8 bytes). The cycle has ${TEAM_SHARED_MESSAGE_LIMIT} shared slots; check team_list for remaining capacity. Summarize long reports and reference the original instead of splitting them. Retry identical content with the same key. Omit urgent or pass null for an ordinary message, which does not start or interrupt turns. A Worker can set urgent:true only when sending directly to "lead"; it wakes the Lead once idle.`,
     TeamSendMessageSchema,
     (input, signal) => sendTeamMessage(service, leadId, agentId, input, signal),
   );
   define(
     "team_read_mailbox",
-    "Read messages addressed to you. Call with {} for the first page, or pass null for after. When hasMore is true, pass nextCursor as after. Omit limit or pass null for up to 20 messages.",
+    `Read messages addressed to you. Call with {} for the first page, or pass null for after. When hasMore is true, pass nextCursor as after. Positive limit values are capped at ${TEAM_MAILBOX_PAGE_SIZE}, also the default for omitted or null limit. Reading does not free message slots.`,
     TeamReadMailboxSchema,
     (input, signal) => readTeamMailbox(service, leadId, agentId, input, signal),
   );
   define(
     "team_notes",
-    'Manage shared notes. "list" needs neither key nor value; "get" and "delete" require key but not value; "set" requires both key and value. Omit unused fields or pass null.',
+    `Manage up to ${TEAM_NOTE_LIMIT} shared note keys per cycle. "list" needs neither key nor value; "get" and "delete" require key but not value; "set" requires both key and value (up to ${TEAM_NOTE_MAX_BYTES} UTF-8 bytes). Update an existing key even when full. Omit unused fields or pass null.`,
     TeamNotesSchema,
     (input, signal) => readWriteTeamNotes(service, leadId, agentId, input, signal),
     TeamNotesToolParameters,

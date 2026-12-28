@@ -11,18 +11,20 @@ import {
   Pin,
   Trash2,
 } from "lucide-react-native";
-import type {
-  TeamActivity,
-  TeamMessage,
-  TeamNote,
-  TeamWorkerView,
+import {
+  TEAM_NOTE_MAX_BYTES,
+  teamTextBytes,
+  type TeamActivity,
+  type TeamMessage,
+  type TeamNote,
+  type TeamWorkerView,
 } from "@omp-desktop/protocol/agent-team";
 import { Button } from "@/components/ui/button";
 import { EditingTextInput } from "@/components/ui/text-input";
 import type { Theme } from "@/styles/theme";
 import { toErrorMessage } from "@/utils/error-messages";
 import { TeamActivityFeed } from "./team-activity-feed";
-import { TeamMessageComposer } from "./team-message-composer";
+import { TeamByteBudget, TeamMessageComposer } from "./team-message-composer";
 import type { TeamMemberPresentation } from "./team-worker-views";
 import type { TeamActivityState } from "./use-team-activity";
 
@@ -134,6 +136,8 @@ function NoteEditorCard({
   onCancel: () => void;
 }) {
   const { t } = useTranslation();
+  const bytes = useMemo(() => teamTextBytes(draft.value), [draft.value]);
+  const overBudget = bytes > TEAM_NOTE_MAX_BYTES;
   return (
     <View style={styles.noteEditorCard} testID="team-note-editor">
       <EditingTextInput
@@ -156,6 +160,7 @@ function NoteEditorCard({
         style={[styles.input, styles.multilineInput]}
         testID="team-note-value-input"
       />
+      <TeamByteBudget bytes={bytes} limit={TEAM_NOTE_MAX_BYTES} />
       {error ? (
         <Text style={styles.errorText} accessibilityRole="alert">
           {error}
@@ -165,7 +170,7 @@ function NoteEditorCard({
         <Button
           size="xs"
           onPress={onSave}
-          disabled={saving || !draft.key.trim() || !draft.value.trim()}
+          disabled={saving || overBudget || !draft.key.trim() || !draft.value.trim()}
           loading={saving}
           testID="team-note-save-button"
         >
@@ -274,8 +279,8 @@ export function TeamChannelPanel({
   const handleSaveNote = useCallback(() => {
     if (!noteEditor || !canCollaborate || !onSetNote || savingNote) return;
     const key = noteEditor.key.trim();
-    const value = noteEditor.value.trim();
-    if (!key || !value) return;
+    const value = noteEditor.value;
+    if (!key || !value.trim()) return;
     setSavingNote(true);
     setNoteError(null);
     void (async () => {
