@@ -7977,13 +7977,32 @@ export class AgentManager {
       const catalogs: PaseoToolCatalog[] = [];
       const browser = this.createAntigravityBrowserTools?.(agentId);
       if (browser) catalogs.push(browser);
-      if (workflow === "standard" && this.paseoToolCatalogFactory) {
+      if (this.paseoToolCatalogFactory) {
         const catalog = await this.paseoToolCatalogFactory({ callerAgentId: agentId });
+        let tools = catalog.tools;
+        if (workflow === "team") {
+          const rename = catalog.getTool("rename_workspace");
+          if (!rename) return catalogs;
+          const inputSchema = z.object({ title: z.string().trim().min(1) }).strict();
+          const currentWorkspaceRename: typeof rename = {
+            ...rename,
+            description: "Rename the current workspace.",
+            inputSchema,
+            handler: (input, context) =>
+              catalog.executeTool(rename.name, inputSchema.parse(input), context),
+          };
+          tools = new Map([[rename.name, currentWorkspaceRename]]);
+        }
         catalogs.push({
           ...catalog,
+          tools,
+          getTool: (name) => tools.get(name),
           executeTool: (name, input, execution) => {
             if (!this.paseoToolsEnabled) throw new Error("Desktop tool injection is disabled");
-            return catalog.executeTool(name, input, execution);
+            if (workflow === "standard") return catalog.executeTool(name, input, execution);
+            const tool = tools.get(name);
+            if (!tool) throw new Error(`Unknown Desktop tool: ${name}`);
+            return tool.handler(input, execution ?? {});
           },
         });
       }
