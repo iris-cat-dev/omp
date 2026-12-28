@@ -118,6 +118,7 @@ import {
   retainAgentTimelineVisibility,
 } from "@/stores/session-store";
 import { findPaneContainingTab, useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
+import { useWorkspaceTabFocusRequest } from "@/workspace/focus";
 import { resolveProjectLayoutKey } from "@/workspace-tabs/project-scope";
 import { openSidePanelView } from "@/workspace-tabs/side-panel";
 import type { Theme } from "@/styles/theme";
@@ -2281,6 +2282,7 @@ function ActiveAgentComposer({
   );
   const paneContext = usePaneContext();
   const { workspaceId, tabId, retargetCurrentTab, openTab } = paneContext;
+  const tabFocusRequest = useWorkspaceTabFocusRequest(tabId);
   const { archiveAgent } = useArchiveAgent();
   const closeWorkspaceTab = useWorkspaceLayoutStore((state) => state.closeTab);
   const hideWorkspaceAgent = useWorkspaceLayoutStore((state) => state.hideAgent);
@@ -2295,8 +2297,8 @@ function ActiveAgentComposer({
     workspaceId,
   });
   const attachmentScopeKeys = useMemo(
-    () => [workspaceAttachmentScopeKey],
-    [workspaceAttachmentScopeKey],
+    () => [buildDraftStoreKey({ serverId, agentId }), workspaceAttachmentScopeKey],
+    [serverId, agentId, workspaceAttachmentScopeKey],
   );
   const handleOpenWorkspaceAttachment = useCallback(
     (attachment: WorkspaceComposerAttachment) => {
@@ -2384,7 +2386,7 @@ function ActiveAgentComposer({
         cwd={cwd}
         clearDraft={agentInputDraft.clear}
         autoFocus
-        autoFocusKey={String(agentInputDraft.attachmentFocusRequestId)}
+        autoFocusKey={`${tabFocusRequest}:${agentInputDraft.attachmentFocusRequestId}`}
         isSubmitLoading={isSubmitLoading}
         onAttentionInputFocus={onAttentionInputFocus}
         onAttentionPromptSend={onAttentionPromptSend}

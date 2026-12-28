@@ -21,6 +21,8 @@ export type DroppedItem = DroppedFileItem | DroppedFilePathItem | DroppedDirecto
  * other files and path references arrive via `onGenericFiles`.
  */
 export interface FileDropSink {
+  /** Fired once before an external drop starts asynchronous file or image work. */
+  onExternalDrop?: () => void;
   onFiles: (images: ImageAttachment[]) => void;
   onGenericFiles?: (items: DroppedItem[]) => void;
   onWorkspaceFile?: (payload: WorkspaceFileDragPayload) => void;

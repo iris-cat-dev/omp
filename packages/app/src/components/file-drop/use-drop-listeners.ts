@@ -138,6 +138,8 @@ export function useDropListeners({
         }
 
         const files = Array.from(e.dataTransfer?.files ?? []);
+        if (files.length === 0) return;
+        sink.onExternalDrop?.();
         const transferItems = Array.from(e.dataTransfer?.items ?? []).filter(
           (item) => item.kind === "file",
         );

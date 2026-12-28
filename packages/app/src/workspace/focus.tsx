@@ -52,6 +52,14 @@ export function useWorkspaceFocusKey(): string | null {
   return useContext(WorkspaceFocusContext)?.workspaceKey ?? null;
 }
 
+export function useWorkspaceTabFocusRequest(tabId: string): number {
+  const workspaceKey = useWorkspaceFocusKey();
+  return useWorkspaceLayoutStore((state) => {
+    const request = workspaceKey ? state.tabFocusRequestByWorkspace[workspaceKey] : undefined;
+    return request?.tabId === tabId ? request.revision : 0;
+  });
+}
+
 export function useWorkspaceFocusRestoration(): WorkspaceFocusRestoration {
   const context = useContext(WorkspaceFocusContext);
   const tokenRef = useRef<string | null>(null);

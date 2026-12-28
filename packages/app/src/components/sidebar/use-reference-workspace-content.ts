@@ -2,7 +2,6 @@ import { useCallback, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   buildDraftWorkspaceAttachmentScopeKey,
-  buildWorkspaceAttachmentScopeKey,
   useWorkspaceAttachmentsStore,
 } from "@/attachments/workspace-attachments-store";
 import { resolveFocusedChatTarget } from "@/composer/focused-chat-target";
@@ -11,10 +10,8 @@ import type { SidebarWorkspaceEntry } from "@/hooks/use-sidebar-workspaces-list"
 import { useHostFeature } from "@/runtime/host-features";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 import { useActiveWorkspaceSelection } from "@/stores/navigation-active-workspace-store";
-import { useSessionStore } from "@/stores/session-store";
 import { pickWorkspacePrimaryAgentId } from "@/subagents/policies";
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
-import { resolveWorkspaceMapKeyByIdentity } from "@/utils/workspace-identity";
 import { resolveProjectLayoutKey } from "@/workspace-tabs/project-scope";
 import { getParentAgentIdFromLabels } from "@omp-desktop/protocol/agent-labels";
 
@@ -68,33 +65,18 @@ export function useReferenceWorkspaceContent(workspace: SidebarWorkspaceEntry) {
       if (!payload.attachment)
         throw new Error(t("sidebar.workspace.toasts.referenceContentFailed"));
 
-      let scopeKey: string;
-      if (focusedChat.kind === "draft") {
-        scopeKey = buildDraftWorkspaceAttachmentScopeKey(focusedChat.draftId);
-      } else {
-        const session = useSessionStore.getState().sessions[activeWorkspace.serverId];
-        const destinationWorkspaceId = resolveWorkspaceMapKeyByIdentity({
-          workspaces: session?.workspaces,
-          workspaceId: activeWorkspace.workspaceId,
-        });
-        const destinationWorkspace = destinationWorkspaceId
-          ? session?.workspaces.get(destinationWorkspaceId)
-          : undefined;
-        if (!destinationWorkspace) {
-          throw new Error(t("sidebar.workspace.toasts.referenceContentFailed"));
-        }
-        scopeKey = buildWorkspaceAttachmentScopeKey({
-          serverId: activeWorkspace.serverId,
-          workspaceId: destinationWorkspace.id,
-          cwd: destinationWorkspace.workspaceDirectory,
-        });
-      }
+      // A project route can host several workspaces and chats. Bind the snapshot
+      // to the selected composer, not to the workspace in the URL.
+      const scopeKey =
+        focusedChat.kind === "draft"
+          ? buildDraftWorkspaceAttachmentScopeKey(focusedChat.draftId)
+          : focusedChat.draftKey;
 
       useWorkspaceAttachmentsStore.getState().addWorkspaceAttachment({
         scopeKey,
         attachment: {
           kind: "chat_history",
-          id: `chat_history:${workspace.serverId}:${agentId}`,
+          id: `chat_history:${focusedChat.draftKey}:${workspace.serverId}:${agentId}`,
           attachment: {
             ...payload.attachment,
             title: workspace.title ?? workspace.name,
@@ -108,7 +90,15 @@ export function useReferenceWorkspaceContent(workspace: SidebarWorkspaceEntry) {
           },
         },
       });
-      focusTab(activeWorkspaceKey, focusedChat.tabId);
+      // Fetching history can outlast a tab switch. Keep the reference in the
+      // original draft without taking focus back from a different conversation.
+      const current = resolveFocusedChatTarget({
+        serverId: activeWorkspace.serverId,
+        layout: useWorkspaceLayoutStore.getState().layoutByWorkspace[activeWorkspaceKey],
+      });
+      if (current?.tabId === focusedChat.tabId && current.draftKey === focusedChat.draftKey) {
+        focusTab(activeWorkspaceKey, focusedChat.tabId);
+      }
     } catch (error) {
       toast.error(
         error instanceof Error && error.message

@@ -116,6 +116,7 @@ interface WorkspaceLayoutStore {
   pendingAgentIdsByWorkspace: Record<string, Set<string>>;
   hiddenAgentIdsByWorkspace: Record<string, Set<string>>;
   focusRestorationByWorkspace: Record<string, WorkspaceFocusRestorationState>;
+  tabFocusRequestByWorkspace: Record<string, { tabId: string; revision: number }>;
   sidePanelPaneIdByWorkspace: Record<string, string | null>;
   openTab: (input: OpenWorkspaceTabInput) => string | null;
   /** Reveals the side panel without putting anything in it. Returns its pane id. */
@@ -1169,6 +1170,18 @@ function getOpenTabPlacement(
     : null;
 }
 
+// An explicit selection can move DOM focus back from the sidebar or a menu even
+// when the pane and tab are already selected. Never persist these requests.
+function requestTabFocus(state: WorkspaceLayoutStore, workspaceKey: string, tabId: string) {
+  const requests = state.tabFocusRequestByWorkspace;
+  return {
+    tabFocusRequestByWorkspace: {
+      ...requests,
+      [workspaceKey]: { tabId, revision: (requests[workspaceKey]?.revision ?? 0) + 1 },
+    },
+  };
+}
+
 function withoutFocusRestoration(
   state: WorkspaceLayoutStore,
   workspaceKey: string,
@@ -1232,6 +1245,7 @@ export function createWorkspaceLayoutStore(
         pendingAgentIdsByWorkspace: {},
         hiddenAgentIdsByWorkspace: {},
         focusRestorationByWorkspace: {},
+        tabFocusRequestByWorkspace: {},
         sidePanelPaneIdByWorkspace: {},
         openTab: (input) => {
           const normalizedWorkspaceKey = trimNonEmpty(input.workspaceKey);
@@ -1295,6 +1309,9 @@ export function createWorkspaceLayoutStore(
             : zonedLayout;
           set((state) => ({
             ...withoutFocusRestoration(state, normalizedWorkspaceKey),
+            ...(input.intent !== "background" && result.tabId
+              ? requestTabFocus(state, normalizedWorkspaceKey, result.tabId)
+              : null),
             hiddenAgentIdsByWorkspace:
               normalizedTarget.kind !== "agent"
                 ? state.hiddenAgentIdsByWorkspace
@@ -1477,16 +1494,18 @@ export function createWorkspaceLayoutStore(
           }
 
           set((state) => {
-            const nextLayout = focusTabInLayout({
-              layout: getWorkspaceLayout(state.layoutByWorkspace, normalizedWorkspaceKey),
-              tabId: normalizedTabId,
-            });
+            const layout = getWorkspaceLayout(state.layoutByWorkspace, normalizedWorkspaceKey);
+            const nextLayout = focusTabInLayout({ layout, tabId: normalizedTabId });
             if (!nextLayout) {
-              return state;
+              const pane = findPaneById(layout.root, layout.focusedPaneId);
+              return pane?.focusedTabId === normalizedTabId
+                ? requestTabFocus(state, normalizedWorkspaceKey, normalizedTabId)
+                : state;
             }
 
             return {
               ...withoutFocusRestoration(state, normalizedWorkspaceKey),
+              ...requestTabFocus(state, normalizedWorkspaceKey, normalizedTabId),
               layoutByWorkspace: {
                 ...state.layoutByWorkspace,
                 [normalizedWorkspaceKey]: nextLayout,
@@ -2233,6 +2252,7 @@ export function createWorkspaceLayoutStore(
               normalizedWorkspaceKey in state.pendingAgentIdsByWorkspace ||
               normalizedWorkspaceKey in state.hiddenAgentIdsByWorkspace ||
               normalizedWorkspaceKey in state.focusRestorationByWorkspace ||
+              normalizedWorkspaceKey in state.tabFocusRequestByWorkspace ||
               normalizedWorkspaceKey in state.sidePanelPaneIdByWorkspace;
             if (!hasAny) {
               return state;
@@ -2249,6 +2269,8 @@ export function createWorkspaceLayoutStore(
               state.hiddenAgentIdsByWorkspace;
             const { [normalizedWorkspaceKey]: _restoration, ...focusRestorationByWorkspace } =
               state.focusRestorationByWorkspace;
+            const { [normalizedWorkspaceKey]: _focusRequest, ...tabFocusRequestByWorkspace } =
+              state.tabFocusRequestByWorkspace;
             const { [normalizedWorkspaceKey]: _sidePanelPane, ...sidePanelPaneIdByWorkspace } =
               state.sidePanelPaneIdByWorkspace;
             return {
@@ -2258,6 +2280,7 @@ export function createWorkspaceLayoutStore(
               pendingAgentIdsByWorkspace,
               hiddenAgentIdsByWorkspace,
               focusRestorationByWorkspace,
+              tabFocusRequestByWorkspace,
               sidePanelPaneIdByWorkspace,
             };
           });

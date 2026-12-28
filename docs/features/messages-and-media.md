@@ -16,6 +16,10 @@ Read assistant output, inspect/save images, open workspace links safely, and con
 
 ## Sending messages
 
+On Desktop, selecting a new or existing conversation returns focus to its input, even if the tab is already selected. You can drop images and files into the input while history loads. Sending waits for the initial sync to finish.
+
+To attach another conversation, right-click it in the sidebar and choose **Reference content**. The **Previous conversation** card belongs to the draft you were editing when you chose the action. Switching tabs while it loads won't redirect the card or switch you back.
+
 Sending immediately clears the composer and adds one message to the conversation, before workspace validation, workflow-language synchronization, attachment encoding, or host acceptance completes. **Previous conversation** cards move with the message just like images and files. Referencing the same conversation again while waiting adds it to the next draft. Sending/loading indicators remain active until submission finishes. The host's canonical message reconciles with the local row by client message ID rather than creating a duplicate.
 
 If validation or sending fails, the unacknowledged local row is removed and the error is shown. The submitted text and attachments return to an empty composer without overwriting newer input or another conversation's draft. A message already acknowledged by the host remains in the conversation.

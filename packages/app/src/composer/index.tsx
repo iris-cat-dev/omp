@@ -2001,9 +2001,6 @@ function ComposerContentImpl({
           const separator = text && !text.endsWith("\n") ? "\n" : "";
           replaceUserInput(`${text}${separator}${filePaths.join("\n")}`);
         }
-        if (filePaths.length > 0 || (droppedDirectory && canPickDirectory)) {
-          focusInput();
-        }
 
         const { files, oversizedFileName } = await readDroppedFileAttachments(items);
         if (oversizedFileName !== undefined) {
@@ -2024,16 +2021,7 @@ function ComposerContentImpl({
         );
       }
     },
-    [
-      addDirectory,
-      canPickDirectory,
-      client,
-      focusInput,
-      isConnected,
-      replaceUserInput,
-      t,
-      uploadPickedFiles,
-    ],
+    [addDirectory, canPickDirectory, client, isConnected, replaceUserInput, t, uploadPickedFiles],
   );
   const handleFilesPasted = useCallback(
     (files: readonly File[]) => {
@@ -2697,12 +2685,12 @@ function ComposerContentImpl({
 
   const messageInputContainerRef = useRef<View>(null);
 
-  const isSubmitLoadingVisible =
-    isProcessing ||
-    isCancellingAgent ||
-    isSubmitLoading ||
-    isUploadingFile ||
-    pendingNativeImagePastes > 0;
+  const isBusy =
+    isProcessing || isCancellingAgent || isUploadingFile || pendingNativeImagePastes > 0;
+  const isSubmitLoadingVisible = isSubmitLoading || isBusy;
+  // In a live chat the initial history sync blocks sending, not editing the draft.
+  const inputDisabled = isSubmitLoading && !liveAgentComposer;
+  const attachmentsDisabled = inputDisabled || isBusy || readOnly || !mode.showAttachments;
   const isSubmitDisabled =
     teamSendBlocked ||
     isSubmitLoadingVisible ||
@@ -2754,11 +2742,18 @@ function ComposerContentImpl({
   const autocompleteVisible = autocomplete.isVisible && mode.showAutocomplete;
   const fileDropSink = useMemo<FileDropSink>(
     () => ({
+      onExternalDrop: isDesktopWebBreakpoint ? focusInput : undefined,
       onFiles: addImages,
       onGenericFiles: handleGenericFileItems,
       onWorkspaceFile: handleWorkspaceFileDropped,
     }),
-    [addImages, handleGenericFileItems, handleWorkspaceFileDropped],
+    [
+      addImages,
+      focusInput,
+      handleGenericFileItems,
+      handleWorkspaceFileDropped,
+      isDesktopWebBreakpoint,
+    ],
   );
 
   return (
@@ -2781,10 +2776,7 @@ function ComposerContentImpl({
           onClose={handleVisualFeedbackPreviewClose}
         />
         {/* Input area */}
-        <FileDropZone
-          style={inputAreaContainerStyle}
-          disabled={isSubmitLoadingVisible || readOnly || !mode.showAttachments}
-        >
+        <FileDropZone style={inputAreaContainerStyle} disabled={attachmentsDisabled}>
           <ComposerFileDropRegistration sink={fileDropSink} />
           <View style={styles.inputAreaContent}>
             <QueuedMessageTrack
@@ -2852,9 +2844,7 @@ function ComposerContentImpl({
                   onAttachButtonRef={handleAttachButtonRef}
                   onAddImages={addImages}
                   onPasteFiles={handleFilesPasted}
-                  isAttachmentPasteDisabled={
-                    isSubmitLoadingVisible || readOnly || !mode.showAttachments
-                  }
+                  isAttachmentPasteDisabled={attachmentsDisabled}
                   onPasteImages={handleNativePasteImages}
                   client={client}
                   liveOmpAgentId={
@@ -2873,7 +2863,7 @@ function ComposerContentImpl({
                   placeholder={messagePlaceholder}
                   autoFocus={messageInputAutoFocus}
                   autoFocusKey={`${serverId}:${agentId}:${autoFocusKey ?? ""}`}
-                  disabled={isSubmitLoading && !liveAgentComposer}
+                  disabled={inputDisabled}
                   leftContent={leftContent}
                   rightLeadingContent={rightLeadingContent}
                   activeActionContent={activeActionContent}

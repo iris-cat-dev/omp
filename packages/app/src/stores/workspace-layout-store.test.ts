@@ -1004,6 +1004,7 @@ describe("workspace-layout-store actions", () => {
       pinnedAgentIdsByWorkspace: {},
       hiddenAgentIdsByWorkspace: {},
       focusRestorationByWorkspace: {},
+      tabFocusRequestByWorkspace: {},
       sidePanelPaneIdByWorkspace: {},
     });
   });
@@ -2601,6 +2602,29 @@ describe("workspace-layout-store actions", () => {
     expect(findPaneById(layout.root, paneId)).toMatchObject({ tabIds: sideTabIds });
     expect(findPaneById(layout.root, paneId)?.hidden).toBeUndefined();
     expect(expectGroup(layout.root).group.sizes).toEqual(sizes);
+  });
+
+  it("renews focus on explicit chat reselection but not on background opens or stale clicks", () => {
+    const workspaceKey = createWorkspaceKey();
+    const store = workspaceLayoutStore.getState();
+    const target = { kind: "agent", agentId: "chat" } as const;
+    const request = () => workspaceLayoutStore.getState().tabFocusRequestByWorkspace[workspaceKey];
+    const tabId = store.openTab({ workspaceKey, target, intent: "reveal" })!;
+    const initial = request();
+
+    store.openTab({ workspaceKey, target, intent: "reveal" });
+    const sidebar = request();
+    expect(sidebar.tabId).toBe(tabId);
+    expect(sidebar.revision).not.toBe(initial.revision);
+
+    store.focusTab(workspaceKey, tabId);
+    const tab = request();
+    expect(tab.tabId).toBe(tabId);
+    expect(tab.revision).not.toBe(sidebar.revision);
+
+    store.openTab({ workspaceKey, target, intent: "background" });
+    store.focusTab(workspaceKey, "closed-tab");
+    expect(request()).toEqual(tab);
   });
 
   it("focusTab moves workspace focus to the pane containing the tab", () => {

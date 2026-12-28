@@ -41,6 +41,7 @@ import { listActiveWorkspaceRootAgentIds } from "@/subagents/workspace-root-poli
 import { useAgentControlCommandCenterActions } from "@/command-center/agent-control-registration";
 import { encodeImages } from "@/utils/encode-images";
 import type { WorkspaceFileOpenRequest } from "@/workspace/file-open";
+import { useWorkspaceTabFocusRequest } from "@/workspace/focus";
 import { shouldAutoFocusWorkspaceDraftComposer } from "@/screens/workspace/workspace-draft-pane-focus";
 import {
   shouldAllowEmptyDraftText,
@@ -399,6 +400,7 @@ export function WorkspaceDraftAgentTab({
     initialSetup: draftSetup,
   });
   const onlineServerIds = resolveOnlineServerIds({ isConnected, serverId });
+  const tabFocusRequest = useWorkspaceTabFocusRequest(tabId);
   const draftStoreKey = useMemo(
     () =>
       buildDraftStoreKey({
@@ -820,7 +822,7 @@ export function WorkspaceDraftAgentTab({
             cwd={composerState.workingDir}
             clearDraft={draftInput.clear}
             autoFocus={shouldAutoFocusWorkspaceDraftComposer({ isPaneFocused, isSubmitting })}
-            autoFocusKey={String(draftInput.attachmentFocusRequestId)}
+            autoFocusKey={`${tabFocusRequest}:${draftInput.attachmentFocusRequestId}`}
             onFocusInput={handleFocusInputCallback}
             commandDraftConfig={composerState.commandDraftConfig}
             agentControls={composerAgentControls}
