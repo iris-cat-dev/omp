@@ -53,23 +53,57 @@ export function createAntigravityWorkflowFeature(
   };
 }
 
-function toMcpToolResult(result: PaseoToolResult): CallToolResult {
-  const { content, structuredContent, isError } = addModelVisibleStructuredContent(result);
+export function parseMcpObject(value: unknown): Record<string, unknown> | undefined {
+  if (typeof value === "string" && value.trimStart().startsWith("{")) {
+    try {
+      value = JSON.parse(value);
+    } catch {
+      return undefined;
+    }
+  }
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
+// ACP may forward one JSON block or concatenate several text blocks with newlines.
+export function* mcpTextObjects(text: string): Generator<Record<string, unknown>> {
+  const block = parseMcpObject(text);
+  if (block) {
+    yield block;
+  } else if (text.includes("\n")) {
+    for (const line of text.split("\n")) {
+      const object = parseMcpObject(line);
+      if (object) yield object;
+    }
+  }
+}
+
+function hasPublication(content: PaseoToolResult["content"], filePath: string): boolean {
+  for (const block of content) {
+    if (block.type !== "text" || !block.text) continue;
+    for (const data of mcpTextObjects(block.text)) {
+      if (data.status === "published" && data.filePath === filePath) return true;
+    }
+  }
+  return false;
+}
+
+export function toMcpToolResult(result: PaseoToolResult, toolName?: string): CallToolResult {
+  const { content, structuredContent, isError } = result;
   const data = structuredContent as CallToolResult["structuredContent"];
   const filePath = data?.filePath;
+  const isPublication =
+    data?.status === "published" && typeof filePath === "string" && filePath.trim().length > 0;
   // Some ACP clients forward only text blocks, including during session/load.
   let blocks = content;
-  if (!isError && data?.status === "published" && typeof filePath === "string" && filePath.trim()) {
-    const encodedPath = JSON.stringify(filePath);
-    if (
-      !content.some(
-        (block) =>
-          block.type === "text" &&
-          (block.text?.includes(filePath) || block.text?.includes(encodedPath)),
-      )
-    ) {
+  if (toolName === "present_image") {
+    if (!isError && isPublication && !hasPublication(content, filePath)) {
       blocks = [...content, { type: "text", text: JSON.stringify(data) }];
     }
+  } else if (!isPublication) {
+    // The generic empty-content fallback must not synthesize a publication for another tool.
+    blocks = addModelVisibleStructuredContent(result).content;
   }
   return {
     content: blocks as CallToolResult["content"],
@@ -152,7 +186,8 @@ export async function openAntigravityMcpBridge({
             ? AbortSignal.any([lifetime.signal, context.signal])
             : lifetime.signal;
           signal.throwIfAborted();
-          return toMcpToolResult(await catalog.executeTool(tool.name, args, { signal }));
+          const result = await catalog.executeTool(tool.name, args, { signal });
+          return toMcpToolResult(result, tool.name);
         },
       );
     }

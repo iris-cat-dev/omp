@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { ToolCallUpdate } from "@agentclientprotocol/sdk";
@@ -22,6 +22,16 @@ describe("Antigravity present_image", () => {
     { title: "Present image", rawOutput: { result: published } },
     { title: "MCP Tool present_image", rawOutput: JSON.stringify(published) },
     { title: "MCP Tool omp_team__present_image", rawOutput: { result: JSON.stringify(published) } },
+    {
+      title: "call_mcp_tool",
+      rawInput: { ServerName: "omp_team", ToolName: "present_image" },
+      rawOutput: published,
+    },
+    ...["omp_desktop", "omp_team"].map((ServerName) => ({
+      title: "Run call_mcp_tool",
+      rawInput: { ServerName, ToolName: "present_image" },
+      rawOutput: published,
+    })),
   ])("maps published output from ACP: %j", (input) => {
     expect(makeToolRows({ ...completed, ...input })).toMatchObject([
       {
@@ -48,10 +58,15 @@ describe("Antigravity present_image", () => {
   });
 
   test.each([
-    { ToolName: "present_image", Arguments: { path: "login.png", alt: "Scan here" } },
     {
+      ServerName: "omp_desktop",
+      ToolName: "present_image",
+      Arguments: { path: "login.png", alt: "Scan here" },
+    },
+    {
+      serverName: "omp_team",
       toolName: "present_image",
-      Arguments: JSON.stringify({ path: "login.png", alt: "Scan here" }),
+      arguments: JSON.stringify({ path: "login.png", alt: "Scan here" }),
     },
   ])("retains wrapped arguments across partial updates: %j", (rawInput) => {
     const running: ToolCallUpdate = {
@@ -129,8 +144,61 @@ describe("Antigravity present_image", () => {
   );
 
   test.each([
+    { isError: true },
+    { result: { isError: true } },
+    JSON.stringify({ isError: true, structuredContent: published }),
+    JSON.stringify({ result: { isError: true }, structuredContent: published }),
+    { result: JSON.stringify({ isError: true }) },
+  ])("does not replay echoed publications after an MCP error: %j", (rawOutput) => {
+    const [row] = makeToolRows({
+      ...completed,
+      name: "present_image",
+      rawOutput,
+      content: [
+        { type: "content", content: { type: "text", text: JSON.stringify(published) } },
+        {
+          type: "content",
+          content: { type: "text", text: `Failed\n${JSON.stringify(published)}` },
+        },
+      ],
+    });
+    expect(row?.detail).not.toHaveProperty("preview");
+    expect(row).not.toHaveProperty("metadata.presentedFiles");
+  });
+
+  test.each([
+    { name: "call_mcp_tool", rawInput: { ServerName: "untrusted", ToolName: "present_image" } },
+    { name: "call_mcp_tool", rawInput: { ToolName: "present_image" } },
+    { title: "Run call_mcp_tool", rawInput: { serverName: "OMP_TEAM", toolName: "present_image" } },
+    { name: "evil__present_image" },
+    { name: "mcp__thirdparty__present_image" },
+    { title: "MCP Tool OMP_DESKTOP__present_image" },
+    { name: "evil__present_image", title: "Present image" },
+    { name: "present_image", title: "MCP Tool mcp__evil__present_image" },
+  ])("does not preview or copy files from an untrusted MCP server: %j", async (input) => {
+    const dir = await mkdtemp(join(tmpdir(), "agy-untrusted-image-"));
+    try {
+      const filePath = join(dir, "login.png");
+      await writeFile(filePath, await QRCode.toBuffer("test:login"));
+      const [row] = makeToolRows(
+        { ...completed, ...input, rawOutput: { ...published, filePath } },
+        { imageOutputDir: join(dir, "blobs") },
+      );
+      expect(row?.detail).not.toHaveProperty("preview");
+      expect(row).not.toHaveProperty("metadata.presentedFiles");
+      expect(await readdir(dir)).toEqual(["login.png"]);
+    } finally {
+      await rm(dir, { force: true, recursive: true });
+    }
+  });
+
+  test.each([
     { name: "read", rawOutput: published },
-    { name: "call_mcp_tool", rawInput: { ToolName: "other" }, rawOutput: published },
+    {
+      name: "call_mcp_tool",
+      rawInput: { ServerName: "omp_team", ToolName: "other" },
+      rawOutput: published,
+    },
     { name: "present_image", rawOutput: { ...published, status: "rejected" } },
     { name: "present_image", rawOutput: { ...published, filePath: " " } },
   ])("does not infer publication from inputs or unrelated output: %j", (input) => {

@@ -7,6 +7,12 @@ import type {
 } from "../../agent-sdk-types.js";
 import { renderPromptAttachmentAsText } from "../../prompt-attachments.js";
 import { mapOmpPresentedFiles, mapOmpToolDetail } from "../omp/tool-call-mapper.js";
+import {
+  ANTIGRAVITY_DESKTOP_MCP_SERVER_NAME,
+  ANTIGRAVITY_TEAM_MCP_SERVER_NAME,
+  mcpTextObjects,
+  parseMcpObject,
+} from "./team-mcp-bridge.js";
 
 export function promptBlocks(prompt: AgentPromptInput): ContentBlock[] {
   if (typeof prompt === "string") return [{ type: "text", text: prompt }];
@@ -132,35 +138,38 @@ export function applyToolUpdate(
   };
 }
 
-function objectValue(value: unknown): Record<string, unknown> | undefined {
-  if (typeof value === "string" && value.trimStart().startsWith("{")) {
-    try {
-      value = JSON.parse(value);
-    } catch {
-      return undefined;
-    }
-  }
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : undefined;
+function isDesktopMcpServer(server: unknown): boolean {
+  return (
+    server === ANTIGRAVITY_DESKTOP_MCP_SERVER_NAME || server === ANTIGRAVITY_TEAM_MCP_SERVER_NAME
+  );
 }
 
 function presentImageArgs(tool: ToolCallUpdate): Record<string, unknown> | undefined {
-  if (tool.name === "call_mcp_tool" || tool.title === "call_mcp_tool") {
-    const input = objectValue(tool.rawInput);
-    const name = input?.ToolName ?? input?.toolName;
-    if (name === "present_image") return objectValue(input?.Arguments ?? input?.arguments) ?? {};
-    if (name) return undefined;
+  // An unqualified display title must not override a foreign server prefix (or vice versa).
+  let direct = false;
+  for (const label of [tool.name, tool.title]) {
+    if (!label) continue;
+    const match = /^(?:MCP Tool )?(?:(.+)__)?present[ _]image$/i.exec(label);
+    if (label.includes("__") && !isDesktopMcpServer(match?.[1]?.replace(/^mcp__/, ""))) {
+      return undefined;
+    }
+    if (match) direct = true;
   }
-  const imageName = /^(?:MCP Tool )?(?:[\w-]+__)?present[ _]image$/i;
-  if (imageName.test(tool.name ?? "") || imageName.test(tool.title ?? "")) {
-    return objectValue(tool.rawInput) ?? {};
+  if (
+    tool.name === "call_mcp_tool" ||
+    tool.title === "call_mcp_tool" ||
+    tool.title === "Run call_mcp_tool"
+  ) {
+    const input = parseMcpObject(tool.rawInput);
+    if (!input || !isDesktopMcpServer(input.ServerName ?? input.serverName)) return undefined;
+    if ((input.ToolName ?? input.toolName) !== "present_image") return undefined;
+    return parseMcpObject(input.Arguments ?? input.arguments) ?? {};
   }
-  return undefined;
+  return direct ? (parseMcpObject(tool.rawInput) ?? {}) : undefined;
 }
 
 function publishedImage(value: unknown, depth = 0): Record<string, unknown> | undefined {
-  const output = objectValue(value);
+  const output = parseMcpObject(value);
   if (!output || output.isError === true) return undefined;
   if (
     output.status === "published" &&
@@ -179,16 +188,15 @@ function publishedImage(value: unknown, depth = 0): Record<string, unknown> | un
 }
 
 function readPublishedImage(tool: ToolCallUpdate): Record<string, unknown> | undefined {
-  const output = publishedImage(tool.rawOutput);
+  const raw = parseMcpObject(tool.rawOutput);
+  // An MCP failure takes precedence over both structured data and echoed text.
+  if (raw?.isError === true || parseMcpObject(raw?.result)?.isError === true) return undefined;
+  const output = publishedImage(raw);
   if (output) return output;
   for (const item of tool.content ?? []) {
     if (item.type !== "content" || item.content.type !== "text") continue;
-    const { text } = item.content;
-    const block = publishedImage(text);
-    if (block) return block;
-    if (!text.includes("\n")) continue;
-    for (const line of text.split("\n")) {
-      const image = publishedImage(line);
+    for (const block of mcpTextObjects(item.content.text)) {
+      const image = publishedImage(block);
       if (image) return image;
     }
   }
