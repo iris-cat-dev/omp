@@ -226,10 +226,14 @@ OMP Plan uses the session's read-only SDK workflow. The agent writes `local://<s
 
 When an unresolved choice would change scope, compatibility, permissions, or acceptance, Plan asks through the normal question card and waits for an answer without a timeout. The answer is recorded in the Markdown before review. A question and a proposal sent in the same tool batch cannot open a review.
 
-Persistent thinking uses `set_thinking_level` only on model rows that report
-`persistent` in their supported efforts. Desktop confirms the effective level in
-`get_state` rather than treating the RPC acknowledgement as confirmation. Codex
-serializes Persistent as `disabled`, distinct from thinking off (`none`), and sends
+Persistent thinking requires a live model that lists `persistent` in its supported
+efforts. Desktop normally applies it with `set_thinking_level`. For read-only and
+writable Team Workers, Desktop passes the selection to the trusted SDK on creation
+and resume instead. Workers cannot change thinking levels over RPC. Desktop checks
+the model and effective level in `get_state` before applying Worker speed and
+before each prompt, rejecting unsupported or downgraded selections.
+
+Codex serializes Persistent as `disabled`, distinct from thinking off (`none`), and sends
 a renewable task deadline as a developer message. Side requests do not inherit
 that deadline.
 

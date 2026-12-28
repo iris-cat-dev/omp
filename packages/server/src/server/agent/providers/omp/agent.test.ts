@@ -1844,6 +1844,46 @@ describe("OMP agent client and session", () => {
     expect(runtime.prompts).toEqual([]);
   });
 
+  test("rejects a Worker if the live model lacks Persistent or the SDK lowered the level", async () => {
+    const context = {
+      available: true,
+      worker: { readOnly: true },
+      tools: createToolCatalog("team_list"),
+    };
+    const config = { modeId: "full", model: "openai-codex/codex", thinkingOptionId: "persistent" };
+    const unsupported = new OmpHarness({ teamAvailable: true });
+    await expect(unsupported.start(config, undefined, context)).rejects.toThrow(
+      /Persistent thinking is unavailable/,
+    );
+
+    const clamped = new OmpHarness({
+      teamAvailable: true,
+      initialModel: persistentModel,
+      initialThinkingLevel: "high",
+    });
+    await expect(clamped.start(config, undefined, context)).rejects.toThrow(/Persistent/);
+    expect(clamped.runtime().setThinkingLevelRequests).toEqual([]);
+  });
+
+  test("does not send a Worker prompt after losing its Persistent assignment", async () => {
+    const omp = new OmpHarness({
+      teamAvailable: true,
+      initialModel: persistentModel,
+      initialThinkingLevel: "persistent",
+    });
+    await omp.start(
+      { modeId: "full", model: "openai-codex/codex", thinkingOptionId: "persistent" },
+      undefined,
+      { available: true, worker: { readOnly: false }, tools: createToolCatalog("team_list") },
+    );
+    omp.runtime().state.thinkingLevel = "high";
+    await expect(omp.startTurn("edit", { desktopTeamBrief: "Implement" })).rejects.toThrow(
+      /Persistent/,
+    );
+    expect(omp.recordedPrompts()).toEqual([]);
+    await omp.close();
+  });
+
   test("keeps the native tier untouched without a Worker speed assignment", async () => {
     const omp = new OmpHarness({
       teamAvailable: true,
