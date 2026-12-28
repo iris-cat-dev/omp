@@ -7,11 +7,14 @@ import {
   useLayoutEffect,
   useRef,
   useCallback,
+  useContext,
   useMemo,
+  useSyncExternalStore,
   memo,
   type ReactElement,
   type ReactNode,
 } from "react";
+import { QueryClientContext } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { getCurrentInterfaceLocale } from "@/i18n/i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
@@ -193,6 +196,10 @@ import {
   VisualFeedbackAttachmentPreview,
 } from "@/visual-feedback/attachment-card";
 import { ExternalTextAttachmentPill, usePluginAttachmentPicker } from "@/plugins/attachments";
+import { resolveActiveModelSupportsImages } from "@/plugins/attachment-bundle";
+import { providersSnapshotQueryKey } from "@/data/providers-snapshot";
+import { queryClient as singletonQueryClient } from "@/data/query-client";
+import type { ProviderSnapshotEntry } from "@omp-desktop/protocol/agent-types";
 import { parseBtwQuestion } from "@/panels/agent-btw-state";
 
 const composerImageAttachmentPersister: Pick<
@@ -2431,6 +2438,39 @@ function ComposerContentImpl({
     });
   }, [addFiles, agentId, focusInput, serverId, t]);
 
+  const activeQueryClient = useContext(QueryClientContext) ?? singletonQueryClient;
+  const providerSnapshotEntries = useSyncExternalStore(
+    useCallback(
+      (onStoreChange) =>
+        activeQueryClient.getQueryCache().subscribe(() => {
+          onStoreChange();
+        }),
+      [activeQueryClient],
+    ),
+    useCallback(
+      () =>
+        activeQueryClient.getQueryData<{ entries?: ProviderSnapshotEntry[] }>(
+          providersSnapshotQueryKey(serverId),
+        )?.entries,
+      [activeQueryClient, serverId],
+    ),
+    () => undefined,
+  );
+  const activeModelSupportsImages = useMemo(() => {
+    if (agentControls) {
+      return resolveActiveModelSupportsImages({
+        modelId: agentControls.selectedModel,
+        models: agentControls.models,
+      });
+    }
+    const providerEntry = providerSnapshotEntries?.find(
+      (entry) => entry.provider === agentState.provider,
+    );
+    return resolveActiveModelSupportsImages({
+      modelId: agentState.model,
+      models: providerEntry?.models,
+    });
+  }, [agentControls, agentState.model, agentState.provider, providerSnapshotEntries]);
   const attachPluginFile = useCallback(
     async (file: PickedFile, signal: AbortSignal) => {
       if (!client) throw new Error(t("composer.errors.daemonClientDisconnected"));
@@ -2445,7 +2485,9 @@ function ComposerContentImpl({
     hostId: serverId,
     draftId: agentId,
     disabled: isComposerLocked || isProcessing || isSubmitLoading || !isConnected,
+    modelSupportsImages: activeModelSupportsImages,
     onAttach: (attachment) => addFiles([attachment]),
+    onAttachBatch: addFiles,
     onAttachFile: attachPluginFile,
   });
   const attachmentMenuItems = useMemo<AttachmentMenuItem[]>(() => {

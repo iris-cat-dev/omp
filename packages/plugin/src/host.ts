@@ -1,8 +1,13 @@
 import {
+  PluginAttachmentResolveSchema,
   PluginAttachmentSearchPayloadSchema,
   PluginFileAttachmentChunkSchema,
+  PluginResolvedAttachmentBundleSchema,
   PLUGIN_FILE_ATTACHMENT_CHUNK_BYTES,
+  PLUGIN_RESOLVED_IMAGE_MAX_BYTES,
   type PluginFileAttachmentItem,
+  type PluginResolvedAttachmentBundle,
+  type PluginResolvedImageAsset,
 } from "./attachments.js";
 export { PluginClientStateProvider, type PluginClientStateSource } from "./client-state.js";
 import type {
@@ -71,6 +76,13 @@ export function createPluginContext(
   };
 }
 
+export interface PluginAttachmentReadableAsset {
+  id: string;
+  size: number;
+  fileName?: string;
+  mimeType?: string;
+}
+
 export async function searchPluginAttachments(
   source: PluginAttachmentSourceContribution,
   invoke: (method: string, input: unknown) => Promise<unknown>,
@@ -80,14 +92,34 @@ export async function searchPluginAttachments(
   return PluginAttachmentSearchPayloadSchema.parseAsync(output);
 }
 
-export async function readPluginAttachmentFile(
+export async function resolvePluginAttachmentItem(
   source: PluginAttachmentSourceContribution,
   invoke: (method: string, input: unknown) => Promise<unknown>,
-  item: PluginFileAttachmentItem,
+  itemId: string,
+  signal?: AbortSignal,
+): Promise<PluginResolvedAttachmentBundle> {
+  if (!source.resolveAttachment) {
+    throw new Error("Plugin attachment resolution is unavailable.");
+  }
+  signal?.throwIfAborted();
+  const input = PluginAttachmentResolveSchema.parse({ id: itemId });
+  const output = await callPluginRpc(source.resolveAttachment, invoke, input);
+  signal?.throwIfAborted();
+  return PluginResolvedAttachmentBundleSchema.parseAsync(output);
+}
+
+export async function readPluginAttachmentBytes(
+  source: PluginAttachmentSourceContribution,
+  invoke: (method: string, input: unknown) => Promise<unknown>,
+  item: PluginAttachmentReadableAsset,
   signal: AbortSignal,
   maxBytes: number,
 ): Promise<Uint8Array> {
   if (!source.readFile) throw new Error("Plugin file is unavailable.");
+  if (!item.id) throw new Error("Plugin file identifier is invalid.");
+  if (!Number.isInteger(item.size) || item.size <= 0) {
+    throw new Error("Plugin file size is invalid.");
+  }
   if (item.size > maxBytes) throw new Error("Plugin file exceeds the attachment size limit.");
   signal.throwIfAborted();
   const bytes = new Uint8Array(item.size);
@@ -105,6 +137,18 @@ export async function readPluginAttachmentFile(
     for (let i = 0; i < chunk.length; i++) bytes[offset + i] = chunk.charCodeAt(i);
   }
   return bytes;
+}
+
+export async function readPluginAttachmentFile(
+  source: PluginAttachmentSourceContribution,
+  invoke: (method: string, input: unknown) => Promise<unknown>,
+  item: PluginFileAttachmentItem | PluginResolvedImageAsset,
+  signal: AbortSignal,
+  maxBytes: number,
+): Promise<Uint8Array> {
+  const effectiveMaxBytes =
+    "kind" in item ? maxBytes : Math.min(maxBytes, PLUGIN_RESOLVED_IMAGE_MAX_BYTES);
+  return readPluginAttachmentBytes(source, invoke, item, signal, effectiveMaxBytes);
 }
 
 export { callPluginRpc, OmpApiProvider, PluginRpcProvider };
