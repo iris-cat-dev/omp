@@ -5,6 +5,7 @@ import { router, useLocalSearchParams } from "expo-router";
 import { StyleSheet, useUnistyles } from "react-native-unistyles";
 import {
   Archive,
+  ArchiveRestore,
   CheckSquare,
   ChevronLeft,
   History,
@@ -14,6 +15,7 @@ import {
 } from "lucide-react-native";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
+import { TEAM_WORKER_LABEL } from "@omp-desktop/protocol/agent-team";
 import { MenuHeader } from "@/components/headers/menu-header";
 import { Button } from "@/components/ui/button";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
@@ -27,6 +29,7 @@ import { useDebouncedValue } from "@/hooks/use-debounced-value";
 import { useHosts } from "@/runtime/host-runtime";
 import { buildOpenProjectRoute } from "@/utils/host-routes";
 import { useArchiveAgent } from "@/hooks/use-archive-agent";
+import { useUnarchiveAgents } from "@/hooks/use-unarchive-agents";
 import { useDeleteAgent } from "@/hooks/use-delete-agent";
 import { useToast } from "@/contexts/toast-context";
 import { confirmDialog } from "@/utils/confirm-dialog";
@@ -106,10 +109,11 @@ function SessionsScreenContent() {
   );
   const toast = useToast();
   const { archiveAgent } = useArchiveAgent();
+  const unarchiveAgents = useUnarchiveAgents();
   const { deleteAgent } = useDeleteAgent();
   const [selectionMode, setSelectionMode] = useState(false);
   const [selectedAgentKeys, setSelectedAgentKeys] = useState<Set<string>>(() => new Set());
-  const [bulkAction, setBulkAction] = useState<"archive" | "delete" | null>(null);
+  const [bulkAction, setBulkAction] = useState<"archive" | "unarchive" | "delete" | null>(null);
   const [searchInput, setSearchInput] = useState("");
   const search = useDebouncedValue(searchInput, SEARCH_DEBOUNCE_MS).trim();
   const historyServerId = selectedHost === ALL_HOSTS_OPTION_ID ? null : selectedHost;
@@ -180,6 +184,12 @@ function SessionsScreenContent() {
     () => agents.filter((agent) => selectedAgentKeys.has(agentSelectionKey(agent))),
     [agents, selectedAgentKeys],
   );
+  const unarchiveCandidates = useMemo(() => {
+    if (bulkAction !== null) return [];
+    return selectedAgents.filter(
+      (agent) => agent.archivedAt && !Object.hasOwn(agent.labels, TEAM_WORKER_LABEL),
+    );
+  }, [bulkAction, selectedAgents]);
   const beginSelection = useCallback(() => setSelectionMode(true), []);
   const cancelSelection = useCallback(() => {
     setSelectionMode(false);
@@ -228,6 +238,23 @@ function SessionsScreenContent() {
     setBulkAction(null);
     finishBulkAction(failed);
   }, [archiveAgent, bulkAction, finishBulkAction, selectedAgents, t]);
+  const handleBulkUnarchive = useCallback(async () => {
+    const count = unarchiveCandidates.length;
+    if (count === 0) return;
+    const confirmed = await confirmDialog({
+      title: t("sessions.bulk.unarchiveTitle", { count }),
+      message: t("sessions.bulk.unarchiveMessage", { count }),
+      confirmLabel: t("sessions.bulk.unarchive"),
+      cancelLabel: t("common.actions.cancel"),
+    });
+    if (!confirmed) return;
+    setBulkAction("unarchive");
+    try {
+      finishBulkAction(await unarchiveAgents(unarchiveCandidates));
+    } finally {
+      setBulkAction(null);
+    }
+  }, [finishBulkAction, t, unarchiveAgents, unarchiveCandidates]);
   const handleBulkDelete = useCallback(async () => {
     if (selectedAgents.length === 0 || bulkAction) return;
     const confirmed = await confirmDialog({
@@ -361,6 +388,17 @@ function SessionsScreenContent() {
               testID="sessions-bulk-archive"
             >
               {t("sessions.bulk.archive")}
+            </Button>
+            <Button
+              variant="ghost"
+              size="sm"
+              leftIcon={ArchiveRestore}
+              onPress={handleBulkUnarchive}
+              disabled={unarchiveCandidates.length === 0}
+              loading={bulkAction === "unarchive"}
+              testID="sessions-bulk-unarchive"
+            >
+              {t("sessions.bulk.unarchive")}
             </Button>
             <Button
               variant="ghost"

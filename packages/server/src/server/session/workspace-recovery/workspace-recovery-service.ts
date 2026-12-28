@@ -1,6 +1,6 @@
 import { basename } from "node:path";
 
-import { createRealpathAwarePathMatcher } from "../../../utils/path.js";
+import { createRealpathAwarePathMatcher, normalizePathForIdentity } from "../../../utils/path.js";
 import { runGitCommand } from "../../../utils/run-git-command.js";
 import {
   createWorktree,
@@ -58,6 +58,9 @@ type RecoveryPlan =
 
 type UnavailableRecoveryState = Extract<WorkspaceRecoveryState, { kind: "unavailable" }>;
 
+// Sessions share the filesystem. Queue checkout preparation by backing tree, not by workspace.
+const worktreeRecoveryTails = new Map<string, Promise<UnavailableRecoveryState | RecoveryPlan>>();
+
 export function createWorkspaceRecoveryService(deps: {
   paseoHome: string;
   worktreesRoot?: string;
@@ -68,8 +71,8 @@ export function createWorkspaceRecoveryService(deps: {
 }): WorkspaceRecoveryService {
   async function resolveRecovery(
     workspaceId: string,
+    workspace: PersistedWorkspaceRecord | null,
   ): Promise<UnavailableRecoveryState | RecoveryPlan> {
-    const workspace = await deps.getWorkspace(workspaceId);
     if (!workspace) {
       return {
         kind: "unavailable",
@@ -134,28 +137,70 @@ export function createWorkspaceRecoveryService(deps: {
   }
 
   async function inspect(workspaceId: string): Promise<WorkspaceRecoveryState> {
-    const resolved = await resolveRecovery(workspaceId);
+    const resolved = await resolveRecovery(workspaceId, await deps.getWorkspace(workspaceId));
     return resolved.kind === "unavailable" ? resolved : resolved.state;
   }
 
   async function restore(
     workspaceId: string,
   ): Promise<{ workspaceId: string; action: WorkspaceRecoveryAction }> {
-    const resolved = await resolveRecovery(workspaceId);
+    const workspace = await deps.getWorkspace(workspaceId);
+    const resolved =
+      workspace?.kind === "worktree" && workspace.archivedAt
+        ? await prepareWorktree(workspace)
+        : await resolveRecovery(workspaceId, workspace);
     if (resolved.kind === "unavailable") {
       throw new Error(resolved.message);
     }
 
-    if (resolved.kind === "restore") {
-      await recreateArchivedWorktree(resolved.workspace, resolved.sourceRepoRoot);
-    }
     await deps.unarchiveWorkspace(resolved.workspace);
     return { workspaceId, action: resolved.kind };
+  }
+
+  async function prepareWorktree(
+    workspace: PersistedWorkspaceRecord,
+  ): Promise<UnavailableRecoveryState | RecoveryPlan> {
+    const worktreePath = await resolveWorktreePath(workspace);
+    const key = normalizePathForIdentity(worktreePath);
+    const previous = worktreeRecoveryTails.get(key);
+    const prepare = async () => {
+      // Git creates the directory before checkout completes, and validation can still roll it back.
+      const current = previous ? await deps.getWorkspace(workspace.workspaceId) : workspace;
+      const resolved = await resolveRecovery(workspace.workspaceId, current);
+      if (resolved.kind === "restore") {
+        await recreateArchivedWorktree(resolved.workspace, resolved.sourceRepoRoot, worktreePath);
+      }
+      return resolved;
+    };
+    const queued = previous ? previous.then(prepare, prepare) : prepare();
+    worktreeRecoveryTails.set(key, queued);
+    try {
+      return await queued;
+    } finally {
+      if (worktreeRecoveryTails.get(key) === queued) {
+        worktreeRecoveryTails.delete(key);
+      }
+    }
+  }
+
+  async function resolveWorktreePath(workspace: PersistedWorkspaceRecord): Promise<string> {
+    if (workspace.worktreeRoot) {
+      return workspace.worktreeRoot;
+    }
+    // COMPAT(worktreeRestoreMissingWorktreeRoot): records created before v0.1.110
+    // lack durable backing placement; remove filesystem discovery after 2027-01-17.
+    const ownership = await isPaseoOwnedWorktreeCwd(workspace.cwd, {
+      paseoHome: deps.paseoHome,
+      worktreesRoot: deps.worktreesRoot,
+      knownGitCommonDir: null,
+    });
+    return ownership.allowed ? (ownership.worktreePath ?? workspace.cwd) : workspace.cwd;
   }
 
   async function recreateArchivedWorktree(
     workspace: PersistedWorkspaceRecord,
     sourceRepoRoot: string,
+    previousWorktreePath: string,
   ): Promise<void> {
     const branch = workspace.branch;
     if (!branch) {
@@ -169,19 +214,6 @@ export function createWorkspaceRecoveryService(deps: {
       await runGitCommand(["worktree", "prune"], { cwd: sourceRepoRoot, timeout: 30_000 });
     } catch {
       // A stale worktree registration is not guaranteed; creation reports any real conflict.
-    }
-
-    let previousWorktreePath = workspace.worktreeRoot;
-    if (!previousWorktreePath) {
-      // COMPAT(worktreeRestoreMissingWorktreeRoot): records created before v0.1.110
-      // lack durable backing placement; remove filesystem discovery after 2027-01-17.
-      const ownership = await isPaseoOwnedWorktreeCwd(workspace.cwd, {
-        paseoHome: deps.paseoHome,
-        worktreesRoot: deps.worktreesRoot,
-      });
-      previousWorktreePath = ownership.allowed
-        ? (ownership.worktreePath ?? workspace.cwd)
-        : workspace.cwd;
     }
 
     let recreatedWorktreePath: string;

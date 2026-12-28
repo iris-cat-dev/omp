@@ -528,9 +528,13 @@ export const ru: TranslationResources = {
       selectAll: "Выбрать все",
       clearSelection: "Снять выделение",
       archive: "Архивировать",
+      unarchive: "Разархивировать",
       delete: "Удалить",
       archiveTitle: "Архивировать {{count}} разговоров?",
       archiveMessage: "Запущенные разговоры будут остановлены.",
+      unarchiveTitle: "Разархивировать {{count}} разговоров?",
+      unarchiveMessage:
+        "Выбранные архивированные разговоры и связанные с ними архивированные рабочие пространства будут восстановлены.",
       deleteTitle: "Удалить {{count}} разговоров?",
       deleteMessage: "История выбранных разговоров будет удалена безвозвратно.",
       failed: "Не удалось обработать разговоры: {{count}}",

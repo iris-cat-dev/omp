@@ -15,6 +15,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import { z } from "zod";
 
 import { CLIENT_CAPS } from "@omp-desktop/protocol/client-capabilities";
+import { TEAM_WORKER_LABEL } from "@omp-desktop/protocol/agent-team";
 import { createTestLogger } from "../test-utils/test-logger.js";
 import { Session } from "./session.js";
 import type { SessionOptions } from "./session.js";
@@ -1392,15 +1393,23 @@ test.each([
         requestId: "req-cross-workspace-cold-child",
         workspaceId: "ws-other",
       });
-      await agentStorage.updateRecord(root.id, (record) => ({ ...record, archivedAt: new Date().toISOString() }));
+      await agentStorage.updateRecord(root.id, (record) => ({
+        ...record,
+        archivedAt: new Date().toISOString(),
+      }));
       await session.handleMessage({
         ...request,
         requestId: "req-archived-cold-child",
         workspaceId: "ws-existing",
       });
       for (const requestId of ["req-cross-workspace-cold-child", "req-archived-cold-child"]) {
-        expect(filterByType(emitted, "status").find(({ payload }) => payload.requestId === requestId)?.payload)
-          .toMatchObject({ status: "agent_create_failed", error: `Caller agent ${root.id} not found` });
+        expect(
+          filterByType(emitted, "status").find(({ payload }) => payload.requestId === requestId)
+            ?.payload,
+        ).toMatchObject({
+          status: "agent_create_failed",
+          error: `Caller agent ${root.id} not found`,
+        });
       }
       expect(agentManager.getAgent(root.id)).toBeNull();
       await agentStorage.updateRecord(root.id, (record) => ({ ...record, archivedAt: null }));
@@ -1409,9 +1418,11 @@ test.each([
         requestId: "req-create-cold-child",
         workspaceId: "ws-existing",
       });
-      expect(filterByType(emitted, "status").find(
-        ({ payload }) => payload.requestId === "req-create-cold-child",
-      )?.payload).toMatchObject({
+      expect(
+        filterByType(emitted, "status").find(
+          ({ payload }) => payload.requestId === "req-create-cold-child",
+        )?.payload,
+      ).toMatchObject({
         status: "agent_created",
         agent: { workspaceId: "ws-existing", labels: { "paseo.parent-agent-id": root.id } },
       });
@@ -1879,7 +1890,8 @@ test.each(["agent", "workspace"] as const)(
       session.workspaceRegistry.get = async (id: string) =>
         id === workspace.workspaceId ? workspace : null;
       session.projectRegistry.list = async () => [project];
-      session.projectRegistry.get = async (id: string) => (id === project.projectId ? project : null);
+      session.projectRegistry.get = async (id: string) =>
+        id === project.projectId ? project : null;
       return { session, emitted, index };
     });
     try {
@@ -1932,7 +1944,9 @@ test.each(["agent", "workspace"] as const)(
           });
         });
       }
-      expect(await new AgentStorage(path.join(root, "agents"), logger).get(record.id)).toMatchObject({
+      expect(
+        await new AgentStorage(path.join(root, "agents"), logger).get(record.id),
+      ).toMatchObject({
         requiresAttention: false,
         attentionReason: null,
         attentionTimestamp: null,
@@ -9248,8 +9262,6 @@ test("workspace.create worktree source checks out a GitHub PR from githubPrNumbe
 // Worktree-source forwarding for action/refName/worktreeSlug is also covered
 // end-to-end against a daemon in workspace-create-worktree-source.e2e.test.ts.
 
-
-
 test("workspace auto-name uses the backing root for a nested worktree", async () => {
   const tempDir = realpathSync(mkdtempSync(path.join(tmpdir(), "workspace-auto-name-rejected-")));
   const repoDir = path.join(tempDir, "repo");
@@ -9321,7 +9333,9 @@ test("workspace auto-name uses the backing root for a nested worktree", async ()
       firstAgentContext: { prompt: "Fix checkout title" },
     });
     await vi.waitFor(() => {
-      expect(readPaseoWorktreeMetadata(repoDir)?.firstAgentBranchAutoName?.status).toBe("attempted");
+      expect(readPaseoWorktreeMetadata(repoDir)?.firstAgentBranchAutoName?.status).toBe(
+        "attempted",
+      );
     });
     expect(stored.get(workspace.workspaceId)).toMatchObject({
       title: "Fix checkout title",
@@ -9655,7 +9669,7 @@ test("explicit unavailable history retains cold records without exposing hidden 
     providerSnapshotManager: providers.manager,
     agentManager: {
       listAgents: () => [live],
-      getAgent: (id: string) => id === live.id ? live : null,
+      getAgent: (id: string) => (id === live.id ? live : null),
     },
     agentStorage: {
       list: async () => records,
@@ -9677,5 +9691,228 @@ test("explicit unavailable history retains cold records without exposing hidden 
     });
   } finally {
     await session.cleanup();
+  }
+});
+
+test("agent.unarchive.request coalesces archived workspace recovery across concurrent requests", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "session-unarchive-concurrent-"));
+  try {
+    const project = createPersistedProjectRecord({
+      projectId: "proj-archived",
+      rootPath: dir,
+      kind: "non_git",
+      displayName: "repo",
+      createdAt: "2026-03-01T12:00:00.000Z",
+      updatedAt: "2026-03-01T12:00:00.000Z",
+    });
+    let workspace = createPersistedWorkspaceRecord({
+      workspaceId: "ws-archived",
+      projectId: project.projectId,
+      cwd: dir,
+      kind: "directory",
+      displayName: "repo",
+      createdAt: "2026-03-01T12:00:00.000Z",
+      updatedAt: "2026-03-01T12:00:00.000Z",
+      archivedAt: "2026-03-02T00:00:00.000Z",
+    });
+    const records = new Map<string, StoredAgentRecord>([
+      [
+        "agent-a",
+        {
+          ...makeStoredAgent({
+            id: "agent-a",
+            cwd: dir,
+            updatedAt: "2026-03-02T00:00:00.000Z",
+          }),
+          workspaceId: workspace.workspaceId,
+          archivedAt: "2026-03-02T00:00:00.000Z",
+        },
+      ],
+      [
+        "agent-b",
+        {
+          ...makeStoredAgent({
+            id: "agent-b",
+            cwd: dir,
+            updatedAt: "2026-03-02T00:00:00.000Z",
+          }),
+          workspaceId: workspace.workspaceId,
+          archivedAt: "2026-03-02T00:00:00.000Z",
+        },
+      ],
+    ]);
+    const messages: SessionOutboundMessage[] = [];
+    const onWorkspaceRecovered = vi.fn(async () => {});
+    const workspaceUpserts: string[] = [];
+
+    const session = createSessionForWorkspaceTests({
+      onMessage: (message) => messages.push(message),
+      onWorkspaceRecovered,
+      agentManager: {
+        unarchiveSnapshot: async (agentId: string) => {
+          const record = records.get(agentId);
+          if (!record?.archivedAt) return false;
+          records.set(agentId, { ...record, archivedAt: null });
+          return true;
+        },
+      },
+      agentStorage: {
+        list: async () => Array.from(records.values()),
+        get: async (agentId: string) => records.get(agentId) ?? null,
+        upsert: async (record: StoredAgentRecord) => {
+          records.set(record.id, record);
+        },
+      },
+      projectRegistry: {
+        initialize: async () => {},
+        existsOnDisk: async () => true,
+        list: async () => [project],
+        get: async (projectId: string) => (projectId === project.projectId ? project : null),
+        getOrCreateActiveByRoot: async () => project,
+        upsert: async () => {},
+        update: async () => project,
+        remove: async () => {},
+      },
+      workspaceRegistry: {
+        initialize: async () => {},
+        existsOnDisk: async () => true,
+        list: async () => [workspace],
+        get: async (workspaceId: string) =>
+          workspaceId === workspace.workspaceId ? workspace : null,
+        update: async (_workspaceId, updater) => {
+          workspace = updater(workspace);
+          return workspace;
+        },
+        upsert: async (next) => {
+          workspaceUpserts.push(next.workspaceId);
+          workspace = next;
+        },
+        archive: async () => {},
+        remove: async () => {},
+      },
+    });
+
+    try {
+      await Promise.all([
+        session.handleMessage({
+          type: "agent.unarchive.request",
+          agentId: "agent-a",
+          requestId: "req-unarchive-a",
+        }),
+        session.handleMessage({
+          type: "agent.unarchive.request",
+          agentId: "agent-b",
+          requestId: "req-unarchive-b",
+        }),
+      ]);
+
+      expect(workspace.archivedAt).toBeNull();
+      expect(workspaceUpserts).toEqual(["ws-archived"]);
+      expect(onWorkspaceRecovered).toHaveBeenCalledTimes(1);
+      expect(records.get("agent-a")?.archivedAt).toBeNull();
+      expect(records.get("agent-b")?.archivedAt).toBeNull();
+      expect(messages).toContainEqual({
+        type: "agent.unarchive.response",
+        payload: {
+          requestId: "req-unarchive-a",
+          agentId: "agent-a",
+          accepted: true,
+          error: null,
+        },
+      });
+      expect(messages).toContainEqual({
+        type: "agent.unarchive.response",
+        payload: {
+          requestId: "req-unarchive-b",
+          agentId: "agent-b",
+          accepted: true,
+          error: null,
+        },
+      });
+    } finally {
+      await session.cleanup();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("agent.unarchive.request rejects team workers and missing owning workspaces without mutating state", async () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "session-unarchive-guards-"));
+  try {
+    const teamWorker: StoredAgentRecord = {
+      ...makeStoredAgent({
+        id: "worker-1",
+        cwd: dir,
+        updatedAt: "2026-03-02T00:00:00.000Z",
+      }),
+      workspaceId: "ws-archived",
+      archivedAt: "2026-03-02T00:00:00.000Z",
+      labels: { [TEAM_WORKER_LABEL]: "team-1" },
+    };
+    const orphanAgent: StoredAgentRecord = {
+      ...makeStoredAgent({
+        id: "orphan-1",
+        cwd: dir,
+        updatedAt: "2026-03-02T00:00:00.000Z",
+      }),
+      workspaceId: "ws-missing",
+      archivedAt: "2026-03-02T00:00:00.000Z",
+    };
+    const records = new Map<string, StoredAgentRecord>([
+      [teamWorker.id, teamWorker],
+      [orphanAgent.id, orphanAgent],
+    ]);
+    const messages: SessionOutboundMessage[] = [];
+    const onWorkspaceRecovered = vi.fn(async () => {});
+    const unarchiveSnapshot = vi.fn(async () => true);
+
+    const session = createSessionForWorkspaceTests({
+      onMessage: (message) => messages.push(message),
+      onWorkspaceRecovered,
+      agentManager: { unarchiveSnapshot },
+      agentStorage: {
+        list: async () => Array.from(records.values()),
+        get: async (agentId: string) => records.get(agentId) ?? null,
+      },
+    });
+
+    try {
+      await session.handleMessage({
+        type: "agent.unarchive.request",
+        agentId: teamWorker.id,
+        requestId: "req-worker",
+      });
+      await session.handleMessage({
+        type: "agent.unarchive.request",
+        agentId: orphanAgent.id,
+        requestId: "req-orphan",
+      });
+
+      expect(onWorkspaceRecovered).not.toHaveBeenCalled();
+      expect(unarchiveSnapshot).not.toHaveBeenCalled();
+      expect(messages).toContainEqual({
+        type: "agent.unarchive.response",
+        payload: {
+          requestId: "req-worker",
+          agentId: teamWorker.id,
+          accepted: false,
+          error: "Team Worker sessions can only be resumed by their team",
+        },
+      });
+      expect(messages).toContainEqual({
+        type: "agent.unarchive.response",
+        payload: {
+          requestId: "req-orphan",
+          agentId: orphanAgent.id,
+          accepted: false,
+          error: "This workspace is no longer known to the host.",
+        },
+      });
+    } finally {
+      await session.cleanup();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

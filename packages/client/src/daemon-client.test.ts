@@ -5667,6 +5667,85 @@ test("detaches an agent through the namespaced detach RPC", async () => {
   await expect(promise).resolves.toBeUndefined();
 });
 
+test("unarchive waits for a slow worktree rebuild beyond the normal RPC deadline", async () => {
+  useHeartbeatClock();
+  const logger = createMockLogger();
+  const mock = createMockTransport();
+
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_unit_test",
+    logger,
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+
+  const connectPromise = client.connect();
+  mock.triggerOpen();
+  await connectPromise;
+
+  const promise = client.unarchiveAgent("archived-agent");
+
+  expect(mock.sent).toHaveLength(1);
+  const request = parseSentFrame(mock.sent[0]);
+  expect(request).toMatchObject({
+    type: "agent.unarchive.request",
+    agentId: "archived-agent",
+  });
+  expect(typeof request.requestId).toBe("string");
+  await vi.advanceTimersByTimeAsync(90_000);
+
+  mock.triggerMessage(
+    wrapSessionMessage({
+      type: "agent.unarchive.response",
+      payload: {
+        requestId: request.requestId,
+        agentId: "archived-agent",
+        accepted: true,
+        error: null,
+      },
+    }),
+  );
+
+  await expect(promise).resolves.toBeUndefined();
+});
+
+test("rejects unarchiveAgent when response is not accepted", async () => {
+  const logger = createMockLogger();
+  const mock = createMockTransport();
+
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_unit_test",
+    logger,
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+
+  const connectPromise = client.connect();
+  mock.triggerOpen();
+  await connectPromise;
+
+  const promise = client.unarchiveAgent("archived-agent");
+  const request = parseSentFrame(mock.sent[0]);
+
+  mock.triggerMessage(
+    wrapSessionMessage({
+      type: "agent.unarchive.response",
+      payload: {
+        requestId: request.requestId,
+        agentId: "archived-agent",
+        accepted: false,
+        error: "Team Worker sessions can only be resumed by their team",
+      },
+    }),
+  );
+
+  await expect(promise).rejects.toThrow("Team Worker sessions can only be resumed by their team");
+});
+
 test("sends active-scoped fetch_agents_request", async () => {
   const logger = createMockLogger();
   const mock = createMockTransport();

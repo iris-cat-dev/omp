@@ -370,7 +370,54 @@ describe("agent detach RPC", () => {
     }
     expect(parsed.features?.agentDetach).toBe(true);
   });
+});
 
+describe("agent unarchive RPC", () => {
+  test("parses the namespaced unarchive request", () => {
+    const parsed = SessionInboundMessageSchema.parse({
+      type: "agent.unarchive.request",
+      agentId: "archived-agent",
+      requestId: "req-unarchive",
+    });
+
+    expect(parsed).toEqual({
+      type: "agent.unarchive.request",
+      agentId: "archived-agent",
+      requestId: "req-unarchive",
+    });
+  });
+
+  test("parses the namespaced unarchive response", () => {
+    const parsed = SessionOutboundMessageSchema.parse({
+      type: "agent.unarchive.response",
+      payload: {
+        requestId: "req-unarchive",
+        agentId: "archived-agent",
+        accepted: true,
+        error: null,
+      },
+    });
+
+    expect(parsed.type).toBe("agent.unarchive.response");
+  });
+
+  test("parses the agentUnarchive server feature gate", () => {
+    const parsed = parseServerInfoStatusPayload({
+      status: "server_info",
+      serverId: "srv-test",
+      features: {
+        agentUnarchive: true,
+      },
+    });
+
+    if (!parsed) {
+      throw new Error("Expected server info payload to parse");
+    }
+    expect(parsed.features?.agentUnarchive).toBe(true);
+  });
+});
+
+describe("session import feature gates", () => {
   test("parses the workspace-targeted session import feature gate", () => {
     const parsed = parseServerInfoStatusPayload({
       status: "server_info",

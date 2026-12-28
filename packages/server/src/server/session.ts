@@ -144,6 +144,7 @@ import {
   closeAgentCommand,
   detachAgentCommand,
   setAgentModeCommand,
+  unarchiveAgentCommand,
   updateAgentCommand,
 } from "./agent/lifecycle-command.js";
 import {
@@ -762,6 +763,7 @@ export class Session {
   private readonly gitMutation: GitMutationService;
   private readonly workspaceProvisioning: WorkspaceProvisioningService;
   private readonly workspaceRecovery: WorkspaceRecoveryService;
+  private readonly pendingWorkspaceRestores = new Map<string, Promise<void>>();
   private readonly daemonConfigStore: DaemonConfigStore;
   private readonly imageRequests = new Map<
     string,
@@ -2697,6 +2699,8 @@ export class Session {
     switch (msg.type) {
       case "agent.detach.request":
         return this.handleDetachAgentRequest(msg.agentId, msg.requestId);
+      case "agent.unarchive.request":
+        return this.handleUnarchiveAgentRequest(msg.agentId, msg.requestId);
       case "agent.composer_prediction.request":
         return this.handleAgentComposerPrediction(msg, source);
       default:
@@ -3584,6 +3588,89 @@ export class Session {
       this.sessionLogger.error({ err: error, agentId, requestId }, "Failed to detach agent");
       this.emit({
         type: "agent.detach.response",
+        payload: {
+          requestId,
+          agentId,
+          accepted: false,
+          error: message,
+        },
+      });
+    }
+  }
+
+  private async ensureOwningWorkspaceUnarchived(workspaceId: string): Promise<void> {
+    const existing = this.pendingWorkspaceRestores.get(workspaceId);
+    if (existing) {
+      await existing;
+      return;
+    }
+
+    const operation = (async () => {
+      const workspace = await this.workspaceRegistry.get(workspaceId);
+      if (!workspace) {
+        throw new Error("This workspace is no longer known to the host.");
+      }
+      if (!workspace.archivedAt) {
+        return;
+      }
+      await this.restoreWorkspaceAndEmit(workspaceId);
+    })().finally(() => {
+      if (this.pendingWorkspaceRestores.get(workspaceId) === operation) {
+        this.pendingWorkspaceRestores.delete(workspaceId);
+      }
+    });
+
+    this.pendingWorkspaceRestores.set(workspaceId, operation);
+    await operation;
+  }
+
+  private async handleUnarchiveAgentRequest(agentId: string, requestId: string): Promise<void> {
+    this.sessionLogger.info({ agentId, requestId }, `Unarchiving agent ${agentId}`);
+
+    try {
+      const stored = await this.agentStorage.get(agentId);
+      if (!stored) {
+        throw new Error(`Agent not found: ${agentId}`);
+      }
+      if (Object.hasOwn(stored.labels ?? {}, TEAM_WORKER_LABEL)) {
+        throw new Error("Team Worker sessions can only be resumed by their team");
+      }
+
+      if (stored.workspaceId) {
+        await this.ensureOwningWorkspaceUnarchived(stored.workspaceId);
+      }
+
+      const result = await unarchiveAgentCommand(
+        {
+          agentManager: this.agentManager,
+          agentStorage: this.agentStorage,
+        },
+        agentId,
+      );
+
+      if (!result.live && this.agentUpdates.hasSubscription()) {
+        const payload = await this.agentUpdates.emitStoredRecord(result.record);
+        if (payload.workspaceId) {
+          await this.emitWorkspaceUpdateForWorkspaceId(payload.workspaceId);
+        }
+      } else if (result.record.workspaceId) {
+        await this.emitWorkspaceUpdateForWorkspaceId(result.record.workspaceId);
+      }
+
+      this.emit({
+        type: "agent.unarchive.response",
+        payload: {
+          requestId,
+          agentId,
+          accepted: true,
+          error: null,
+        },
+      });
+    } catch (error) {
+      const message = getErrorMessageOr(error, "Failed to unarchive agent");
+      this.sessionLogger.error({ err: error, agentId, requestId }, "Failed to unarchive agent");
+      this.emit({
+        type: "agent.unarchive.response",
         payload: {
           requestId,
           agentId,

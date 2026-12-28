@@ -640,9 +640,13 @@ export const en = {
       selectAll: "Select all",
       clearSelection: "Clear selection",
       archive: "Archive",
+      unarchive: "Unarchive",
       delete: "Delete",
       archiveTitle: "Archive {{count}} conversations?",
       archiveMessage: "Running conversations will be stopped.",
+      unarchiveTitle: "Unarchive {{count}} conversations?",
+      unarchiveMessage:
+        "Selected archived conversations and any archived workspaces they belong to will be restored.",
       deleteTitle: "Delete {{count}} conversations?",
       deleteMessage: "This permanently deletes the selected conversation history.",
       failed: "{{count}} conversations could not be processed",

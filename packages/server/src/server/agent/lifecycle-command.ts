@@ -19,6 +19,7 @@ export interface LifecycleAgentManager {
   clearAgentAttention(agentId: string): Promise<void>;
   archiveAgent(agentId: string): Promise<{ archivedAt: string }>;
   archiveSnapshot(agentId: string, archivedAt: string): Promise<StoredAgentRecord>;
+  unarchiveSnapshot(agentId: string): Promise<boolean>;
   closeAgent(agentId: string, options?: { requireCancellation?: boolean }): Promise<void>;
   recoverAgentRuntime(agentId: string): Promise<void>;
   setLabels(agentId: string, labels: Record<string, string>): Promise<void>;
@@ -151,6 +152,36 @@ export async function archiveAgentCommand(
     agentId,
     archivedAt: record.archivedAt,
     record,
+  };
+}
+
+export interface UnarchiveAgentResult {
+  agentId: string;
+  record: StoredAgentRecord;
+  didUnarchive: boolean;
+  live: boolean;
+}
+
+export async function unarchiveAgentCommand(
+  dependencies: Pick<AgentLifecycleCommandDependencies, "agentManager" | "agentStorage">,
+  agentId: string,
+): Promise<UnarchiveAgentResult> {
+  const existing = await dependencies.agentStorage.get(agentId);
+  if (!existing) {
+    throw new Error(`Agent not found: ${agentId}`);
+  }
+
+  const didUnarchive = await dependencies.agentManager.unarchiveSnapshot(agentId);
+  const record = (await dependencies.agentStorage.get(agentId)) ?? existing;
+  if (record.archivedAt) {
+    throw new Error(`Agent still archived after unarchive: ${agentId}`);
+  }
+
+  return {
+    agentId,
+    record,
+    didUnarchive,
+    live: Boolean(dependencies.agentManager.getAgent(agentId)),
   };
 }
 
