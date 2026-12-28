@@ -206,7 +206,9 @@ If an older version automatically paused a reviewed cycle because the leader omi
 
 After **Continue**, any unfinished Workers resume first. When the leader reviews the results, it receives the pause or interruption reason, current Worker results (including ones already reviewed), and the review gate's status and progress.
 
-The **Team** pill above the composer shows progress, pending approvals, unread messages, and shared-note changes. When the workbench is closed, it also previews the latest message. It stays separate from the **Subagents** pill. Open **Team activity** to see delegated tasks nested under their parent, independent reviewers, and review progress. The feed shows numbered messages alongside assignments, current work, checkpoints, and review decisions. It follows new activity until you scroll up. Use the down arrow to return to the latest message.
+The **Team** pill above the composer, **Team overview** on compact screens, and the live workbench show how many Workers are running alongside task progress. For example, **3 running · 1/5** means three Workers are starting or executing and one of five tasks is complete. The count excludes the leader, queued Workers, and Workers waiting for approval or for child Workers. Offline snapshots and past rounds omit the live count.
+
+The **Team** pill also shows pending approvals, unread messages, and shared-note changes. When the workbench is closed, it previews the latest message. It stays separate from the **Subagents** pill. Open **Team activity** to see delegated tasks nested under their parent, independent reviewers, and review progress. The feed shows numbered messages alongside assignments, current work, checkpoints, and review decisions. It follows new activity until you scroll up. Use the down arrow to return to the latest message.
 
 The live roster shows the leader’s and each Worker’s model and thinking level when available. The roster and feed pair the Worker profile name with the task, for example `Architect · Check dependencies`. Renaming a profile later won’t change names recorded in past rounds. Older rounds without a recorded profile name show the task alone.
 

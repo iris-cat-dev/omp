@@ -179,7 +179,7 @@ export const teamWorkflowStrings = {
       loading: "Loading team…",
       offline: "Offline",
       progress: "{{completed}} of {{total}} tasks completed",
-      pillProgress: "Team · {{completed}}/{{total}}",
+      runningCount: "{{count}} running",
       state: {
         ready: "Ready",
         running: "Running",
@@ -351,7 +351,7 @@ export const teamWorkflowStrings = {
       loading: "正在加载团队…",
       offline: "离线",
       progress: "已完成 {{completed}} / {{total}} 项任务",
-      pillProgress: "团队 · {{completed}}/{{total}}",
+      runningCount: "{{count}} 个运行中",
       state: {
         ready: "就绪",
         running: "运行中",
@@ -533,7 +533,7 @@ export const teamWorkflowStrings = {
       loading: "جارٍ تحميل الفريق…",
       offline: "غير متصل",
       progress: "اكتملت {{completed}} من {{total}} مهمة",
-      pillProgress: "فريق · {{completed}}/{{total}}",
+      runningCount: "{{count}} قيد التشغيل",
       state: {
         ready: "جاهز",
         running: "قيد التشغيل",
@@ -692,7 +692,7 @@ export const teamWorkflowStrings = {
       loading: "Cargando equipo…",
       offline: "Sin conexión",
       progress: "{{completed}} de {{total}} tareas completadas",
-      pillProgress: "Equipo · {{completed}}/{{total}}",
+      runningCount: "{{count}} en ejecución",
       state: {
         ready: "Listo",
         running: "En curso",
@@ -853,7 +853,7 @@ export const teamWorkflowStrings = {
       loading: "Chargement de l’équipe…",
       offline: "Hors ligne",
       progress: "{{completed}} tâches sur {{total}} terminées",
-      pillProgress: "Équipe · {{completed}}/{{total}}",
+      runningCount: "{{count}} en cours",
       state: {
         ready: "Prêt",
         running: "En cours",
@@ -1009,7 +1009,7 @@ export const teamWorkflowStrings = {
       loading: "チームを読み込み中…",
       offline: "オフライン",
       progress: "{{total}} 件中 {{completed}} 件完了",
-      pillProgress: "チーム · {{completed}}/{{total}}",
+      runningCount: "{{count}} 件実行中",
       state: {
         ready: "準備完了",
         running: "実行中",
@@ -1163,7 +1163,7 @@ export const teamWorkflowStrings = {
       loading: "팀을 불러오는 중…",
       offline: "오프라인",
       progress: "작업 {{total}}개 중 {{completed}}개 완료",
-      pillProgress: "팀 · {{completed}}/{{total}}",
+      runningCount: "{{count}}개 실행 중",
       state: {
         ready: "준비됨",
         running: "실행 중",
@@ -1318,7 +1318,7 @@ export const teamWorkflowStrings = {
       loading: "Carregando equipe…",
       offline: "Off-line",
       progress: "{{completed}} de {{total}} tarefas concluídas",
-      pillProgress: "Equipe · {{completed}}/{{total}}",
+      runningCount: "{{count}} em execução",
       state: {
         ready: "Pronto",
         running: "Em execução",
@@ -1478,7 +1478,7 @@ export const teamWorkflowStrings = {
       loading: "Загрузка команды…",
       offline: "Не в сети",
       progress: "Выполнено задач: {{completed}} из {{total}}",
-      pillProgress: "Команда · {{completed}}/{{total}}",
+      runningCount: "В работе: {{count}}",
       state: {
         ready: "Готово",
         running: "Выполняется",

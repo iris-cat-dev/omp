@@ -72,16 +72,45 @@ const primaryIconProps = (theme: Theme) => ({ color: theme.colors.primary });
 const warningIconProps = (theme: Theme) => ({ color: theme.colors.statusWarning });
 const mutedIconProps = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 
-export function countTeamWorkers(workers: readonly TeamWorkerView[]) {
-  const phases = new Map<TeamWorkerPhase, number>();
+export interface TeamWorkerProgress {
+  running: number;
+  completed: number;
+  total: number;
+  failed: boolean;
+  awaitingUser: number;
+  awaitingLead: number;
+  runningLabel: string | null;
+  progressLabel: string;
+}
+
+function countTeamWorkers(workers: readonly TeamWorkerView[]) {
+  let running = 0;
+  let completed = 0;
+  let failed = false;
   let awaitingUser = 0;
   let awaitingLead = 0;
-  for (const worker of workers) {
-    phases.set(worker.phase, (phases.get(worker.phase) ?? 0) + 1);
-    if (worker.approvalStage === "human") awaitingUser += 1;
-    if (worker.approvalStage === "lead") awaitingLead += 1;
+  for (const { phase, approvalStage } of workers) {
+    if (phase === "completed") completed += 1;
+    if (phase === "failed" || phase === "blocked") failed = true;
+    // Workers retain their running phase while an approval is pending.
+    if (approvalStage === "human") awaitingUser += 1;
+    else if (approvalStage === "lead") awaitingLead += 1;
+    else if (phase === "running" || phase === "starting") running += 1;
   }
-  return { phases, awaitingUser, awaitingLead, completed: phases.get("completed") ?? 0 };
+  return { running, completed, failed, awaitingUser, awaitingLead, total: workers.length };
+}
+
+export function useTeamProgress(cycle: TeamView["cycle"], live: boolean): TeamWorkerProgress {
+  const { t } = useTranslation();
+  const workers = cycle?.workers ?? NO_WORKERS;
+  const counts = useMemo(() => countTeamWorkers(workers), [workers]);
+  const { running, completed, total } = counts;
+  const showRunning = live && total > 0 && (running > 0 || cycle?.phase === "running");
+  return {
+    ...counts,
+    runningLabel: showRunning ? t("teamTrack.runningCount", { count: running }) : null,
+    progressLabel: t("teamTrack.progress", { completed, total }),
+  };
 }
 
 function groupWorkers(workers: readonly TeamWorkerView[]) {
@@ -599,6 +628,7 @@ function ReviewGateProgress({ gate }: { gate: NonNullable<TeamView["cycle"]>["re
 
 function TeamProgress({
   cycle,
+  live,
   canResume,
   error,
   actionError,
@@ -607,6 +637,7 @@ function TeamProgress({
   onTabChange,
 }: {
   cycle: TeamView["cycle"];
+  live: boolean;
   canResume: boolean;
   error?: string | null;
   actionError: string | null;
@@ -615,29 +646,29 @@ function TeamProgress({
   onTabChange: TeamWorkbenchProps["onTabChange"];
 }) {
   const { t } = useTranslation();
-  const workers = cycle?.workers ?? NO_WORKERS;
-  const { awaitingUser, completed } = useMemo(() => countTeamWorkers(workers), [workers]);
+  const { awaitingUser, completed, total, runningLabel, progressLabel } = useTeamProgress(
+    cycle,
+    live,
+  );
   const gate = cycle?.reviewGate;
   const handleJumpToApprovals = useCallback(() => {
     onTabChange("live");
   }, [onTabChange]);
-  const progressRatio = workers.length > 0 ? Math.min(1, completed / workers.length) : 0;
+  const progressRatio = total > 0 ? completed / total : 0;
   const progressFillStyle = useMemo(
     () => ({ width: `${progressRatio * 100}%` as const }),
     [progressRatio],
   );
-  if (!workers.length && !gate && !canResume && !error && !actionError) return null;
+  if (!total && !gate && !canResume && !error && !actionError) return null;
   return (
     <View style={styles.statusStrip}>
-      {workers.length > 0 ? (
+      {total > 0 ? (
         <View style={styles.progressSection}>
-          <View style={styles.progressLabels}>
-            <Text style={styles.progressText}>
-              {t("teamTrack.progress", { completed, total: workers.length })}
-            </Text>
-            <View style={styles.progressTrack}>
-              <View style={[styles.progressFill, progressFillStyle]} />
-            </View>
+          <Text style={styles.progressText}>
+            {runningLabel ? `${runningLabel} · ${progressLabel}` : progressLabel}
+          </Text>
+          <View style={styles.progressTrack}>
+            <View style={[styles.progressFill, progressFillStyle]} />
           </View>
         </View>
       ) : null}
@@ -904,6 +935,7 @@ function useWorkbenchCycle(props: WorkbenchContentProps, historical: TeamView | 
     cycle,
     cyclePhase,
     isHistorical,
+    live: online && !isHistorical,
     shown,
     availableCycles: shown?.availableCycles ?? [],
   };
@@ -964,6 +996,7 @@ function TeamWorkbenchContent(props: WorkbenchContentProps) {
     shown,
     availableCycles,
     isHistorical,
+    live,
     canControl,
     canPause,
     canResume,
@@ -1075,6 +1108,7 @@ function TeamWorkbenchContent(props: WorkbenchContentProps) {
       {mode === "live" ? (
         <TeamProgress
           cycle={cycle}
+          live={live}
           canResume={canResume}
           error={error}
           actionError={actionError}
@@ -1317,19 +1351,12 @@ const styles = StyleSheet.create((theme) => ({
   progressSection: {
     gap: theme.spacing[1],
   },
-  progressLabels: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-    gap: theme.spacing[2],
-  },
   progressText: {
     color: theme.colors.foreground,
     fontSize: theme.fontSize.sm,
     fontWeight: theme.fontWeight.medium,
   },
   progressTrack: {
-    flex: 1,
     height: 4,
     borderRadius: theme.borderRadius.full,
     backgroundColor: theme.colors.surface2,

@@ -8,15 +8,17 @@ import {
   TEAM_USER_SENDER_ID,
   type TeamMessage,
   type TeamView,
-  type TeamWorkerPhase,
-  type TeamWorkerView,
 } from "@omp-desktop/protocol/agent-team";
 import { StatusRing } from "@/components/status-ring";
 import { composerPillStyles } from "@/composer/pill-styles";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import type { Theme } from "@/styles/theme";
 import type { SidebarStateBucket } from "@/utils/sidebar-agent-state";
-import { countTeamWorkers, type TeamMemberPresentation } from "./team-workbench";
+import {
+  useTeamProgress,
+  type TeamMemberPresentation,
+  type TeamWorkerProgress,
+} from "./team-workbench";
 import type { TeamConnection } from "./use-agent-team";
 import { teamWorkerDisplayName } from "./worker-name";
 
@@ -36,7 +38,6 @@ export interface TeamTrackProps {
   onToggleWorkbench: () => void;
 }
 
-const NO_WORKERS: readonly TeamWorkerView[] = [];
 const ThemedChevronDown = withUnistyles(ChevronDown);
 const ThemedUsers = withUnistyles(Users);
 const ThemedMessage = withUnistyles(MessageSquare);
@@ -46,28 +47,21 @@ const primaryIconProps = (theme: Theme) => ({ color: theme.colors.primary });
 const mutedIconProps = (theme: Theme) => ({ color: theme.colors.foregroundMuted });
 
 function resolveTeamStatus(input: {
-  awaitingUser: number;
+  progress: TeamWorkerProgress;
   awaitingReply: boolean;
   failed: boolean;
   gateBlocked: boolean;
   connection: TeamConnection;
-  phases: ReadonlyMap<TeamWorkerPhase, number>;
   selected: boolean;
   leadStarted: boolean;
-  completed: number;
-  total: number;
 }): SidebarStateBucket | null {
-  if (input.awaitingUser > 0 || input.awaitingReply) return "needs_input";
+  const { awaitingUser, running, completed, total } = input.progress;
+  if (awaitingUser > 0 || input.awaitingReply) return "needs_input";
   if (input.failed || input.gateBlocked || input.connection === "error") return "failed";
-  if (
-    input.connection === "ready" &&
-    (input.phases.has("running") ||
-      input.phases.has("starting") ||
-      (input.selected && input.leadStarted))
-  ) {
+  if (input.connection === "ready" && (running > 0 || (input.selected && input.leadStarted))) {
     return "running";
   }
-  if (input.completed > 0 && input.completed === input.total) return "attention";
+  if (completed > 0 && completed === total) return "attention";
   return null;
 }
 
@@ -99,37 +93,23 @@ function TeamStatusIndicator({ status }: { status: SidebarStateBucket | null }) 
 
 function resolveTrackLabels(input: {
   t: TFunction;
-  completed: number;
-  total: number;
+  progress: TeamWorkerProgress;
   overview: boolean;
   compact: boolean;
   connection: TeamConnection;
   status: SidebarStateBucket | null;
   failed: boolean;
   gate: NonNullable<TeamView["cycle"]>["reviewGate"];
-  awaitingUser: number;
   awaitingReply: boolean;
-  awaitingLead: number;
 }) {
-  const {
-    t,
-    completed,
-    total,
-    overview,
-    compact,
-    connection,
-    status,
-    failed,
-    gate,
-    awaitingUser,
-    awaitingReply,
-    awaitingLead,
-  } = input;
+  const { t, progress, overview, compact, connection, status, failed, gate, awaitingReply } = input;
+  const { completed, total, runningLabel, progressLabel, awaitingUser, awaitingLead } = progress;
   const connectionLabel = resolveConnectionLabel(connection, t);
-  const countLabel = total > 0 ? `${completed}/${total}` : "0";
+  const ratio = total > 0 ? `${completed}/${total}` : "0";
+  const countLabel = runningLabel ? `${runningLabel} · ${ratio}` : ratio;
   const mainLabel =
     total > 0
-      ? t("teamTrack.pillProgress", { completed, total })
+      ? `${t("teamTrack.title")} · ${countLabel}`
       : (connectionLabel ?? t("teamTrack.waiting"));
   const fullLabel = total > 0 && connectionLabel ? `${mainLabel} · ${connectionLabel}` : mainLabel;
   const title = t(overview ? "teamTrack.overview" : "teamTrack.workbenchTitle");
@@ -139,7 +119,8 @@ function resolveTrackLabels(input: {
     : t("teamTrack.approval.human");
   const accessibilityLabel = [
     title,
-    total > 0 ? t("teamTrack.progress", { completed, total }) : mainLabel,
+    total > 0 ? progressLabel : mainLabel,
+    runningLabel,
     status === "failed" && failed ? t("teamTrack.state.failed") : null,
     gate
       ? `${t("teamTrack.gate.title")}: ${t(`teamTrack.gate.state.${gate.state}`)} · ${t("teamTrack.gate.progress", gate)}`
@@ -197,7 +178,11 @@ function ActivityBadge({
     <>
       {unread > 0 || preview ? (
         <View style={styles.activity} testID="team-track-activity">
-          <ThemedMessage size={13} uniProps={unread ? primaryIconProps : mutedIconProps} />
+          <ThemedMessage
+            size={13}
+            style={styles.icon}
+            uniProps={unread ? primaryIconProps : mutedIconProps}
+          />
           {unread > 0 ? <Text style={styles.unread}>{unread}</Text> : null}
           {preview ? (
             <Text numberOfLines={1} style={[styles.preview, compact && styles.compactPreview]}>
@@ -206,7 +191,9 @@ function ActivityBadge({
           ) : null}
         </View>
       ) : null}
-      {notesChanged ? <ThemedNote size={14} uniProps={primaryIconProps} /> : null}
+      {notesChanged ? (
+        <ThemedNote size={14} style={styles.icon} uniProps={primaryIconProps} />
+      ) : null}
     </>
   );
 }
@@ -221,42 +208,39 @@ function useTrackStatus({
 }: TeamTrackProps) {
   const { t } = useTranslation();
   const cycle = view?.cycle;
-  const workers = cycle?.workers ?? NO_WORKERS;
-  const { phases, awaitingUser, awaitingLead, completed } = useMemo(
-    () => countTeamWorkers(workers),
-    [workers],
-  );
-  const failed = phases.has("failed") || phases.has("blocked") || Boolean(cycle?.error);
+  const progress = useTeamProgress(cycle ?? null, connection === "ready");
+  const failed = progress.failed || Boolean(cycle?.error);
   const gate = cycle?.reviewGate;
   const awaitingReply = cycle?.phase === "awaiting_user";
   const status = resolveTeamStatus({
-    awaitingUser,
+    progress,
     awaitingReply,
     failed,
     gateBlocked: gate?.state === "blocked",
     connection,
-    phases,
     selected,
     leadStarted: lead.startedAt !== null,
-    completed,
-    total: workers.length,
   });
   const overview = presentation === "overview";
   const { label, overviewStatus, accessibilityLabel } = resolveTrackLabels({
     t,
-    completed,
-    total: workers.length,
+    progress,
     overview,
     compact,
     connection,
     status,
     failed,
     gate,
-    awaitingUser,
     awaitingReply,
-    awaitingLead,
   });
-  return { label, overviewStatus, accessibilityLabel, status, awaitingUser, overview };
+  return {
+    label,
+    overviewStatus,
+    accessibilityLabel,
+    status,
+    awaitingUser: progress.awaitingUser,
+    overview,
+  };
 }
 
 export function TeamTrack(props: TeamTrackProps) {
@@ -292,23 +276,25 @@ export function TeamTrack(props: TeamTrackProps) {
           style={resolvePillStyle}
           testID={overview ? "team-overview" : "team-track"}
         >
-          <ThemedUsers size={15} uniProps={iconUniProps} />
+          <ThemedUsers size={15} style={styles.icon} uniProps={iconUniProps} />
           <TeamStatusIndicator status={status} />
-          <Text
-            style={[
-              composerPillStyles.label,
-              workbenchOpen ? composerPillStyles.labelActive : null,
-              overview ? styles.overviewTitle : null,
-            ]}
-            numberOfLines={1}
-          >
-            {label}
-          </Text>
           {overview ? (
-            <Text style={styles.overviewStatus} numberOfLines={1}>
-              {overviewStatus}
+            <View>
+              <Text style={styles.overviewTitle} numberOfLines={1}>
+                {label}
+              </Text>
+              <Text style={composerPillStyles.label} numberOfLines={1}>
+                {overviewStatus}
+              </Text>
+            </View>
+          ) : (
+            <Text
+              style={[composerPillStyles.label, workbenchOpen && composerPillStyles.labelActive]}
+              numberOfLines={1}
+            >
+              {label}
             </Text>
-          ) : null}
+          )}
           <ActivityBadge
             preview={preview}
             compact={compact}
@@ -321,7 +307,7 @@ export function TeamTrack(props: TeamTrackProps) {
             </View>
           ) : null}
           {overview || awaitingUser === 0 ? (
-            <EndIcon size={overview ? 15 : 13} uniProps={iconUniProps} />
+            <EndIcon size={overview ? 15 : 13} style={styles.icon} uniProps={iconUniProps} />
           ) : null}
         </Pressable>
       </TooltipTrigger>
@@ -338,20 +324,16 @@ const styles = StyleSheet.create((theme) => ({
   overviewButton: {
     minHeight: 44,
     maxWidth: "100%",
+    gap: theme.spacing[1],
+    paddingHorizontal: theme.spacing[2],
   },
   overviewTitle: {
-    flexShrink: 1,
+    fontSize: theme.fontSize.sm,
     color: theme.colors.foreground,
     fontWeight: theme.fontWeight.semibold,
   },
-  overviewStatus: {
-    flexShrink: 1,
-    paddingHorizontal: theme.spacing[2],
-    paddingVertical: theme.spacing[1],
-    borderRadius: theme.borderRadius.full,
-    backgroundColor: theme.colors.surface2,
-    color: theme.colors.foregroundMuted,
-    fontSize: theme.fontSize.sm,
+  icon: {
+    flexShrink: 0,
   },
   pillOpen: {
     borderColor: theme.colors.primary,
