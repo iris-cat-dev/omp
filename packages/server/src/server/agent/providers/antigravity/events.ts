@@ -6,6 +6,7 @@ import type {
   ToolCallTimelineItem,
 } from "../../agent-sdk-types.js";
 import { renderPromptAttachmentAsText } from "../../prompt-attachments.js";
+import { mapOmpPresentedFiles, mapOmpToolDetail } from "../omp/tool-call-mapper.js";
 
 export function promptBlocks(prompt: AgentPromptInput): ContentBlock[] {
   if (typeof prompt === "string") return [{ type: "text", text: prompt }];
@@ -131,7 +132,99 @@ export function applyToolUpdate(
   };
 }
 
-export function makeToolRows(tool: ToolCallUpdate): ToolCallTimelineItem[] {
+function objectValue(value: unknown): Record<string, unknown> | undefined {
+  if (typeof value === "string" && value.trimStart().startsWith("{")) {
+    try {
+      value = JSON.parse(value);
+    } catch {
+      return undefined;
+    }
+  }
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
+function presentImageArgs(tool: ToolCallUpdate): Record<string, unknown> | undefined {
+  if (tool.name === "call_mcp_tool" || tool.title === "call_mcp_tool") {
+    const input = objectValue(tool.rawInput);
+    const name = input?.ToolName ?? input?.toolName;
+    if (name === "present_image") return objectValue(input?.Arguments ?? input?.arguments) ?? {};
+    if (name) return undefined;
+  }
+  const imageName = /^(?:MCP Tool )?(?:[\w-]+__)?present[ _]image$/i;
+  if (imageName.test(tool.name ?? "") || imageName.test(tool.title ?? "")) {
+    return objectValue(tool.rawInput) ?? {};
+  }
+  return undefined;
+}
+
+function publishedImage(value: unknown, depth = 0): Record<string, unknown> | undefined {
+  const output = objectValue(value);
+  if (!output || output.isError === true) return undefined;
+  if (
+    output.status === "published" &&
+    typeof output.filePath === "string" &&
+    output.filePath.trim()
+  ) {
+    return output;
+  }
+  // ACP may wrap the MCP result once more under `result`.
+  if (depth === 2) return undefined;
+  return (
+    publishedImage(output.structuredContent, depth + 1) ??
+    publishedImage(output.details, depth + 1) ??
+    publishedImage(output.result, depth + 1)
+  );
+}
+
+function readPublishedImage(tool: ToolCallUpdate): Record<string, unknown> | undefined {
+  const output = publishedImage(tool.rawOutput);
+  if (output) return output;
+  for (const item of tool.content ?? []) {
+    if (item.type !== "content" || item.content.type !== "text") continue;
+    const { text } = item.content;
+    const block = publishedImage(text);
+    if (block) return block;
+    if (!text.includes("\n")) continue;
+    for (const line of text.split("\n")) {
+      const image = publishedImage(line);
+      if (image) return image;
+    }
+  }
+  return undefined;
+}
+
+export function makeToolRows(
+  tool: ToolCallUpdate,
+  options?: { imageOutputDir?: string },
+): ToolCallTimelineItem[] {
+  const failed = tool.status === "failed";
+  const status = tool.status === "completed" ? "completed" : "running";
+  const args = presentImageArgs(tool);
+  if (args && !failed) {
+    // Only a terminal result may publish. Use OMP's private cache and original-file metadata.
+    const image = status === "completed" ? readPublishedImage(tool) : undefined;
+    if (image || status === "running") {
+      const call = { kind: "unknown" as const, toolName: "present_image", args };
+      const result = image ? { details: image } : null;
+      const detail = mapOmpToolDetail(call, result, { toolCallId: tool.toolCallId, ...options });
+      const presentedFiles = mapOmpPresentedFiles(call, result, status);
+      return [
+        {
+          type: "tool_call",
+          callId: JSON.stringify([tool.toolCallId, 0]),
+          name: call.toolName,
+          status,
+          error: null,
+          detail: detail ?? mainToolDetail(tool),
+          ...(presentedFiles.length
+            ? { metadata: { presentedFiles, presentedFilesSource: "omp-present-image" } }
+            : {}),
+        },
+      ];
+    }
+  }
   const diffs = tool.content?.filter((item) => item.type === "diff") ?? [];
   const details: ToolCallDetail[] = diffs.length
     ? diffs.map((diff) => ({
@@ -141,9 +234,7 @@ export function makeToolRows(tool: ToolCallUpdate): ToolCallTimelineItem[] {
         newString: diff.newText,
       }))
     : [mainToolDetail(tool)];
-  const name = tool.title ?? tool.name ?? "Antigravity tool";
-  const failed = tool.status === "failed";
-  const status = tool.status === "completed" ? "completed" : "running";
+  const name = args ? "present_image" : (tool.title ?? tool.name ?? "Antigravity tool");
   return details.map((detail, index) =>
     Object.assign(
       {

@@ -116,7 +116,11 @@ import { stripInternalPaseoMcpServer, withRuntimePaseoMcpServer } from "./runtim
 import { resolveCreateAgentTitles } from "./create-agent-title.js";
 import { ensureAgentLoaded } from "./agent-loading.js";
 import { startAgentRun } from "./agent-prompt.js";
-import type { PaseoToolCatalog, PaseoToolCatalogFactory } from "./tools/types.js";
+import type {
+  PaseoToolCatalog,
+  PaseoToolCatalogFactory,
+  PaseoToolDefinition,
+} from "./tools/types.js";
 import { OMP_FAST_MODE_FEATURE_ID } from "./providers/omp/agent.js";
 import { isOmpRpcUiToolApproval } from "./providers/omp/rpc-ui-permission-mapper.js";
 import { inspectOmpSessionHistoryAvailability } from "./providers/omp/session-descriptor.js";
@@ -7984,17 +7988,27 @@ export class AgentManager {
         const catalog = await this.paseoToolCatalogFactory({ callerAgentId: agentId });
         let tools = catalog.tools;
         if (workflow === "team") {
+          const selected = new Map<string, PaseoToolDefinition>();
+          const image = catalog.getTool("present_image");
+          if (image) {
+            selected.set(image.name, {
+              ...image,
+              handler: (input, context) => catalog.executeTool(image.name, input, context),
+            });
+          }
           const rename = catalog.getTool("rename_workspace");
-          if (!rename) return catalogs;
-          const inputSchema = z.object({ title: z.string().trim().min(1) }).strict();
-          const currentWorkspaceRename: typeof rename = {
-            ...rename,
-            description: "Rename the current workspace.",
-            inputSchema,
-            handler: (input, context) =>
-              catalog.executeTool(rename.name, inputSchema.parse(input), context),
-          };
-          tools = new Map([[rename.name, currentWorkspaceRename]]);
+          if (rename) {
+            const inputSchema = z.object({ title: z.string().trim().min(1) }).strict();
+            selected.set(rename.name, {
+              ...rename,
+              description: "Rename the current workspace.",
+              inputSchema,
+              handler: (input, context) =>
+                catalog.executeTool(rename.name, inputSchema.parse(input), context),
+            });
+          }
+          if (!selected.size) return catalogs;
+          tools = selected;
         }
         catalogs.push({
           ...catalog,

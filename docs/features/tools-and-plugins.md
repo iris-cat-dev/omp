@@ -36,6 +36,8 @@ The always-visible entry points, when their Desktop capability is enabled, are:
 | Providers and permissions | `list_providers`, `list_models`, `list_pending_permissions`   |
 | Visual interaction        | `present_image`, `request_visual_feedback`                    |
 
+With Desktop tool injection and **Visual interaction** (`optional`) enabled, Standard Antigravity sessions and Antigravity Team leads can use `present_image` to [show a local image in chat](messages-and-media.md#images-and-previews). Workers and Reviewers cannot publish images. The native OMP Team lead's SDK allowlist does not include `present_image`; it can embed the local image in Markdown instead, which requires the original file to remain available.
+
 Other host tools remain enabled but discoverable, including sending prompts, inspecting status, updating, canceling, archiving, unloading, and deleting objects. Successful entry-point results preserve their IDs and existing guidance, then add references to available follow-up tools. Failed results do not add follow-up guidance. Automatically delivered agent results still do not require polling.
 
 For example, after `create_terminal` returns an ID, read `xd://kill_terminal` for its parameters and write `{"terminalId":"<returned ID>"}` to that URI when the task calls for closing it. The existing Eval tool bridge also reaches enabled discoverable tools. These paths use the same host handlers, input validation, cancellation, and permission boundaries as direct calls; discovery does not grant extra access. Tools disabled by Desktop capability settings are neither registered nor recommended.

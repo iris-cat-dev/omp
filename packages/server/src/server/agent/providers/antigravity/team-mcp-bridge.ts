@@ -23,13 +23,16 @@ type McpToolContext = RequestHandlerExtra<ServerRequest, ServerNotification>;
 export const ANTIGRAVITY_TEAM_MCP_SERVER_NAME = "omp_team";
 
 export const ANTIGRAVITY_DESKTOP_MCP_SERVER_NAME = "omp_desktop";
+export const ANTIGRAVITY_QR_PRESENTATION_SYSTEM_PROMPT =
+  "When login, verification, authorization or preview requires a QR scan, use present_image to share a visually verified, clear, uncropped screenshot or a locally generated QR PNG on white in chat. Do not rely on read, a file path or ASCII art alone.";
 export const ANTIGRAVITY_TEAM_REVIEWER_SYSTEM_PROMPT = `You are an independent read-only Desktop Team Reviewer running via Antigravity CLI (agy).
 Your Team review tools (team_submit_review, team_list, team_notes, team_read_mailbox, team_send_message, team_checkpoint) are exposed through the "${ANTIGRAVITY_TEAM_MCP_SERVER_NAME}" MCP server.
 Follow the <desktop_team_brief> provided in each turn. Audit the current delivery without modifying files or running destructive commands, and submit exactly one pass or block verdict with concrete evidence using team_submit_review.`;
 export const ANTIGRAVITY_TEAM_LEAD_SYSTEM_PROMPT = `You are the Desktop Team Mode leader running via Antigravity CLI (agy).
 Your Team coordination tools (team_list, team_dispatch, team_followup, team_cancel_worker, team_wait_for_user, team_finish, team_send_message, team_read_mailbox, team_notes) are exposed through the "${ANTIGRAVITY_TEAM_MCP_SERVER_NAME}" MCP server.
 Follow the <desktop_team_brief> provided in each turn. Use Desktop Team tools, not native subagents, to coordinate Team work. If you need the user's confirmation before proceeding, call team_wait_for_user and ask in your final reply. Use team_finish only for the verified final delivery.
-For team_dispatch, send an object for each assignment. Convert absolute paths from native file tools to checkout-relative write paths such as "src/index.ts" without ./, .., or trailing slashes. Send files: [] for read-only work or Reviewers.`;
+For team_dispatch, send an object for each assignment. Convert absolute paths from native file tools to checkout-relative write paths such as "src/index.ts" without ./, .., or trailing slashes. Send files: [] for read-only work or Reviewers.
+For QR scans, have Workers urgently report a clear, visually verified, uncropped screenshot path via team_send_message(to: "lead", urgent: true). Publish the screenshot or a locally generated QR PNG on white with present_image when available, otherwise embed the local image in Markdown.`;
 
 export function createAntigravityWorkflowFeature(
   value: unknown,
@@ -51,16 +54,27 @@ export function createAntigravityWorkflowFeature(
 }
 
 function toMcpToolResult(result: PaseoToolResult): CallToolResult {
-  const modelVisibleResult = addModelVisibleStructuredContent(result);
+  const { content, structuredContent, isError } = addModelVisibleStructuredContent(result);
+  const data = structuredContent as CallToolResult["structuredContent"];
+  const filePath = data?.filePath;
+  // Some ACP clients forward only text blocks, including during session/load.
+  let blocks = content;
+  if (!isError && data?.status === "published" && typeof filePath === "string" && filePath.trim()) {
+    const encodedPath = JSON.stringify(filePath);
+    if (
+      !content.some(
+        (block) =>
+          block.type === "text" &&
+          (block.text?.includes(filePath) || block.text?.includes(encodedPath)),
+      )
+    ) {
+      blocks = [...content, { type: "text", text: JSON.stringify(data) }];
+    }
+  }
   return {
-    content: modelVisibleResult.content as CallToolResult["content"],
-    ...(modelVisibleResult.structuredContent !== undefined
-      ? {
-          structuredContent:
-            modelVisibleResult.structuredContent as CallToolResult["structuredContent"],
-        }
-      : {}),
-    ...(modelVisibleResult.isError !== undefined ? { isError: modelVisibleResult.isError } : {}),
+    content: blocks as CallToolResult["content"],
+    ...(data !== undefined ? { structuredContent: data } : {}),
+    ...(isError !== undefined ? { isError } : {}),
   };
 }
 
