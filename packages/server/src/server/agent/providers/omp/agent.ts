@@ -7874,8 +7874,8 @@ export class OmpAgentClient implements AgentClient {
     }
   }
 
-  async openLocalModelGateway(): Promise<OmpLocalModelGateway> {
-    return startOmpLocalModelGateway((input) => this.startOmpRuntimeSession(input));
+  async openLocalModelGateway(signal?: AbortSignal): Promise<OmpLocalModelGateway> {
+    return startOmpLocalModelGateway((input) => this.startOmpRuntimeSession(input), signal);
   }
 
   async fetchCatalog(

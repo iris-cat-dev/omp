@@ -9,6 +9,7 @@ import { mergeOmpDesktopRpcBootstrapIntoModelsYaml } from "./agent.js";
 import { startOmpLocalModelGateway, type OmpLocalModelGatewaySource } from "./local-model-gateway.js";
 import { OmpSdkRuntime } from "./sdk-runtime.js";
 import { ompHistoryRuntimeSettings } from "./test-utils/history-sdk.js";
+import { generatePrediction } from "../antigravity/prediction.js";
 
 let root: string | undefined;
 let gateway: OmpLocalModelGatewaySource | undefined;
@@ -17,6 +18,7 @@ let upstream: http.Server | undefined;
 async function openPluginGateway(
   enabled: boolean,
   lateDiscovery = false,
+  model?: string,
 ): Promise<OmpLocalModelGatewaySource> {
   root = await fs.mkdtemp(path.join(tmpdir(), "omp-gateway-plugin-"));
   const plugin = path.join(root, ".omp", "plugins", "node_modules", "gateway-fixture");
@@ -129,7 +131,7 @@ async function openPluginGateway(
     },
   });
   gateway = await startOmpLocalModelGateway(async (input) => {
-    const session = await runtime.startSession({ ...input, cwd: root! });
+    const session = await runtime.startSession({ ...input, cwd: root!, model });
     if (lateDiscovery) {
       await session.getLocalModelGatewayPort!();
       discovery.resolve();
@@ -190,6 +192,16 @@ test.each([
       .join(""),
   ).toBe("From the local plugin");
   expect(events.find((event) => event.type === "done")?.message.stopReason).toBe("stop");
+});
+
+test("Antigravity predictions use the active OMP model without streaming a chat turn", async () => {
+  const source = await openPluginGateway(true, false, "gateway-fixture/plugin-model");
+  const result = await generatePrediction(
+    { user: "Check this", assistant: "Run the test?", signal: AbortSignal.timeout(15_000) },
+    { openLocalModelGateway: async () => source },
+    pino({ level: "silent" }),
+  );
+  expect(result).toBe("From the local plugin");
 });
 
 test("does not advertise disabled local provider plugins", async () => {

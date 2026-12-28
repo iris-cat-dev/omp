@@ -2448,7 +2448,7 @@ export const es: TranslationResources = {
       composerPrediction: {
         label: "Sugerir un mensaje de seguimiento",
         description:
-          "En los chats de OMP, pulsa Tab o la flecha derecha para añadir la sugerencia al borrador. Generar sugerencias consume tokens adicionales del modelo.",
+          "En los chats de OMP y Antigravity (agy), pulsa Tab o la flecha derecha para añadir la sugerencia al borrador. En agy, se envía el texto del último intercambio a un modelo auxiliar de OMP. Generar sugerencias consume tokens adicionales del modelo.",
       },
       terminalScrollback: {
         label: "Historial de terminal",

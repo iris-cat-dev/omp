@@ -2400,7 +2400,7 @@ export const ja: TranslationResources = {
       composerPrediction: {
         label: "次のメッセージを提案",
         description:
-          "OMP チャットでは、Tab キーまたは右矢印キーで提案を下書きに追加できます。提案の生成には追加のモデルトークンを消費します。",
+          "OMP と Antigravity（agy）のチャットでは、Tab キーまたは右矢印キーで提案を下書きに追加できます。agy では、直近の 1 往復分のテキストが OMP の補助モデルに送信されます。提案の生成には追加のモデルトークンを消費します。",
       },
       terminalScrollback: {
         label: "ターミナルスクロールバック",

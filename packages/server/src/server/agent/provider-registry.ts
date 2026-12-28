@@ -327,6 +327,7 @@ export function wrapSessionProvider(provider: AgentProvider, inner: AgentSession
       return inner.btw;
     },
     hasPendingBtw: inner.hasPendingBtw?.bind(inner),
+    predictNextMessage: inner.predictNextMessage?.bind(inner),
     run: (prompt, options) => inner.run(prompt, options),
     startTurn: (prompt, options) => inner.startTurn(prompt, options),
     subscribe: (callback) => inner.subscribe((event) => callback(mapStreamEvent(provider, event))),

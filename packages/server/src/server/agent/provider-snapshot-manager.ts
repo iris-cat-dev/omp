@@ -510,13 +510,13 @@ export class ProviderSnapshotManager {
     const diagnostic = `${baseDiagnostic}\n  Models: ${modelCount}\n  Status: ${status}`;
     return { provider, diagnostic };
   }
-  async openLocalModelGateway(): Promise<OmpLocalModelGateway> {
+  async openLocalModelGateway(signal?: AbortSignal): Promise<OmpLocalModelGateway> {
     const definition = this.providerRegistry.omp;
     if (!definition?.enabled) throw new Error("The local OMP provider is disabled");
     const client = this.ensureClient("omp", definition);
     if (!client.openLocalModelGateway)
       throw new Error("Local model forwarding requires an updated daemon");
-    return client.openLocalModelGateway();
+    return client.openLocalModelGateway(signal);
   }
 
   async getOmpProviderManagement(): Promise<OmpProviderManagement> {

@@ -2437,7 +2437,7 @@ export const fr: TranslationResources = {
       composerPrediction: {
         label: "Suggérer un message de suivi",
         description:
-          "Dans les conversations OMP, appuyez sur Tab ou sur la flèche droite pour ajouter la suggestion au brouillon. La génération de suggestions consomme des jetons supplémentaires du modèle.",
+          "Dans les conversations OMP et Antigravity (agy), appuyez sur Tab ou sur la flèche droite pour ajouter la suggestion au brouillon. Avec agy, le texte du dernier échange est envoyé à un modèle auxiliaire d’OMP. La génération de suggestions consomme des jetons supplémentaires du modèle.",
       },
       terminalScrollback: {
         label: "DéfilementTerminal",

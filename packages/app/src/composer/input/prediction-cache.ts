@@ -57,7 +57,7 @@ export class ComposerPredictionCache {
       if (message.type !== "agent_stream") return;
       const { agentId, event } = message.payload;
       const conversation = this.conversations.get(agentId);
-      if (!conversation || event.provider !== "omp") return;
+      if (!conversation || (event.provider !== "omp" && event.provider !== "antigravity")) return;
       if (invalidatesPrediction(event)) {
         this.invalidate(agentId);
       } else if (event.type === "turn_completed") {

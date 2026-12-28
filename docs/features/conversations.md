@@ -30,6 +30,8 @@ In a new conversation, select **Antigravity CLI** from the sidebar provider sele
 
 Desktop applies an explicitly chosen model and thinking level when it starts an Antigravity session, restores an unloaded conversation, or reconnects to the CLI. The model picker keeps the conversation's last known options while its runtime is unloaded.
 
+**下一条消息建议**：启用后，Antigravity 普通会话和 Team 总控会把最近一轮的用户文字（末尾 2,000 个 UTF-16 代码单元）和助手文字（末尾 4,000 个）发送给会话主机的 OMP 默认模型。该模型可能由另一家服务商提供，会产生额外用量。预测请求不带工具、附件或 Team 简报，不写入原会话。Worker 不生成建议。OMP 不可用、模型没有把握或请求超时则不显示。按 Tab 或右方向键只填入草稿，不会发送。
+
 If the CLI starts without the options needed for your selection, Desktop checks again before sending and reconnects to the same conversation once if supported. If the options are still missing, Desktop stops instead of sending your message to the CLI default. Check the host's network and proxy settings, then retry. Desktop also retries a fast model catalog error once if no response or tool call has started. It never replays a turn after a tool call.
 
 Use the approval menu beside the model picker to choose **CLI permissions** or **Auto approval**. **CLI permissions** is the default for each new conversation: `agy` decides which tools prompt, and Desktop sends back the exact option you choose. **Auto approval** starts this conversation's ACP process with [`--dangerously-skip-permissions`](https://antigravity.google/docs/ide/extensions/acp/#permissions) to skip tool confirmation prompts, including Team leader MCP prompts. Use it only in a trusted, sandboxed or disposable workspace. The selection is saved with this conversation; it does not modify `agy` settings, set a default for new conversations, or change Team Workers' permissions.

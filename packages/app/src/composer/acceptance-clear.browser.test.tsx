@@ -23,6 +23,7 @@ import { useSessionStore, type Agent } from "@/stores/session-store";
 import { i18n } from "@/i18n/i18next";
 import { createUserMessage } from "@/types/stream";
 import type { DaemonClient } from "@omp-desktop/client/internal/daemon-client";
+import { TEAM_WORKER_LABEL } from "@omp-desktop/protocol/agent-team";
 import type {
   AgentComposerPredictionOptions,
   AgentStreamEventPayload,
@@ -414,6 +415,18 @@ function fixtureAgent(now: Date): Agent {
   };
 }
 
+function teamFeatures(): Agent["features"] {
+  return [
+    {
+      id: "workflow_mode",
+      type: "select",
+      label: "Workflow",
+      value: "team",
+      options: [{ id: "team", label: "Team" }],
+    },
+  ];
+}
+
 async function showActiveTeam(provider: "antigravity" | "omp") {
   sendSettings.sendBehavior = "queue";
   const send = Promise.withResolvers<void>();
@@ -433,15 +446,7 @@ async function showActiveTeam(provider: "antigravity" | "omp") {
     provider,
     status: "running",
     activeTurn: turn,
-    features: [
-      {
-        id: "workflow_mode",
-        type: "select",
-        label: "Workflow",
-        value: "team",
-        options: [{ id: "team", label: "Team" }],
-      },
-    ],
+    features: teamFeatures(),
   };
   const store = useSessionStore.getState();
   store.initializeSession(serverId, host.client);
@@ -905,7 +910,17 @@ function setPredictionEnabled(enabled: boolean) {
   for (const notify of preferenceListeners) notify();
 }
 
-function predictionHost(supportsCurrentTurn = true) {
+function predictionHost({
+  supportsCurrentTurn = true,
+  provider = "omp",
+  team = false,
+  labels = {},
+}: {
+  supportsCurrentTurn?: boolean;
+  provider?: "omp" | "antigravity";
+  team?: boolean;
+  labels?: Agent["labels"];
+} = {}) {
   const listeners = new Map<string, Set<(message: SessionOutboundMessage) => void>>();
   const connectionListeners = new Set<() => void>();
   const responses: ((text: string | null) => void)[] = [];
@@ -953,7 +968,7 @@ function predictionHost(supportsCurrentTurn = true) {
   const store = useSessionStore.getState();
   store.initializeSession(serverId, host.client);
   const now = new Date();
-  const agent = fixtureAgent(now);
+  const agent = { ...fixtureAgent(now), provider, labels, features: team ? teamFeatures() : [] };
   store.setAgents(
     serverId,
     new Map([
@@ -993,10 +1008,7 @@ function predictionHost(supportsCurrentTurn = true) {
     },
     stream,
     complete(turnId: string, agentId = agent.id) {
-      stream(
-        { type: "turn_completed", provider: "omp", turnId, composerPrediction: true },
-        agentId,
-      );
+      stream({ type: "turn_completed", provider, turnId, composerPrediction: true }, agentId);
     },
     connect(connected: boolean) {
       client.isConnected = connected;
@@ -1020,10 +1032,15 @@ function predictionHost(supportsCurrentTurn = true) {
 const predictionGhost = () => page.getByTestId("composer-prediction");
 
 describe("Composer next-message prediction", () => {
-  it.each(["Tab", "ArrowRight"])(
-    "accepts with %s into the real editor without sending",
-    async (key) => {
-      const fixture = predictionHost();
+  it.each([
+    { provider: "omp", team: false, key: "Tab" },
+    { provider: "omp", team: false, key: "ArrowRight" },
+    { provider: "antigravity", team: false, key: "Tab" },
+    { provider: "antigravity", team: true, key: "ArrowRight" },
+  ] as const)(
+    "accepts $provider suggestions with $key without sending (Team lead: $team)",
+    async ({ provider, team, key }) => {
+      const fixture = predictionHost({ provider, team });
       setPredictionEnabled(true);
       await act(async () => root.render(<Harness agentId="agent-a" liveAgentComposer />));
       expect(fixture.generate).not.toHaveBeenCalled();
@@ -1066,6 +1083,30 @@ describe("Composer next-message prediction", () => {
       expect(submissions).toHaveLength(0);
     },
   );
+
+  it("restores Antigravity suggestions on opt-in and clears them on the next turn", async () => {
+    const fixture = predictionHost({ provider: "antigravity" });
+    await act(async () => root.render(<Harness agentId="agent-a" liveAgentComposer />));
+    act(() => fixture.complete("missed"));
+    expect(fixture.predict).not.toHaveBeenCalled();
+    await act(async () => setPredictionEnabled(true));
+    await act(async () => fixture.respond("Recovered suggestion"));
+    expect(predictionGhost().element().textContent).toBe("Recovered suggestion");
+    act(() => fixture.stream({ type: "turn_started", provider: "antigravity", turnId: "next" }));
+    await expect.element(predictionGhost()).not.toBeInTheDocument();
+    expect(textarea().value).toBe("");
+  });
+
+  it("never requests suggestions for an Antigravity Team worker", async () => {
+    const fixture = predictionHost({
+      provider: "antigravity",
+      labels: { [TEAM_WORKER_LABEL]: "lead" },
+    });
+    setPredictionEnabled(true);
+    await act(async () => root.render(<Harness agentId="agent-a" liveAgentComposer />));
+    act(() => fixture.complete("worker-turn"));
+    expect(fixture.predict).not.toHaveBeenCalled();
+  });
 
   it("does not generate while opted out, composing, or using a nonempty draft or attachments", async () => {
     const fixture = predictionHost();
@@ -1214,7 +1255,7 @@ describe("Composer next-message prediction", () => {
   );
 
   it("revalidates the known turn on older hosts without sending an unpinned request", async () => {
-    const fixture = predictionHost(false);
+    const fixture = predictionHost({ supportsCurrentTurn: false });
     setPredictionEnabled(true);
     await act(async () => root.render(<Harness agentId="agent-a" liveAgentComposer />));
     expect(fixture.predict).not.toHaveBeenCalled();

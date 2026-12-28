@@ -2375,7 +2375,7 @@ export const ar: TranslationResources = {
       composerPrediction: {
         label: "اقتراح رسالة متابعة",
         description:
-          "في محادثات OMP، اضغط Tab أو السهم الأيمن لإضافة الاقتراح إلى المسودة. يستهلك توليد الاقتراحات رموزًا إضافية من النموذج.",
+          "في محادثات OMP وAntigravity (agy)، اضغط Tab أو السهم الأيمن لإضافة الاقتراح إلى المسودة. في agy، يُرسل نص آخر تبادل للرسائل إلى نموذج مساعد من OMP. يستهلك توليد الاقتراحات رموزًا إضافية من النموذج.",
       },
       terminalScrollback: {
         label: "التمرير Terminal",

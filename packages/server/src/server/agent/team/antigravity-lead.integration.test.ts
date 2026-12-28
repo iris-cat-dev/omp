@@ -758,6 +758,18 @@ describe("Antigravity CLI (agy) as Team Leader via real stdio MCP bridge", () =>
       expect(finalView?.cycle?.summary).toBe(
         "Both Agy and GPT workers succeeded under Antigravity Lead.",
       );
+      const session = agentManager.getAgent(LEAD_ID)?.session;
+      const generate = vi.fn(async () => "Run the checks.");
+      await vi.waitFor(async () => {
+        expect(await session?.predictNextMessage?.(undefined, generate)).toMatchObject({
+          text: "Run the checks.",
+        });
+      });
+      expect(generate).toHaveBeenCalledWith({
+        user: "Coordinate both workers.",
+        assistant: "All done!",
+        signal: expect.any(AbortSignal),
+      });
       expect(await agyClient.fetchCatalog()).toEqual(leadCatalog);
     } finally {
       await mcpClient.close();

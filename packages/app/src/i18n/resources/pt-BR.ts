@@ -2436,7 +2436,7 @@ export const ptBR: TranslationResources = {
       composerPrediction: {
         label: "Sugerir uma mensagem de acompanhamento",
         description:
-          "Em conversas do OMP, pressione Tab ou a seta para a direita para adicionar a sugestão ao rascunho. Gerar sugestões consome tokens adicionais do modelo.",
+          "Em conversas do OMP e do Antigravity (agy), pressione Tab ou a seta para a direita para adicionar a sugestão ao rascunho. No agy, o texto da última troca de mensagens é enviado a um modelo auxiliar do OMP. Gerar sugestões consome tokens adicionais do modelo.",
       },
       terminalScrollback: {
         label: "Scrollback do terminal",

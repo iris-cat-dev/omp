@@ -767,6 +767,12 @@ export interface AgentBtwControls {
   history(): Promise<AgentBtwRecord[]>;
 }
 
+export type ComposerPredictionGenerator = (input: {
+  user: string;
+  assistant: string;
+  signal: AbortSignal;
+}) => Promise<string | null>;
+
 export interface AgentSession {
   readonly provider: AgentProvider;
   readonly id: string | null;
@@ -778,6 +784,7 @@ export interface AgentSession {
   /** Apply the editor's turn filter before starting any model work. */
   predictNextMessage?(
     options?: AgentComposerPredictionOptions,
+    generate?: ComposerPredictionGenerator,
   ): Promise<AgentComposerPrediction | null>;
   run(prompt: AgentPromptInput, options?: AgentRunOptions): Promise<AgentRunResult>;
   startTurn(prompt: AgentPromptInput, options?: AgentRunOptions): Promise<{ turnId: string }>;
@@ -989,7 +996,7 @@ export interface AgentClient {
   isAvailable(signal?: AbortSignal): Promise<boolean>;
   getDiagnostic?(): Promise<{ diagnostic: string }>;
   getOmpProviderManagement?(): Promise<OmpProviderManagement>;
-  openLocalModelGateway?(): Promise<OmpLocalModelGateway>;
+  openLocalModelGateway?(signal?: AbortSignal): Promise<OmpLocalModelGateway>;
   getOmpStats?(range: OmpStatsRange): Promise<OmpStatsResult>;
   consumeOmpCodexResetCredit?(
     credentialId: number,

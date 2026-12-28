@@ -2667,7 +2667,7 @@ export const en = {
       composerPrediction: {
         label: "Suggest a follow-up message",
         description:
-          "In OMP chats, press Tab or Right Arrow to add a suggestion to your draft. Generating suggestions uses extra model tokens.",
+          "In OMP and Antigravity (agy) chats, press Tab or Right Arrow to add a suggestion to your draft. For agy, the text of the latest exchange is sent to an OMP helper model. Generating suggestions uses extra model tokens.",
       },
       terminalScrollback: {
         label: "Terminal scrollback",

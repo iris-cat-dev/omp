@@ -285,6 +285,9 @@ function buildAgentStateSelector(serverId: string, agentId: string) {
     const agent = session?.agents.get(agentId) ?? session?.agentDetails.get(agentId) ?? null;
     const usage = agent?.lastUsage ?? EMPTY_AGENT_USAGE;
     const turn = selectAgentTurnPresentation(session, agentId);
+    const isNonWorkerChat =
+      (agent?.provider === "omp" || agent?.provider === "antigravity") &&
+      !agent.labels?.[TEAM_WORKER_LABEL];
     return {
       isAgentRunning: turn.isActive,
       isCancellingAgent: turn.isCancelling,
@@ -295,6 +298,7 @@ function buildAgentStateSelector(serverId: string, agentId: string) {
         agent?.lastUsageRetained === true || agent?.runtimeRetention?.state === "unloaded",
       model: agent?.model ?? null,
       provider: agent?.provider ?? null,
+      canPredict: isNonWorkerChat,
       teamSelected:
         agent?.features?.some(
           (feature) =>
@@ -303,10 +307,9 @@ function buildAgentStateSelector(serverId: string, agentId: string) {
             feature.value === "team",
         ) === true,
       teamQuotaEnabled:
-        (agent?.provider === "omp" || agent?.provider === "antigravity") &&
+        isNonWorkerChat &&
         Boolean(agent.workspaceId && !agent.archivedAt) &&
         !agent.parentAgentId &&
-        !agent.labels?.[TEAM_WORKER_LABEL] &&
         agent.features?.some(hasSelectedTeamWorkflowOption) === true,
       hostSupportsTeam: hostSupportsFeature(session?.serverInfo, "ompTeamWorkflow"),
       canPrepareRuntime:
@@ -2847,15 +2850,15 @@ function ComposerContentImpl({
                   isAttachmentPasteDisabled={attachmentsDisabled}
                   onPasteImages={handleNativePasteImages}
                   client={client}
-                  liveOmpAgentId={
+                  predictionAgentId={
                     liveAgentComposer &&
                     inputMode === "chat" &&
-                    agentState.provider === "omp" &&
+                    agentState.canPredict &&
                     isElectronRuntime()
                       ? agentId
                       : undefined
                   }
-                  liveOmpModel={agentState.model}
+                  predictionModel={agentState.model}
                   composerPredictionEnabled={appSettings.composerPrediction}
                   composerPredictionBlocked={
                     autocompleteVisible || isUploadingFile || pendingNativeImagePastes > 0

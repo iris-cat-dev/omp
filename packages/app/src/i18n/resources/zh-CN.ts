@@ -2562,7 +2562,7 @@ export const zhCN: TranslationResources = {
       composerPrediction: {
         label: "建议下一条消息",
         description:
-          "在 OMP 对话中，按 Tab 或右方向键将建议填入草稿。生成建议会额外消耗模型 Token。",
+          "在 OMP 和 Antigravity（agy）对话中，按 Tab 或右方向键将建议填入草稿。agy 会将最近一轮对话的文字发送给 OMP 辅助模型生成建议。生成建议会额外消耗模型 Token。",
       },
       terminalScrollback: {
         label: "终端回滚",
