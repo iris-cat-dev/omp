@@ -10,6 +10,11 @@ import type { OmpRuntimeSession, OmpStartSessionInput } from "./runtime.js";
 import { resolveOmpRuntimeHelperPath } from "./sdk-host-command.js";
 import { projectOmpLocalModelCatalog } from "./local-model-catalog.js";
 
+export interface OmpLocalModelGatewayOptions {
+  scope?: "catalog" | "prediction";
+  signal?: AbortSignal;
+}
+
 export interface OmpLocalModelGateway {
   models: LocalModel[];
   completeText(systemPrompt: string, text: string, signal: AbortSignal): Promise<Response>;
@@ -54,7 +59,7 @@ const WIRE_OPTIONS: Record<string, true> = {
 /** One tool-free native host per source connection; closing it cancels every upstream request. */
 export async function startOmpLocalModelGateway(
   startSession: (input: OmpStartSessionInput) => Promise<OmpRuntimeSession>,
-  signal?: AbortSignal,
+  { scope = "catalog", signal }: OmpLocalModelGatewayOptions = {},
 ): Promise<OmpLocalModelGatewaySource> {
   const token = randomUUID();
   signal?.throwIfAborted();
@@ -88,7 +93,10 @@ export async function startOmpLocalModelGateway(
     if (!runtime.getLocalModelGatewayPort)
       throw new Error("Local models require an updated OMP runtime");
     const port = await runtime.getLocalModelGatewayPort();
-    const catalog = await runtime.getAvailableModels();
+    // Discovery can wait for unrelated providers. A prediction needs only the active model.
+    const active = scope === "prediction" ? (await runtime.getState()).model : undefined;
+    if (scope === "prediction" && !active) throw new Error("No default OMP model");
+    const catalog = active ? [active] : await runtime.getAvailableModels();
     signal?.throwIfAborted();
     const models = projectOmpLocalModelCatalog(catalog);
     const allowed = new Set(models.map((model) => `${model.provider}/${model.id}`));
@@ -106,7 +114,8 @@ export async function startOmpLocalModelGateway(
       const serialized = JSON.stringify({ ...body, options, stream });
       if (Buffer.byteLength(serialized) > LOCAL_MODEL_MAX_REQUEST_BYTES)
         throw new Error("Local model request is too large");
-      return fetch(`http://127.0.0.1:${port}/v1/pi/stream`, {
+      const endpoint = stream ? "stream" : "prediction";
+      return fetch(`http://127.0.0.1:${port}/v1/pi/${endpoint}`, {
         method: "POST",
         headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
         body: serialized,
@@ -119,7 +128,7 @@ export async function startOmpLocalModelGateway(
       launchConfig: { baseUrl: `http://127.0.0.1:${port}`, token },
       request: (input, requestSignal) => send(input, true, requestSignal),
       async completeText(systemPrompt, text, requestSignal) {
-        const { model } = await runtime.getState();
+        const model = active ?? (await runtime.getState()).model;
         requestSignal.throwIfAborted();
         if (!model) throw new Error("No default OMP model");
         return send(

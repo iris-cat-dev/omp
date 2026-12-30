@@ -418,7 +418,6 @@ class AntigravitySession implements AgentSession {
   #opening: Promise<AcpProcess> | undefined;
   #turn: Turn | undefined;
   #prediction?: ComposerPrediction;
-  #lastTeamUser?: string;
   #options: SessionConfigOption[] = [];
   #modelViaLegacySetModel = false;
   #proxyDirty = false;
@@ -1011,7 +1010,7 @@ class AntigravitySession implements AgentSession {
       options?.sourceKind === "service" &&
       options.desktopTeamTicket
     ) {
-      return this.#lastTeamUser;
+      return options.desktopTeamPredictionUser;
     }
     if (options?.sourceKind && options.sourceKind !== "user") return undefined;
     return text.slice(-2000);
@@ -1038,7 +1037,6 @@ class AntigravitySession implements AgentSession {
       : rawBlocks;
     const submission = captureLocalSubmission(prompt, options?.clientMessageId ?? null);
     const predictionUser = this.#predictionInput(submission.text, options);
-    this.#lastTeamUser = this.#workflowMode === "team" ? predictionUser : undefined;
     const turn: Turn = {
       id: randomUUID(),
       predictionUser,

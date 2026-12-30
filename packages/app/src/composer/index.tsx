@@ -62,6 +62,7 @@ import {
   type ComposerKeyPressEvent,
   type MessageInputRef,
 } from "./input/input";
+import { clearDisabledComposerPredictions } from "./input/prediction-cache";
 import type { ComposerSendStatus, ImageAttachment, MessagePayload } from "./types";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import type { DraftCommandConfig } from "@/hooks/use-agent-commands-query";
@@ -1130,6 +1131,15 @@ function ComposerContentImpl({
   const agentInterruptKeys = useShortcutKeys("agent-interrupt");
 
   const { settings: appSettings } = useAppSettings();
+  useLayoutEffect(() => {
+    if (client) {
+      clearDisabledComposerPredictions(
+        client,
+        appSettings.composerPrediction,
+        appSettings.antigravityComposerPrediction,
+      );
+    }
+  }, [client, appSettings.composerPrediction, appSettings.antigravityComposerPrediction]);
 
   const agentState = useSessionStore(useShallow(buildAgentStateSelector(serverId, agentId)));
   const { teamSelected, isAgentRunning, isCancellingAgent } = agentState;
@@ -2858,8 +2868,13 @@ function ComposerContentImpl({
                       ? agentId
                       : undefined
                   }
+                  predictionProvider={agentState.provider === "antigravity" ? "antigravity" : "omp"}
                   predictionModel={agentState.model}
-                  composerPredictionEnabled={appSettings.composerPrediction}
+                  composerPredictionEnabled={
+                    agentState.provider === "antigravity"
+                      ? appSettings.antigravityComposerPrediction
+                      : appSettings.composerPrediction
+                  }
                   composerPredictionBlocked={
                     autocompleteVisible || isUploadingFile || pendingNativeImagePastes > 0
                   }

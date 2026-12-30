@@ -32,7 +32,7 @@ export async function generatePrediction(
   let stage = "gateway";
   try {
     signal.throwIfAborted();
-    const gateway = await providers.openLocalModelGateway(signal);
+    const gateway = await providers.openLocalModelGateway({ scope: "prediction", signal });
     try {
       signal.throwIfAborted();
       stage = "inference";

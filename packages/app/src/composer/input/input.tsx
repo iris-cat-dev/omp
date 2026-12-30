@@ -125,6 +125,7 @@ export interface MessageInputProps {
   onPasteImages?: (files: readonly NativePastedFile[]) => void;
   client: DaemonClient | null;
   predictionAgentId?: string;
+  predictionProvider?: "omp" | "antigravity";
   predictionModel?: string | null;
   composerPredictionEnabled?: boolean;
   composerPredictionBlocked?: boolean;
@@ -1050,6 +1051,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     } = useComposerPrediction({
       client,
       agentId: props.predictionAgentId,
+      provider: props.predictionProvider,
       model: props.predictionModel,
       ...prediction,
       readOnly,

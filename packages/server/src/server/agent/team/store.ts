@@ -81,6 +81,8 @@ const cycleSchema = z
   .object({
     number: z.int().positive(),
     objective: z.string(),
+    // Only the latest direct Antigravity lead submission, never an ACP replay or Team brief.
+    predictionUser: z.string().max(2000).optional(),
     phase: TeamPhaseSchema,
     error: z.string().nullable(),
     workers: z.array(workerSchema).max(64),
@@ -232,6 +234,10 @@ export class TeamStore {
       const previous = state.cycle;
       const previousNumber = previous?.number ?? 0;
       if (!update(state)) return { state, changed: false };
+      const cycle = state.cycle;
+      if (cycle && ["ready", "stopped", "completed"].includes(cycle.phase)) {
+        delete cycle.predictionUser;
+      }
       const dir = this.directory(leadId);
       if (state.cycle?.number !== previous?.number) {
         if (state.cycle?.number !== previousNumber + 1)

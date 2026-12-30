@@ -45,7 +45,10 @@ import {
 } from "./providers/diagnostic-utils.js";
 import type { MutableDaemonConfig } from "../daemon-config-store.js";
 import type { LocalModelBridge } from "../local-model-bridge.js";
-import type { OmpLocalModelGateway } from "./providers/omp/local-model-gateway.js";
+import type {
+  OmpLocalModelGateway,
+  OmpLocalModelGatewayOptions,
+} from "./providers/omp/local-model-gateway.js";
 import type {
   HubExecutionAgentValidationIssue,
   OmpCustomProviderInput,
@@ -510,13 +513,15 @@ export class ProviderSnapshotManager {
     const diagnostic = `${baseDiagnostic}\n  Models: ${modelCount}\n  Status: ${status}`;
     return { provider, diagnostic };
   }
-  async openLocalModelGateway(signal?: AbortSignal): Promise<OmpLocalModelGateway> {
+  async openLocalModelGateway(
+    options?: OmpLocalModelGatewayOptions,
+  ): Promise<OmpLocalModelGateway> {
     const definition = this.providerRegistry.omp;
     if (!definition?.enabled) throw new Error("The local OMP provider is disabled");
     const client = this.ensureClient("omp", definition);
     if (!client.openLocalModelGateway)
       throw new Error("Local model forwarding requires an updated daemon");
-    return client.openLocalModelGateway(signal);
+    return client.openLocalModelGateway(options);
   }
 
   async getOmpProviderManagement(): Promise<OmpProviderManagement> {

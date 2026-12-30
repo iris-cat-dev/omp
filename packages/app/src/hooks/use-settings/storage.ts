@@ -78,6 +78,7 @@ export interface AppSettings {
   language: AppLanguage;
   sendBehavior: SendBehavior;
   composerPrediction: boolean;
+  antigravityComposerPrediction: boolean;
   /** Relay used when adding a host; users may clear it to trust each pairing offer. */
   relayServerAddress: string;
   relayServerHistory: string[];
@@ -127,6 +128,7 @@ const StoredAppSettingsSchema = z.strictObject({
     .optional(),
   sendBehavior: z.enum(["interrupt", "steer", "queue"]).optional(),
   composerPrediction: z.boolean().optional(),
+  antigravityComposerPrediction: z.boolean().optional(),
   // COMPAT(serviceUrlBehavior): tolerate any retired value without invalidating other settings.
   serviceUrlBehavior: z.unknown().optional(),
   relayServerAddress: z.string().optional(),
@@ -178,6 +180,7 @@ export const DEFAULT_CLIENT_SETTINGS: AppSettings = {
   language: "system",
   sendBehavior: "steer",
   composerPrediction: true,
+  antigravityComposerPrediction: false,
   relayServerAddress: DEFAULT_RELAY_SERVER_ADDRESS,
   relayServerHistory: [DEFAULT_RELAY_SERVER_ADDRESS],
   terminalScrollbackLines: DEFAULT_TERMINAL_SCROLLBACK_LINES,
@@ -407,6 +410,9 @@ function pickBooleanAppSettings(stored: StoredAppSettings): Partial<AppSettings>
   const result: Partial<AppSettings> = {};
   if (typeof stored.composerPrediction === "boolean") {
     result.composerPrediction = stored.composerPrediction;
+  }
+  if (typeof stored.antigravityComposerPrediction === "boolean") {
+    result.antigravityComposerPrediction = stored.antigravityComposerPrediction;
   }
   if (typeof stored.useLegacyTerminalRenderer === "boolean") {
     result.useLegacyTerminalRenderer = stored.useLegacyTerminalRenderer;

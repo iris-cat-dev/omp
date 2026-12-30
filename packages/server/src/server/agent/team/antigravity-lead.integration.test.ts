@@ -418,6 +418,60 @@ describe("Antigravity CLI (agy) as Team Leader via real stdio MCP bridge", () =>
     expect(acpSessions.at(-1)?.newRequest.mcpServers).toEqual([]);
   });
 
+  test("a reloaded lead predicts from the latest user text, not ACP history or the review prompt", async () => {
+    const setup: TeamSetup = {
+      workers: [{ id: INHERIT_PROFILE_ID, name: "Reader", provider: "antigravity", modelId: null }],
+      modelRouting: "manual",
+    };
+    await agentManager.createAgent(
+      {
+        provider: "antigravity",
+        cwd: root,
+        featureValues: { workflow_mode: "team", team_setup: setup },
+      },
+      LEAD_ID,
+      { workspaceId: WORKSPACE_ID, persistSession: true, sourceKind: "user" },
+    );
+    const lead = acpSessions[0]!;
+    const initial = agentManager.runAgent(LEAD_ID, "Read everything.", { sourceKind: "user" });
+    await vi.waitFor(() => expect(lead.prompts).toHaveLength(1));
+    await teamService.dispatch(LEAD_ID, [
+      {
+        key: "read",
+        name: "Reader",
+        assignment: "Read the notes.",
+        dependsOn: [],
+        files: [],
+        readOnly: true,
+      },
+    ]);
+    lead.prompts[0]!.finish("Dispatched.");
+    await initial;
+    await vi.waitFor(() => expect(acpSessions[1]?.prompts).toHaveLength(1));
+    const update = agentManager.runAgent(LEAD_ID, "Only report blockers.", { sourceKind: "user" });
+    await vi.waitFor(() => expect(lead.prompts).toHaveLength(2));
+    lead.prompts[1]!.finish("Understood.");
+    await update;
+    await agentManager.closeAgent(LEAD_ID, { teamCleanup: true });
+    acpSessions[1]!.prompts[0]!.finish("Private worker report.");
+    await vi.waitFor(() => expect(lead.prompts).toHaveLength(3));
+    expect(reopened.some((request) => request.sessionId === lead.sessionId)).toBe(true);
+    await teamService.finish(LEAD_ID, "Review complete.");
+    lead.prompts[2]!.finish("No blockers.");
+    const generate = vi.fn(async () => "Show the checks.");
+    await vi.waitFor(async () => {
+      const session = agentManager.getAgent(LEAD_ID)?.session;
+      expect(await session?.predictNextMessage?.(undefined, generate)).toMatchObject({
+        text: "Show the checks.",
+      });
+    });
+    expect(generate).toHaveBeenCalledWith({
+      user: "Only report blockers.",
+      assistant: "No blockers.",
+      signal: expect.any(AbortSignal),
+    });
+  });
+
   async function startWorkerAndUnload(modelId: string | null) {
     const setup: TeamSetup = {
       workers: [{ id: INHERIT_PROFILE_ID, name: "Reader", provider: "antigravity", modelId }],

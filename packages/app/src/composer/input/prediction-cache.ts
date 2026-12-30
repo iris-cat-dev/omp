@@ -9,6 +9,7 @@ interface PendingPrediction {
 }
 
 interface ConversationPrediction {
+  provider: "omp" | "antigravity";
   model: string | null | undefined;
   turnId?: string;
   text: string | null;
@@ -39,6 +40,16 @@ function invalidatesPrediction(event: AgentStreamEventPayload): boolean {
 // Client identity scopes hosts; cached results never retain an editor or a DOM node.
 const caches = new WeakMap<DaemonClient, ComposerPredictionCache>();
 
+export function clearDisabledComposerPredictions(
+  client: DaemonClient,
+  omp: boolean,
+  antigravity: boolean,
+): void {
+  const cache = caches.get(client);
+  if (!omp) cache?.clear("omp");
+  if (!antigravity) cache?.clear("antigravity");
+}
+
 export function getComposerPredictionCache(client: DaemonClient): ComposerPredictionCache {
   let cache = caches.get(client);
   if (!cache) {
@@ -57,7 +68,7 @@ export class ComposerPredictionCache {
       if (message.type !== "agent_stream") return;
       const { agentId, event } = message.payload;
       const conversation = this.conversations.get(agentId);
-      if (!conversation || (event.provider !== "omp" && event.provider !== "antigravity")) return;
+      if (!conversation || event.provider !== conversation.provider) return;
       if (invalidatesPrediction(event)) {
         this.invalidate(agentId);
       } else if (event.type === "turn_completed") {
@@ -67,6 +78,7 @@ export class ComposerPredictionCache {
         }
         if (conversation.turnId === event.turnId) return;
         this.conversations.set(agentId, {
+          provider: conversation.provider,
           model: conversation.model,
           turnId: event.turnId,
           text: null,
@@ -98,12 +110,13 @@ export class ComposerPredictionCache {
 
   subscribe(
     agentId: string,
+    provider: ConversationPrediction["provider"],
     model: string | null | undefined,
     listener: (change: PredictionChange) => void,
   ) {
     const conversation = this.conversations.get(agentId);
-    if (!conversation) {
-      this.conversations.set(agentId, { model, text: null, dismissed: false });
+    if (!conversation || conversation.provider !== provider) {
+      this.conversations.set(agentId, { provider, model, text: null, dismissed: false });
     } else if (conversation.model !== model) {
       conversation.model = model;
       this.invalidate(agentId);
@@ -194,8 +207,10 @@ export class ComposerPredictionCache {
     this.notify(agentId, "change");
   }
 
-  clear(): void {
-    for (const agentId of this.conversations.keys()) this.invalidate(agentId);
+  clear(provider?: ConversationPrediction["provider"]): void {
+    for (const [agentId, conversation] of this.conversations) {
+      if (!provider || conversation.provider === provider) this.invalidate(agentId);
+    }
   }
 
   private remove(agentId: string): void {

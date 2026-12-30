@@ -38,6 +38,7 @@ const { storage, reevaluateQueue, sendSettings, host, preferenceListeners } = vi
   sendSettings: {
     sendBehavior: "interrupt" as "interrupt" | "steer" | "queue",
     composerPrediction: false,
+    antigravityComposerPrediction: false,
   },
   preferenceListeners: new Set<() => void>(),
   host: { client: null as DaemonClient | null, desktop: false },
@@ -94,6 +95,10 @@ vi.mock("@/hooks/use-settings", () => {
         composerPrediction: React.useSyncExternalStore(
           subscribe,
           () => sendSettings.composerPrediction,
+        ),
+        antigravityComposerPrediction: React.useSyncExternalStore(
+          subscribe,
+          () => sendSettings.antigravityComposerPrediction,
         ),
       },
     }),
@@ -289,6 +294,7 @@ beforeEach(async () => {
   storage.clear();
   sendSettings.sendBehavior = "interrupt";
   sendSettings.composerPrediction = false;
+  sendSettings.antigravityComposerPrediction = false;
   host.client = null;
   host.desktop = false;
   submissions = [];
@@ -905,8 +911,9 @@ describe("Composer parent acceptance and deferred draft publication", () => {
   });
 });
 
-function setPredictionEnabled(enabled: boolean) {
-  sendSettings.composerPrediction = enabled;
+function setPredictionEnabled(enabled: boolean, provider: "omp" | "antigravity" = "omp") {
+  if (provider === "antigravity") sendSettings.antigravityComposerPrediction = enabled;
+  else sendSettings.composerPrediction = enabled;
   for (const notify of preferenceListeners) notify();
 }
 
@@ -1041,7 +1048,7 @@ describe("Composer next-message prediction", () => {
     "accepts $provider suggestions with $key without sending (Team lead: $team)",
     async ({ provider, team, key }) => {
       const fixture = predictionHost({ provider, team });
-      setPredictionEnabled(true);
+      setPredictionEnabled(true, provider);
       await act(async () => root.render(<Harness agentId="agent-a" liveAgentComposer />));
       expect(fixture.generate).not.toHaveBeenCalled();
       const suggestion = "Please include a timeline.\nList any risks.\nShow the test command.";
@@ -1086,15 +1093,20 @@ describe("Composer next-message prediction", () => {
 
   it("restores Antigravity suggestions on opt-in and clears them on the next turn", async () => {
     const fixture = predictionHost({ provider: "antigravity" });
+    setPredictionEnabled(true, "omp");
     await act(async () => root.render(<Harness agentId="agent-a" liveAgentComposer />));
     act(() => fixture.complete("missed"));
     expect(fixture.predict).not.toHaveBeenCalled();
-    await act(async () => setPredictionEnabled(true));
+    await act(async () => setPredictionEnabled(true, "antigravity"));
     await act(async () => fixture.respond("Recovered suggestion"));
     expect(predictionGhost().element().textContent).toBe("Recovered suggestion");
     act(() => fixture.stream({ type: "turn_started", provider: "antigravity", turnId: "next" }));
     await expect.element(predictionGhost()).not.toBeInTheDocument();
     expect(textarea().value).toBe("");
+    await act(async () => setPredictionEnabled(false, "antigravity"));
+    fixture.predict.mockClear();
+    act(() => fixture.complete("after-opt-out"));
+    expect(fixture.predict).not.toHaveBeenCalled();
   });
 
   it("never requests suggestions for an Antigravity Team worker", async () => {
@@ -1102,7 +1114,7 @@ describe("Composer next-message prediction", () => {
       provider: "antigravity",
       labels: { [TEAM_WORKER_LABEL]: "lead" },
     });
-    setPredictionEnabled(true);
+    setPredictionEnabled(true, "antigravity");
     await act(async () => root.render(<Harness agentId="agent-a" liveAgentComposer />));
     act(() => fixture.complete("worker-turn"));
     expect(fixture.predict).not.toHaveBeenCalled();

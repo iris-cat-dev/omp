@@ -30,7 +30,9 @@ In a new conversation, select **Antigravity CLI** from the sidebar provider sele
 
 Desktop applies an explicitly chosen model and thinking level when it starts an Antigravity session, restores an unloaded conversation, or reconnects to the CLI. The model picker keeps the conversation's last known options while its runtime is unloaded.
 
-**下一条消息建议**：启用后，Antigravity 普通会话和 Team 总控会把最近一轮的用户文字（末尾 2,000 个 UTF-16 代码单元）和助手文字（末尾 4,000 个）发送给会话主机的 OMP 默认模型。该模型可能由另一家服务商提供，会产生额外用量。预测请求不带工具、附件或 Team 简报，不写入原会话。Worker 不生成建议。OMP 不可用、模型没有把握或请求超时则不显示。按 Tab 或右方向键只填入草稿，不会发送。
+**Follow-up suggestions** are off by default in Antigravity. The OMP suggestion setting does not enable them. Turn on **Suggest follow-ups in Antigravity** in Desktop chat settings to send the last 2,000 UTF-16 code units of user text and the last 4,000 of the assistant reply to the conversation host's default OMP model. A different provider may process this text and charge for the extra tokens. With an empty draft, press **Enter** to send the suggestion or **Tab** or **Right Arrow** to edit it first.
+
+Only regular chats and Team leads can request suggestions. For automatic reviews after a reload, the host retains the latest direct user text (up to 2,000 UTF-16 code units) in the active Team cycle, even when suggestions are off. It clears this field when the cycle ends. The prediction request excludes attachments, tool results, and Team briefs. It uses no tools, does not append to the conversation, and bypasses SDK diagnostic logs and HTTP dumps. If the private gateway is unavailable, the model declines, or the request times out, Desktop shows no suggestion.
 
 If the CLI starts without the options needed for your selection, Desktop checks again before sending and reconnects to the same conversation once if supported. If the options are still missing, Desktop stops instead of sending your message to the CLI default. Check the host's network and proxy settings, then retry. Desktop also retries a fast model catalog error once if no response or tool call has started. It never replays a turn after a tool call.
 

@@ -423,7 +423,8 @@ export class TeamService {
     token: string,
     objective: string,
     options?: AgentRunOptions,
-  ): Promise<{ brief: string; accountId?: string }> {
+    predictionUser?: string,
+  ): Promise<{ brief: string; accountId?: string; predictionUser?: string }> {
     const review = this.reviews.get(leadId);
     const isReview = review !== undefined && options?.desktopTeamTicket === review;
     let isCollaboration = false;
@@ -459,13 +460,15 @@ export class TeamService {
       if (cycle && canContinueCycle(cycle, draft.setup)) {
         const awaitingUser = cycle.phase !== "running";
         isCollaboration = true;
+        const userChanged = cycle.predictionUser !== predictionUser;
+        cycle.predictionUser = predictionUser;
         brief += this.collaborationBrief(cycle);
         if (awaitingUser) {
           cycle.phase = "running";
           cycle.error = null;
         }
         const notice = notifications(cycle, leadId);
-        if (!notice) return awaitingUser;
+        if (!notice) return awaitingUser || userChanged;
         recordNotifications(cycle, notice.cursor);
         return true;
       }
@@ -475,6 +478,7 @@ export class TeamService {
         );
       }
       draft.cycle = newTeamCycle((cycle?.number ?? 0) + 1, shorten(objective, 8192));
+      if (predictionUser) draft.cycle.predictionUser = predictionUser;
       if (draft.setup.reviewGate) draft.cycle.reviewGate = true;
       return true;
     });
@@ -508,6 +512,7 @@ export class TeamService {
     return {
       brief: `${brief}\nDispatch configuration (JSON data): ${dispatchConfiguration}`,
       accountId: state.setup.leadAccountId,
+      ...(isReview && { predictionUser: state.cycle!.predictionUser }),
     };
   }
 

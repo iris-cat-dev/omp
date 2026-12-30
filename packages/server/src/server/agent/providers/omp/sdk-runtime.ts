@@ -215,7 +215,7 @@ export class OmpSdkRuntime implements OmpRuntime {
               env: { ...input.env, ...sourceInput.env },
               proxyPolicy: input.proxyPolicy,
             }),
-          input.signal,
+          { signal: input.signal },
         );
         if (
           input.model &&

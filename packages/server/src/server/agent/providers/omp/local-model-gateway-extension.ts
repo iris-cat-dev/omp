@@ -77,9 +77,13 @@ export default function localModelGateway(pi: GatewayExtensionApi): void {
         if (request.method === "GET" && pathname === "/models") {
           return Response.json(projectOmpLocalModelCatalog(registry.getAvailable()), { headers: { "cache-control": "no-store" } });
         }
-        if (request.method !== "POST" || pathname !== "/v1/pi/stream") {
+        const prediction = pathname === "/v1/pi/prediction";
+        if (request.method !== "POST" || (!prediction && pathname !== "/v1/pi/stream")) {
           return new Response(null, { status: 404 });
         }
+        // Never fall back to a route that may log or persist the exchange on older SDKs.
+        const route = prediction ? router.routePrivate : router.route;
+        if (!route) return new Response(null, { status: 503 });
         const declaredLength = Number(request.headers.get("content-length") ?? 0);
         if (declaredLength > MAX_REQUEST_BYTES) return new Response(null, { status: 413 });
         try {
@@ -103,8 +107,8 @@ export default function localModelGateway(pi: GatewayExtensionApi): void {
             bytes.set(chunk, offset);
             offset += chunk.byteLength;
           }
-          return await router.route(
-            new Request(request.url, {
+          return await route(
+            new Request(new URL("/v1/pi/stream", request.url), {
               method: "POST",
               headers: { "content-type": "application/json" },
               body: bytes,

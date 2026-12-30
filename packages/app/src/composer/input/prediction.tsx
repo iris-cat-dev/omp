@@ -14,6 +14,7 @@ import type { EditingTextInputHandle } from "@/components/ui/text-input";
 interface PredictionOptions {
   client: DaemonClient | null;
   agentId: string | undefined;
+  provider: "omp" | "antigravity" | undefined;
   model: string | null | undefined;
   enabled: boolean;
   active: boolean;
@@ -41,6 +42,7 @@ function prefixAtEnd(textarea: HTMLTextAreaElement, suggestion: string): string 
 export function useComposerPrediction({
   client,
   agentId,
+  provider,
   enabled,
   active,
   blocked,
@@ -61,10 +63,6 @@ export function useComposerPrediction({
     blockedRef.current = blocked;
     if (blocked) invalidate();
   }, [blocked, invalidate]);
-
-  useLayoutEffect(() => {
-    if (!enabled && agentId) cacheRef.current?.clear();
-  }, [agentId, enabled]);
 
   // Watch composition independently of opt-in: enabling the setting cannot make
   // an already-active IME session look like an empty editor.
@@ -90,7 +88,7 @@ export function useComposerPrediction({
 
   useLayoutEffect(() => {
     setGhost(null);
-    if (!enabled || !client || !agentId || readOnly) return;
+    if (!enabled || !client || !agentId || !provider || readOnly) return;
     const textarea = textInputRef.current?.getNativeRef();
     if (!(textarea instanceof HTMLTextAreaElement)) return;
     const cache = getComposerPredictionCache(client);
@@ -128,7 +126,7 @@ export function useComposerPrediction({
         invalidate();
       }
     };
-    const unsubscribe = cache.subscribe(agentId, model, (change) => {
+    const unsubscribe = cache.subscribe(agentId, provider, model, (change) => {
       if (change === "restore") {
         restore();
       } else if (change === "completion") {
@@ -156,7 +154,7 @@ export function useComposerPrediction({
       textarea.removeEventListener("selectionchange", updateGhost);
       textarea.ownerDocument.removeEventListener("visibilitychange", restore);
     };
-  }, [active, agentId, client, enabled, invalidate, model, readOnly, textInputRef]);
+  }, [active, agentId, client, enabled, invalidate, model, provider, readOnly, textInputRef]);
 
   function getAcceptableText(): string | null {
     if (
