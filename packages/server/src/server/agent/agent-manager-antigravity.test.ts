@@ -17,6 +17,7 @@ import { ensureAgentLoaded } from "./agent-loading.js";
 import { AgentManager } from "./agent-manager.js";
 import { buildStoredAgentPayload } from "./agent-projections.js";
 import { AgentStorage } from "./agent-storage.js";
+import type { AgentStreamEvent, ComposerPredictionGenerator } from "./agent-sdk-types.js";
 import {
   listAgyModels,
   openAcpProcess,
@@ -151,6 +152,106 @@ afterEach(async () => {
     await closeAgentAndFlush();
   } finally {
     await rm(root, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+  }
+});
+
+test.each(["standard", "team", "reviewer", "worker"] as const)(
+  "filters and shares lazy Antigravity composer predictions: %s",
+  async (role) => {
+    const session = await new AntigravityAgentClient().createSession(
+      {
+        provider: "antigravity",
+        cwd: root,
+        featureValues: { workflow_mode: role === "team" ? "team" : "standard" },
+      },
+      role === "standard"
+        ? undefined
+        : {
+            desktopTeam: {
+              available: true,
+              worker: role === "team" ? undefined : { readOnly: role === "reviewer" },
+              tools: { tools: new Map(), getTool: vi.fn(), executeTool: vi.fn() },
+            },
+          },
+    );
+    const completed: Extract<AgentStreamEvent, { type: "turn_completed" }>[] = [];
+    session.subscribe((event) => {
+      if (event.type === "turn_completed") completed.push(event);
+    });
+    const pending = Promise.withResolvers<string>();
+    const generate = vi.fn<ComposerPredictionGenerator>(() => pending.promise);
+    try {
+      await expect(session.predictNextMessage!(undefined, generate)).resolves.toBeNull();
+      await session.run("Run checks", { desktopTeamBrief: "Private Team context" });
+      const turnId = completed[0]?.turnId;
+      if (!turnId) throw new Error("Missing completed turn");
+      if (role === "worker" || role === "reviewer") {
+        expect(completed[0]?.composerPrediction).toBeUndefined();
+        await expect(session.predictNextMessage!(undefined, generate)).resolves.toBeNull();
+        expect(generate).not.toHaveBeenCalled();
+        return;
+      }
+      expect(completed[0]?.composerPrediction).toBe(true);
+      await expect(session.predictNextMessage!()).resolves.toBeNull();
+      await expect(session.predictNextMessage!({ turnId: "other" }, generate)).resolves.toBeNull();
+      await expect(
+        session.predictNextMessage!({ excludeTurnId: turnId }, generate),
+      ).resolves.toBeNull();
+      expect(generate).not.toHaveBeenCalled();
+      const current = session.predictNextMessage!(undefined, generate);
+      const pinned = session.predictNextMessage!({ turnId }, generate);
+      expect(generate).toHaveBeenCalledWith({
+        user: "Run checks",
+        assistant: "Continued the original conversation",
+        signal: expect.any(AbortSignal),
+      });
+      pending.resolve("Explain the result");
+      const result = { turnId, text: "Explain the result" };
+      await expect(current).resolves.toEqual(result);
+      await expect(pinned).resolves.toEqual(result);
+      await expect(session.predictNextMessage!(undefined, generate)).resolves.toEqual(result);
+      expect(generate).toHaveBeenCalledOnce();
+    } finally {
+      await session.close();
+    }
+  },
+);
+
+test("never generates a prediction for an Antigravity history reader", async () => {
+  const session = await new AntigravityAgentClient().resumeSession(
+    { provider: "antigravity", sessionId: NATIVE_SESSION_ID },
+    { cwd: root },
+    undefined,
+    { purpose: "history" },
+  );
+  const generate = vi.fn<ComposerPredictionGenerator>();
+  try {
+    await expect(session.predictNextMessage!(undefined, generate)).resolves.toBeNull();
+    expect(generate).not.toHaveBeenCalled();
+  } finally {
+    await session.close();
+  }
+});
+
+test.each(["turn", "close"])("aborts an Antigravity prediction on %s", async (action) => {
+  const session = await new AntigravityAgentClient().createSession({
+    provider: "antigravity",
+    cwd: root,
+  });
+  const pending = Promise.withResolvers<string>();
+  const generate = vi.fn<ComposerPredictionGenerator>(() => pending.promise);
+  try {
+    await session.run("Run checks");
+    const prediction = session.predictNextMessage!(undefined, generate);
+    if (action === "turn") await session.run("  ");
+    else await session.close();
+    expect(generate.mock.calls[0]?.[0].signal.aborted).toBe(true);
+    pending.resolve("Stale suggestion");
+    await expect(prediction).resolves.toBeNull();
+    await expect(session.predictNextMessage!(undefined, generate)).resolves.toBeNull();
+    expect(generate).toHaveBeenCalledOnce();
+  } finally {
+    await session.close();
   }
 });
 
@@ -993,6 +1094,10 @@ test.each(["late update", "reconnect", "still missing"])(
       }
       await session.run("first");
       await session.run("continue");
+      // Neither successful prompt returned any assistant text.
+      const generate = vi.fn<ComposerPredictionGenerator>();
+      await expect(session.predictNextMessage!(undefined, generate)).resolves.toBeNull();
+      expect(generate).not.toHaveBeenCalled();
       expect(selections).toEqual([carbon, carbon]);
       expect(openAcpProcess).toHaveBeenCalledTimes(recovery === "late update" ? 1 : 2);
     } finally {
@@ -1117,6 +1222,9 @@ test("does not replay mid-turn tool calls on unknown-model-key error, but resets
     expect(toolCalls).toBe(1);
     expect(spawns).toBe(1);
     expect(first.finalText).toContain("MODEL_PLACEHOLDER_M533");
+    const generate = vi.fn<ComposerPredictionGenerator>();
+    await expect(session.predictNextMessage!(undefined, generate)).resolves.toBeNull();
+    expect(generate).not.toHaveBeenCalled();
 
     const second = await session.run("继续");
     expect(spawns).toBe(2);
@@ -1557,6 +1665,16 @@ test("applies draft model and thinking on session/new, syncs authoritative confi
           message: expect.stringContaining("retired-gemini-1"),
         }),
       ]);
+
+      const pending = Promise.withResolvers<string>();
+      const generate = vi.fn<ComposerPredictionGenerator>(() => pending.promise);
+      const prediction = fallbackSession.predictNextMessage!(undefined, generate);
+      await fallbackSession.setModel!("claude-sonnet-5-5");
+      expect(generate.mock.calls[0]?.[0].signal.aborted).toBe(true);
+      pending.resolve("Stale suggestion");
+      await expect(prediction).resolves.toBeNull();
+      await expect(fallbackSession.predictNextMessage!(undefined, generate)).resolves.toBeNull();
+      expect(generate).toHaveBeenCalledOnce();
     } finally {
       await fallbackSession.close();
     }

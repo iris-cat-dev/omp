@@ -2435,9 +2435,14 @@ export const ptBR: TranslationResources = {
         },
       },
       composerPrediction: {
-        label: "Sugerir uma mensagem de acompanhamento",
+        label: "Sugerir uma mensagem de acompanhamento no OMP",
         description:
           "Em conversas do OMP, pressione Enter com o rascunho vazio para enviar a sugestão, ou Tab ou a seta para a direita para editá-la antes. Gerar sugestões consome tokens adicionais do modelo.",
+      },
+      antigravityComposerPrediction: {
+        label: "Sugerir uma mensagem de acompanhamento no Antigravity",
+        description:
+          "Em conversas comuns e do líder do Team, o texto da última mensagem do usuário e da resposta do assistente é enviado ao modelo OMP padrão do host. Isso pode envolver outro provedor e custos adicionais. Pressione Enter com o rascunho vazio para enviar a sugestão, ou Tab ou a seta para a direita para editá-la antes.",
       },
       terminalScrollback: {
         label: "Scrollback do terminal",

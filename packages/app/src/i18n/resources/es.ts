@@ -2447,9 +2447,14 @@ export const es: TranslationResources = {
         },
       },
       composerPrediction: {
-        label: "Sugerir un mensaje de seguimiento",
+        label: "Sugerir un mensaje de seguimiento en OMP",
         description:
           "En los chats de OMP, pulsa Intro con el borrador vacío para enviar la sugerencia, o Tab o la flecha derecha para editarla antes. Generar sugerencias consume tokens adicionales del modelo.",
+      },
+      antigravityComposerPrediction: {
+        label: "Sugerir un mensaje de seguimiento en Antigravity",
+        description:
+          "En chats normales y del líder de Team, se envían el último mensaje del usuario y la respuesta del asistente al modelo OMP predeterminado del host. Puede intervenir otro proveedor y haber costes adicionales. Pulsa Intro con el borrador vacío para enviar la sugerencia, o Tab o la flecha derecha para editarla antes.",
       },
       terminalScrollback: {
         label: "Historial de terminal",

@@ -62,6 +62,7 @@ import {
   type ComposerKeyPressEvent,
   type MessageInputRef,
 } from "./input/input";
+import { clearDisabledComposerPredictions } from "./input/prediction-cache";
 import type { ComposerSendStatus, ImageAttachment, MessagePayload } from "./types";
 import { ICON_SIZE, type Theme } from "@/styles/theme";
 import type { DraftCommandConfig } from "@/hooks/use-agent-commands-query";
@@ -285,6 +286,9 @@ function buildAgentStateSelector(serverId: string, agentId: string) {
     const agent = session?.agents.get(agentId) ?? session?.agentDetails.get(agentId) ?? null;
     const usage = agent?.lastUsage ?? EMPTY_AGENT_USAGE;
     const turn = selectAgentTurnPresentation(session, agentId);
+    const isNonWorkerChat =
+      (agent?.provider === "omp" || agent?.provider === "antigravity") &&
+      !agent.labels?.[TEAM_WORKER_LABEL];
     return {
       isAgentRunning: turn.isActive,
       isCancellingAgent: turn.isCancelling,
@@ -295,6 +299,7 @@ function buildAgentStateSelector(serverId: string, agentId: string) {
         agent?.lastUsageRetained === true || agent?.runtimeRetention?.state === "unloaded",
       model: agent?.model ?? null,
       provider: agent?.provider ?? null,
+      canPredict: isNonWorkerChat,
       teamSelected:
         agent?.features?.some(
           (feature) =>
@@ -303,10 +308,9 @@ function buildAgentStateSelector(serverId: string, agentId: string) {
             feature.value === "team",
         ) === true,
       teamQuotaEnabled:
-        (agent?.provider === "omp" || agent?.provider === "antigravity") &&
+        isNonWorkerChat &&
         Boolean(agent.workspaceId && !agent.archivedAt) &&
         !agent.parentAgentId &&
-        !agent.labels?.[TEAM_WORKER_LABEL] &&
         agent.features?.some(hasSelectedTeamWorkflowOption) === true,
       hostSupportsTeam: hostSupportsFeature(session?.serverInfo, "ompTeamWorkflow"),
       canPrepareRuntime:
@@ -1127,6 +1131,15 @@ function ComposerContentImpl({
   const agentInterruptKeys = useShortcutKeys("agent-interrupt");
 
   const { settings: appSettings } = useAppSettings();
+  useLayoutEffect(() => {
+    if (client) {
+      clearDisabledComposerPredictions(
+        client,
+        appSettings.composerPrediction,
+        appSettings.antigravityComposerPrediction,
+      );
+    }
+  }, [client, appSettings.composerPrediction, appSettings.antigravityComposerPrediction]);
 
   const agentState = useSessionStore(useShallow(buildAgentStateSelector(serverId, agentId)));
   const { teamSelected, isAgentRunning, isCancellingAgent } = agentState;
@@ -2851,16 +2864,21 @@ function ComposerContentImpl({
                   isAttachmentPasteDisabled={attachmentsDisabled}
                   onPasteImages={handleNativePasteImages}
                   client={client}
-                  liveOmpAgentId={
+                  predictionAgentId={
                     liveAgentComposer &&
                     inputMode === "chat" &&
-                    agentState.provider === "omp" &&
+                    agentState.canPredict &&
                     isElectronRuntime()
                       ? agentId
                       : undefined
                   }
-                  liveOmpModel={agentState.model}
-                  composerPredictionEnabled={appSettings.composerPrediction}
+                  predictionProvider={agentState.provider === "antigravity" ? "antigravity" : "omp"}
+                  predictionModel={agentState.model}
+                  composerPredictionEnabled={
+                    agentState.provider === "antigravity"
+                      ? appSettings.antigravityComposerPrediction
+                      : appSettings.composerPrediction
+                  }
                   composerPredictionBlocked={
                     autocompleteVisible || isUploadingFile || pendingNativeImagePastes > 0
                   }

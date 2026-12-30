@@ -35,6 +35,7 @@ declare module "@oh-my-pi/pi-ai/auth-gateway" {
     resolveModel(id: string): unknown;
   }): {
     route(request: Request, peer: string): Promise<Response>;
+    routePrivate?(request: Request, peer: string): Promise<Response>;
     close(): void;
   };
 }

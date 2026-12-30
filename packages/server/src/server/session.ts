@@ -121,6 +121,7 @@ import { AgentManager, AgentRunCancellationError } from "./agent/agent-manager.j
 import { AgentRewindError } from "./agent/rewind/rewind.js";
 import { buildTimelinePromptIndex } from "./agent/timeline-prompt-index.js";
 import { ProviderSnapshotManager } from "./agent/provider-snapshot-manager.js";
+import { generatePrediction } from "./agent/providers/antigravity/prediction.js";
 import type { LocalModelBridge } from "./local-model-bridge.js";
 import { LocalModelSession } from "./session/provider/local-model-session.js";
 import type { VisualFeedbackService } from "./visual-feedback-service.js";
@@ -8904,10 +8905,12 @@ export class Session {
       turnId: turnId ?? null,
       text: null,
     };
-    if (agent?.provider === "omp" && !agent.internal && session?.predictNextMessage) {
+    if (agent && !agent.internal && session?.predictNextMessage) {
       const record = await this.agentStorage.get(agentId);
       if (!record?.archivedAt && this.agentManager.getAgent(agentId)?.session === session) {
-        const result = await session.predictNextMessage({ turnId, excludeTurnId });
+        const result = await session.predictNextMessage({ turnId, excludeTurnId }, (input) =>
+          generatePrediction(input, this.providerSnapshotManager, this.sessionLogger),
+        );
         if (result && this.agentManager.getAgent(agentId)?.session === session) prediction = result;
       }
     }

@@ -38,7 +38,11 @@ import type { OmpStatsRange, OmpStatsResult } from "@omp-desktop/protocol/omp-st
 import { refreshAndReadOmpStats } from "./stats.js";
 import { LOCAL_MODEL_PROVIDER } from "@omp-desktop/protocol/local-models";
 import type { LocalModelBridge } from "../../../local-model-bridge.js";
-import { startOmpLocalModelGateway, type OmpLocalModelGateway } from "./local-model-gateway.js";
+import {
+  startOmpLocalModelGateway,
+  type OmpLocalModelGateway,
+  type OmpLocalModelGatewayOptions,
+} from "./local-model-gateway.js";
 import { type Document, isMap, parseDocument } from "yaml";
 
 import {
@@ -7874,8 +7878,10 @@ export class OmpAgentClient implements AgentClient {
     }
   }
 
-  async openLocalModelGateway(): Promise<OmpLocalModelGateway> {
-    return startOmpLocalModelGateway((input) => this.startOmpRuntimeSession(input));
+  async openLocalModelGateway(
+    options?: OmpLocalModelGatewayOptions,
+  ): Promise<OmpLocalModelGateway> {
+    return startOmpLocalModelGateway((input) => this.startOmpRuntimeSession(input), options);
   }
 
   async fetchCatalog(

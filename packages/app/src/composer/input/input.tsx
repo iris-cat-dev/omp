@@ -124,8 +124,9 @@ export interface MessageInputProps {
   isAttachmentPasteDisabled?: boolean;
   onPasteImages?: (files: readonly NativePastedFile[]) => void;
   client: DaemonClient | null;
-  liveOmpAgentId?: string;
-  liveOmpModel?: string | null;
+  predictionAgentId?: string;
+  predictionProvider?: "omp" | "antigravity";
+  predictionModel?: string | null;
   composerPredictionEnabled?: boolean;
   composerPredictionBlocked?: boolean;
   placeholder?: string;
@@ -934,7 +935,7 @@ function resolvePredictionAvailability(
 ) {
   return {
     active: activeComposer,
-    enabled: props.liveOmpAgentId !== undefined && props.composerPredictionEnabled === true,
+    enabled: props.predictionAgentId !== undefined && props.composerPredictionEnabled === true,
     blocked:
       input.disabled ||
       input.hasExternalContent ||
@@ -1049,8 +1050,9 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       invalidate: invalidatePrediction,
     } = useComposerPrediction({
       client,
-      agentId: props.liveOmpAgentId,
-      model: props.liveOmpModel,
+      agentId: props.predictionAgentId,
+      provider: props.predictionProvider,
+      model: props.predictionModel,
       ...prediction,
       readOnly,
       textInputRef,

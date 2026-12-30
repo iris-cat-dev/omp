@@ -9,6 +9,7 @@ import { mergeOmpDesktopRpcBootstrapIntoModelsYaml } from "./agent.js";
 import { startOmpLocalModelGateway, type OmpLocalModelGatewaySource } from "./local-model-gateway.js";
 import { OmpSdkRuntime } from "./sdk-runtime.js";
 import { ompHistoryRuntimeSettings } from "./test-utils/history-sdk.js";
+import { generatePrediction } from "../antigravity/prediction.js";
 
 let root: string | undefined;
 let gateway: OmpLocalModelGatewaySource | undefined;
@@ -17,6 +18,8 @@ let upstream: http.Server | undefined;
 async function openPluginGateway(
   enabled: boolean,
   lateDiscovery = false,
+  model?: string,
+  rejection?: { status: 400 | 413; requests: string[] },
 ): Promise<OmpLocalModelGatewaySource> {
   root = await fs.mkdtemp(path.join(tmpdir(), "omp-gateway-plugin-"));
   const plugin = path.join(root, ".omp", "plugins", "node_modules", "gateway-fixture");
@@ -36,6 +39,16 @@ async function openPluginGateway(
       await discovery.promise;
       response.writeHead(200, { "content-type": "application/json" });
       response.end(JSON.stringify([fixtureModel]));
+      return;
+    }
+    if (rejection) {
+      let body = "";
+      request.setEncoding("utf8");
+      for await (const chunk of request) body += chunk;
+      rejection.requests.push(body);
+      const message = rejection.status === 400 ? "Invalid settings" : `Too long: ${body}`;
+      response.writeHead(rejection.status, { "content-type": "application/json" });
+      response.end(JSON.stringify({ error: { type: "invalid_request_error", message } }));
       return;
     }
     for await (const _chunk of request) {
@@ -128,14 +141,17 @@ async function openPluginGateway(
       },
     },
   });
-  gateway = await startOmpLocalModelGateway(async (input) => {
-    const session = await runtime.startSession({ ...input, cwd: root! });
-    if (lateDiscovery) {
-      await session.getLocalModelGatewayPort!();
-      discovery.resolve();
-    }
-    return session;
-  });
+  gateway = await startOmpLocalModelGateway(
+    async (input) => {
+      const session = await runtime.startSession({ ...input, cwd: root!, model });
+      if (lateDiscovery) {
+        await session.getLocalModelGatewayPort!();
+        discovery.resolve();
+      }
+      return session;
+    },
+    { scope: model ? "prediction" : "catalog" },
+  );
   return gateway;
 }
 
@@ -191,6 +207,44 @@ test.each([
   ).toBe("From the local plugin");
   expect(events.find((event) => event.type === "done")?.message.stopReason).toBe("stop");
 });
+
+test("Antigravity predictions use the active OMP model without streaming a chat turn", async () => {
+  const source = await openPluginGateway(true, false, "gateway-fixture/plugin-model");
+  const result = await generatePrediction(
+    { user: "Check this", assistant: "Run the test?", signal: AbortSignal.timeout(15_000) },
+    { openLocalModelGateway: async () => source },
+    pino({ level: "silent" }),
+  );
+  expect(result).toBe("From the local plugin");
+});
+
+test.each([400, 413] as const)(
+  "rejected predictions leave no conversation in SDK logs (%i)",
+  async (status) => {
+    const requests: string[] = [];
+    const source = await openPluginGateway(true, false, "gateway-fixture/plugin-model", {
+      status,
+      requests,
+    });
+    const user = "private-prediction-question";
+    const assistant = "private-prediction-answer";
+    const result = await generatePrediction(
+      { user, assistant, signal: AbortSignal.timeout(15_000) },
+      { openLocalModelGateway: async () => source },
+      pino({ level: "silent" }),
+    );
+    expect(result).toBeNull();
+    expect(requests[0]).toContain(user);
+    expect(requests[0]).toContain(assistant);
+    const logs = path.join(root!, ".omp", "logs");
+    for (const file of await fs.readdir(logs, { recursive: true, withFileTypes: true })) {
+      if (!file.isFile()) continue;
+      const content = await fs.readFile(path.join(file.parentPath, file.name), "utf8");
+      expect(content).not.toContain(user);
+      expect(content).not.toContain(assistant);
+    }
+  },
+);
 
 test("does not advertise disabled local provider plugins", async () => {
   const source = await openPluginGateway(false);

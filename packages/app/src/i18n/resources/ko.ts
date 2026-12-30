@@ -2388,9 +2388,14 @@ export const ko: TranslationResources = {
         },
       },
       composerPrediction: {
-        label: "후속 메시지 제안",
+        label: "OMP에서 후속 메시지 제안",
         description:
           "OMP 채팅에서 입력란이 비어 있을 때 Enter 키를 누르면 제안을 바로 보냅니다. 먼저 편집하려면 Tab 또는 오른쪽 화살표 키를 누르세요. 제안을 생성하면 모델 토큰이 추가로 사용됩니다.",
+      },
+      antigravityComposerPrediction: {
+        label: "Antigravity에서 후속 메시지 제안",
+        description:
+          "일반 채팅과 Team 리더 채팅에서 마지막 사용자 메시지와 어시스턴트 답변의 텍스트를 호스트의 기본 OMP 모델로 보냅니다. 다른 제공업체에서 처리할 수 있으며 추가 요금이 발생할 수 있습니다. 입력란이 비어 있을 때 Enter로 제안을 보내거나 Tab 또는 오른쪽 화살표로 먼저 편집하세요.",
       },
       terminalScrollback: {
         label: "터미널 스크롤백",

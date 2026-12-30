@@ -17,6 +17,10 @@ import type {
   SessionNotification,
   ToolCallUpdate,
 } from "@agentclientprotocol/sdk";
+import type {
+  AgentComposerPrediction,
+  AgentComposerPredictionOptions,
+} from "@omp-desktop/protocol/messages";
 import type { ProxyPolicy } from "@omp-desktop/protocol/provider-config";
 import {
   ANTIGRAVITY_AUTO_APPROVAL_MODE,
@@ -63,6 +67,7 @@ import type {
   AgentSlashCommand,
   AgentStreamEvent,
   AgentTimelineItem,
+  ComposerPredictionGenerator,
   FetchCatalogOptions,
   ProviderCatalog,
   ProviderRefreshContext,
@@ -143,8 +148,17 @@ interface SessionResponseWithModels {
   models?: LegacySessionModelState | null;
 }
 
+interface ComposerPrediction {
+  turnId: string;
+  user: string;
+  assistant: string;
+  controller: AbortController;
+  result?: Promise<string | null>;
+}
+
 interface Turn {
   id: string;
+  predictionUser?: string;
   text: string[];
   tools: Map<string, ToolCallUpdate>;
   textQuestions: TextQuestions;
@@ -403,6 +417,7 @@ class AntigravitySession implements AgentSession {
   #subagentProcessClosed?: Promise<void>;
   #opening: Promise<AcpProcess> | undefined;
   #turn: Turn | undefined;
+  #prediction?: ComposerPrediction;
   #options: SessionConfigOption[] = [];
   #modelViaLegacySetModel = false;
   #proxyDirty = false;
@@ -945,6 +960,34 @@ class AntigravitySession implements AgentSession {
     if (this.#subagents) yield* this.#subagents.history();
   }
 
+  #clearPrediction(): void {
+    const prediction = this.#prediction;
+    this.#prediction = undefined;
+    prediction?.controller.abort();
+  }
+
+  async predictNextMessage(
+    { turnId, excludeTurnId }: AgentComposerPredictionOptions = {},
+    generate?: ComposerPredictionGenerator,
+  ): Promise<AgentComposerPrediction | null> {
+    const prediction = this.#prediction;
+    if (
+      !generate ||
+      !prediction ||
+      prediction.turnId === excludeTurnId ||
+      (turnId !== undefined && turnId !== prediction.turnId)
+    ) {
+      return null;
+    }
+    prediction.result ??= generate({
+      user: prediction.user,
+      assistant: prediction.assistant,
+      signal: prediction.controller.signal,
+    }).catch(() => null);
+    const text = await prediction.result;
+    return this.#prediction === prediction ? { turnId: prediction.turnId, text } : null;
+  }
+
   async run(prompt: AgentPromptInput, options?: AgentRunOptions): Promise<AgentRunResult> {
     const turn = this.#start(prompt, options, []);
     const result = await turn.done.promise;
@@ -957,6 +1000,20 @@ class AntigravitySession implements AgentSession {
     options?: AgentRunOptions,
   ): Promise<{ turnId: string }> {
     return { turnId: this.#start(prompt, options).id };
+  }
+
+  #predictionInput(text: string, options?: AgentRunOptions): string | undefined {
+    if (this.#desktopTeam?.worker || options?.sourceAgentId) return undefined;
+    // 总控由 Worker 汇报唤醒时，沿用用户原话，不把内部调度消息发给预测模型。
+    if (
+      this.#workflowMode === "team" &&
+      options?.sourceKind === "service" &&
+      options.desktopTeamTicket
+    ) {
+      return options.desktopTeamPredictionUser;
+    }
+    if (options?.sourceKind && options.sourceKind !== "user") return undefined;
+    return text.slice(-2000);
   }
 
   #start(
@@ -978,8 +1035,11 @@ class AntigravitySession implements AgentSession {
           ...rawBlocks,
         ]
       : rawBlocks;
+    const submission = captureLocalSubmission(prompt, options?.clientMessageId ?? null);
+    const predictionUser = this.#predictionInput(submission.text, options);
     const turn: Turn = {
       id: randomUUID(),
+      predictionUser,
       text: [],
       tools: new Map(),
       textQuestions: new TextQuestions(),
@@ -989,9 +1049,10 @@ class AntigravitySession implements AgentSession {
       timeline,
     };
     this.#turn = turn;
+    this.#clearPrediction();
     this.#emit({ type: "turn_started", provider: PROVIDER, turnId: turn.id });
     this.#timeline(turn, {
-      ...captureLocalSubmission(prompt, options?.clientMessageId ?? null),
+      ...submission,
       sourceKind: options?.sourceKind,
       sourceAgentId: options?.sourceAgentId,
     });
@@ -1022,6 +1083,7 @@ class AntigravitySession implements AgentSession {
         const staleProcess = this.#process;
         if (staleProcess) void this.#resetProcess(staleProcess);
       }
+      const finalText = turn.text.join("");
       if (turn.canceled) {
         this.#emit({
           type: "turn_canceled",
@@ -1037,7 +1099,26 @@ class AntigravitySession implements AgentSession {
           error: failure.message,
         });
       } else {
-        this.#emit({ type: "turn_completed", provider: PROVIDER, turnId: turn.id });
+        if (
+          endTurn &&
+          turn.predictionUser?.trim() &&
+          finalText.trim() &&
+          !this.#turn &&
+          !this.#lifetime.signal.aborted
+        ) {
+          this.#prediction = {
+            turnId: turn.id,
+            user: turn.predictionUser,
+            assistant: finalText.slice(-4000),
+            controller: new AbortController(),
+          };
+        }
+        this.#emit({
+          type: "turn_completed",
+          provider: PROVIDER,
+          turnId: turn.id,
+          ...(this.#prediction ? { composerPrediction: true } : {}),
+        });
       }
       turn.done.resolve(
         failure && !turn.canceled
@@ -1045,7 +1126,7 @@ class AntigravitySession implements AgentSession {
           : {
               result: {
                 sessionId: this.#id!,
-                finalText: turn.text.join(""),
+                finalText,
                 timeline: turn.timeline ?? [],
                 canceled: turn.canceled,
               },
@@ -1135,6 +1216,7 @@ class AntigravitySession implements AgentSession {
     if (!turn.canceled && MODEL_CATALOG_ERROR.test(turn.text.join(""))) {
       // Earlier steps already ran; do not replay side effects, but drop the poisoned
       // subprocess so the next turn reconnects with a fresh model catalog.
+      turn.predictionUser = undefined;
       await this.#resetProcess(process);
     }
     return { endTurn: result.stopReason === "end_turn" };
@@ -1231,8 +1313,10 @@ class AntigravitySession implements AgentSession {
     if (this.onOptionsObserved && hasSelectableConfigOptions(this.#options)) {
       this.onOptionsObserved(this.#options);
     }
-    if (after.model !== before.model)
+    if (after.model !== before.model) {
+      this.#clearPrediction();
       this.#emit({ type: "model_changed", provider: PROVIDER, runtimeInfo: after });
+    }
     if (after.thinkingOptionId !== before.thinkingOptionId)
       this.#emit({
         type: "thinking_option_changed",
@@ -1247,6 +1331,7 @@ class AntigravitySession implements AgentSession {
       throw new Error(`This Antigravity ${id} option is no longer available.`);
     }
     if (option.currentValue === value) return;
+    if (id === "model") this.#clearPrediction();
     if (id === "model" && this.#modelViaLegacySetModel) {
       await process.connection.agent
         .request<unknown, { sessionId: string; modelId: string }>(
@@ -1443,6 +1528,7 @@ class AntigravitySession implements AgentSession {
   }
 
   async #close(): Promise<void> {
+    this.#clearPrediction();
     const turn = this.#turn;
     if (turn) {
       turn.canceled = true;

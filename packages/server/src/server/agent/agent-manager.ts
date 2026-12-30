@@ -176,6 +176,17 @@ function submittedPromptText(prompt: AgentPromptInput): string {
     .trim();
 }
 
+function teamPredictionUser(
+  provider: AgentProvider,
+  text: string,
+  options?: AgentRunOptions,
+): string | undefined {
+  if (provider !== "antigravity" || options?.sourceKind !== "user" || options.sourceAgentId) {
+    return undefined;
+  }
+  return text.slice(-2000) || undefined;
+}
+
 export class AgentManagerShuttingDownError extends Error {
   constructor() {
     super("Agent manager is shutting down");
@@ -3980,17 +3991,20 @@ export class AgentManager {
         } else if (isLead) {
           if (!team || !this.supportsTeamWorkflowForProvider(agent.provider))
             throw new Error(TEAM_SDK_REQUIRED);
-          const { brief, accountId } = await team.admitLead(
+          const text = submittedPromptText(prompt);
+          const { brief, accountId, predictionUser } = await team.admitLead(
             agentId,
             pendingRun.token,
-            submittedPromptText(prompt) || "Attachment",
+            text || "Attachment",
             options,
+            teamPredictionUser(agent.provider, text, options),
           );
           if (team.getLeadToken(agentId) !== pendingRun.token)
             throw new AgentRunAdmissionCancelledError(agentId);
           runOptions = {
             ...options,
             desktopTeamBrief: brief,
+            desktopTeamPredictionUser: predictionUser,
             desktopTeamAccountId: accountId === undefined ? undefined : Number(accountId),
           };
         }

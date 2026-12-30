@@ -577,21 +577,25 @@ describe("saveAppSettings", () => {
     );
   });
 
-  it("enables follow-up suggestions when unset and preserves opting out", async () => {
+  it("keeps Antigravity data sharing independent of the existing OMP preference", async () => {
     const deps = makeDeps({
       storage: createInMemoryKeyValueStorage({
-        [APP_SETTINGS_KEY]: JSON.stringify({ theme: "dark" }),
+        [APP_SETTINGS_KEY]: JSON.stringify({ theme: "dark", composerPrediction: true }),
       }),
     });
-    expect((await loadAppSettingsFromStorage(deps)).composerPrediction).toBe(true);
+    expect(await loadAppSettingsFromStorage(deps)).toMatchObject({
+      composerPrediction: true,
+      antigravityComposerPrediction: false,
+    });
     await saveAppSettings({
       queryClient: new QueryClient(),
-      updates: { composerPrediction: false },
+      updates: { composerPrediction: false, antigravityComposerPrediction: true },
       deps,
     });
     expect(await loadAppSettingsFromStorage(deps)).toMatchObject({
       theme: "dark",
       composerPrediction: false,
+      antigravityComposerPrediction: true,
     });
   });
 

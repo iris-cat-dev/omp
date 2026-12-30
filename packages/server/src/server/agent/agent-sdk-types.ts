@@ -35,7 +35,10 @@ import type { OmpStatsRange, OmpStatsResult } from "@omp-desktop/protocol/omp-st
 import type { ProxyPolicy } from "@omp-desktop/protocol/provider-config";
 import type { PaseoToolCatalog } from "./tools/types.js";
 import type { ImageGenerationRuntimeConfig } from "../daemon-config-store.js";
-import type { OmpLocalModelGateway } from "./providers/omp/local-model-gateway.js";
+import type {
+  OmpLocalModelGateway,
+  OmpLocalModelGatewayOptions,
+} from "./providers/omp/local-model-gateway.js";
 import type { RuntimeResource } from "@omp-desktop/protocol/runtime-resources";
 import type { AgentPromptContext } from "@omp-desktop/protocol/prompt-context";
 import type { OmpHistoryInput, OmpHistoryPageInput } from "./providers/omp/history.js";
@@ -261,6 +264,7 @@ export interface AgentRunOptions {
   desktopTeamBrief?: string;
   desktopTeamAccountId?: number;
   desktopTeamTicket?: object;
+  desktopTeamPredictionUser?: string;
 }
 
 export type AgentInterruptReason = "user" | "replacement" | "reload" | "rewind";
@@ -767,6 +771,12 @@ export interface AgentBtwControls {
   history(): Promise<AgentBtwRecord[]>;
 }
 
+export type ComposerPredictionGenerator = (input: {
+  user: string;
+  assistant: string;
+  signal: AbortSignal;
+}) => Promise<string | null>;
+
 export interface AgentSession {
   readonly provider: AgentProvider;
   readonly id: string | null;
@@ -778,6 +788,7 @@ export interface AgentSession {
   /** Apply the editor's turn filter before starting any model work. */
   predictNextMessage?(
     options?: AgentComposerPredictionOptions,
+    generate?: ComposerPredictionGenerator,
   ): Promise<AgentComposerPrediction | null>;
   run(prompt: AgentPromptInput, options?: AgentRunOptions): Promise<AgentRunResult>;
   startTurn(prompt: AgentPromptInput, options?: AgentRunOptions): Promise<{ turnId: string }>;
@@ -989,7 +1000,7 @@ export interface AgentClient {
   isAvailable(signal?: AbortSignal): Promise<boolean>;
   getDiagnostic?(): Promise<{ diagnostic: string }>;
   getOmpProviderManagement?(): Promise<OmpProviderManagement>;
-  openLocalModelGateway?(): Promise<OmpLocalModelGateway>;
+  openLocalModelGateway?(options?: OmpLocalModelGatewayOptions): Promise<OmpLocalModelGateway>;
   getOmpStats?(range: OmpStatsRange): Promise<OmpStatsResult>;
   consumeOmpCodexResetCredit?(
     credentialId: number,

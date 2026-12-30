@@ -2666,9 +2666,14 @@ export const en = {
         },
       },
       composerPrediction: {
-        label: "Suggest a follow-up message",
+        label: "Suggest follow-ups in OMP",
         description:
           "In OMP chats, press Enter with an empty draft to send the suggestion, or Tab or Right Arrow to edit it first. Generating suggestions uses extra model tokens.",
+      },
+      antigravityComposerPrediction: {
+        label: "Suggest follow-ups in Antigravity",
+        description:
+          "In regular and Team lead chats, send the latest user and assistant text to the host’s default OMP model. This may involve another provider and extra charges. Press Enter with an empty draft to send, or Tab or Right Arrow to edit first.",
       },
       terminalScrollback: {
         label: "Terminal scrollback",

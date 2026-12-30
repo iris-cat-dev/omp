@@ -34,6 +34,7 @@ function createGateway() {
   const gateway: OmpLocalModelGateway = {
     models: [{ provider: "openai", id: "model", api: "openai-responses" }],
     request,
+    completeText: vi.fn(),
     close: vi.fn(async () => {}),
   };
   return {

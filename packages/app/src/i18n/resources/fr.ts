@@ -2436,9 +2436,14 @@ export const fr: TranslationResources = {
         },
       },
       composerPrediction: {
-        label: "Suggérer un message de suivi",
+        label: "Suggérer un message de suivi dans OMP",
         description:
           "Dans les conversations OMP, appuyez sur Entrée quand le brouillon est vide pour envoyer la suggestion, ou sur Tab ou la flèche droite pour la modifier avant l’envoi. La génération de suggestions consomme des jetons supplémentaires du modèle.",
+      },
+      antigravityComposerPrediction: {
+        label: "Suggérer un message de suivi dans Antigravity",
+        description:
+          "Dans les conversations ordinaires et celles du responsable Team, le texte du dernier échange est envoyé au modèle OMP par défaut de l’hôte. Cela peut faire intervenir un autre fournisseur et entraîner des frais. Appuyez sur Entrée quand le brouillon est vide pour envoyer la suggestion, ou sur Tab ou la flèche droite pour la modifier.",
       },
       terminalScrollback: {
         label: "DéfilementTerminal",
