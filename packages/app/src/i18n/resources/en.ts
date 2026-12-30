@@ -287,6 +287,7 @@ export const en = {
       accessibilityLabel: "Message agent...",
       terminalAccessibilityLabel: "Terminal prompt",
       focusHint: "{{shortcut}} to focus",
+      editPrediction: "Edit",
       addAttachment: "Add attachment",
       interruptAgent: "Interrupt agent",
       queueMessage: "Queue message",
@@ -2665,9 +2666,14 @@ export const en = {
         },
       },
       composerPrediction: {
-        label: "Suggest a follow-up message",
+        label: "Suggest follow-ups in OMP",
         description:
-          "In OMP and Antigravity (agy) chats, press Tab or Right Arrow to add a suggestion to your draft. For agy, the text of the latest exchange is sent to an OMP helper model. Generating suggestions uses extra model tokens.",
+          "In OMP chats, press Enter with an empty draft to send the suggestion, or Tab or Right Arrow to edit it first. Generating suggestions uses extra model tokens.",
+      },
+      antigravityComposerPrediction: {
+        label: "Suggest follow-ups in Antigravity",
+        description:
+          "In regular and Team lead chats, send the latest user and assistant text to the host’s default OMP model. This may involve another provider and extra charges. Press Enter with an empty draft to send, or Tab or Right Arrow to edit first.",
       },
       terminalScrollback: {
         label: "Terminal scrollback",

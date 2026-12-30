@@ -170,6 +170,7 @@ export const ar: TranslationResources = {
       accessibilityLabel: "وكيل الرسائل...",
       terminalAccessibilityLabel: "Terminal prompt",
       focusHint: "{{shortcut}}للتركيز",
+      editPrediction: "تعديل",
       addAttachment: "إضافة مرفق",
       interruptAgent: "عامل المقاطعة",
       queueMessage: "رسالة قائمة الانتظار",
@@ -2373,9 +2374,14 @@ export const ar: TranslationResources = {
         },
       },
       composerPrediction: {
-        label: "اقتراح رسالة متابعة",
+        label: "اقتراح رسالة متابعة في OMP",
         description:
-          "في محادثات OMP وAntigravity (agy)، اضغط Tab أو السهم الأيمن لإضافة الاقتراح إلى المسودة. في agy، يُرسل نص آخر تبادل للرسائل إلى نموذج مساعد من OMP. يستهلك توليد الاقتراحات رموزًا إضافية من النموذج.",
+          "في محادثات OMP، اضغط Enter لإرسال الاقتراح عندما تكون المسودة فارغة، أو Tab أو السهم الأيمن لتعديله أولًا. يستهلك توليد الاقتراحات رموزًا إضافية من النموذج.",
+      },
+      antigravityComposerPrediction: {
+        label: "اقتراح رسالة متابعة في Antigravity",
+        description:
+          "في المحادثات العادية ومحادثات قائد الفريق، يُرسل نص آخر رسالة للمستخدم ورد المساعد إلى نموذج OMP الافتراضي على المضيف. قد يعالجه مزوّد آخر بتكلفة إضافية. اضغط Enter لإرسال الاقتراح عندما تكون المسودة فارغة، أو Tab أو السهم الأيمن لتعديله أولًا.",
       },
       terminalScrollback: {
         label: "التمرير Terminal",

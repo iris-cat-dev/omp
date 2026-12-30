@@ -165,7 +165,8 @@ export function useComposerPrediction({
       blocked ||
       composing.current ||
       !ghost ||
-      !client ||
+      ghost.textarea.ownerDocument.hidden ||
+      !client?.isConnected ||
       !agentId ||
       cacheRef.current?.text(agentId) !== ghost.text
     ) {

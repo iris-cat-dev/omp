@@ -36,13 +36,17 @@ After sending, click the attachment card in the message to read its complete sav
 
 ## Follow-up suggestions
 
-Follow-up suggestions are on by default in the Desktop app. To turn them off, go to **Settings → Chat behavior → Suggest a follow-up message**. In the focused OMP conversation, a successful reply can produce a gray suggestion when the composer is empty. Keep typing a matching prefix to see the rest, or press **Tab** or **Right Arrow** at the end to fill the draft without sending it.
+Follow-up suggestions are on by default in the Desktop app. To turn them off, go to **Settings → Chat behavior → Suggest a follow-up message**. In the focused OMP conversation, a successful reply can produce a gray suggestion when the composer is empty.
+
+- **Enter** sends the visible suggestion when the draft is completely empty and the toolbar shows the **Send** shortcut. Once you start typing, Enter sends only your text, even if the rest of the suggestion is still visible.
+- **Tab** or **Right Arrow** at the end of a matching draft fills in the suggestion for editing without sending it. These keys also work with an empty draft.
+- **Shift+Enter** inserts a line break. Confirming text with an input method does not send the suggestion.
 
 When you return to a conversation or pane, the app checks that the suggestion still belongs to the latest reply before showing it. You can keep typing a matching prefix during this check. If a reply finished while you were away or disconnected, the focused conversation checks for a suggestion when you return or reconnect with an empty composer. Hidden conversations do not start generating suggestions on their own.
 
 Typing something different dismisses the suggestion for that turn. If a reply finishes while you already have a draft, clearing the draft and switching back won't generate a suggestion for that reply. A newer reply can still offer one. Starting a new turn, changing the model or thinking level, rewinding, compacting, or restarting the host clears the old suggestion.
 
-Each suggestion uses one additional request to the conversation's current model and can add to token usage, even if you do not accept it. The host reuses pending or finished suggestions for the same turn. Suggestions are not saved or sent as chat messages. They require a host with the updated OMP SDK and are unavailable in other providers, terminal input, Team workers, and conversations with an active Goal.
+Each suggestion uses one additional request to the conversation's current model and can add to token usage, even if you do not accept it. The host reuses pending or finished suggestions for the same turn. A suggestion only becomes a chat message when you send it. Suggestions require a host with the updated OMP SDK and are unavailable in other providers, terminal input, Team workers, and conversations with an active Goal.
 
 ## Long input messages
 

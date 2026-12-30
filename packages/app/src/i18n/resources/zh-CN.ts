@@ -285,6 +285,7 @@ export const zhCN: TranslationResources = {
       accessibilityLabel: "给 Agent 发消息...",
       terminalAccessibilityLabel: "Terminal prompt",
       focusHint: "{{shortcut}} 聚焦",
+      editPrediction: "编辑",
       addAttachment: "添加附件",
       interruptAgent: "中断 Agent",
       queueMessage: "消息排队",
@@ -2560,9 +2561,14 @@ export const zhCN: TranslationResources = {
         },
       },
       composerPrediction: {
-        label: "建议下一条消息",
+        label: "OMP 下一条消息建议",
         description:
-          "在 OMP 和 Antigravity（agy）对话中，按 Tab 或右方向键将建议填入草稿。agy 会将最近一轮对话的文字发送给 OMP 辅助模型生成建议。生成建议会额外消耗模型 Token。",
+          "在 OMP 对话中，输入框为空时按回车可直接发送建议。按 Tab 或右方向键可先填入草稿再编辑。生成建议会额外消耗模型 Token。",
+      },
+      antigravityComposerPrediction: {
+        label: "Antigravity 下一条消息建议",
+        description:
+          "开启后，普通会话和 Team 总控会将最近一轮的用户文字和助手回复发送给会话主机的 OMP 默认模型，可能由其他服务商处理并产生额外费用。空草稿按回车直接发送建议，按 Tab 或右方向键先编辑。",
       },
       terminalScrollback: {
         label: "终端回滚",

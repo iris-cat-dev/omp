@@ -170,6 +170,7 @@ export const ja: TranslationResources = {
       accessibilityLabel: "エージェントにメッセージ...",
       terminalAccessibilityLabel: "Terminal prompt",
       focusHint: "{{shortcut}}でフォーカス",
+      editPrediction: "編集",
       addAttachment: "添付ファイルを追加",
       interruptAgent: "エージェントを中断",
       queueMessage: "メッセージをキューに追加",
@@ -2398,9 +2399,14 @@ export const ja: TranslationResources = {
         },
       },
       composerPrediction: {
-        label: "次のメッセージを提案",
+        label: "OMP で次のメッセージを提案",
         description:
-          "OMP と Antigravity（agy）のチャットでは、Tab キーまたは右矢印キーで提案を下書きに追加できます。agy では、直近の 1 往復分のテキストが OMP の補助モデルに送信されます。提案の生成には追加のモデルトークンを消費します。",
+          "OMP チャットでは、入力欄が空のときに Enter キーで提案をそのまま送信できます。送信前に編集するには、Tab キーまたは右矢印キーを押します。提案の生成には追加のモデルトークンを消費します。",
+      },
+      antigravityComposerPrediction: {
+        label: "Antigravity で次のメッセージを提案",
+        description:
+          "通常のチャットと Team リーダーのチャットで、直近のユーザーとアシスタントのやり取りのテキストをホストの既定の OMP モデルに送信します。別のプロバイダーが処理し、追加料金が発生する場合があります。入力欄が空のときは Enter で提案を送信し、Tab または右矢印で先に編集できます。",
       },
       terminalScrollback: {
         label: "ターミナルスクロールバック",
