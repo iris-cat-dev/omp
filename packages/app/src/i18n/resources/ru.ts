@@ -170,6 +170,7 @@ export const ru: TranslationResources = {
       accessibilityLabel: "Написать агенту...",
       terminalAccessibilityLabel: "Terminal prompt",
       focusHint: "{{shortcut}}, для фокуса",
+      editPrediction: "Изменить",
       addAttachment: "Добавить вложение",
       interruptAgent: "Прервать агента",
       queueMessage: "Сообщение в очередь",
@@ -2429,7 +2430,7 @@ export const ru: TranslationResources = {
       composerPrediction: {
         label: "Предлагать следующее сообщение",
         description:
-          "В чатах OMP нажмите Tab или стрелку вправо, чтобы добавить предложение в черновик. Генерация предложений расходует дополнительные токены модели.",
+          "В чатах OMP нажмите Enter при пустом поле ввода, чтобы отправить предложение. Чтобы сначала изменить его, нажмите Tab или стрелку вправо. Генерация предложений расходует дополнительные токены модели.",
       },
       terminalScrollback: {
         label: "Буфер прокрутки терминала",

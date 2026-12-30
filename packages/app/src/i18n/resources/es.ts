@@ -170,6 +170,7 @@ export const es: TranslationResources = {
       accessibilityLabel: "Agente de mensajes...",
       terminalAccessibilityLabel: "Terminal prompt",
       focusHint: "{{shortcut}}para enfocar",
+      editPrediction: "Editar",
       addAttachment: "Agregar archivo adjunto",
       interruptAgent: "agente de interrupción",
       queueMessage: "mensaje de cola",
@@ -2448,7 +2449,7 @@ export const es: TranslationResources = {
       composerPrediction: {
         label: "Sugerir un mensaje de seguimiento",
         description:
-          "En los chats de OMP, pulsa Tab o la flecha derecha para añadir la sugerencia al borrador. Generar sugerencias consume tokens adicionales del modelo.",
+          "En los chats de OMP, pulsa Intro con el borrador vacío para enviar la sugerencia, o Tab o la flecha derecha para editarla antes. Generar sugerencias consume tokens adicionales del modelo.",
       },
       terminalScrollback: {
         label: "Historial de terminal",

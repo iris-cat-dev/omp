@@ -316,6 +316,29 @@ function SendTooltipBody({
   );
 }
 
+function PredictionShortcuts({ text }: { text: string }) {
+  const { t } = useTranslation();
+  const edit = t("composer.input.editPrediction");
+  const send = t("composer.input.send");
+  return (
+    <View
+      style={styles.predictionHints}
+      pointerEvents="none"
+      accessibilityLiveRegion="polite"
+      accessibilityLabel={`Tab ${edit}, Enter ${send}: ${text}`}
+    >
+      <View style={styles.predictionHint}>
+        <Shortcut keys={["Tab"]} />
+        <Text style={styles.predictionHintText}>{edit}</Text>
+      </View>
+      <View style={styles.predictionHint}>
+        <Shortcut chord={DEFAULT_SEND_KEYS} />
+        <Text style={styles.predictionHintText}>{send}</Text>
+      </View>
+    </View>
+  );
+}
+
 function SendButtonContent({
   isSubmitLoading,
   submitIcon,
@@ -351,7 +374,7 @@ interface DesktopKeyPressContext {
   onSubmitOverride: ((text: string) => boolean) | undefined;
   handleAlternateSendAction: () => void;
   handleDefaultSendAction: () => void;
-  acceptPrediction: (() => boolean) | undefined;
+  acceptPrediction: (action: "edit" | "send") => boolean;
 }
 
 function handleComposerEditorKey(
@@ -370,9 +393,11 @@ function handleComposerEditorKey(
     return true;
 
   const { key, shiftKey, metaKey, ctrlKey, altKey, repeat } = nativeEvent;
-  if (key !== "Tab" && key !== "ArrowRight") return false;
+  // The DOM can be ahead of both the rendered prediction and the published draft.
+  const sendPrediction = key === "Enter" && ctx.input.text === "";
+  if (!sendPrediction && key !== "Tab" && key !== "ArrowRight") return false;
   if (shiftKey || metaKey || ctrlKey || altKey || repeat || event.defaultPrevented) return false;
-  if (!ctx.acceptPrediction?.()) return false;
+  if (!ctx.acceptPrediction(sendPrediction ? "send" : "edit")) return false;
   event.preventDefault();
   return true;
 }
@@ -918,6 +943,24 @@ function resolvePredictionAvailability(
   };
 }
 
+function resolveSendablePrediction(
+  ghost: PredictionGhost | null,
+  input: ResolvedMessageInputProps,
+  submitOnEnter: boolean,
+): PredictionGhost | null {
+  if (
+    ghost?.prefix !== "" ||
+    !submitOnEnter ||
+    !input.client?.isConnected ||
+    input.isAgentRunning ||
+    input.isSubmitDisabled ||
+    input.isSubmitLoading
+  ) {
+    return null;
+  }
+  return ghost;
+}
+
 function composerMeasurementText(
   ghost: PredictionGhost | null,
   predictionEnabled: boolean,
@@ -1098,33 +1141,36 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       resetComposerHeight?.();
     }, [resetComposerHeight]);
 
-    const handleSendMessage = useCallback(() => {
-      const liveValue = textInputRef.current?.getText() ?? valueRef.current;
-      if (!preserveHeightOnSubmit) {
-        updateLiveTextPresence("");
-      }
-      sendMessageImpl({
-        value: liveValue,
-        attachments,
-        hasExternalContent,
+    const handleSendMessage = useCallback(
+      (predictionText?: string) => {
+        const liveValue = predictionText ?? textInputRef.current?.getText() ?? valueRef.current;
+        if (!preserveHeightOnSubmit) {
+          updateLiveTextPresence("");
+        }
+        sendMessageImpl({
+          value: liveValue,
+          attachments,
+          hasExternalContent,
+          allowEmptySubmit,
+          cwd,
+          isAgentRunning,
+          onSubmit,
+          onMinimizeHeight: minimizeInputHeight,
+          preserveHeightOnSubmit,
+        });
+      },
+      [
         allowEmptySubmit,
+        attachments,
         cwd,
-        isAgentRunning,
         onSubmit,
-        onMinimizeHeight: minimizeInputHeight,
+        isAgentRunning,
+        hasExternalContent,
+        minimizeInputHeight,
         preserveHeightOnSubmit,
-      });
-    }, [
-      allowEmptySubmit,
-      attachments,
-      cwd,
-      onSubmit,
-      isAgentRunning,
-      hasExternalContent,
-      minimizeInputHeight,
-      preserveHeightOnSubmit,
-      updateLiveTextPresence,
-    ]);
+        updateLiveTextPresence,
+      ],
+    );
 
     const handleQueueMessage = useCallback(
       () =>
@@ -1211,6 +1257,21 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
 
     const shouldHandleWebKeyPress = isWeb;
     const shouldSubmitOnEnter = isWeb && !isCompact;
+    const sendablePrediction = resolveSendablePrediction(ghost, input, shouldSubmitOnEnter);
+
+    function acceptPrediction(action: "edit" | "send"): boolean {
+      if (action === "send" && !sendablePrediction) return false;
+      const text = getAcceptableText();
+      if (text === null) return false;
+      if (action === "edit") {
+        replaceText(text, { start: text.length, end: text.length });
+      } else {
+        // Consume once without publishing a temporary draft or starting edit-time work.
+        invalidatePrediction();
+        if (!onSubmitOverride?.(text)) handleSendMessage(text);
+      }
+      return true;
+    }
 
     function handleDesktopKeyPress(event: WebTextInputKeyPressEvent) {
       if (!shouldHandleWebKeyPress) return;
@@ -1230,14 +1291,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         onSubmitOverride,
         handleAlternateSendAction,
         handleDefaultSendAction,
-        acceptPrediction: ghost
-          ? () => {
-              const text = getAcceptableText();
-              if (text === null) return false;
-              replaceText(text, { start: text.length, end: text.length });
-              return true;
-            }
-          : undefined,
+        acceptPrediction,
       });
     }
 
@@ -1424,6 +1478,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
 
             {/* Right: contextual controls and primary action */}
             <View style={styles.rightButtonGroup}>
+              {sendablePrediction ? <PredictionShortcuts text={sendablePrediction.text} /> : null}
               {rightLeadingContent}
               {rightContent}
               <PrimaryAction
@@ -1572,6 +1627,20 @@ const styles = StyleSheet.create((theme: Theme) => ({
   },
   iconButtonHovered: {
     backgroundColor: theme.colors.surface2,
+  },
+  predictionHints: {
+    flexDirection: "row",
+    gap: theme.spacing[3],
+    marginRight: theme.spacing[2],
+  },
+  predictionHint: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[1],
+  },
+  predictionHintText: {
+    fontSize: theme.fontSize.sm,
+    color: theme.colors.foregroundMuted,
   },
   tooltipRow: {
     flexDirection: "row",

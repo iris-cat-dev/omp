@@ -285,6 +285,7 @@ export const zhCN: TranslationResources = {
       accessibilityLabel: "给 Agent 发消息...",
       terminalAccessibilityLabel: "Terminal prompt",
       focusHint: "{{shortcut}} 聚焦",
+      editPrediction: "编辑",
       addAttachment: "添加附件",
       interruptAgent: "中断 Agent",
       queueMessage: "消息排队",
@@ -2562,7 +2563,7 @@ export const zhCN: TranslationResources = {
       composerPrediction: {
         label: "建议下一条消息",
         description:
-          "在 OMP 对话中，按 Tab 或右方向键将建议填入草稿。生成建议会额外消耗模型 Token。",
+          "在 OMP 对话中，输入框为空时按回车可直接发送建议。按 Tab 或右方向键可先填入草稿再编辑。生成建议会额外消耗模型 Token。",
       },
       terminalScrollback: {
         label: "终端回滚",

@@ -170,6 +170,7 @@ export const ja: TranslationResources = {
       accessibilityLabel: "エージェントにメッセージ...",
       terminalAccessibilityLabel: "Terminal prompt",
       focusHint: "{{shortcut}}でフォーカス",
+      editPrediction: "編集",
       addAttachment: "添付ファイルを追加",
       interruptAgent: "エージェントを中断",
       queueMessage: "メッセージをキューに追加",
@@ -2400,7 +2401,7 @@ export const ja: TranslationResources = {
       composerPrediction: {
         label: "次のメッセージを提案",
         description:
-          "OMP チャットでは、Tab キーまたは右矢印キーで提案を下書きに追加できます。提案の生成には追加のモデルトークンを消費します。",
+          "OMP チャットでは、入力欄が空のときに Enter キーで提案をそのまま送信できます。送信前に編集するには、Tab キーまたは右矢印キーを押します。提案の生成には追加のモデルトークンを消費します。",
       },
       terminalScrollback: {
         label: "ターミナルスクロールバック",

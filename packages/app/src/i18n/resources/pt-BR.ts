@@ -170,6 +170,7 @@ export const ptBR: TranslationResources = {
       accessibilityLabel: "Enviar mensagem ao agente...",
       terminalAccessibilityLabel: "Terminal prompt",
       focusHint: "{{shortcut}} para focar",
+      editPrediction: "Editar",
       addAttachment: "Adicionar anexo",
       interruptAgent: "Interromper agente",
       queueMessage: "Enfileirar mensagem",
@@ -2436,7 +2437,7 @@ export const ptBR: TranslationResources = {
       composerPrediction: {
         label: "Sugerir uma mensagem de acompanhamento",
         description:
-          "Em conversas do OMP, pressione Tab ou a seta para a direita para adicionar a sugestão ao rascunho. Gerar sugestões consome tokens adicionais do modelo.",
+          "Em conversas do OMP, pressione Enter com o rascunho vazio para enviar a sugestão, ou Tab ou a seta para a direita para editá-la antes. Gerar sugestões consome tokens adicionais do modelo.",
       },
       terminalScrollback: {
         label: "Scrollback do terminal",

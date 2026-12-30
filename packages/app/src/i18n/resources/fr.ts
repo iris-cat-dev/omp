@@ -171,6 +171,7 @@ export const fr: TranslationResources = {
       accessibilityLabel: "Agent de messagerie...",
       terminalAccessibilityLabel: "Terminal prompt",
       focusHint: "{{shortcut}}pour se concentrer",
+      editPrediction: "Modifier",
       addAttachment: "Ajouter une pièce jointe",
       interruptAgent: "Agent d'interruption",
       queueMessage: "Message de file d'attente",
@@ -2437,7 +2438,7 @@ export const fr: TranslationResources = {
       composerPrediction: {
         label: "Suggérer un message de suivi",
         description:
-          "Dans les conversations OMP, appuyez sur Tab ou sur la flèche droite pour ajouter la suggestion au brouillon. La génération de suggestions consomme des jetons supplémentaires du modèle.",
+          "Dans les conversations OMP, appuyez sur Entrée quand le brouillon est vide pour envoyer la suggestion, ou sur Tab ou la flèche droite pour la modifier avant l’envoi. La génération de suggestions consomme des jetons supplémentaires du modèle.",
       },
       terminalScrollback: {
         label: "DéfilementTerminal",

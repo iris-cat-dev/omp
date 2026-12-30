@@ -170,6 +170,7 @@ export const ko: TranslationResources = {
       accessibilityLabel: "에이전트에게 메시지...",
       terminalAccessibilityLabel: "Terminal prompt",
       focusHint: "{{shortcut}}로 포커스",
+      editPrediction: "편집",
       addAttachment: "첨부 추가",
       interruptAgent: "에이전트 중단",
       queueMessage: "메시지 대기열에 추가",
@@ -2389,7 +2390,7 @@ export const ko: TranslationResources = {
       composerPrediction: {
         label: "후속 메시지 제안",
         description:
-          "OMP 채팅에서 Tab 또는 오른쪽 화살표 키를 누르면 제안을 초안에 추가할 수 있습니다. 제안을 생성하면 모델 토큰이 추가로 사용됩니다.",
+          "OMP 채팅에서 입력란이 비어 있을 때 Enter 키를 누르면 제안을 바로 보냅니다. 먼저 편집하려면 Tab 또는 오른쪽 화살표 키를 누르세요. 제안을 생성하면 모델 토큰이 추가로 사용됩니다.",
       },
       terminalScrollback: {
         label: "터미널 스크롤백",

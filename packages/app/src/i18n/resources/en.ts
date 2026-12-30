@@ -287,6 +287,7 @@ export const en = {
       accessibilityLabel: "Message agent...",
       terminalAccessibilityLabel: "Terminal prompt",
       focusHint: "{{shortcut}} to focus",
+      editPrediction: "Edit",
       addAttachment: "Add attachment",
       interruptAgent: "Interrupt agent",
       queueMessage: "Queue message",
@@ -2667,7 +2668,7 @@ export const en = {
       composerPrediction: {
         label: "Suggest a follow-up message",
         description:
-          "In OMP chats, press Tab or Right Arrow to add a suggestion to your draft. Generating suggestions uses extra model tokens.",
+          "In OMP chats, press Enter with an empty draft to send the suggestion, or Tab or Right Arrow to edit it first. Generating suggestions uses extra model tokens.",
       },
       terminalScrollback: {
         label: "Terminal scrollback",

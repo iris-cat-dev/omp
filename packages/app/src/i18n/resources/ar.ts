@@ -170,6 +170,7 @@ export const ar: TranslationResources = {
       accessibilityLabel: "وكيل الرسائل...",
       terminalAccessibilityLabel: "Terminal prompt",
       focusHint: "{{shortcut}}للتركيز",
+      editPrediction: "تعديل",
       addAttachment: "إضافة مرفق",
       interruptAgent: "عامل المقاطعة",
       queueMessage: "رسالة قائمة الانتظار",
@@ -2375,7 +2376,7 @@ export const ar: TranslationResources = {
       composerPrediction: {
         label: "اقتراح رسالة متابعة",
         description:
-          "في محادثات OMP، اضغط Tab أو السهم الأيمن لإضافة الاقتراح إلى المسودة. يستهلك توليد الاقتراحات رموزًا إضافية من النموذج.",
+          "في محادثات OMP، اضغط Enter لإرسال الاقتراح عندما تكون المسودة فارغة، أو Tab أو السهم الأيمن لتعديله أولًا. يستهلك توليد الاقتراحات رموزًا إضافية من النموذج.",
       },
       terminalScrollback: {
         label: "التمرير Terminal",
