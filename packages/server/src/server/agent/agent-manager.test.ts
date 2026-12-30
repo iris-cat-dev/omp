@@ -27,6 +27,7 @@ import {
 import { AgentStorage } from "./agent-storage.js";
 import { InMemoryAgentTimelineStore } from "./agent-timeline-store.js";
 import { buildStoredAgentPayload, toAgentPayload } from "./agent-projections.js";
+import { buildConfigOverrides, toAgentPersistenceHandle } from "../persistence-hooks.js";
 import { getOpenAgentTabLabel, PARENT_AGENT_ID_LABEL } from "@omp-desktop/protocol/agent-labels";
 import { TEAM_WORKER_LABEL } from "@omp-desktop/protocol/agent-team";
 import { RUNTIME_KEEP_LABEL, type RuntimeResource } from "@omp-desktop/protocol/runtime-resources";
@@ -11903,6 +11904,112 @@ test("safe manual unload rechecks background ownership after draining and retain
     await Promise.all(manager.listAgents().map((agent) => manager.closeAgent(agent.id)));
     await manager.flush();
     await storage.flush();
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test("rechecks a Team worker's shell inventory before retiring both idle OMP runtimes", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-team-retirement-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const client = new IdleOmpTestClient();
+  const manager = new AgentManager({
+    clients: { omp: client },
+    registry: storage,
+    idleRuntimeTimeoutMs: 1000,
+    logger,
+  });
+  const leadId = randomUUID();
+  const workerId = randomUUID();
+  const workspaceId = randomUUID();
+  const workerLabels = { [TEAM_WORKER_LABEL]: leadId, [PARENT_AGENT_ID_LABEL]: leadId };
+
+  async function resumeHistory(id: string) {
+    const record = (await storage.get(id))!;
+    return manager.resumeAgentFromPersistence(
+      toAgentPersistenceHandle(["omp"], record.persistence)!,
+      buildConfigOverrides(record),
+      id,
+      { workspaceId: record.workspaceId, labels: record.labels },
+      { purpose: "history" },
+    );
+  }
+
+  try {
+    const now = new Date().toISOString();
+    for (const id of [leadId, workerId]) {
+      await storage.upsert({
+        id,
+        provider: "omp",
+        cwd: workdir,
+        workspaceId,
+        createdAt: now,
+        updatedAt: now,
+        lastStatus: "closed",
+        labels: id === leadId ? {} : workerLabels,
+        config: id === leadId ? { featureValues: { [OMP_WORKFLOW_FEATURE_ID]: "team" } } : {},
+        persistence: { provider: "omp", sessionId: id, nativeHandle: join(workdir, `${id}.jsonl`) },
+      });
+    }
+    await resumeHistory(leadId);
+    // 错开计时器，让上级在下级下一次复查前读到空清单。
+    await vi.advanceTimersByTimeAsync(500);
+    await resumeHistory(workerId);
+    await manager.flush();
+    const worker: AgentSession = client.sessions[1]!;
+    let resources: RuntimeResource[] = [
+      {
+        id: "worker-shell",
+        kind: "shell",
+        ownerSessionId: workerId,
+        state: "retained",
+        retentionReasons: ["variables"],
+        liveHandles: 0,
+        releasable: true,
+      },
+    ];
+    worker.getRuntimeResources = async () => resources;
+    const release = vi.fn(async () => {});
+    worker.releaseRuntimeResource = release;
+
+    await vi.advanceTimersByTimeAsync(1100);
+    await manager.flush();
+    for (const id of [leadId, workerId]) {
+      expect(manager.getAgent(id)?.runtimeRetention).toMatchObject({
+        state: "resident",
+        canUnload: false,
+        reasons: [{ code: "kernel", resourceId: "worker-shell" }],
+      });
+    }
+
+    resources = [];
+    await vi.advanceTimersByTimeAsync(500);
+    await manager.flush();
+    expect(manager.getAgent(leadId)?.runtimeRetention).toMatchObject({
+      canUnload: true,
+      reasons: [],
+    });
+    await vi.advanceTimersByTimeAsync(1000);
+    await manager.flush();
+    expect(release).not.toHaveBeenCalled();
+    for (const id of [leadId, workerId]) {
+      expect(manager.getAgent(id)).toBeNull();
+      const record = await storage.get(id);
+      expect(record).toMatchObject({
+        lastStatus: "closed",
+        persistence: { sessionId: id, nativeHandle: join(workdir, `${id}.jsonl`) },
+      });
+      expect(record?.archivedAt).toBeUndefined();
+    }
+    const lead = await resumeHistory(leadId);
+    expect(lead.config.featureValues?.[OMP_WORKFLOW_FEATURE_ID]).toBe("team");
+    expect((await resumeHistory(workerId)).labels).toMatchObject(workerLabels);
+  } finally {
+    manager.prepareForShutdown();
+    await Promise.all(manager.listAgents().map((agent) => manager.closeAgent(agent.id)));
+    await manager.flush();
+    await storage.flush();
+    vi.useRealTimers();
     rmSync(workdir, { recursive: true, force: true });
   }
 });

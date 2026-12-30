@@ -320,6 +320,8 @@ Background ownership is stable as `desktop:<agentId>` across rewind: changing th
 
 After five idle minutes Desktop considers unloading the runtime and rechecks retained conversations every 30 seconds. It keeps history and the conversation record. Running or admitted work, queued or unconfirmed input, pending permissions, background dependencies, and retained variables/resources prevent unload; idle does not mean disposable. The Agent tab menu's **Runtime resources** entry uses a CPU icon and opens the resource inventory and retention reasons. The conversation footer no longer shows runtime-retention status or an expandable retention panel; automatic unload behavior is unchanged.
 
+仅查看目录或检查代码语法，不会让空闲会话一直占用内存。命令留下的变量、函数、目录等改动仍会保留；还在执行的命令和后台任务也会阻止回收。还原改动、任务结束后，下一次空闲检查会重新判断。已完成的 Team 子会话不再因为用过命令行而一直拖住上级会话。
+
 Resumable Antigravity conversations also unload after five idle minutes. Antigravity Team Workers use a 30-second idle timeout after their work settles; an active assignment or pending approval keeps the process resident. A follow-up resumes the same Worker conversation, preserving its history and assignment context.
 
 The composer keeps the last recorded context percentage and token counts after unload. Opening its details shows **Last context usage** without starting the runtime. Older conversations with no recorded usage show **No data**, not 0%. After restore, the meter keeps the saved reading until the provider reports live context usage.
