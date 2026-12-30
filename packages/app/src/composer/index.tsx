@@ -2445,7 +2445,11 @@ function ComposerContentImpl({
     hostId: serverId,
     draftId: agentId,
     disabled: isComposerLocked || isProcessing || isSubmitLoading || !isConnected,
+    model: agentControls
+      ? { modelId: agentControls.selectedModel, models: agentControls.models }
+      : { modelId: agentState.model, provider: agentState.provider },
     onAttach: (attachment) => addFiles([attachment]),
+    onAttachBatch: addFiles,
     onAttachFile: attachPluginFile,
   });
   const attachmentMenuItems = useMemo<AttachmentMenuItem[]>(() => {
