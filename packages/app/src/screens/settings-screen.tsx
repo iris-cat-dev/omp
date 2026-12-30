@@ -296,6 +296,15 @@ function ChatBehaviorSection({
     },
     [updateSettings],
   );
+  const predictionHandlers = useMemo(
+    () => ({
+      composerPrediction: (composerPrediction: boolean) =>
+        void updateSettings({ composerPrediction }),
+      antigravityComposerPrediction: (antigravityComposerPrediction: boolean) =>
+        void updateSettings({ antigravityComposerPrediction }),
+    }),
+    [updateSettings],
+  );
 
   return (
     <>
@@ -353,7 +362,7 @@ function ChatBehaviorSection({
                 </View>
                 <Switch
                   value={settings[key]}
-                  onValueChange={(value) => void updateSettings({ [key]: value })}
+                  onValueChange={predictionHandlers[key]}
                   accessibilityLabel={t(`settings.general.${key}.label`)}
                 />
               </View>
