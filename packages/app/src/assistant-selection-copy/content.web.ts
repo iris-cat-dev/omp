@@ -8,6 +8,7 @@ import {
 import { reverseCopy } from "@/utils/reverse-copy";
 import {
   MARKDOWN_COPY_ALIGN_ATTRIBUTE,
+  MARKDOWN_COPY_HREF_ATTRIBUTE,
   MARKDOWN_COPY_IGNORE_ATTRIBUTE,
   MARKDOWN_COPY_LANGUAGE_ATTRIBUTE,
   MARKDOWN_COPY_MATH_SOURCE_ATTRIBUTE,
@@ -22,48 +23,74 @@ const ASSISTANT_MESSAGE_SELECTOR = '[data-testid="assistant-message"]';
 const CODE_BLOCK_SELECTOR = `[${MARKDOWN_COPY_TAG_ATTRIBUTE}="pre"]`;
 const CODE_REGION_SELECTOR = `${CODE_BLOCK_SELECTOR}, [${MARKDOWN_COPY_TAG_ATTRIBUTE}="code"]`;
 
-const turndown = new TurndownService({
-  bulletListMarker: "-",
-  codeBlockStyle: "fenced",
-  emDelimiter: "_",
-  strongDelimiter: "**",
-});
-turndown.use(gfm);
-turndown.addRule("mathSource", {
-  filter: (node) => node.hasAttribute(MARKDOWN_COPY_MATH_SOURCE_ATTRIBUTE),
-  replacement: (_content, node) => {
-    const source = node.getAttribute(MARKDOWN_COPY_MATH_SOURCE_ATTRIBUTE) ?? "";
-    return source.startsWith("\\[\n") ? `\n\n${source}\n\n` : source;
-  },
-});
-turndown.addRule("escapedGfmTableCell", {
-  filter: ["th", "td"],
-  replacement: (content, node) => {
-    const index = node.parentNode ? Array.from(node.parentNode.childNodes).indexOf(node) : 0;
-    const prefix = index === 0 ? "| " : " ";
-    return `${prefix}${content.replace(/\|/g, "\\|")} |`;
-  },
-});
-turndown.addRule("gfmStrikethrough", {
-  filter: ["del", "s"],
-  replacement: (content) => `~~${content}~~`,
-});
-turndown.addRule("compactListItem", {
-  filter: "li",
-  replacement: (content, node, options) => {
-    const item = content
-      .replace(/^\n+/, "")
-      .replace(/\n+$/, "\n")
-      .replace(/\n(?=\S)/g, "\n    ");
-    const parent = node.parentElement;
-    if (parent?.nodeName !== "OL") {
-      return `${options.bulletListMarker} ${item}\n`;
-    }
-    const start = Number(parent.getAttribute("start") ?? 1);
-    const index = Array.from(parent.children).indexOf(node);
-    return `${start + index}. ${item}\n`;
-  },
-});
+type MarkdownCopyScope = "assistant" | "preview";
+
+function createSelectionTurndown(scope: MarkdownCopyScope) {
+  const turndown = new TurndownService({
+    codeBlockStyle: "fenced",
+    // Underscores don't delimit emphasis inside words, including adjacent CJK text.
+    emDelimiter: scope === "preview" ? "*" : "_",
+    headingStyle: scope === "preview" ? "atx" : "setext",
+    strongDelimiter: "**",
+  });
+  turndown.use(gfm);
+  turndown.addRule("mathSource", {
+    filter: (node) => node.hasAttribute(MARKDOWN_COPY_MATH_SOURCE_ATTRIBUTE),
+    replacement: (_content, node) => {
+      const source = node.getAttribute(MARKDOWN_COPY_MATH_SOURCE_ATTRIBUTE) ?? "";
+      return source.startsWith("\\[\n") ? `\n\n${source}\n\n` : source;
+    },
+  });
+  turndown.addRule("escapedGfmTableCell", {
+    filter: ["th", "td"],
+    replacement: (content, node) => {
+      const index = node.parentNode ? Array.from(node.parentNode.childNodes).indexOf(node) : 0;
+      const prefix = index === 0 ? "| " : " ";
+      return `${prefix}${content.replace(/\|/g, "\\|")} |`;
+    },
+  });
+  turndown.addRule("gfmStrikethrough", {
+    filter: ["del", "s"],
+    replacement: (content) => `~~${content}~~`,
+  });
+  if (scope === "preview") {
+    // In CommonMark only a list starting at 1 can interrupt the parent's paragraph.
+    turndown.addRule("nestedOrderedList", {
+      filter: (node) =>
+        node.nodeName === "OL" &&
+        node.parentElement?.nodeName === "LI" &&
+        node.getAttribute("start") !== "1",
+      replacement: (content) => `\n\n${content}\n\n`,
+    });
+  }
+  turndown.addRule("compactListItem", {
+    filter: "li",
+    replacement: (content, node) => {
+      const parent = node.parentElement;
+      let marker = "-";
+      if (parent?.nodeName === "OL") {
+        const start = Number(parent.getAttribute("start") ?? 1);
+        const index = Array.prototype.indexOf.call(parent.children, node);
+        marker = `${start + index}.`;
+      }
+      const prefix = `${marker} `;
+      const item =
+        scope === "preview"
+          ? content.replace(/^\n+|\n+$/g, "").replace(/\n(?=.)/g, `\n${" ".repeat(prefix.length)}`)
+          : content
+              .replace(/^\n+/, "")
+              .replace(/\n+$/, "\n")
+              .replace(/\n(?=\S)/g, "\n    ");
+      return `${prefix}${item}\n`;
+    },
+  });
+  return turndown;
+}
+
+const selectionTurndown = {
+  assistant: createSelectionTurndown("assistant"),
+  preview: createSelectionTurndown("preview"),
+};
 
 export function createAssistantSelectionClipboardContent(
   selection: Selection | null,
@@ -84,17 +111,76 @@ export function createAssistantSelectionClipboardContent(
     return partialCode;
   }
 
-  const container = document.createElement("div");
-  const selected = cloneMarkdownSelection(range, startMessage);
-  container.append(selected);
-  restoreMarkdownElements(container);
+  return serializeMarkdownSelection(cloneMarkdownSelection(range, startMessage), "assistant");
+}
 
-  const markdown = turndown.turndown(container.innerHTML).trim();
+export function createPreviewSelectionClipboardContent(
+  selection: Selection | null,
+  preview: Element,
+): MarkdownClipboardContent | null {
+  if (!selection || selection.rangeCount !== 1 || selection.isCollapsed) {
+    return null;
+  }
+  const range = selection.getRangeAt(0);
+  if (!preview.contains(range.commonAncestorContainer)) {
+    return null;
+  }
+
+  // A document selection keeps the formatting at both cut edges. cloneContents
+  // clips the text, but omits the common ancestor and everything above it.
+  let selected: Node = range.cloneContents();
+  let ancestor = containingElement(range.commonAncestorContainer);
+  while (ancestor && ancestor !== preview) {
+    if (ancestor.hasAttribute(MARKDOWN_COPY_IGNORE_ATTRIBUTE)) {
+      return null;
+    }
+    const tag = ancestor.getAttribute(MARKDOWN_COPY_TAG_ATTRIBUTE);
+    if (tag) {
+      const wrapper = ancestor.cloneNode(false);
+      wrapper.appendChild(selected);
+      selected = wrapper;
+      // Don't invent empty parent items when only a nested list was selected.
+      if (tag === "ol" || tag === "ul") break;
+    }
+    ancestor = ancestor.parentElement;
+  }
+
+  // Only lists containing the start boundary can have leading items omitted.
+  const orderedList = `[${MARKDOWN_COPY_TAG_ATTRIBUTE}="ol"]`;
+  const starts: Element[] = [];
+  let start = containingElement(range.startContainer);
+  while (start && start !== ancestor?.parentElement) {
+    if (start.matches(orderedList)) starts.unshift(start);
+    start = start.parentElement;
+  }
+  const container = document.createElement("div");
+  container.append(selected);
+  if (starts.length) {
+    const copies = container.querySelectorAll(orderedList);
+    starts.forEach((list, index) => normalizeOrderedListStart(copies[index], list, range));
+  }
+  return serializeMarkdownSelection(container, "preview");
+}
+
+function containingElement(node: Node): Element | null {
+  return node instanceof Element ? node : node.parentElement;
+}
+
+function serializeMarkdownSelection(
+  container: HTMLElement,
+  scope: MarkdownCopyScope,
+): MarkdownClipboardContent | null {
+  restoreMarkdownElements(container);
+  normalizeClipboardTables(container, scope);
+
+  const markdown = selectionTurndown[scope].turndown(container).trim();
   if (!markdown) {
     return null;
   }
   const content = createMarkdownClipboardContent(markdown);
-  return { ...content, html: flattenClipboardListMarkup(content.html) };
+  return scope === "assistant"
+    ? { ...content, html: flattenClipboardListMarkup(content.html) }
+    : content;
 }
 
 /**
@@ -195,16 +281,13 @@ function flattenClipboardListMarkup(html: string): string {
   return container.innerHTML;
 }
 
-function cloneMarkdownSelection(range: Range, message: Element): Node {
+function cloneMarkdownSelection(range: Range, message: Element): HTMLElement {
   const clonedMessage = message.cloneNode(true) as Element;
   const clonedRange = cloneRangeInto(range, message, clonedMessage);
   removeUnselectedSemantics(range, message, clonedMessage);
 
   let selected: Node = clonedRange.cloneContents();
-  let ancestor =
-    range.commonAncestorContainer instanceof Element
-      ? range.commonAncestorContainer
-      : range.commonAncestorContainer.parentElement;
+  let ancestor = containingElement(range.commonAncestorContainer);
 
   while (ancestor && ancestor !== message) {
     if (shouldPreserveSemanticElement(range, ancestor)) {
@@ -216,7 +299,9 @@ function cloneMarkdownSelection(range: Range, message: Element): Node {
     ancestor = ancestor.parentElement;
   }
 
-  return selected;
+  const container = document.createElement("div");
+  container.append(selected);
+  return container;
 }
 
 function cloneRangeInto(range: Range, source: Element, clone: Element): Range {
@@ -355,14 +440,12 @@ function normalizeOrderedListStart(copy: Element, original: Element, range: Rang
   if (original.getAttribute(MARKDOWN_COPY_TAG_ATTRIBUTE) !== "ol") {
     return;
   }
-  const firstSelectedItem = selectedListItems(original, range)[0];
-  if (!firstSelectedItem) {
-    return;
+  let omittedItems = 0;
+  for (const child of original.children) {
+    if (child.getAttribute(MARKDOWN_COPY_TAG_ATTRIBUTE) !== "li") continue;
+    if (range.intersectsNode(child)) break;
+    omittedItems++;
   }
-  const items = Array.from(original.children).filter(
-    (child) => child.getAttribute(MARKDOWN_COPY_TAG_ATTRIBUTE) === "li",
-  );
-  const omittedItems = items.indexOf(firstSelectedItem);
   const originalStart = Number(original.getAttribute(MARKDOWN_COPY_LIST_START_ATTRIBUTE) ?? 1);
   copy.setAttribute(MARKDOWN_COPY_LIST_START_ATTRIBUTE, String(originalStart + omittedItems));
 }
@@ -412,8 +495,7 @@ function isTableStructure(tag: string | null): boolean {
 }
 
 function closestAssistantMessage(node: Node): Element | null {
-  const element = node instanceof Element ? node : node.parentElement;
-  return element?.closest(ASSISTANT_MESSAGE_SELECTOR) ?? null;
+  return containingElement(node)?.closest(ASSISTANT_MESSAGE_SELECTOR) ?? null;
 }
 
 function restoreMarkdownElements(container: HTMLElement): void {
@@ -430,6 +512,12 @@ function restoreMarkdownElements(container: HTMLElement): void {
     const semanticElement = document.createElement(tagName);
     if (tagName !== "br") {
       semanticElement.append(...element.childNodes);
+    }
+    if (tagName === "a") {
+      semanticElement.setAttribute(
+        "href",
+        element.getAttribute(MARKDOWN_COPY_HREF_ATTRIBUTE) ?? "",
+      );
     }
     if (tagName === "ol") {
       const start = element.getAttribute(MARKDOWN_COPY_LIST_START_ATTRIBUTE);
@@ -453,8 +541,6 @@ function restoreMarkdownElements(container: HTMLElement): void {
     element.replaceWith(semanticElement);
   }
 
-  unwrapIncompleteTables(container);
-
   const generatedLinks = Array.from(
     container.querySelectorAll(`[${MARKDOWN_COPY_UNWRAP_ATTRIBUTE}]`),
   );
@@ -471,9 +557,19 @@ function restoreMarkdownElements(container: HTMLElement): void {
   }
 }
 
-function unwrapIncompleteTables(container: HTMLElement): void {
+function normalizeClipboardTables(container: HTMLElement, scope: MarkdownCopyScope): void {
   for (const table of container.querySelectorAll("table")) {
     if (hasUsableTableColumnContract(table)) {
+      continue;
+    }
+    // GFM requires a header. Pad missing columns without copying unselected text.
+    if (scope === "preview" && table.rows.length) {
+      const header = table.tHead?.rows[0] ?? table.createTHead().insertRow();
+      for (const row of table.rows) {
+        while (header.cells.length < row.cells.length) {
+          header.prepend(document.createElement("th"));
+        }
+      }
       continue;
     }
     const cells = Array.from(table.querySelectorAll("th, td"));

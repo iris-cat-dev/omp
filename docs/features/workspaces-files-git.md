@@ -137,6 +137,8 @@ Drop external text files or [supported images](#file-discovery-and-editing) onto
 
 Long Markdown previews scroll inside the file pane, keeping the toolbar and file metadata visible while the final paragraph remains reachable.
 
+In a workspace or dropped Markdown file, click inside **Preview** and select text, or press **Ctrl+A** (**Cmd+A** on macOS) to select just the document. **Ctrl+C** (**Cmd+C**) copies the selection as Markdown for plain-text editors and as HTML for rich-text editors, keeping headings, emphasis, links, code, tables and nested lists. Use **Source** to copy the original Markdown syntax verbatim.
+
 Ordinary local Desktop Files-tree HTML/HTM clicks use the selected external browser, matching chat links. Explicit source-line links retain internal source viewing. Dropped read-only content previews are a separate intentional **Preview / Source** surface.
 
 Click a supported audio or video file in the local Desktop Files tree to open it in the system's default app for that file type. This includes MP3, WAV, M4A, FLAC, Ogg, and Opus audio, and MP4, MOV, M4V, MKV, WebM, and AVI video. Playback depends on the default app's codec support. Desktop does not open a preview tab or include its own player. Remote files are not sent to the local player; download the file first if the host provides downloads.

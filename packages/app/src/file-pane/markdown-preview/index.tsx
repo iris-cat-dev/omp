@@ -1,6 +1,8 @@
 import { useMemo } from "react";
 import { Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
+import { markdownCopyDataSet } from "@/assistant-selection-copy/markup";
+import { MarkdownPreviewCopySurface } from "@/assistant-selection-copy/surface";
 import { MarkdownRenderer } from "@/components/markdown/renderer";
 import { MAX_CONTENT_WIDTH } from "@/constants/layout";
 import { parseMarkdownPreviewDocument } from "./document";
@@ -9,21 +11,26 @@ export function FileMarkdownPreview({ source }: { source: string }) {
   const document = useMemo(() => parseMarkdownPreviewDocument(source), [source]);
 
   return (
-    <View style={styles.outerGutter}>
+    <MarkdownPreviewCopySurface style={styles.outerGutter}>
       <View style={styles.readingFrame}>
         {document.frontMatter.length > 0 ? (
-          <View style={styles.frontMatterTable} testID="markdown-front-matter">
+          <View
+            style={styles.frontMatterTable}
+            testID="markdown-front-matter"
+            dataSet={markdownCopyDataSet.table}
+          >
             {document.frontMatter.map((row, index) => (
               <View
                 key={row.key}
+                dataSet={markdownCopyDataSet.tr}
                 style={[styles.frontMatterRow, index > 0 && styles.frontMatterRowBorder]}
               >
-                <View style={styles.frontMatterKeyCell}>
+                <View style={styles.frontMatterKeyCell} dataSet={markdownCopyDataSet.td}>
                   <Text selectable style={styles.frontMatterKey}>
                     {row.key}
                   </Text>
                 </View>
-                <View style={styles.frontMatterValueCell}>
+                <View style={styles.frontMatterValueCell} dataSet={markdownCopyDataSet.td}>
                   <Text selectable style={styles.frontMatterValue}>
                     {row.value}
                   </Text>
@@ -34,7 +41,7 @@ export function FileMarkdownPreview({ source }: { source: string }) {
         ) : null}
         <MarkdownRenderer text={document.body} variant="document" />
       </View>
-    </View>
+    </MarkdownPreviewCopySurface>
   );
 }
 

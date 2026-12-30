@@ -16,6 +16,7 @@ import Markdown, {
   type RenderRules,
 } from "react-native-markdown-display";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
+import { markdownCopyDataSet, type MarkdownCopyInlineTag } from "@/assistant-selection-copy/markup";
 import { HighlightedCodeBlock } from "@/components/highlighted-code-block";
 import { MarkdownFenceBlock } from "@/components/markdown/fence";
 import { MarkdownParagraphView, MarkdownTextSpan } from "@/components/markdown-text";
@@ -414,6 +415,7 @@ interface MarkdownInheritedTextProps {
   textStyle: TextStyle;
   style?: TextStyle;
   monoSurface?: boolean;
+  copyTag?: MarkdownCopyInlineTag;
   onPress?: TextProps["onPress"];
   accessibilityRole?: TextProps["accessibilityRole"];
   children: ReactNode;
@@ -424,6 +426,7 @@ export function MarkdownInheritedText({
   textStyle,
   style: overrideStyle,
   monoSurface,
+  copyTag,
   onPress,
   accessibilityRole,
   children,
@@ -435,6 +438,7 @@ export function MarkdownInheritedText({
   return (
     <MarkdownTextSpan
       monoSurface={monoSurface}
+      copyTag={copyTag}
       onPress={onPress}
       accessibilityRole={accessibilityRole}
       style={style}
@@ -486,10 +490,11 @@ function SharedMarkdownLink({
     void openExternalUrl(href);
   }, [href, onLinkPress]);
   const style = useMemo(() => [inheritedStyles, linkStyle], [inheritedStyles, linkStyle]);
+  const copyDataSet = useMemo(() => ({ paseoMarkdownTag: "a", paseoMarkdownHref: href }), [href]);
 
   if (!isNative) {
     return (
-      <MarkdownLinkText style={style} onPress={handlePress}>
+      <MarkdownLinkText style={style} onPress={handlePress} dataSet={copyDataSet}>
         {children}
       </MarkdownLinkText>
     );
@@ -512,9 +517,29 @@ function getMarkdownLinkHref(node: ASTNode): string {
   return typeof href === "string" ? href : "";
 }
 
+function markdownBlock(tag: "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "blockquote" | "hr") {
+  return (node: ASTNode, children: ReactNode[], _parent: ASTNode[], styles: MarkdownStyles) => (
+    <View
+      key={node.key}
+      style={styles[`_VIEW_SAFE_${node.type}`]}
+      dataSet={markdownCopyDataSet[tag]}
+    >
+      {children}
+    </View>
+  );
+}
+
 export function createSharedMarkdownRules(): RenderRules {
   return {
     ...createMarkdownMathRules(),
+    heading1: markdownBlock("h1"),
+    heading2: markdownBlock("h2"),
+    heading3: markdownBlock("h3"),
+    heading4: markdownBlock("h4"),
+    heading5: markdownBlock("h5"),
+    heading6: markdownBlock("h6"),
+    blockquote: markdownBlock("blockquote"),
+    hr: markdownBlock("hr"),
     image: (
       node: ASTNode,
       _children: ReactNode[],
@@ -580,6 +605,7 @@ export function createSharedMarkdownRules(): RenderRules {
     ) => (
       <MarkdownInheritedText
         key={node.key}
+        copyTag="strong"
         inheritedStyles={inheritedStyles}
         textStyle={styles.strong}
       >
@@ -593,7 +619,12 @@ export function createSharedMarkdownRules(): RenderRules {
       styles: MarkdownStyles,
       inheritedStyles: TextStyle = {},
     ) => (
-      <MarkdownInheritedText key={node.key} inheritedStyles={inheritedStyles} textStyle={styles.em}>
+      <MarkdownInheritedText
+        key={node.key}
+        copyTag="em"
+        inheritedStyles={inheritedStyles}
+        textStyle={styles.em}
+      >
         {children}
       </MarkdownInheritedText>
     ),
@@ -604,7 +635,12 @@ export function createSharedMarkdownRules(): RenderRules {
       styles: MarkdownStyles,
       inheritedStyles: TextStyle = {},
     ) => (
-      <MarkdownInheritedText key={node.key} inheritedStyles={inheritedStyles} textStyle={styles.s}>
+      <MarkdownInheritedText
+        key={node.key}
+        copyTag="s"
+        inheritedStyles={inheritedStyles}
+        textStyle={styles.s}
+      >
         {children}
       </MarkdownInheritedText>
     ),
@@ -614,7 +650,7 @@ export function createSharedMarkdownRules(): RenderRules {
       _parent: ASTNode[],
       styles: MarkdownStyles,
     ) => (
-      <MarkdownTextSpan key={node.key} style={styles.hardbreak}>
+      <MarkdownTextSpan key={node.key} style={styles.hardbreak} copyTag="br">
         {"\n"}
       </MarkdownTextSpan>
     ),
@@ -668,6 +704,7 @@ export function createSharedMarkdownRules(): RenderRules {
     ) => (
       <MarkdownInheritedText
         key={node.key}
+        copyTag="code"
         inheritedStyles={inheritedStyles}
         textStyle={styles.code_inline}
         monoSurface
