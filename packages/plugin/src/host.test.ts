@@ -1,8 +1,23 @@
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
-import { defineAttachmentSource, defineRpc } from "./index.js";
+import {
+  defineAttachmentSource,
+  defineRpc,
+  PLUGIN_FILE_ATTACHMENT_CHUNK_BYTES,
+  PLUGIN_RESOLVED_IMAGE_MAX_BYTES,
+  PLUGIN_RESOLVED_IMAGE_MAX_COUNT,
+  PluginAttachmentResolveSchema,
+  PluginFileAttachmentChunkSchema,
+  PluginFileAttachmentReadSchema,
+  PluginResolvedAttachmentBundleSchema,
+} from "./index.js";
 import { createElement, memo } from "react";
-import { callPluginRpc, searchPluginAttachments } from "./host.js";
+import {
+  callPluginRpc,
+  readPluginAttachmentFile,
+  resolvePluginAttachmentItem,
+  searchPluginAttachments,
+} from "./host.js";
 import type { OmpApi, OmpAgent, OmpTeamWatch } from "@omp-desktop/client";
 import { createActivationScope } from "./activation.js";
 import { createPluginOmpApi } from "./omp-api.js";
@@ -105,6 +120,247 @@ describe("plugin attachment sources", () => {
     await expect(
       searchPluginAttachments(source, async () => ({ items: [{ id: "issue-1" }] }), "issue"),
     ).rejects.toBeInstanceOf(z.ZodError);
+  });
+
+  it("rejects resolveAttachment calls on legacy sources that do not declare resolveAttachment", async () => {
+    const legacySource = defineAttachmentSource({
+      id: "issues",
+      title: "Issue",
+      icon: "CircleDot",
+      pickerTitle: "Attach issue",
+      searchPlaceholder: "Search",
+      search,
+    });
+    const invoke = vi.fn();
+
+    await expect(resolvePluginAttachmentItem(legacySource, invoke, "issue-1")).rejects.toThrow(
+      "Plugin attachment resolution is unavailable.",
+    );
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it("resolves an attachment bundle with quotedText, images, warnings, and rawFile", async () => {
+    const resolveAttachment = defineRpc({
+      name: "records.resolve",
+      input: PluginAttachmentResolveSchema,
+      output: PluginResolvedAttachmentBundleSchema,
+    });
+    const readFile = defineRpc({
+      name: "records.read",
+      input: PluginFileAttachmentReadSchema,
+      output: PluginFileAttachmentChunkSchema,
+    });
+    const source = defineAttachmentSource({
+      id: "chat-records",
+      title: "Chat records",
+      icon: "Archive",
+      pickerTitle: "Attach chat record",
+      searchPlaceholder: "Search",
+      search,
+      readFile,
+      resolveAttachment,
+    });
+
+    const bundle = await resolvePluginAttachmentItem(
+      source,
+      async (method, input) => {
+        expect(method).toBe("records.resolve");
+        expect(input).toEqual({ id: "record-1" });
+        return {
+          title: "工单排查记录",
+          subtitle: "2026-12-28 · 3 条消息",
+          quotedText: {
+            text: "用户反馈登录页二维码未显示",
+            label: "聊天正文",
+          },
+          images: [
+            {
+              id: "img-1",
+              fileName: "screenshot.png",
+              mimeType: "image/png",
+              size: 128,
+              width: 640,
+              height: 480,
+              label: "截图 1",
+              defaultSelected: true,
+            },
+          ],
+          warnings: [{ level: "info", message: "已跳过 1 个语音消息" }],
+          rawFile: {
+            kind: "file",
+            id: "raw-zip-1",
+            identifier: "ZIP",
+            title: "工单排查记录.zip",
+            fileName: "工单排查记录.zip",
+            mimeType: "application/zip",
+            size: 1024,
+          },
+        };
+      },
+      "record-1",
+    );
+
+    expect(bundle.title).toBe("工单排查记录");
+    expect(bundle.quotedText?.text).toBe("用户反馈登录页二维码未显示");
+    expect(bundle.images).toHaveLength(1);
+    expect(bundle.images[0]?.mimeType).toBe("image/png");
+    expect(bundle.rawFile?.fileName).toBe("工单排查记录.zip");
+  });
+
+  it("rejects resolved bundles that exceed image count, byte size, or violate schema", async () => {
+    const resolveAttachment = defineRpc({
+      name: "records.resolve",
+      input: z.object({ id: z.string() }),
+      output: z.unknown(),
+    });
+    const source = defineAttachmentSource({
+      id: "chat-records",
+      title: "Chat records",
+      icon: "Archive",
+      pickerTitle: "Attach chat record",
+      searchPlaceholder: "Search",
+      search,
+      resolveAttachment,
+    });
+
+    const makeImage = (index: number) => ({
+      id: `img-${index}`,
+      fileName: `img-${index}.png`,
+      mimeType: "image/png",
+      size: 16,
+    });
+
+    const tooManyImages = Array.from({ length: PLUGIN_RESOLVED_IMAGE_MAX_COUNT + 1 }, (_, i) =>
+      makeImage(i),
+    );
+    await expect(
+      resolvePluginAttachmentItem(
+        source,
+        async () => ({
+          title: "Too many images",
+          images: tooManyImages,
+        }),
+        "rec-over-count",
+      ),
+    ).rejects.toBeInstanceOf(z.ZodError);
+
+    await expect(
+      resolvePluginAttachmentItem(
+        source,
+        async () => ({
+          title: "Oversized image",
+          images: [
+            {
+              id: "img-big",
+              fileName: "huge.png",
+              mimeType: "image/png",
+              size: PLUGIN_RESOLVED_IMAGE_MAX_BYTES + 1,
+            },
+          ],
+        }),
+        "rec-over-bytes",
+      ),
+    ).rejects.toBeInstanceOf(z.ZodError);
+
+    await expect(
+      resolvePluginAttachmentItem(
+        source,
+        async () => ({
+          title: "Unsupported mime",
+          images: [
+            {
+              id: "img-svg",
+              fileName: "vector.svg",
+              mimeType: "image/svg+xml",
+              size: 100,
+            },
+          ],
+        }),
+        "rec-bad-mime",
+      ),
+    ).rejects.toBeInstanceOf(z.ZodError);
+
+    await expect(
+      resolvePluginAttachmentItem(
+        source,
+        async () => ({
+          title: "",
+          images: [],
+        }),
+        "rec-empty-title",
+      ),
+    ).rejects.toBeInstanceOf(z.ZodError);
+
+    await expect(
+      resolvePluginAttachmentItem(
+        source,
+        async () => ({
+          title: "Duplicate image IDs",
+          images: [makeImage(1), makeImage(1)],
+        }),
+        "rec-duplicate-image-id",
+      ),
+    ).rejects.toBeInstanceOf(z.ZodError);
+  });
+
+  it("reads chunked bytes for resolved image assets and enforces image size limit", async () => {
+    const readFile = defineRpc({
+      name: "records.read",
+      input: PluginFileAttachmentReadSchema,
+      output: PluginFileAttachmentChunkSchema,
+    });
+    const source = defineAttachmentSource({
+      id: "chat-records",
+      title: "Chat records",
+      icon: "Archive",
+      pickerTitle: "Attach chat record",
+      searchPlaceholder: "Search",
+      search,
+      readFile,
+    });
+
+    const totalSize = PLUGIN_FILE_ATTACHMENT_CHUNK_BYTES + 3;
+    const expected = new Uint8Array(totalSize);
+    for (let i = 0; i < totalSize; i++) expected[i] = i % 251;
+    const offsets: number[] = [];
+
+    const readBytes = await readPluginAttachmentFile(
+      source,
+      async (method, rawInput) => {
+        expect(method).toBe("records.read");
+        const input = rawInput as { id: string; offset: number; size: number };
+        offsets.push(input.offset);
+        const end = Math.min(input.offset + PLUGIN_FILE_ATTACHMENT_CHUNK_BYTES, totalSize);
+        const slice = expected.subarray(input.offset, end);
+        return { data: Buffer.from(slice).toString("base64") };
+      },
+      {
+        id: "img-chunked",
+        fileName: "chunked.png",
+        mimeType: "image/png",
+        size: totalSize,
+      },
+      new AbortController().signal,
+      50 * 1024 * 1024,
+    );
+
+    expect(offsets).toEqual([0, PLUGIN_FILE_ATTACHMENT_CHUNK_BYTES]);
+    expect(readBytes).toEqual(expected);
+
+    await expect(
+      readPluginAttachmentFile(
+        source,
+        async () => ({ data: "" }),
+        {
+          id: "img-too-big",
+          fileName: "too-big.png",
+          mimeType: "image/png",
+          size: PLUGIN_RESOLVED_IMAGE_MAX_BYTES + 1,
+        },
+        new AbortController().signal,
+        50 * 1024 * 1024,
+      ),
+    ).rejects.toThrow("Plugin file exceeds the attachment size limit.");
   });
 });
 

@@ -1,8 +1,13 @@
 import {
+  PluginAttachmentResolveSchema,
   PluginAttachmentSearchPayloadSchema,
   PluginFileAttachmentChunkSchema,
+  PluginResolvedAttachmentBundleSchema,
   PLUGIN_FILE_ATTACHMENT_CHUNK_BYTES,
+  PLUGIN_RESOLVED_IMAGE_MAX_BYTES,
   type PluginFileAttachmentItem,
+  type PluginResolvedAttachmentBundle,
+  type PluginResolvedImageAsset,
 } from "./attachments.js";
 export { PluginClientStateProvider, type PluginClientStateSource } from "./client-state.js";
 import type {
@@ -80,14 +85,37 @@ export async function searchPluginAttachments(
   return PluginAttachmentSearchPayloadSchema.parseAsync(output);
 }
 
+export async function resolvePluginAttachmentItem(
+  source: PluginAttachmentSourceContribution,
+  invoke: (method: string, input: unknown) => Promise<unknown>,
+  itemId: string,
+  signal?: AbortSignal,
+): Promise<PluginResolvedAttachmentBundle> {
+  if (!source.resolveAttachment) {
+    throw new Error("Plugin attachment resolution is unavailable.");
+  }
+  signal?.throwIfAborted();
+  const input = PluginAttachmentResolveSchema.parse({ id: itemId });
+  const output = await callPluginRpc(source.resolveAttachment, invoke, input);
+  signal?.throwIfAborted();
+  return PluginResolvedAttachmentBundleSchema.parseAsync(output);
+}
+
 export async function readPluginAttachmentFile(
   source: PluginAttachmentSourceContribution,
   invoke: (method: string, input: unknown) => Promise<unknown>,
-  item: PluginFileAttachmentItem,
+  item: PluginFileAttachmentItem | PluginResolvedImageAsset,
   signal: AbortSignal,
   maxBytes: number,
 ): Promise<Uint8Array> {
   if (!source.readFile) throw new Error("Plugin file is unavailable.");
+  if (!("kind" in item)) {
+    if (!item.id) throw new Error("Plugin image identifier is invalid.");
+    if (!Number.isInteger(item.size) || item.size <= 0) {
+      throw new Error("Plugin image size is invalid.");
+    }
+    maxBytes = Math.min(maxBytes, PLUGIN_RESOLVED_IMAGE_MAX_BYTES);
+  }
   if (item.size > maxBytes) throw new Error("Plugin file exceeds the attachment size limit.");
   signal.throwIfAborted();
   const bytes = new Uint8Array(item.size);

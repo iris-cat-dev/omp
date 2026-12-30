@@ -137,8 +137,10 @@ export interface PluginAttachmentSourceContribution {
   pickerTitle: string;
   searchPlaceholder: string;
   search: PluginRpcContract;
-  /** Read one chunk of a selected file, as base64. Only offered by local Desktop plugins. */
+  /** Read one chunk of a selected file or resolved image asset, as base64. Only offered by local Desktop plugins. */
   readFile?: PluginRpcContract;
+  /** Resolve a selected attachment item into quoted text and image assets on demand. Only offered by local Desktop plugins. */
+  resolveAttachment?: PluginRpcContract;
 }
 
 export interface PluginCommandCapabilities {

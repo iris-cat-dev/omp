@@ -51,6 +51,15 @@ export function validatePluginContribution<K extends keyof PluginContributions>(
     parsed.searchPlaceholder = requireText(parsed.searchPlaceholder, `attachment ${id} search placeholder`);
     const search = parsed.search as PluginContributions["attachment"]["search"];
     parsed.search = { ...search, name: requireText(search?.name, `attachment ${id} search RPC`) };
+    if (parsed.resolveAttachment !== undefined) {
+      const resolveAttachment = parsed.resolveAttachment as NonNullable<
+        PluginContributions["attachment"]["resolveAttachment"]
+      >;
+      parsed.resolveAttachment = {
+        ...resolveAttachment,
+        name: requireText(resolveAttachment?.name, `attachment ${id} resolveAttachment RPC`),
+      };
+    }
   }
   if (kind === "theme") return themeSchema.parse(parsed) as PluginContributions[K];
   return parsed as unknown as PluginContributions[K];

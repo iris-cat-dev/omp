@@ -4,12 +4,22 @@ export {
   PluginAttachmentItemSchema,
   PluginAttachmentSearchPayloadSchema,
   PLUGIN_FILE_ATTACHMENT_CHUNK_BYTES,
+  PLUGIN_RESOLVED_IMAGE_MAX_COUNT,
+  PLUGIN_RESOLVED_IMAGE_MAX_BYTES,
   PluginFileAttachmentItemSchema,
   PluginFileAttachmentReadSchema,
   PluginFileAttachmentChunkSchema,
+  PluginAttachmentResolveSchema,
+  PluginResolvedImageAssetSchema,
+  PluginResolvedAttachmentWarningSchema,
+  PluginResolvedAttachmentBundleSchema,
   type PluginFileAttachmentItem,
   type PluginAttachmentItem,
   type PluginAttachmentSearchPayload,
+  type PluginAttachmentResolveInput,
+  type PluginResolvedImageAsset,
+  type PluginResolvedAttachmentWarning,
+  type PluginResolvedAttachmentBundle,
 } from "./attachments.js";
 export type { PluginAttachmentSourceContribution, PluginHandlerContext } from "./contracts.js";
 export { defineRpc, type PluginRpcContract } from "./rpc.js";
