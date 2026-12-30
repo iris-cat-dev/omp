@@ -14,7 +14,6 @@ import {
 import { createElement, memo } from "react";
 import {
   callPluginRpc,
-  readPluginAttachmentBytes,
   readPluginAttachmentFile,
   resolvePluginAttachmentItem,
   searchPluginAttachments,
@@ -362,15 +361,6 @@ describe("plugin attachment sources", () => {
         50 * 1024 * 1024,
       ),
     ).rejects.toThrow("Plugin file exceeds the attachment size limit.");
-
-    const directBytes = await readPluginAttachmentBytes(
-      source,
-      async () => ({ data: Buffer.from([1, 2, 3, 4]).toString("base64") }),
-      { id: "direct-1", size: 4 },
-      new AbortController().signal,
-      PLUGIN_RESOLVED_IMAGE_MAX_BYTES,
-    );
-    expect(directBytes).toEqual(new Uint8Array([1, 2, 3, 4]));
   });
 });
 

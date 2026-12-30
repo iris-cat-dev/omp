@@ -3,13 +3,7 @@ import type { OmpApi } from "@omp-desktop/client";
 import type { ZodType, input as ZodInput, output as ZodOutput } from "zod";
 import type { PluginRpcContract } from "./rpc.js";
 
-export type JsonValue =
-  | null
-  | boolean
-  | number
-  | string
-  | JsonValue[]
-  | { [key: string]: JsonValue };
+export type JsonValue = null | boolean | number | string | JsonValue[] | { [key:string]: JsonValue };
 export interface PluginTheme {
   readonly colors: {
     readonly surface0: string;
@@ -83,7 +77,7 @@ export interface PluginWorkspacePanelProps extends PluginHostProps {
   /** Checkout-relative file path when rendered in a file tab; absent in a plugin tab. */
   filePath?: string;
   state?: JsonValue;
-  setState?(value: JsonValue): void;
+  setState?(value:JsonValue):void;
 }
 
 export interface PluginAgentPanelProps extends PluginHostProps {
@@ -91,7 +85,7 @@ export interface PluginAgentPanelProps extends PluginHostProps {
   workspaceId: string;
   agentId: string;
   state?: JsonValue;
-  setState?(value: JsonValue): void;
+  setState?(value:JsonValue):void;
 }
 
 export type PluginWorkspacePanelContribution =

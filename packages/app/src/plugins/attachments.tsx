@@ -20,9 +20,12 @@ import {
   type PluginAttachmentItem,
   type PluginFileAttachmentItem,
   type PluginResolvedAttachmentBundle,
-  type PluginResolvedAttachmentWarning,
   type PluginResolvedImageAsset,
 } from "@omp-desktop/plugin";
+import type {
+  AgentModelDefinition,
+  ProviderSnapshotEntry,
+} from "@omp-desktop/protocol/agent-types";
 import type { ExternalTextComposerAttachment, UserComposerAttachment } from "@/attachments/types";
 import { MAX_FILE_ATTACHMENT_SIZE_BYTES } from "@/attachments/file-types";
 import { retainAttachmentForGarbageCollection } from "@/attachments/gc-retention";
@@ -31,21 +34,30 @@ import type { AttachmentMenuItem } from "@/composer/input/input";
 import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-modal-sheet";
 import { AttachmentFrame, AttachmentLabel, AttachmentPill } from "@/components/attachment-pill";
 import { Button } from "@/components/ui/button";
+import { providersSnapshotQueryKey } from "@/data/providers-snapshot";
+import { useReplicaQuery } from "@/data/query";
 import { openExternalUrl } from "@/utils/open-external-url";
 import {
   canCommitResolvedBundle,
   formatAttachmentByteSize,
   getDefaultSelectedResolvedImageIds,
   getNormalizedBundleQuotedText,
+  resolveActiveModelSupportsImages,
   ResolvedImageValidationError,
   stageResolvedAttachmentBundle,
 } from "./attachment-bundle";
 import { usePluginContributions } from "./hooks";
 import { resolvePluginIcon } from "./icons";
 
-interface ResolvedPreviewWarningItem extends PluginResolvedAttachmentWarning {
-  id: string;
-}
+type PreviewModel =
+  | { modelId: string; models: readonly AgentModelDefinition[] }
+  | { modelId: string | null; provider: string | null };
+
+const imageErrorKeys = {
+  empty: "plugins.attachments.errors.imageEmpty",
+  too_large: "plugins.attachments.errors.imageTooLarge",
+  unsupported_format: "plugins.attachments.errors.imageInvalidFormat",
+} as const;
 
 interface ResolvedPreviewState {
   item: PluginAttachmentItem | PluginFileAttachmentItem;
@@ -59,7 +71,7 @@ export function usePluginAttachmentPicker({
   hostId,
   draftId,
   disabled,
-  modelSupportsImages,
+  model,
   onAttach,
   onAttachBatch,
   onAttachFile,
@@ -67,7 +79,7 @@ export function usePluginAttachmentPicker({
   hostId: string;
   draftId?: string;
   disabled: boolean;
-  modelSupportsImages?: boolean | null;
+  model?: PreviewModel;
   onAttach: (attachment: ExternalTextComposerAttachment) => void;
   onAttachBatch?: (attachments: UserComposerAttachment[]) => void;
   onAttachFile?: (
@@ -107,6 +119,7 @@ export function usePluginAttachmentPicker({
   disabledRef.current = disabled;
   const selected = sources.find((entry) => entry.key === selectedKey);
   const selectedInstance = selected?.instance;
+  const selectedContribution = selected?.contribution;
   const previousSelectedInstanceRef = useRef(selectedInstance);
   const close = useCallback(() => {
     sessionTokenRef.current += 1;
@@ -154,12 +167,13 @@ export function usePluginAttachmentPicker({
     let cancelled = false;
     setItems([]);
     setError(null);
-    if (!selected) {
+    if (!selectedInstance || !selectedContribution) {
       setStatus("unavailable");
       return;
     }
     setStatus("loading");
-    const { contribution, instance } = selected;
+    const instance = selectedInstance;
+    const contribution = selectedContribution;
     const allowFileItems =
       instance.installation.owner === "desktop" &&
       Boolean(contribution.readFile || contribution.resolveAttachment);
@@ -182,104 +196,114 @@ export function usePluginAttachmentPicker({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [selectedKey, selected?.instance, selected?.contribution, query]);
+  }, [selectedKey, selectedInstance, selectedContribution, query]);
 
-  const attachFile = async (item: PluginFileAttachmentItem) => {
-    if (
-      !selected ||
-      selected.instance.installation.owner !== "desktop" ||
-      !onAttachFile ||
-      disabled ||
-      pending.current
-    ) {
-      return;
-    }
-    const token = sessionTokenRef.current;
-    const controller = new AbortController();
-    const signal = AbortSignal.any([controller.signal, selected.instance.scope.signal]);
-    pending.current = controller;
-    setReadingFile(true);
-    setError(null);
-    try {
-      const bytes = await readPluginAttachmentFile(
-        selected.contribution,
-        selected.instance.invoke,
-        item,
-        signal,
-        MAX_FILE_ATTACHMENT_SIZE_BYTES,
-      );
-      signal.throwIfAborted();
-      if (sessionTokenRef.current !== token) return;
-      await onAttachFile({ fileName: item.fileName, mimeType: item.mimeType, bytes }, signal);
-      if (!signal.aborted && sessionTokenRef.current === token) close();
-    } catch (failure) {
-      if (!signal.aborted && sessionTokenRef.current === token) {
-        setError(failure instanceof Error ? failure.message : String(failure));
+  const attachFile = useCallback(
+    async (item: PluginFileAttachmentItem) => {
+      if (
+        !selected ||
+        selected.instance.installation.owner !== "desktop" ||
+        !onAttachFile ||
+        disabled ||
+        pending.current
+      ) {
+        return;
       }
-    } finally {
-      if (pending.current === controller) {
-        pending.current = null;
-        setReadingFile(false);
+      const token = sessionTokenRef.current;
+      const controller = new AbortController();
+      const signal = AbortSignal.any([controller.signal, selected.instance.scope.signal]);
+      pending.current = controller;
+      setReadingFile(true);
+      setError(null);
+      try {
+        const bytes = await readPluginAttachmentFile(
+          selected.contribution,
+          selected.instance.invoke,
+          item,
+          signal,
+          MAX_FILE_ATTACHMENT_SIZE_BYTES,
+        );
+        signal.throwIfAborted();
+        if (sessionTokenRef.current !== token) return;
+        await onAttachFile({ fileName: item.fileName, mimeType: item.mimeType, bytes }, signal);
+        if (!signal.aborted && sessionTokenRef.current === token) close();
+      } catch (failure) {
+        if (!signal.aborted && sessionTokenRef.current === token) {
+          setError(failure instanceof Error ? failure.message : String(failure));
+        }
+      } finally {
+        if (pending.current === controller) {
+          pending.current = null;
+          setReadingFile(false);
+        }
       }
-    }
-  };
+    },
+    [selected, onAttachFile, disabled, close],
+  );
 
-  const resolveItem = async (item: PluginAttachmentItem | PluginFileAttachmentItem) => {
-    if (
-      !selected ||
-      selected.instance.installation.owner !== "desktop" ||
-      !selected.contribution.resolveAttachment ||
-      disabled
-    ) {
-      return;
-    }
-    pending.current?.abort();
-    sessionTokenRef.current += 1;
-    const token = sessionTokenRef.current;
-    const controller = new AbortController();
-    const signal = AbortSignal.any([controller.signal, selected.instance.scope.signal]);
-    pending.current = controller;
-    setError(null);
-    setCommitting(false);
-    setPreview({
-      item,
-      status: "loading",
-      bundle: null,
-      error: null,
-      selectedImageIds: new Set(),
-    });
-    try {
-      const bundle = await resolvePluginAttachmentItem(
-        selected.contribution,
-        selected.instance.invoke,
-        item.id,
-        signal,
-      );
-      if (signal.aborted || sessionTokenRef.current !== token) return;
+  const resolveItem = useCallback(
+    async (item: PluginAttachmentItem | PluginFileAttachmentItem) => {
+      if (
+        !selected ||
+        selected.instance.installation.owner !== "desktop" ||
+        !selected.contribution.resolveAttachment ||
+        disabled
+      ) {
+        return;
+      }
+      pending.current?.abort();
+      sessionTokenRef.current += 1;
+      const token = sessionTokenRef.current;
+      const controller = new AbortController();
+      const signal = AbortSignal.any([controller.signal, selected.instance.scope.signal]);
+      pending.current = controller;
+      setError(null);
+      setCommitting(false);
       setPreview({
         item,
-        status: "ready",
-        bundle,
-        error: null,
-        selectedImageIds: getDefaultSelectedResolvedImageIds(bundle),
-      });
-    } catch (failure) {
-      if (signal.aborted || sessionTokenRef.current !== token) return;
-      setPreview({
-        item,
-        status: "error",
+        status: "loading",
         bundle: null,
-        error: failure instanceof Error ? failure.message : String(failure),
+        error: null,
         selectedImageIds: new Set(),
       });
-    } finally {
-      if (pending.current === controller) {
-        pending.current = null;
+      try {
+        const bundle = await resolvePluginAttachmentItem(
+          selected.contribution,
+          selected.instance.invoke,
+          item.id,
+          signal,
+        );
+        if (signal.aborted || sessionTokenRef.current !== token) return;
+        setPreview({
+          item,
+          status: "ready",
+          bundle,
+          error: null,
+          selectedImageIds: getDefaultSelectedResolvedImageIds(bundle),
+        });
+      } catch (failure) {
+        if (signal.aborted || sessionTokenRef.current !== token) return;
+        setPreview({
+          item,
+          status: "error",
+          bundle: null,
+          error: failure instanceof Error ? failure.message : String(failure),
+          selectedImageIds: new Set(),
+        });
+      } finally {
+        if (pending.current === controller) {
+          pending.current = null;
+        }
       }
-    }
-  };
+    },
+    [selected, disabled],
+  );
 
-  const toggleImageSelection = (imageId: string) => {
+  const retryResolve = useCallback(() => {
+    if (preview) void resolveItem(preview.item);
+  }, [preview, resolveItem]);
+
+  const toggleImageSelection = useCallback((imageId: string) => {
     setPreview((current) => {
       if (!current || current.status !== "ready" || !current.bundle) return current;
       const next = new Set(current.selectedImageIds);
@@ -287,9 +311,9 @@ export function usePluginAttachmentPicker({
       else next.add(imageId);
       return { ...current, selectedImageIds: next };
     });
-  };
+  }, []);
 
-  const selectAllImages = () => {
+  const selectAllImages = useCallback(() => {
     setPreview((current) => {
       if (!current || current.status !== "ready" || !current.bundle) return current;
       return {
@@ -297,16 +321,16 @@ export function usePluginAttachmentPicker({
         selectedImageIds: new Set(current.bundle.images.map((image) => image.id)),
       };
     });
-  };
+  }, []);
 
-  const deselectAllImages = () => {
+  const deselectAllImages = useCallback(() => {
     setPreview((current) => {
       if (!current || current.status !== "ready" || !current.bundle) return current;
       return { ...current, selectedImageIds: new Set() };
     });
-  };
+  }, []);
 
-  const commitBundle = async () => {
+  const commitBundle = useCallback(async () => {
     if (
       !selected ||
       selected.instance.installation.owner !== "desktop" ||
@@ -341,8 +365,7 @@ export function usePluginAttachmentPicker({
             abortSignal,
             PLUGIN_RESOLVED_IMAGE_MAX_BYTES,
           ),
-        persistImageBytes: ({ bytes, mimeType, fileName }) =>
-          persistAttachmentFromBytes({ bytes, mimeType, fileName }),
+        persistImageBytes: persistAttachmentFromBytes,
         deletePersistedImages: deleteAttachments,
         retainImageForGc: retainAttachmentForGarbageCollection,
         signal,
@@ -359,13 +382,7 @@ export function usePluginAttachmentPicker({
     } catch (failure) {
       if (!signal.aborted && sessionTokenRef.current === token) {
         if (failure instanceof ResolvedImageValidationError) {
-          const errorKey =
-            failure.code === "empty"
-              ? "plugins.attachments.errors.imageEmpty"
-              : failure.code === "too_large"
-                ? "plugins.attachments.errors.imageTooLarge"
-                : "plugins.attachments.errors.imageInvalidFormat";
-          setError(t(errorKey, { fileName: failure.fileName }));
+          setError(t(imageErrorKeys[failure.code], { fileName: failure.fileName }));
         } else {
           setError(failure instanceof Error ? failure.message : String(failure));
         }
@@ -376,7 +393,7 @@ export function usePluginAttachmentPicker({
         setCommitting(false);
       }
     }
-  };
+  }, [selected, onAttachBatch, disabled, committing, preview, close, t]);
 
   const menuItems = useMemo<AttachmentMenuItem[]>(
     () =>
@@ -399,98 +416,74 @@ export function usePluginAttachmentPicker({
     [sources, disabled, theme.colors.foregroundMuted],
   );
 
-  const previewBundle = preview?.status === "ready" ? preview.bundle : null;
-  const previewSelectedImageIds = preview?.status === "ready" ? preview.selectedImageIds : null;
-  const previewQuotedText = previewBundle ? getNormalizedBundleQuotedText(previewBundle) : "";
-  const previewSelectedImages =
-    previewBundle && previewSelectedImageIds
-      ? previewBundle.images.filter((image) => previewSelectedImageIds.has(image.id))
-      : [];
-  const previewSelectedTotalBytes = previewSelectedImages.reduce(
-    (sum, image) => sum + image.size,
-    0,
-  );
-  const rawPreviewWarnings: PluginResolvedAttachmentWarning[] = previewBundle
-    ? [
-        ...(previewBundle.warnings ?? []),
-        ...(modelSupportsImages === false && previewBundle.images.length > 0
-          ? [
-              {
-                level: "warning" as const,
-                message: t("plugins.attachments.modelMayNotSupportImages"),
-              },
-            ]
-          : []),
-      ]
-    : [];
-  const warningOccurrences = new Map<string, number>();
-  const previewWarnings: ResolvedPreviewWarningItem[] = rawPreviewWarnings.map((warning) => {
-    const baseKey = `${warning.level}:${warning.message}`;
-    const count = (warningOccurrences.get(baseKey) ?? 0) + 1;
-    warningOccurrences.set(baseKey, count);
-    return { ...warning, id: `${baseKey}#${count}` };
-  });
-  const canAttachRawFile = Boolean(
-    previewBundle?.rawFile &&
-    selected?.instance.installation.owner === "desktop" &&
-    selected.contribution.readFile &&
-    onAttachFile,
-  );
-  const canAddPreviewToDraft = Boolean(
-    previewBundle &&
-    previewSelectedImageIds &&
-    selected?.instance.installation.owner === "desktop" &&
-    onAttachBatch &&
-    canCommitResolvedBundle(previewBundle, previewSelectedImageIds) &&
-    !disabled &&
-    !readingFile &&
-    !committing,
-  );
-
-  const sheetHeader: SheetHeader = preview
-    ? {
-        title: previewBundle?.title ?? preview.item.title,
-        subtitle: previewBundle?.subtitle ? (
-          <Text style={styles.hint}>{previewBundle.subtitle}</Text>
-        ) : undefined,
-        back: {
-          onPress: backToSearch,
-          label: t("plugins.attachments.back"),
-          accessibilityLabel: t("plugins.attachments.back"),
-        },
-      }
-    : {
-        title: selected?.contribution.pickerTitle ?? t("plugins.unavailable"),
-        search: selected
-          ? {
-              onChange: setQuery,
-              resetKey: selectedKey ?? undefined,
-              placeholder: selected.contribution.searchPlaceholder,
-              autoFocus: true,
-              testID: "plugin-attachment-search",
-            }
-          : undefined,
-      };
-
-  const sheetFooter = preview ? (
-    <ResolvedAttachmentPreviewFooter
-      hasBundle={Boolean(previewBundle)}
-      canAttachRawFile={canAttachRawFile}
-      canAddToDraft={canAddPreviewToDraft}
-      disabled={disabled}
-      readingFile={readingFile}
-      committing={committing}
-      onBack={backToSearch}
-      onAttachRawFile={() => {
-        if (previewBundle?.rawFile) {
-          void attachFile(previewBundle.rawFile);
+  const sheetHeader = useMemo<SheetHeader>(() => {
+    const previewBundle = preview?.bundle;
+    return preview
+      ? {
+          title: previewBundle?.title ?? preview.item.title,
+          subtitle: previewBundle?.subtitle ? (
+            <Text style={styles.hint}>{previewBundle.subtitle}</Text>
+          ) : undefined,
+          back: {
+            onPress: backToSearch,
+            label: t("plugins.attachments.back"),
+            accessibilityLabel: t("plugins.attachments.back"),
+          },
         }
-      }}
-      onCommit={() => {
-        void commitBundle();
-      }}
-    />
-  ) : undefined;
+      : {
+          title: selectedContribution?.pickerTitle ?? t("plugins.unavailable"),
+          search: selectedContribution
+            ? {
+                onChange: setQuery,
+                resetKey: selectedKey ?? undefined,
+                placeholder: selectedContribution.searchPlaceholder,
+                autoFocus: true,
+                testID: "plugin-attachment-search",
+              }
+            : undefined,
+        };
+  }, [preview, backToSearch, selectedContribution, selectedKey, t]);
+
+  const rawFile = preview?.bundle?.rawFile;
+  const attachRawFile = useCallback(() => {
+    if (rawFile) void attachFile(rawFile);
+  }, [attachFile, rawFile]);
+
+  const sheetFooter = useMemo(() => {
+    if (!preview) return;
+    const { bundle, selectedImageIds } = preview;
+    const local = selected?.instance.installation.owner === "desktop";
+    const canAddToDraft = Boolean(
+      local && onAttachBatch && bundle && canCommitResolvedBundle(bundle, selectedImageIds),
+    );
+    return (
+      <ResolvedAttachmentPreviewFooter
+        hasBundle={Boolean(bundle)}
+        canAttachRawFile={Boolean(
+          local && rawFile && selected?.contribution.readFile && onAttachFile,
+        )}
+        canAddToDraft={canAddToDraft}
+        disabled={disabled}
+        readingFile={readingFile}
+        committing={committing}
+        onBack={backToSearch}
+        onAttachRawFile={attachRawFile}
+        onCommit={commitBundle}
+      />
+    );
+  }, [
+    preview,
+    selected,
+    rawFile,
+    attachRawFile,
+    onAttachBatch,
+    onAttachFile,
+    disabled,
+    readingFile,
+    committing,
+    backToSearch,
+    commitBundle,
+  ]);
 
   const picker = (
     <AdaptiveModalSheet
@@ -507,20 +500,16 @@ export function usePluginAttachmentPicker({
           error={error}
           disabled={disabled}
           busy={committing || readingFile}
-          warnings={previewWarnings}
-          quotedText={previewQuotedText}
-          selectedCount={previewSelectedImages.length}
-          selectedTotalBytes={previewSelectedTotalBytes}
-          onRetry={() => {
-            void resolveItem(preview.item);
-          }}
+          hostId={hostId}
+          model={model}
+          onRetry={retryResolve}
           onBack={backToSearch}
           onToggleImage={toggleImageSelection}
           onSelectAll={selectAllImages}
           onDeselectAll={deselectAllImages}
         />
       ) : (
-        <View style={{ gap: 8 }}>
+        <View style={styles.searchResults}>
           {error ? (
             <Text accessibilityRole="alert" style={styles.error}>
               {error}
@@ -686,7 +675,7 @@ function ResolvedAttachmentPreviewFooter({
           variant="default"
           size="sm"
           testID="plugin-attachment-preview-confirm"
-          disabled={!canAddToDraft}
+          disabled={disabled || readingFile || committing || !canAddToDraft}
           loading={committing}
           onPress={onCommit}
         >
@@ -699,16 +688,56 @@ function ResolvedAttachmentPreviewFooter({
   );
 }
 
+function LiveModelImageWarning({
+  hostId,
+  provider,
+  modelId,
+}: {
+  hostId: string;
+  provider: string;
+  modelId: string;
+}) {
+  const { data: supportsImages } = useReplicaQuery({
+    queryKey: providersSnapshotQueryKey(hostId),
+    pushEvent: "providers_snapshot_update",
+    enabled: false,
+    select: (snapshot: { entries?: ProviderSnapshotEntry[] }) =>
+      resolveActiveModelSupportsImages({
+        modelId,
+        models: snapshot.entries?.find((entry) => entry.provider === provider)?.models,
+      }),
+  });
+  return supportsImages === false ? <ModelImageWarning /> : null;
+}
+
+function ModelImageWarning() {
+  const { t } = useTranslation();
+  return (
+    <View style={[styles.warningBanner, styles.warningBannerWarn]}>
+      <Text style={styles.warningText}>{t("plugins.attachments.modelMayNotSupportImages")}</Text>
+    </View>
+  );
+}
+
+function PreviewImageWarning({ hostId, model }: { hostId: string; model: PreviewModel }) {
+  if (!model.modelId) return null;
+  if ("models" in model) {
+    return resolveActiveModelSupportsImages(model) === false ? <ModelImageWarning /> : null;
+  }
+  if (!model.provider) return null;
+  return (
+    <LiveModelImageWarning hostId={hostId} provider={model.provider} modelId={model.modelId} />
+  );
+}
+
 function ResolvedAttachmentPreviewBody({
   preview,
   selected,
   error,
   disabled,
   busy,
-  warnings,
-  quotedText,
-  selectedCount,
-  selectedTotalBytes,
+  hostId,
+  model,
   onRetry,
   onBack,
   onToggleImage,
@@ -720,10 +749,8 @@ function ResolvedAttachmentPreviewBody({
   error: string | null;
   disabled: boolean;
   busy: boolean;
-  warnings: ResolvedPreviewWarningItem[];
-  quotedText: string;
-  selectedCount: number;
-  selectedTotalBytes: number;
+  hostId: string;
+  model?: PreviewModel;
   onRetry: () => void;
   onBack: () => void;
   onToggleImage: (imageId: string) => void;
@@ -780,6 +807,14 @@ function ResolvedAttachmentPreviewBody({
   if (!bundle) {
     return null;
   }
+  const quotedText = getNormalizedBundleQuotedText(bundle);
+  const selectedCount = preview.selectedImageIds.size;
+  const selectedTotalBytes = bundle.images.reduce(
+    (sum, image) => (preview.selectedImageIds.has(image.id) ? sum + image.size : sum),
+    0,
+  );
+  const warnings = bundle.warnings ?? [];
+  const warningOccurrences = new Map<string, number>();
 
   return (
     <View style={styles.previewContainer} testID="plugin-attachment-resolved-preview">
@@ -791,18 +826,26 @@ function ResolvedAttachmentPreviewBody({
 
       {warnings.length > 0 ? (
         <View style={styles.warningList} testID="plugin-attachment-preview-warnings">
-          {warnings.map((warning) => (
-            <View
-              key={warning.id}
-              style={[
-                styles.warningBanner,
-                warning.level === "warning" ? styles.warningBannerWarn : styles.warningBannerInfo,
-              ]}
-            >
-              <Text style={styles.warningText}>{warning.message}</Text>
-            </View>
-          ))}
+          {warnings.map((warning) => {
+            const key = `${warning.level}:${warning.message}`;
+            const count = (warningOccurrences.get(key) ?? 0) + 1;
+            warningOccurrences.set(key, count);
+            return (
+              <View
+                key={`${key}#${count}`}
+                style={[
+                  styles.warningBanner,
+                  warning.level === "warning" ? styles.warningBannerWarn : styles.warningBannerInfo,
+                ]}
+              >
+                <Text style={styles.warningText}>{warning.message}</Text>
+              </View>
+            );
+          })}
         </View>
+      ) : null}
+      {bundle.images.length > 0 && model ? (
+        <PreviewImageWarning hostId={hostId} model={model} />
       ) : null}
 
       {quotedText.length > 0 ? (
@@ -976,6 +1019,7 @@ export function ExternalTextAttachmentFrame({
 }
 
 const styles = StyleSheet.create((theme) => ({
+  searchResults: { gap: 8 },
   row: {
     paddingVertical: theme.spacing[3],
     gap: theme.spacing[1],

@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import React from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
@@ -17,6 +18,7 @@ import type {
   ExternalTextComposerAttachment,
   UserComposerAttachment,
 } from "@/attachments/types";
+import { providersSnapshotQueryKey } from "@/data/providers-snapshot";
 import { setupPluginClient } from "./context";
 import { pluginClientRegistry, type PluginClientInstance } from "./registry";
 import {
@@ -99,8 +101,12 @@ vi.mock("@/components/adaptive-modal-sheet", () => ({
       search?: { onChange: (value: string) => void; testID?: string };
     };
     footer?: React.ReactNode;
-  }) =>
-    visible ? (
+  }) => {
+    const onChange = React.useCallback(
+      (event: React.ChangeEvent<HTMLInputElement>) => header?.search?.onChange(event.target.value),
+      [header],
+    );
+    return visible ? (
       <div>
         {header?.back ? (
           <button type="button" data-testid="sheet-header-back" onClick={header.back.onPress}>
@@ -109,16 +115,12 @@ vi.mock("@/components/adaptive-modal-sheet", () => ({
         ) : null}
         {header?.title ? <h2>{header.title}</h2> : null}
         {header?.subtitle}
-        {header?.search ? (
-          <input
-            data-testid={header.search.testID}
-            onChange={(event) => header.search?.onChange(event.target.value)}
-          />
-        ) : null}
+        {header?.search ? <input data-testid={header.search.testID} onChange={onChange} /> : null}
         {children}
         {footer}
       </div>
-    ) : null,
+    ) : null;
+  },
 }));
 vi.mock("@/components/attachment-pill", () => ({
   AttachmentPill: ({
@@ -130,7 +132,7 @@ vi.mock("@/components/attachment-pill", () => ({
     onOpen: () => void;
     openAccessibilityLabel: string;
   }) => (
-    <button aria-label={openAccessibilityLabel} onClick={onOpen}>
+    <button type="button" aria-label={openAccessibilityLabel} onClick={onOpen}>
       {children}
     </button>
   ),
@@ -143,7 +145,7 @@ vi.mock("@/components/attachment-pill", () => ({
     onPress: () => void;
     accessibilityLabel: string;
   }) => (
-    <button aria-label={accessibilityLabel} onClick={onPress}>
+    <button type="button" aria-label={accessibilityLabel} onClick={onPress}>
       {children}
     </button>
   ),
@@ -175,6 +177,13 @@ vi.mock("@/utils/open-external-url", () => ({
 }));
 
 const instances: PluginClientInstance[] = [];
+const textOnlyDraft = {
+  modelId: "text",
+  models: [
+    { id: "text", provider: "omp" as const, label: "Text", metadata: { supportsImages: false } },
+  ],
+};
+const liveModel = { provider: "omp", modelId: "current" };
 const resource = {
   id: "42",
   identifier: "DOC-42",
@@ -252,14 +261,14 @@ async function install(hostId: string, owner: "desktop" | "daemon", title: strin
 function Picker({
   hostId,
   draftId,
-  modelSupportsImages,
+  model,
   onAttach,
   onAttachBatch,
   onAttachFile,
 }: {
   hostId: string;
   draftId?: string;
-  modelSupportsImages?: boolean | null;
+  model?: Parameters<typeof usePluginAttachmentPicker>[0]["model"];
   onAttach: (attachment: ExternalTextComposerAttachment) => void;
   onAttachBatch?: (attachments: UserComposerAttachment[]) => void;
   onAttachFile?: Parameters<typeof usePluginAttachmentPicker>[0]["onAttachFile"];
@@ -268,7 +277,7 @@ function Picker({
     hostId,
     draftId,
     disabled: false,
-    modelSupportsImages,
+    model,
     onAttach,
     onAttachBatch,
     onAttachFile,
@@ -276,7 +285,7 @@ function Picker({
   return (
     <>
       {menuItems.map((item) => (
-        <button key={item.id} onClick={item.onSelect}>
+        <button type="button" key={item.id} onClick={item.onSelect}>
           {item.label}
         </button>
       ))}
@@ -334,9 +343,7 @@ describe("external attachment source ownership", () => {
         attachment={saved}
         index={0}
         disabled={false}
-        onRemove={() => {
-          throw new Error("This scenario does not remove the snapshot");
-        }}
+        onRemove={unavailable}
       />,
     );
     fireEvent.click(screen.getByRole("button", { name: resource.title }));
@@ -376,7 +383,7 @@ describe("local file attachments", () => {
     input: z.object({ query: z.string() }),
     output: z.object({ items: z.array(z.unknown()) }),
   });
-  async function installZipSource(load: () => Promise<{ data: string }>) {
+  async function installZipSource(load: () => Promise<{ data: string }>, id = zip.id) {
     const instance = await setupPluginClient({
       activationSource: "desktop",
       hostId: "desktop",
@@ -403,7 +410,7 @@ describe("local file attachments", () => {
         },
         native: { invoke: async () => unavailable(), subscribe: unavailable },
         invoke: async (method) => {
-          if (method === "archive-list") return { items: [zip] };
+          if (method === "archive-list") return { items: [{ ...zip, id }] };
           if (method === "read-file") return load();
           throw new Error(`Unknown fixture RPC: ${method}`);
         },
@@ -449,6 +456,20 @@ describe("local file attachments", () => {
           mimeType: "application/zip",
           bytes: new Uint8Array([0x50, 0x4b, 3, 4, 255]),
         },
+        expect.any(AbortSignal),
+      ),
+    );
+  });
+
+  it("lets a legacy file source use an empty string as its default file ID", async () => {
+    await installZipSource(async () => ({ data: "UEsDBP8=" }), "");
+    const onAttachFile = vi.fn(async () => {});
+    render(<Picker hostId="host-a" onAttach={unavailable} onAttachFile={onAttachFile} />);
+    fireEvent.click(screen.getByRole("button", { name: "聊天记录" }));
+    fireEvent.click(await screen.findByRole("button", { name: /工单\.zip/ }));
+    await waitFor(() =>
+      expect(onAttachFile).toHaveBeenCalledWith(
+        expect.objectContaining({ bytes: new Uint8Array([0x50, 0x4b, 3, 4, 255]) }),
         expect.any(AbortSignal),
       ),
     );
@@ -646,7 +667,7 @@ describe("resolved attachment bundle preview and atomic draft staging", () => {
       <Picker
         hostId="host-a"
         draftId="draft-1"
-        modelSupportsImages={false}
+        model={textOnlyDraft}
         onAttach={unavailable}
         onAttachBatch={onAttachBatch}
         onAttachFile={onAttachFile}
@@ -683,6 +704,37 @@ describe("resolved attachment bundle preview and atomic draft staging", () => {
       kind: "image",
       metadata: { id: "persisted-2", fileName: "shot-2.jpg", mimeType: "image/jpeg" },
     });
+  });
+
+  it("updates the live image warning when the selected host's model capability changes", async () => {
+    await installResolvableSource({
+      resolveImpl: async () => resolvedBundle,
+      readImpl: unavailable,
+    });
+    const client = new QueryClient();
+    const update = (hostId: string, supportsImages: boolean) =>
+      client.setQueryData(providersSnapshotQueryKey(hostId), {
+        entries: [{ provider: "omp", models: [{ id: "current", metadata: { supportsImages } }] }],
+      });
+    update("host-a", false);
+    update("host-b", true);
+    render(
+      <QueryClientProvider client={client}>
+        <Picker
+          hostId="host-a"
+          model={liveModel}
+          onAttach={unavailable}
+          onAttachBatch={unavailable}
+        />
+      </QueryClientProvider>,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "聊天记录解析" }));
+    fireEvent.click(await screen.findByTestId("plugin-attachment-result-record-1"));
+    const warning = "plugins.attachments.modelMayNotSupportImages";
+    expect(await screen.findByText(warning)).toBeTruthy();
+    update("host-a", true);
+    await waitFor(() => expect(screen.queryByText(warning)).toBeNull());
+    expect(screen.getByText("已忽略 1 条语音消息")).toBeTruthy();
   });
 
   it("cleans up temporary persisted images and keeps draft unchanged on failure or conversation switch", async () => {

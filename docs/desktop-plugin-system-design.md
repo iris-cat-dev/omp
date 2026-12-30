@@ -80,6 +80,8 @@ Desktop 安装 ID 继续使用现有 `PluginIdSchema` 的小写、数字、连�
 
 附件来源默认返回可预览的文字。需要让用户选择本机文件时，仅 Desktop 插件可同时提供 `search` 和 `readFile`：搜索返回 `kind: "file"` 的文件名、类型与字节数，不回传正文。用户选中后，宿主用文件 ID、偏移和总大小分段读取，再走会话已有的文件上传流程。切换会话或插件停用会取消挂入草稿；发送消息仍由用户操作。插件应从自己的私有目录按 ID 取文件，不能把读取接口当作任意路径的文件浏览器。
 
+Desktop 附件源可选声明 `resolveAttachment`。选中条目后，宿主按 ID 请求引用正文、图片清单、提示和可选原件 `rawFile`，预览时不读取图片字节。仅在含图预览中检查模型视觉能力：新会话使用草稿已选模型，已有会话只观察当前主机的模型缓存，不额外请求模型列表。用户确认后，宿主通过 `readFile` 按顺序读取勾选的图片（最多 64 张，每张不超过 20 MiB，图片 ID 非空且唯一），将正文和图片一次追加到草稿。读取失败、取消或切换会话时回滚本批图片。未声明 `resolveAttachment` 的来源仍按原有文字或文件流程处理，普通文件 ID 由插件的读取契约校验。
+
 当前源码插件统一使用 `omp-plugin.json` 与 `@omp-desktop/plugin`／`@omp-desktop/plugin/server`。宿主 API 字段为 `context.omp`，React hook 为 `useOmp()`；客户端类型与工厂统一为 `OmpApi`、`OmpAgent`、`createOmpApi()`、`createOmpClient()`。旧清单文件名、包名和字段别名不再提供，外部源码插件须同步改名。
 
 源码接入仍进入同一套服务注册表、客户端注册表和生命周期引擎。保留默认扩展注册函数与 cleanup，不添加没有依据的 `activate/deactivate`，也不要求业务代码改成 OMP factory。注册方法可以返回 `void`；对应扩展函数的 cleanup 和宿主清理集合仍负责释放所有注册项。

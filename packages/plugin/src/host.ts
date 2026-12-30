@@ -76,13 +76,6 @@ export function createPluginContext(
   };
 }
 
-export interface PluginAttachmentReadableAsset {
-  id: string;
-  size: number;
-  fileName?: string;
-  mimeType?: string;
-}
-
 export async function searchPluginAttachments(
   source: PluginAttachmentSourceContribution,
   invoke: (method: string, input: unknown) => Promise<unknown>,
@@ -108,17 +101,20 @@ export async function resolvePluginAttachmentItem(
   return PluginResolvedAttachmentBundleSchema.parseAsync(output);
 }
 
-export async function readPluginAttachmentBytes(
+export async function readPluginAttachmentFile(
   source: PluginAttachmentSourceContribution,
   invoke: (method: string, input: unknown) => Promise<unknown>,
-  item: PluginAttachmentReadableAsset,
+  item: PluginFileAttachmentItem | PluginResolvedImageAsset,
   signal: AbortSignal,
   maxBytes: number,
 ): Promise<Uint8Array> {
   if (!source.readFile) throw new Error("Plugin file is unavailable.");
-  if (!item.id) throw new Error("Plugin file identifier is invalid.");
-  if (!Number.isInteger(item.size) || item.size <= 0) {
-    throw new Error("Plugin file size is invalid.");
+  if (!("kind" in item)) {
+    if (!item.id) throw new Error("Plugin image identifier is invalid.");
+    if (!Number.isInteger(item.size) || item.size <= 0) {
+      throw new Error("Plugin image size is invalid.");
+    }
+    maxBytes = Math.min(maxBytes, PLUGIN_RESOLVED_IMAGE_MAX_BYTES);
   }
   if (item.size > maxBytes) throw new Error("Plugin file exceeds the attachment size limit.");
   signal.throwIfAborted();
@@ -137,18 +133,6 @@ export async function readPluginAttachmentBytes(
     for (let i = 0; i < chunk.length; i++) bytes[offset + i] = chunk.charCodeAt(i);
   }
   return bytes;
-}
-
-export async function readPluginAttachmentFile(
-  source: PluginAttachmentSourceContribution,
-  invoke: (method: string, input: unknown) => Promise<unknown>,
-  item: PluginFileAttachmentItem | PluginResolvedImageAsset,
-  signal: AbortSignal,
-  maxBytes: number,
-): Promise<Uint8Array> {
-  const effectiveMaxBytes =
-    "kind" in item ? maxBytes : Math.min(maxBytes, PLUGIN_RESOLVED_IMAGE_MAX_BYTES);
-  return readPluginAttachmentBytes(source, invoke, item, signal, effectiveMaxBytes);
 }
 
 export { callPluginRpc, OmpApiProvider, PluginRpcProvider };
