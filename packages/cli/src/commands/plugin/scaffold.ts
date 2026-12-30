@@ -50,9 +50,9 @@ export async function scaffoldPluginDirectory(
     version: "0.0.0",
     scripts: { typecheck: "tsc --noEmit" },
     devDependencies: {
-      "@omp-desktop/plugin": "^0.7.16",
-      "@omp-desktop/client": "^0.7.16",
-      "@omp-desktop/protocol": "^0.7.16",
+      "@omp-desktop/plugin": "^0.7.17",
+      "@omp-desktop/client": "^0.7.17",
+      "@omp-desktop/protocol": "^0.7.17",
       "@tanstack/react-query": "^5.90.11",
       "@types/react": "~19.2.0",
       react: "19.1.0",

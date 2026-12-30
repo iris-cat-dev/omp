@@ -1,6 +1,6 @@
 {
   "name": "omp-desktop",
-  "version": "0.7.16",
+  "version": "0.7.17",
   "private": true,
   "description": "Desktop client for local Oh My Pi coding agents",
   "keywords": [
@@ -83,7 +83,7 @@
   },
   "devDependencies": {
     "@babel/parser": "^7.28.5",
-    "@omp-desktop/plugin": "0.7.16",
+    "@omp-desktop/plugin": "0.7.17",
     "@types/ws": "^8.5.14",
     "@typescript/native-preview": "7.0.0-dev.20260423.1",
     "@vercel/nft": "^1.5.0",

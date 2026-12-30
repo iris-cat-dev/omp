@@ -1,6 +1,6 @@
 {
   "name": "@omp-desktop/plugin",
-  "version": "0.7.16",
+  "version": "0.7.17",
   "description": "OMP Desktop unified plugin SDK",
   "files": [
     "dist",
@@ -64,8 +64,8 @@
     "use-sync-external-store": "^1.6.0"
   },
   "devDependencies": {
-    "@omp-desktop/client": "0.7.16",
-    "@omp-desktop/protocol": "0.7.16",
+    "@omp-desktop/client": "0.7.17",
+    "@omp-desktop/protocol": "0.7.17",
     "@types/node": "^20.9.0",
     "@types/react": "~19.2.0",
     "react": "19.1.0",
@@ -74,8 +74,8 @@
     "zod": "^4.4.3"
   },
   "peerDependencies": {
-    "@omp-desktop/client": "0.7.16",
-    "@omp-desktop/protocol": "0.7.16",
+    "@omp-desktop/client": "0.7.17",
+    "@omp-desktop/protocol": "0.7.17",
     "react": "19.1.0",
     "zod": "^4.4.3"
   }

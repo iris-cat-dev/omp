@@ -188,7 +188,7 @@ export async function openAntigravityMcpBridge({
     activeSockets.add(socket);
     const mcp = new McpServerCtor({
       name: bridgeName,
-      version: "0.7.16",
+      version: "0.7.17",
     });
     activeServers.add(mcp);
     for (const [name, catalog] of tools) {
