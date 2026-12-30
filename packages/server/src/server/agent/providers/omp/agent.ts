@@ -325,6 +325,8 @@ const OMP_FILE_REFERENCE_SYSTEM_PROMPT =
   "In replies, use paths relative to the conversation workspace for files inside it. For files elsewhere, including build outputs from another working directory, use their full absolute paths in both inline code and Markdown link destinations.";
 const OMP_WINDOWS_BASH_SYSTEM_PROMPT =
   "Windows environment: the bash tool uses POSIX/Bash syntax. Do not use PowerShell cmdlets or cmd.exe syntax unless you explicitly invoke powershell.exe or cmd.exe.";
+const OMP_QR_PRESENTATION_SYSTEM_PROMPT =
+  'For login, verification, authorization or preview QR scans, use present_image to share a clear, visually verified, uncropped screenshot or locally generated QR PNG on white. If unavailable, embed the local image in Markdown. Do not rely on read, a path or ASCII art alone. Team Workers should send the verified image path via team_send_message(to: "lead", urgent: true).';
 
 export function getOmpPlatformSystemPrompt(
   platform: NodeJS.Platform = process.platform,
@@ -332,6 +334,7 @@ export function getOmpPlatformSystemPrompt(
   return composeSystemPromptParts(
     OMP_FILE_REFERENCE_SYSTEM_PROMPT,
     platform === "win32" ? OMP_WINDOWS_BASH_SYSTEM_PROMPT : undefined,
+    OMP_QR_PRESENTATION_SYSTEM_PROMPT,
   );
 }
 interface NodeSqliteStatement {

@@ -6,6 +6,14 @@ import type {
   ToolCallTimelineItem,
 } from "../../agent-sdk-types.js";
 import { renderPromptAttachmentAsText } from "../../prompt-attachments.js";
+import { mapOmpPresentedFiles, mapOmpToolDetail } from "../omp/tool-call-mapper.js";
+import {
+  ANTIGRAVITY_DESKTOP_MCP_SERVER_NAME,
+  ANTIGRAVITY_TEAM_MCP_SERVER_NAME,
+  parseMcpObject,
+  publishedImage,
+  publishedImageFromText,
+} from "./team-mcp-bridge.js";
 
 export function promptBlocks(prompt: AgentPromptInput): ContentBlock[] {
   if (typeof prompt === "string") return [{ type: "text", text: prompt }];
@@ -131,7 +139,97 @@ export function applyToolUpdate(
   };
 }
 
-export function makeToolRows(tool: ToolCallUpdate): ToolCallTimelineItem[] {
+function isDesktopMcpServer(server: unknown): boolean {
+  return (
+    server === ANTIGRAVITY_DESKTOP_MCP_SERVER_NAME || server === ANTIGRAVITY_TEAM_MCP_SERVER_NAME
+  );
+}
+
+function isPresentImageLabel(label: string): boolean {
+  const match = /^(?:MCP Tool )?(?:(?:mcp__)?(.+)__)?present[ _]image$/i.exec(label);
+  return !!match && (!match[1] || isDesktopMcpServer(match[1]));
+}
+
+function matchesImageTarget(input: Record<string, unknown>, wrapped: boolean): boolean {
+  const { ServerName, serverName, ToolName, toolName } = input;
+  if (ServerName !== undefined && !isDesktopMcpServer(ServerName)) return false;
+  if (serverName !== undefined && !isDesktopMcpServer(serverName)) return false;
+  if (ToolName !== undefined && ToolName !== "present_image") return false;
+  if (toolName !== undefined && toolName !== "present_image") return false;
+  return !wrapped || (!!(ServerName ?? serverName) && !!(ToolName ?? toolName));
+}
+
+function presentImageArgs(tool: ToolCallUpdate): Record<string, unknown> | undefined {
+  // ACP titles are display text. Only use them to identify a tool when its name is absent.
+  const title = tool.title ?? "";
+  const label = tool.name ?? title;
+  const wrapped = label === "call_mcp_tool" || (!tool.name && title === "Run call_mcp_tool");
+  if (!wrapped && !isPresentImageLabel(label)) return undefined;
+  if (tool.name && title.includes("__") && !isPresentImageLabel(title)) return undefined;
+
+  const input = parseMcpObject(tool.rawInput) ?? {};
+  if (!matchesImageTarget(input, wrapped)) return undefined;
+  return wrapped ? (parseMcpObject(input.Arguments ?? input.arguments) ?? {}) : input;
+}
+
+function readPublishedImage(tool: ToolCallUpdate): Record<string, unknown> | undefined {
+  const raw = parseMcpObject(tool.rawOutput);
+  // An MCP failure takes precedence over both structured data and echoed text.
+  if (raw?.isError === true || parseMcpObject(raw?.result)?.isError === true) return undefined;
+  const output = publishedImage(raw);
+  if (output) return output;
+  const content = tool.content ?? [];
+  for (let i = content.length - 1; i >= 0; i--) {
+    const item = content[i]!;
+    if (item.type !== "content" || item.content.type !== "text") continue;
+    const image = publishedImageFromText(item.content.text);
+    if (image) return image;
+  }
+  return undefined;
+}
+
+export interface AntigravityImageContext {
+  sessionId: string;
+  imageOutputDir: string;
+}
+
+export function makeToolRows(
+  tool: ToolCallUpdate,
+  options?: AntigravityImageContext,
+): ToolCallTimelineItem[] {
+  const failed = tool.status === "failed";
+  const status = tool.status === "completed" ? "completed" : "running";
+  const args = presentImageArgs(tool);
+  if (args && !failed) {
+    // Only a terminal result may publish. Use OMP's private cache and original-file metadata.
+    const image = status === "completed" ? readPublishedImage(tool) : undefined;
+    if (image || status === "running") {
+      const call = { kind: "unknown" as const, toolName: "present_image", args };
+      const result = image ? { details: image } : null;
+      const detail = mapOmpToolDetail(call, result, {
+        toolCallId: tool.toolCallId,
+        imageOutputDir: options?.imageOutputDir,
+        publicationId:
+          options && image
+            ? JSON.stringify(["antigravity", options.sessionId, tool.toolCallId])
+            : undefined,
+      });
+      const presentedFiles = mapOmpPresentedFiles(call, result, status);
+      return [
+        {
+          type: "tool_call",
+          callId: JSON.stringify([tool.toolCallId, 0]),
+          name: call.toolName,
+          status,
+          error: null,
+          detail: detail ?? mainToolDetail(tool),
+          ...(presentedFiles.length
+            ? { metadata: { presentedFiles, presentedFilesSource: "omp-present-image" } }
+            : {}),
+        },
+      ];
+    }
+  }
   const diffs = tool.content?.filter((item) => item.type === "diff") ?? [];
   const details: ToolCallDetail[] = diffs.length
     ? diffs.map((diff) => ({
@@ -141,9 +239,7 @@ export function makeToolRows(tool: ToolCallUpdate): ToolCallTimelineItem[] {
         newString: diff.newText,
       }))
     : [mainToolDetail(tool)];
-  const name = tool.title ?? tool.name ?? "Antigravity tool";
-  const failed = tool.status === "failed";
-  const status = tool.status === "completed" ? "completed" : "running";
+  const name = args ? "present_image" : (tool.title ?? tool.name ?? "Antigravity tool");
   return details.map((detail, index) =>
     Object.assign(
       {

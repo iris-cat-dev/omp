@@ -6,9 +6,12 @@ import {
   type PromptRequest,
   type ResumeSessionRequest,
   type SessionConfigOption,
+  type SessionNotification,
 } from "@agentclientprotocol/sdk";
 import { Client as McpClient } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { CallToolResultSchema } from "@modelcontextprotocol/sdk/types.js";
+import * as QRCode from "qrcode";
 import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { z } from "zod";
 import { tmpdir } from "node:os";
@@ -68,10 +71,11 @@ const OMP_MODEL: OmpModel = {
 interface RecordedAcpSession {
   sessionId: string;
   newRequest: NewSessionRequest;
+  toolUpdate?: SessionNotification["update"];
   prompts: Array<{
     request: PromptRequest;
     model: string;
-    finish: (text: string) => void;
+    finish: (text: string, update?: SessionNotification["update"]) => void;
     cancel: () => void;
     canceled: boolean;
     replyText?: string;
@@ -161,8 +165,11 @@ describe("Antigravity CLI (agy) as Team Leader via real stdio MCP bridge", () =>
           if (params.configId === "thought_level") thinking = String(params.value);
           return { configOptions: configOptions() };
         })
-        .onRequest("session/load", ({ params }: { params: LoadSessionRequest }) => {
+        .onRequest("session/load", async ({ params, client }) => {
           reopened.push(params);
+          const update = findAcpSession(params.sessionId)?.toolUpdate;
+          if (update)
+            await client.notify("session/update", { sessionId: params.sessionId, update });
           return { configOptions: configOptions() };
         })
         .onRequest("session/resume", ({ params }) => {
@@ -176,13 +183,15 @@ describe("Antigravity CLI (agy) as Team Leader via real stdio MCP bridge", () =>
           const rec = findAcpSession(params.sessionId);
           if (!rec) throw new Error(`Unknown ACP session: ${params.sessionId}`);
           const done = Promise.withResolvers<
-            { kind: "reply"; text: string } | { kind: "canceled" }
+            | { kind: "reply"; text: string; update?: SessionNotification["update"] }
+            | { kind: "canceled" }
           >();
           const entry = {
             request: params,
             model,
             canceled: false,
-            finish: (text: string) => done.resolve({ kind: "reply", text }),
+            finish: (text: string, update?: SessionNotification["update"]) =>
+              done.resolve({ kind: "reply", text, update }),
             cancel: () => {
               entry.canceled = true;
               done.resolve({ kind: "canceled" });
@@ -192,6 +201,13 @@ describe("Antigravity CLI (agy) as Team Leader via real stdio MCP bridge", () =>
           const outcome = await done.promise;
           if (outcome.kind === "canceled") {
             return { stopReason: "cancelled" as const };
+          }
+          if (outcome.update) {
+            rec.toolUpdate = outcome.update;
+            await client.notify("session/update", {
+              sessionId: params.sessionId,
+              update: outcome.update,
+            });
           }
           await client.notify("session/update", {
             sessionId: params.sessionId,
@@ -255,6 +271,7 @@ describe("Antigravity CLI (agy) as Team Leader via real stdio MCP bridge", () =>
 
   afterEach(async () => {
     teamService?.shutdown();
+    vi.unstubAllEnvs();
     if (agentManager) {
       for (const agent of agentManager.listAgents({ includeInternal: true })) {
         await agentManager.closeAgent(agent.id).catch(() => {});
@@ -266,6 +283,9 @@ describe("Antigravity CLI (agy) as Team Leader via real stdio MCP bridge", () =>
   });
 
   test("replaces the scoped stdio catalog on workflow switches without exposing it to history", async () => {
+    vi.stubEnv("OMP_PROFILE", "default");
+    vi.stubEnv("PI_CODING_AGENT_DIR", root);
+    const toolCapabilities = { terminals: false, optional: true };
     const { manager: providerSnapshotManager } = createProviderSnapshotManagerStub();
     const workspaceRegistry = new FileBackedWorkspaceRegistry(
       join(root, "workspaces.json"),
@@ -293,7 +313,7 @@ describe("Antigravity CLI (agy) as Team Leader via real stdio MCP bridge", () =>
         callerAgentId,
         daemonConfigStore: {
           get: () => ({
-            mcp: { enabled: true, injectIntoAgents: true, toolCapabilities: { terminals: false } },
+            mcp: { enabled: true, injectIntoAgents: true, toolCapabilities },
             providers: {},
             metadataGeneration: { providers: [] },
             autoArchiveAfterMerge: false,
@@ -330,11 +350,28 @@ describe("Antigravity CLI (agy) as Team Leader via real stdio MCP bridge", () =>
       const turn = agentManager.runAgent(LEAD_ID, prompt, { sourceKind: "user" });
       const prompts = acpSessions[0]!.prompts;
       await Promise.race([turn, vi.waitFor(() => expect(prompts).toHaveLength(count))]);
-      return async () => {
-        prompts[count - 1]!.finish("Done.");
-        await turn;
+      return (update?: SessionNotification["update"]) => {
+        prompts[count - 1]!.finish("Done.", update);
+        return turn;
       };
     }
+    expect(acpSessions[0]!.newRequest._meta).toMatchObject({
+      antigravity: { systemPrompt: { append: expect.stringContaining("present_image") } },
+    });
+    const filePath = join(root, "login.png");
+    const image = { path: "login.png", alt: "Login QR code" };
+    const published = { status: "published", filePath, mimeType: "image/png", alt: image.alt };
+    const imageRow = expect.objectContaining({
+      name: "present_image",
+      detail: expect.objectContaining({
+        preview: {
+          type: "image",
+          source: expect.stringContaining(join(root, "blobs", "generated-images")),
+          mimeType: "image/png",
+          alt: image.alt,
+        },
+      }),
+    });
     const mcp = await connectBridge(acpSessions[0]!.newRequest, "omp_desktop");
     try {
       const listed = (await mcp.listTools()).tools;
@@ -360,7 +397,9 @@ describe("Antigravity CLI (agy) as Team Leader via real stdio MCP bridge", () =>
       const team = await connectBridge(resumed.at(-1)!, "omp_team");
       try {
         const teamTools = (await team.listTools()).tools.map(({ name }) => name);
-        expect(teamTools).toEqual(expect.arrayContaining(["team_dispatch", ...BROWSER_TOOLS]));
+        expect(teamTools).toEqual(
+          expect.arrayContaining(["team_dispatch", "present_image", ...BROWSER_TOOLS]),
+        );
         expect(teamTools).not.toContain("create_agent");
         expect(teamTools).not.toContain("send_agent_prompt");
         expect(teamTools).not.toContain("archive_workspace");
@@ -378,7 +417,36 @@ describe("Antigravity CLI (agy) as Team Leader via real stdio MCP bridge", () =>
           title: "核对工作区标题",
           titleSource: "user",
         });
-        await finishTeam();
+        await QRCode.toFile(filePath, "test:login");
+        const present = () => team.callTool({ name: "present_image", arguments: image });
+        const result = CallToolResultSchema.parse(await present());
+        expect(result.structuredContent).toEqual(published);
+        expect(result.content).toMatchObject([{ type: "text" }, { type: "text" }]);
+        const json = result.content[1]!;
+        if (json.type !== "text") throw new Error("Missing text-only publication result");
+        expect(JSON.parse(json.text)).toEqual(published);
+        const live = await finishTeam({
+          sessionUpdate: "tool_call",
+          toolCallId: "qr",
+          title: "MCP Tool present_image",
+          status: "completed",
+          content: result.content.flatMap((content) =>
+            content.type === "text" ? [{ type: "content" as const, content }] : [],
+          ),
+        });
+        expect(live.timeline).toContainEqual(imageRow);
+        await rm(filePath);
+        agentManager.setPaseoToolsEnabled(false);
+        expect(await present()).toMatchObject({
+          isError: true,
+          content: [{ text: expect.stringMatching(/injection is disabled/i) }],
+        });
+        agentManager.setPaseoToolsEnabled(true);
+        toolCapabilities.optional = false;
+        expect(await present()).toMatchObject({
+          isError: true,
+          content: [{ text: expect.stringMatching(/disabled: optional/i) }],
+        });
         await agentManager.trySetOmpWorkflow(
           LEAD_ID,
           { workflow_mode: "standard" },
@@ -396,9 +464,22 @@ describe("Antigravity CLI (agy) as Team Leader via real stdio MCP bridge", () =>
           expect.arrayContaining(["create_agent", "send_agent_prompt", ...BROWSER_TOOLS]),
         );
         expect(standardTools).not.toContain("team_dispatch");
+        expect(standardTools).not.toContain("present_image");
+        expect(resumed.at(-1)?._meta).toBeUndefined();
         await finishStandard();
       } finally {
         await standard.close();
+      }
+      await agentManager.trySetOmpWorkflow(LEAD_ID, { workflow_mode: "team" }, { allowTeam: true });
+      const finishDisabled = await replyAfterReopen("Continue with optional tools disabled.", 3);
+      const disabled = await connectBridge(resumed.at(-1)!, "omp_team");
+      try {
+        const names = (await disabled.listTools()).tools.map(({ name }) => name);
+        expect(names).toContain("team_dispatch");
+        expect(names).not.toContain("present_image");
+        await finishDisabled();
+      } finally {
+        await disabled.close();
       }
     } finally {
       await mcp.close();
@@ -410,6 +491,10 @@ describe("Antigravity CLI (agy) as Team Leader via real stdio MCP bridge", () =>
     });
     try {
       expect(reopened.at(-1)?.mcpServers).toEqual([]);
+      expect(reopened.at(-1)?._meta).toBeUndefined();
+      expect(await Array.fromAsync(history.streamHistory())).toContainEqual(
+        expect.objectContaining({ type: "timeline", item: imageRow }),
+      );
     } finally {
       await history.close();
     }
