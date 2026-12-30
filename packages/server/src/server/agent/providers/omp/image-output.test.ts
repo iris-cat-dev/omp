@@ -33,6 +33,26 @@ describe("native generated image persistence", () => {
     }
   });
 
+  test("restores a published BMP after its source is removed", () => {
+    const directory = mkdtempSync(join(tmpdir(), "omp-bmp-"));
+    try {
+      const source = join(directory, "pixel.bmp");
+      const pixel = Buffer.from(
+        "424d3a0000000000000036000000280000000100000001000000010018000000000004000000000000000000000000000000000000000000ff00",
+        "hex",
+      );
+      writeFileSync(source, pixel);
+      const [image] = persistOmpImageOutputs(undefined, [source], directory);
+      rmSync(source);
+      const [replay] = persistOmpImageOutputs(undefined, [source], directory);
+      expect(replay?.mimeType).toBe("image/bmp");
+      expect(replay?.filePath).toBe(image?.filePath);
+      expect(readFileSync(replay!.filePath)).toEqual(pixel);
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+
   test("rebuilds a preview from a native blob reference after temporary and preview cleanup", () => {
     const directory = mkdtempSync(join(tmpdir(), "omp-native-blob-"));
     try {

@@ -95,6 +95,7 @@ import {
   promptBlocks,
   resolveSessionConfigOptions,
   selectFeature,
+  type AntigravityImageContext,
   type ConfigSelect,
   type LegacySessionModelState,
 } from "./events.js";
@@ -400,7 +401,7 @@ class AntigravitySession implements AgentSession {
   #workflowMode: "standard" | "team";
   #mcpBridge: AntigravityMcpBridge | undefined;
   #hasPresentImageTool = false;
-  #imageOutputDir?: string;
+  #imageContext?: AntigravityImageContext;
   #id: string | null;
   #process: AcpProcess | undefined;
   #subagents?: AntigravitySubagents;
@@ -531,7 +532,7 @@ class AntigravitySession implements AgentSession {
         caps?.loadSession === true || caps?.sessionCapabilities?.resume != null;
       let creationReturnedOptions = false;
       if (existingId) {
-        const replay = new Replay(initial ? this.#history : null, this.#blobDir());
+        const replay = new Replay(initial ? this.#history : null, this.#images(existingId));
         acceptUpdate = ({ sessionId, update }) => {
           if (sessionId === existingId) replay.accept(update);
         };
@@ -634,8 +635,11 @@ class AntigravitySession implements AgentSession {
     return configSelect(this.#options, "model")?.currentValue === variant;
   }
 
-  #blobDir(): string {
-    return (this.#imageOutputDir ??= join(dirname(resolveOmpDiagnosticPaths().agentDb), "blobs"));
+  #images(sessionId: string): AntigravityImageContext {
+    return (this.#imageContext ??= {
+      sessionId,
+      imageOutputDir: join(dirname(resolveOmpDiagnosticPaths().agentDb), "blobs"),
+    });
   }
 
   async #resolveSessionMcpServers(process: AcpProcess): Promise<NewSessionRequest["mcpServers"]> {
@@ -819,8 +823,7 @@ class AntigravitySession implements AgentSession {
         const tool = applyToolUpdate(turn.tools.get(update.toolCallId), update);
         turn.tools.set(tool.toolCallId, tool);
         turn.textQuestions.acceptTool(update);
-        for (const item of makeToolRows(tool, { imageOutputDir: this.#blobDir() }))
-          this.#timeline(turn, item);
+        for (const item of makeToolRows(tool, this.#images(sessionId))) this.#timeline(turn, item);
         this.#subagents?.acceptTool(tool);
         break;
       }
@@ -894,7 +897,7 @@ class AntigravitySession implements AgentSession {
     if (!actions.length) return { outcome: { outcome: "cancelled" } };
     const answer = Promise.withResolvers<RequestPermissionResponse>();
     const tool = applyToolUpdate(turn.tools.get(params.toolCall.toolCallId), params.toolCall);
-    const item = makeToolRows(tool, { imageOutputDir: this.#blobDir() })[0]!;
+    const item = makeToolRows(tool, this.#images(params.sessionId))[0]!;
     const request: AgentPermissionRequest = {
       id: randomUUID(),
       provider: PROVIDER,
@@ -1165,7 +1168,7 @@ class AntigravitySession implements AgentSession {
     for (const tool of turn.tools.values()) {
       if (isTerminalTool(tool)) continue;
       const deliveredAsText = delivered?.has(tool.toolCallId);
-      for (const item of makeToolRows(tool, { imageOutputDir: this.#blobDir() })) {
+      for (const item of makeToolRows(tool, this.#imageContext)) {
         if (turn.canceled || deliveredAsText) {
           this.#timeline(turn, {
             ...item,
@@ -1534,7 +1537,7 @@ class Replay {
 
   constructor(
     readonly rows: TimelineEvent[] | null,
-    private readonly imageOutputDir: string,
+    private readonly images: AntigravityImageContext,
   ) {}
 
   accept(update: SessionNotification["update"]): void {
@@ -1552,7 +1555,7 @@ class Replay {
         const tool = applyToolUpdate(this.#tools.get(update.toolCallId), update);
         this.#tools.set(tool.toolCallId, tool);
         this.#textQuestions.acceptTool(update);
-        for (const row of makeToolRows(tool, { imageOutputDir: this.imageOutputDir }))
+        for (const row of makeToolRows(tool, this.images))
           this.rows.push({ type: "timeline", provider: PROVIDER, item: row });
         return;
       }
@@ -1589,10 +1592,7 @@ class Replay {
     for (const id of delivered) {
       const tool = this.#tools.get(id);
       if (!tool || isTerminalTool(tool)) continue;
-      for (const item of makeToolRows(
-        { ...tool, status: "completed" },
-        { imageOutputDir: this.imageOutputDir },
-      )) {
+      for (const item of makeToolRows({ ...tool, status: "completed" }, this.images)) {
         rows.push({ type: "timeline", provider: PROVIDER, item });
       }
     }

@@ -16,6 +16,7 @@ export function mapOmpToolDetail(
     toolCallId: string;
     mapSubagentDetail?: (baseDetail: ToolCallDetail) => ToolCallDetail;
     imageOutputDir?: string;
+    publicationId?: string;
     toolCallStatus?: ShellToolStatus;
   },
 ): ToolCallDetail | null {
@@ -226,7 +227,7 @@ function mapOmpImageGenerationDetail(
 function mapOmpPresentImageDetail(
   args: unknown,
   result: OmpToolResult,
-  context?: { imageOutputDir?: string },
+  context?: { imageOutputDir?: string; publicationId?: string },
 ): ToolCallDetail {
   const argRecord = isRecord(args) ? args : {};
   const details = resultDetails(result);
@@ -235,7 +236,12 @@ function mapOmpPresentImageDetail(
   const published = firstString(details?.status) === "published" && filePath !== undefined;
   const image =
     published && context?.imageOutputDir
-      ? persistOmpImageOutputs(undefined, [filePath], context.imageOutputDir)[0]
+      ? persistOmpImageOutputs(
+          undefined,
+          [filePath],
+          context.imageOutputDir,
+          context.publicationId,
+        )[0]
       : undefined;
   const mimeType = firstString(image?.mimeType, details?.mimeType);
   return {

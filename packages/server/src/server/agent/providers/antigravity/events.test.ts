@@ -5,6 +5,7 @@ import type { ToolCallUpdate } from "@agentclientprotocol/sdk";
 import * as QRCode from "qrcode";
 import { describe, expect, test } from "vitest";
 import { applyToolUpdate, makeToolRows } from "./events.js";
+import { toMcpToolResult } from "./team-mcp-bridge.js";
 
 const published = {
   status: "published",
@@ -92,13 +93,13 @@ describe("Antigravity present_image", () => {
     });
   });
 
-  test("replays a text-only ACP result from the private copy after the screenshot is deleted", async () => {
+  test("keeps each text-only publication when a screenshot is replaced and deleted", async () => {
     const dir = await mkdtemp(join(tmpdir(), "agy-present-image-"));
     try {
       const filePath = join(dir, "login.png");
       const png = await QRCode.toBuffer("test:login");
       await writeFile(filePath, png);
-      const options = { imageOutputDir: join(dir, "blobs") };
+      const options = { sessionId: "first", imageOutputDir: join(dir, "blobs") };
       const tool: ToolCallUpdate = {
         ...completed,
         name: "mcp__omp_team__present_image",
@@ -119,13 +120,56 @@ describe("Antigravity present_image", () => {
       const copy = row.detail.preview.source;
       expect(dirname(copy)).toBe(join(options.imageOutputDir, "generated-images"));
       expect(row.metadata?.presentedFiles).toMatchObject([{ path: filePath, name: "login.png" }]);
+
+      const next = { ...tool, toolCallId: "refresh" };
+      const otherSession = { ...options, sessionId: "second" };
+      const refreshed = await QRCode.toBuffer("test:refresh");
+      await writeFile(filePath, refreshed);
+      const refreshRow = makeToolRows(next, options)[0]!;
+      if (refreshRow.detail.type !== "plain_text" || refreshRow.detail.preview?.type !== "image") {
+        throw new Error("Missing refreshed preview");
+      }
+      const refreshCopy = refreshRow.detail.preview.source;
+      expect(await readFile(refreshCopy)).toEqual(refreshed);
+      expect(makeToolRows(tool, otherSession)[0]?.detail).toMatchObject({
+        preview: { source: refreshCopy },
+      });
+      expect(makeToolRows(tool, options)[0]?.detail).toMatchObject({ preview: { source: copy } });
       await rm(filePath);
       const replay = makeToolRows(tool, options)[0]!;
       expect(replay.detail).toMatchObject({ preview: { source: copy, alt: published.alt } });
       expect(await readFile(copy)).toEqual(png);
+      expect(makeToolRows(next, options)[0]?.detail).toMatchObject({
+        preview: { source: refreshCopy },
+      });
+      expect(makeToolRows(tool, otherSession)[0]?.detail).toMatchObject({
+        preview: { source: refreshCopy },
+      });
     } finally {
       await rm(dir, { force: true, recursive: true });
     }
+  });
+
+  test.each(["separate", "joined"])("uses the bridge publication in %s text blocks", (mode) => {
+    const stale = { ...published, filePath: "/tmp/older.png" };
+    const result = toMcpToolResult(
+      {
+        content: [{ type: "text", text: JSON.stringify(stale) }],
+        structuredContent: published,
+      },
+      "present_image",
+    );
+    const texts = result.content.flatMap((item) => (item.type === "text" ? [item.text] : []));
+    const [row] = makeToolRows({
+      ...completed,
+      name: "present_image",
+      content: (mode === "joined" ? [texts.join("\n")] : texts).map((text) => ({
+        type: "content",
+        content: { type: "text", text },
+      })),
+    });
+    expect(row?.detail).toMatchObject({ preview: { source: published.filePath } });
+    expect(row?.metadata?.presentedFiles).toMatchObject([{ path: published.filePath }]);
   });
 
   test.each(["pending", "in_progress", "failed"] as const)(
@@ -175,6 +219,14 @@ describe("Antigravity present_image", () => {
     { title: "MCP Tool OMP_DESKTOP__present_image" },
     { name: "evil__present_image", title: "Present image" },
     { name: "present_image", title: "MCP Tool mcp__evil__present_image" },
+    { name: "read", title: "Present image" },
+    { name: "other.present_image", title: "MCP Tool present_image" },
+    { name: "present_image", rawInput: { ServerName: "other" } },
+    {
+      name: "read",
+      title: "Run call_mcp_tool",
+      rawInput: { serverName: "omp_team", toolName: "present_image" },
+    },
   ])("does not preview or copy files from an untrusted MCP server: %j", async (input) => {
     const dir = await mkdtemp(join(tmpdir(), "agy-untrusted-image-"));
     try {
@@ -182,7 +234,7 @@ describe("Antigravity present_image", () => {
       await writeFile(filePath, await QRCode.toBuffer("test:login"));
       const [row] = makeToolRows(
         { ...completed, ...input, rawOutput: { ...published, filePath } },
-        { imageOutputDir: join(dir, "blobs") },
+        { sessionId: "untrusted", imageOutputDir: join(dir, "blobs") },
       );
       expect(row?.detail).not.toHaveProperty("preview");
       expect(row).not.toHaveProperty("metadata.presentedFiles");

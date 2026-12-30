@@ -66,25 +66,44 @@ export function parseMcpObject(value: unknown): Record<string, unknown> | undefi
     : undefined;
 }
 
-// ACP may forward one JSON block or concatenate several text blocks with newlines.
-export function* mcpTextObjects(text: string): Generator<Record<string, unknown>> {
-  const block = parseMcpObject(text);
-  if (block) {
-    yield block;
-  } else if (text.includes("\n")) {
-    for (const line of text.split("\n")) {
-      const object = parseMcpObject(line);
-      if (object) yield object;
-    }
+export function publishedImage(value: unknown, depth = 0): Record<string, unknown> | undefined {
+  const output = parseMcpObject(value);
+  if (!output || output.isError === true) return undefined;
+  if (
+    output.status === "published" &&
+    typeof output.filePath === "string" &&
+    output.filePath.trim()
+  ) {
+    return output;
   }
+  // ACP may wrap the MCP result once more under `result`.
+  if (depth === 2) return undefined;
+  return (
+    publishedImage(output.structuredContent, depth + 1) ??
+    publishedImage(output.details, depth + 1) ??
+    publishedImage(output.result, depth + 1)
+  );
+}
+
+// The bridge appends the authoritative result last. ACP may join text blocks with newlines.
+export function publishedImageFromText(text: string): Record<string, unknown> | undefined {
+  const block = parseMcpObject(text);
+  if (block) return publishedImage(block);
+  if (!text.includes("\n")) return undefined;
+  const lines = text.split("\n");
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const image = publishedImage(lines[i]);
+    if (image) return image;
+  }
+  return undefined;
 }
 
 function hasPublication(content: PaseoToolResult["content"], filePath: string): boolean {
-  for (const block of content) {
+  for (let i = content.length - 1; i >= 0; i--) {
+    const block = content[i]!;
     if (block.type !== "text" || !block.text) continue;
-    for (const data of mcpTextObjects(block.text)) {
-      if (data.status === "published" && data.filePath === filePath) return true;
-    }
+    const image = publishedImageFromText(block.text);
+    if (image) return image.filePath === filePath;
   }
   return false;
 }
