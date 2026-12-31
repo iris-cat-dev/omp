@@ -43,7 +43,7 @@ See [development and verification](docs/development.md) for the workspace packag
 ```bash
 npm run build:package          # Select macOS or Windows on the current host
 npm run build:mac              # macOS arm64: DMG + ZIP; requires macOS
-npm run build:windows          # Windows x64: NSIS installer + ZIP
+npm run build:windows          # Windows x64: NSIS installer + ZIP; requires Go 1.25+
 npm run build:package -- --help
 ```
 

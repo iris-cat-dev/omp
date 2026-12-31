@@ -22,3 +22,75 @@ index e5551f8..6056107 100644
      if (helperLoginPlist != null) {
          const prefix = electronBranding.productName;
          const suffix = " Login Helper";
+diff --git a/node_modules/app-builder-lib/templates/nsis/installSection.nsh b/node_modules/app-builder-lib/templates/nsis/installSection.nsh
+--- a/node_modules/app-builder-lib/templates/nsis/installSection.nsh
++++ b/node_modules/app-builder-lib/templates/nsis/installSection.nsh
+@@ -49,6 +49,9 @@
+   ${endIf}
+ ${endif}
+ 
++!ifmacrodef customInstallApplicationFiles
++  !insertmacro customInstallApplicationFiles
++!else
+ !insertmacro uninstallOldVersion SHELL_CONTEXT
+ !insertmacro handleUninstallResult SHELL_CONTEXT
+ 
+@@ -64,6 +67,7 @@
+ !endif
+ 
+ !insertmacro installApplicationFiles
++!endif
+ !insertmacro registryAddInstallInfo
+ !insertmacro addStartMenuLink $keepShortcuts
+ !insertmacro addDesktopLink $keepShortcuts
+diff --git a/node_modules/app-builder-lib/templates/nsis/include/installUtil.nsh b/node_modules/app-builder-lib/templates/nsis/include/installUtil.nsh
+--- a/node_modules/app-builder-lib/templates/nsis/include/installUtil.nsh
++++ b/node_modules/app-builder-lib/templates/nsis/include/installUtil.nsh
+@@ -16,6 +16,7 @@
+   CopyFiles /SILENT `${FROM}` `${TO}`
+ !macroend
+ 
++!ifmacrondef customInstallApplicationFiles
+ Function GetInQuotes
+   Exch $R0
+   Push $R1
+@@ -80,6 +81,7 @@
+     Pop $R1
+     Exch $R0
+ FunctionEnd
++!endif
+ 
+ Var /GLOBAL isTryToKeepShortcuts
+ 
+@@ -105,6 +107,7 @@
+   ${endif}
+ !macroend
+ 
++!ifmacrondef customInstallApplicationFiles
+ Function handleUninstallResult
+   Var /GLOBAL rootKey_uninstallResult
+   Exch $rootKey_uninstallResult
+@@ -246,3 +249,4 @@
+   Push "${ROOT_KEY}"
+   Call uninstallOldVersion
+ !macroend
++!endif
+diff --git a/node_modules/app-builder-lib/templates/nsis/uninstaller.nsh b/node_modules/app-builder-lib/templates/nsis/uninstaller.nsh
+--- a/node_modules/app-builder-lib/templates/nsis/uninstaller.nsh
++++ b/node_modules/app-builder-lib/templates/nsis/uninstaller.nsh
+@@ -35,6 +35,7 @@
+   !endif
+ FunctionEnd
+ 
++!ifmacrondef customRemoveFiles
+ Function un.atomicRMDir
+   Exch $R0
+   Push $R1
+@@ -137,6 +138,7 @@
+     Pop $R1
+     Exch $R0
+ FunctionEnd
++!endif
+ 
+ !ifndef UNINSTALL_SECTION_NAME
+   !define UNINSTALL_SECTION_NAME "Uninstall"

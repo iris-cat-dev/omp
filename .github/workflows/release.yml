@@ -142,6 +142,14 @@ jobs:
         with:
           node-version: "24.14.0"
           cache: npm
+      - uses: actions/setup-go@v5
+        if: matrix.target == 'windows-x64'
+        with:
+          go-version: "1.25.x"
+          cache: false
+      - name: Check installer ownership and rollback
+        if: matrix.target == 'windows-x64'
+        run: go -C packages/desktop/scripts/windows-installer test ./...
       - name: Install dependencies
         run: npm ci
       - name: Download the Windows Desktop SDK
@@ -242,12 +250,14 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "24.14.0"
-      # No workspace dependencies or SDK build: qualify only the complete ZIP
-      # produced by the macOS packaging job, with its embedded native Windows SDK.
+      # Exercise the actual installer and ZIP without rebuilding either artifact.
       - uses: actions/download-artifact@v4
         with:
           name: ${{ needs.prepare.outputs.windows_artifact }}
           path: windows-release-assets
+      - name: Exercise Windows installation, in-folder update and uninstall
+        shell: pwsh
+        run: ./packages/desktop/e2e/windows-installer-smoke.ps1 -Assets windows-release-assets
       - name: Extract the complete release ZIP
         shell: pwsh
         run: |

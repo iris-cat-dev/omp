@@ -85,7 +85,7 @@ These checks cover SDK artifact validation, relocated Sharp dependency confineme
 
 Desktop installers and SSH remote runtimes are packaged by two independent workflows so installer releases and SSH runtime builds never block each other or clash on archive hashes:
 
-- [`Package release`](../.github/workflows/release.yml) builds **Windows x64 packages** by default (and optional unsigned **macOS arm64** packages): a Windows runner builds and smoke-tests the native SDK, then a Mac runner imports that artifact and produces the Windows NSIS installer, ZIP, blockmaps, and update YAML. A second Windows runner extracts that exact ZIP and runs the full packaged-application smoke in isolated profiles; missing interactive-desktop access or a failed native check blocks Desktop Release uploads. The `OMP-Windows-Acceptance` Actions artifact retains its evidence.
+- [`Package release`](../.github/workflows/release.yml) builds **Windows x64 packages** by default (and optional unsigned **macOS arm64** packages): a Windows runner builds and smoke-tests the native SDK, then a Mac runner imports that artifact and produces the Windows NSIS installer, ZIP, blockmaps, and update YAML. A second Windows runner [installs, updates from inside the installation folder, and uninstalls the actual EXE](../packages/desktop/e2e/windows-installer-smoke.ps1). It also extracts the ZIP and runs the full packaged-application smoke in isolated profiles. Failed checks or missing interactive-desktop access block Desktop Release uploads. The `OMP-Windows-Acceptance` Actions artifact retains packaged-app evidence.
 - [`Package SSH runtimes`](../.github/workflows/release-ssh-runtime.yml) runs four native runners for macOS x64/arm64 and glibc Linux x64/arm64, passes offline smoke on each archive, indexes `remote-runtime-manifest.json`, and uploads the four `omp-remote-runtime-<version>-<target>.tar.gz` archives followed by `remote-runtime-manifest.json` directly to the matching `<version>` GitHub Release without touching Desktop installers.
 
 Both workflows run on **Release publication** (`release.published`, including pre-releases) or manually through **Actions → Run workflow**. Saving a draft or pushing a tag alone does not start packaging.
@@ -243,6 +243,8 @@ Both local and release builds verify the application's code signature after pack
 
 Windows mini-electron packages currently support x64 only. Native Windows builds use [`scripts/packaging/build-windows.ps1`](../scripts/packaging/build-windows.ps1) with Windows PowerShell 5.1 or newer; Git Bash is not required. Source SDK builds require Node.js 24+, npm, Git, Bun, Rustup, Visual Studio C++ Build Tools, and Windows' built-in `tar.exe`. Supplying a matching SDK artifact removes the Bun/Rust/compiler requirement for SDK compilation.
 
+NSIS packaging requires **Go 1.25+** on the build host, even with a prebuilt SDK. The [installer helper](../packages/desktop/scripts/windows-installer) uses only the standard library and is embedded in both setup and uninstall. End users do not need Go. Run its filesystem regression checks with `go -C packages/desktop/scripts/windows-installer test ./...`.
+
 ```powershell
 npm run build:windows
 # Equivalent explicit target:
@@ -367,11 +369,19 @@ npm ci
 OMP_DESKTOP_SDK_ARTIFACT="$PWD/.tmp/windows-sdk" npm run build:windows
 ```
 
-Mac cross-builds require Node.js 24+, npm, Git, `tar`, and access to npm and mini-electron's GitHub runtime assets. They do not require a local Windows compiler, Bun, or Rust. A supplied `MINI_ELECTRON_DIST_PATH` must already contain a genuine Windows x64 distribution; otherwise the script prepares one in a temporary directory without modifying an installed Mac runtime.
+Mac cross-builds require Node.js 24+, Go 1.25+, npm, Git, `tar`, and access to npm and mini-electron's GitHub runtime assets. They do not require a local Windows compiler, Bun, or Rust. A supplied `MINI_ELECTRON_DIST_PATH` must already contain a genuine Windows x64 distribution; otherwise the script prepares one in a temporary directory without modifying an installed Mac runtime.
 
 Import validates the SDK version, target/profile, Windows x64 identity, SDK checkout commit, archive checksum, and complete bundled dependency closure before replacing `sdk-dist`. It does not run SDK install scripts or load Windows addons on Mac. Desktop Windows Sharp, keyring, Koffi, and node-pty payloads are staged from exact locked npm packages; executable version/icon resource editing remains enabled. Workspace content search uses the SDK's native addon, without a separate ripgrep payload. Native Mac dependency payloads are retained for later Mac builds.
 
 Cross-builds skip the native packaged-app smoke because Windows executables cannot run natively on Mac. Before distribution, copy the unpacked app to Windows x64 and run the [native packaged smoke](development.md#packaged-windows-application); creating an installer is not Windows runtime acceptance.
+
+### Windows updates and uninstall
+
+Run the new setup directly, including from inside the installation folder. Quit OMP Desktop (including the tray app) if prompted. Setup and uninstall check the full path of `OMP Desktop.exe` and never terminate processes. A sharing violation identifies the affected file separately. Silent operations fail rather than forcing a close.
+
+Use the registered folder for an in-place update. **Do not uninstall a legacy version first**: its old uninstaller can delete the entire tree. Setup stages the payload in the NSIS temporary directory and replaces matching package paths without invoking that uninstaller. The first migration leaves unknown old files in place because legacy releases have no inventory. Back up personal edits to application files; ownership is by path, not by content.
+
+Subsequent updates use `.omp-installed-files.json`, checked against the digest in the installation registry key, to retire obsolete package files. If the inventory was changed, setup stops. Uninstall uses its embedded list instead. Extra files and nonempty directories remain, and a failed replacement rolls back the files already moved. If a backup cannot be restored or removed, check the reported `.omp-rollback-*` location.
 
 ### Windows runtime version and local overrides
 

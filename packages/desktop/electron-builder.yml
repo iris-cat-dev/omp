@@ -100,6 +100,9 @@ win:
     - nsis
     - zip
 nsis:
+  include: scripts/windows-installer/installer.nsh
+  # The installer inventories and stages the complete 7z, with no loose files.
+  preCompressedFileExtensions: []
   oneClick: false
   perMachine: false
   allowToChangeInstallationDirectory: true
