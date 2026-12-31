@@ -1,8 +1,9 @@
 import { EventEmitter } from "node:events";
 import type { ChildProcess } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { RotatingFileStream } from "rotating-file-stream";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runSupervisor } from "../../scripts/supervisor.js";
 import { acquirePidLock, getPidLockInfo, releasePidLock, updatePidLock } from "./pid-lock.js";
@@ -46,6 +47,54 @@ describe("supervisor PID readiness lifecycle", () => {
       if (!initialSigtermListeners.includes(listener)) process.removeListener("SIGTERM", listener);
     }
     await rm(home, { recursive: true, force: true });
+  });
+
+  it("keeps the worker ready and resumes file logging after a full disk", async () => {
+    const worker = createWorker();
+    mocks.fork.mockReturnValue(worker);
+    const logPath = path.join(home, "daemon.log");
+    const failed = Promise.withResolvers<void>();
+    const ready = Promise.withResolvers<void>();
+    const exited = Promise.withResolvers<number>();
+    const exit = vi.spyOn(process, "exit").mockImplementation((code) => {
+      exited.resolve(Number(code));
+      return undefined as never;
+    });
+    const write = vi
+      .spyOn(RotatingFileStream.prototype, "_write")
+      .mockImplementationOnce(function (this: RotatingFileStream, _chunk, _encoding, callback) {
+        this.once("close", failed.resolve);
+        callback(Object.assign(new Error("disk full"), { code: "ENOSPC" }));
+      });
+
+    try {
+      runSupervisor({
+        name: "LogFailureTest",
+        startupMessage: "test startup",
+        resolveWorkerEntry: () => "test-worker.js",
+        logFile: { path: logPath, rotate: { maxSize: "10m", maxFiles: 3 } },
+        onWorkerReady: async ({ listen }) => {
+          await updatePidLock(home, { listen, ready: true });
+          ready.resolve();
+        },
+      });
+      await failed.promise;
+      worker.emit("message", { type: "paseo:ready", listen: "127.0.0.1:12345" });
+      await ready.promise;
+      expect((await getPidLockInfo(home))?.ready).toBe(true);
+      worker.stderr.emit("data", Buffer.from("during outage\n"));
+      await vi.advanceTimersByTimeAsync(30_000);
+      worker.stdout.emit("data", Buffer.from("after recovery\n"));
+      worker.emit("exit", 0, null);
+      expect(await exited.promise).toBe(0);
+      expect(mocks.fork).toHaveBeenCalledTimes(1);
+      const log = await readFile(logPath, "utf8");
+      expect(log).not.toContain("during outage");
+      expect(log).toContain("after recovery");
+    } finally {
+      write.mockRestore();
+      exit.mockRestore();
+    }
   });
 
   it("stays unready until ready IPC and persists recovery false before spawning a replacement", async () => {

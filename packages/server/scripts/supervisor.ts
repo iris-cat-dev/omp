@@ -1,11 +1,15 @@
 import { fork, spawn, type ChildProcess, type ForkOptions } from "child_process";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
-import { createStream as createRotatingFileStream } from "rotating-file-stream";
+import {
+  createStream as createRotatingFileStream,
+  type RotatingFileStream,
+} from "rotating-file-stream";
 import { signalProcessTree } from "../src/utils/tree-kill.js";
 
 const WORKER_HEARTBEAT_INTERVAL_MS = 1_000;
 const WORKER_TERMINATION_GRACE_MS = 10_000;
+const LOG_REOPEN_DELAY_MS = 30_000;
 
 interface SupervisorLogFileOptions {
   path: string;
@@ -101,11 +105,7 @@ function toRotatingFileStreamSize(size: string): string {
   return `${value}${unit}`;
 }
 
-function createSupervisorLogStream(options: SupervisorLogFileOptions | undefined) {
-  if (!options) {
-    return null;
-  }
-
+function createSupervisorLogStream(options: SupervisorLogFileOptions): RotatingFileStream {
   mkdirSync(path.dirname(options.path), { recursive: true });
   return createRotatingFileStream(path.basename(options.path), {
     path: path.dirname(options.path),
@@ -127,10 +127,37 @@ export function runSupervisor(options: SupervisorOptions): SupervisorController 
   let exiting = false;
   let forceKillTimer: NodeJS.Timeout | null = null;
   let pendingWorkerState = Promise.resolve(true);
-  const logStream = createSupervisorLogStream(options.logFile);
+  let logStream: RotatingFileStream | undefined;
+  let retryLogAt = 0;
+
+  // File logging is optional. Never route its own failure back through the broken stream.
+  const pauseFileLogging = (error: unknown): void => {
+    const failed = logStream;
+    logStream = undefined;
+    retryLogAt = Date.now() + LOG_REOPEN_DELAY_MS;
+    failed?.destroy();
+    const message = error instanceof Error ? error.message : String(error);
+    process.stderr.write(
+      `[${options.name}] File logging paused; dropping log output: ${message}\n`,
+    );
+  };
 
   const writeDurableChunk = (chunk: string | Buffer): void => {
-    logStream?.write(chunk);
+    if (!options.logFile) return;
+    try {
+      if (!logStream) {
+        // Retry on new output only: no backlog or timer to keep the supervisor alive.
+        if (exiting || Date.now() < retryLogAt) return;
+        const stream = createSupervisorLogStream(options.logFile);
+        logStream = stream;
+        stream.on("error", (error) => {
+          if (logStream === stream) pauseFileLogging(error);
+        });
+      }
+      if (logStream.writable) logStream.write(chunk);
+    } catch (error) {
+      pauseFileLogging(error);
+    }
   };
 
   const writeLifecycleLog = (message: string, fields: Record<string, unknown> = {}): void => {
@@ -174,7 +201,8 @@ export function runSupervisor(options: SupervisorOptions): SupervisorController 
         resolve();
         return;
       }
-      logStream.end(resolve);
+      logStream.once("close", resolve);
+      logStream.end();
     });
 
   const exitSupervisor = (code: number): void => {

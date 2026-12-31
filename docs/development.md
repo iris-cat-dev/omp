@@ -487,6 +487,8 @@ HTTP listening is not worker readiness. Until the WebSocket server begins accept
 
 If the supervisor cannot persist `ready: false` after a worker exits, it releases its owned PID lock and exits with a failure status instead of launching a replacement with stale readiness metadata.
 
+The supervisor treats `daemon.log` as best effort. If opening or writing the log fails (including a full disk), it reports the failure on stderr and keeps forwarding worker output without restarting the worker. It drops file output during the outage and tries to reopen the log on the first new output after 30 seconds. Shutdown does not wait for a retry. This does not guarantee that session data or PID metadata can be saved while the disk is full.
+
 Explicit stop and disabling built-in management can stop a starting managed supervisor. Desktop registers the matching local connection after the worker is reachable and ready, with distribution and version checks applied. An offline saved host connects immediately through that local endpoint, without waiting for probe backoff or an earlier relay probe; disabled hosts, online connections, and custom host labels are preserved. If readiness polling times out, the start request reports an error and leaves the existing supervisor running. Updating these modules requires restarting both the supervisor and Desktop main process; already-running processes retain their loaded code.
 
 Build overrides, shared by development, Desktop packaging, and remote deployment:
