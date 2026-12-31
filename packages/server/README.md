@@ -109,6 +109,12 @@ again. A rejected mutation or invalid native allowlist keeps admission and
 host-tool routing disabled until an explicit reconfiguration succeeds; it
 never falls back to ordinary tools.
 
+Team Pause and Stop rely on native `abort_and_restore_queue` to stop in-process
+work. Team leads cannot discover or recover extension commands, so neither
+leads nor Workers use the extension jobs bridge. The daemon broker still
+tracks and stops owned persistent daemons. If native cancellation is refused,
+the cycle remains in `pausing`.
+
 ## OMP Team Codex account routing
 
 Team Lead, Reviewer and Worker account choices are opt-in. An explicit choice

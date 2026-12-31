@@ -2555,6 +2555,41 @@ describe("OMP Team over the Desktop daemon", () => {
     }
   });
 
+  test("pauses, resumes and stops a Team lead without extension commands", async () => {
+    const fixture = await createTeamFixture(models);
+    const { client, runtime } = fixture;
+    try {
+      const leadId = await fixture.createLead(manualSetup);
+      const lead = await runtime.turn(leadId);
+      const unavailable = async () => {
+        throw new Error("OMP background-process bridge is not ready or recovery is unavailable");
+      };
+      Object.assign(lead.session, {
+        listBackgroundJobs: unavailable,
+        stopAllBackgroundJobs: unavailable,
+      });
+      const [assigned] = await dispatch(lead, assignment("sample"));
+      await (await runtime.turn(assigned!.workerId)).finish("Sample verified.");
+      await lead.finish("Review the sample.");
+      await runtime.turn(leadId, 2);
+
+      const completed = { id: assigned!.workerId, phase: "completed" };
+      const paused = await getTeam(client, { op: "pause", leadId });
+      expect(paused.cycle).toMatchObject({
+        number: 1, phase: "paused", error: null, workers: [completed],
+      });
+      await getTeam(client, { op: "resume", leadId });
+      const resumed = await runtime.turn(leadId, 3);
+      expect(resumed.session).toBe(lead.session);
+      const stopped = await getTeam(client, { op: "stop", leadId });
+      expect(stopped.cycle).toMatchObject({
+        number: 1, phase: "stopped", error: null, workers: [completed],
+      });
+    } finally {
+      await fixture.close();
+    }
+  });
+
   test("a refused stop retains the run and its write reservation until a retry succeeds", async () => {
     const fixture = await createTeamFixture(models);
     const { client, runtime } = fixture;

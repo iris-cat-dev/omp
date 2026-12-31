@@ -187,7 +187,7 @@ describe("OMP passive daemon inspection", () => {
     ]);
   });
 
-  test.each(["ordinary", "sandbox", "team Worker"] as const)(
+  test.each(["ordinary", "sandbox", "team Worker", "team lead"] as const)(
     "%s stops only retained owned daemons when running without a jobs bridge",
     async (role) => {
       snapshot.owner = "desktop:current-agent";
@@ -224,9 +224,20 @@ describe("OMP passive daemon inspection", () => {
       const session = new OmpAgentSession({
         runtimeSession: runtime,
         initialState: fake.state,
-        config: { provider: "omp", cwd: root, ...(role === "sandbox" ? { sandbox: { root } } : {}) },
-        ...(role === "team Worker"
-          ? { desktopTeam: { available: true, worker: { readOnly: false }, tools: { tools: new Map() } } }
+        config: {
+          provider: "omp",
+          cwd: root,
+          ...(role === "sandbox" ? { sandbox: { root } } : {}),
+          ...(role === "team lead" ? { featureValues: { workflow_mode: "team" } } : {}),
+        },
+        ...(role === "team Worker" || role === "team lead"
+          ? {
+              desktopTeam: {
+                available: true,
+                ...(role === "team Worker" ? { worker: { readOnly: false } } : {}),
+                tools: { tools: new Map() },
+              },
+            }
           : {}),
         logger: pino({ level: "silent" }),
         backgroundDaemons: adapter,

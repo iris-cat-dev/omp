@@ -2657,8 +2657,9 @@ export class OmpAgentSession implements AgentSession {
   }
 
   private get usesBackgroundJobsBridge(): boolean {
-    // These runtimes never load the jobs extension. Native Stop owns their in-process work.
-    return !this.config.sandbox && !this.desktopTeam?.worker;
+    // Team leads cannot discover or recover extension commands. Native Stop
+    // owns in-process work for both Team roles and sandboxed sessions.
+    return !this.config.sandbox && !this.isDesktopTeamSession();
   }
 
   async listBackgroundProcesses(): Promise<BackgroundProcess[]> {
