@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 
+import { decodeMarkdownImageSource } from "@/attachments/utils";
+import { createAssistantMarkdownParser } from "./assistant-markdown-parser";
 import { resolveAssistantImageSource } from "./assistant-image-source";
 
 describe("resolveAssistantImageSource", () => {
@@ -11,6 +13,35 @@ describe("resolveAssistantImageSource", () => {
     expect(resolveAssistantImageSource({ source: "data:image/png;base64,abc" })).toEqual({
       kind: "direct",
       uri: "data:image/png;base64,abc",
+    });
+  });
+
+  it("reads the original Unicode filename from a workspace Markdown image", () => {
+    const parser = createAssistantMarkdownParser();
+    const tokens = parser.parseInline("![preview](<界面/预览 图.png>)", {});
+    const src = tokens[0]!.children![0]!.attrGet("src")!;
+    expect(
+      resolveAssistantImageSource({
+        source: decodeMarkdownImageSource(src),
+        workspaceRoot: "C:/项目",
+      }),
+    ).toEqual({ kind: "file_rpc", cwd: "C:/项目", path: "界面/预览 图.png" });
+  });
+
+  it("decodes Markdown once without changing raw tool paths or URL structure", () => {
+    const workspaceRoot = "C:/repo";
+    const resolve = (source: string) =>
+      resolveAssistantImageSource({ source: decodeMarkdownImageSource(source), workspaceRoot });
+    expect(resolve("img/a%2520b.png")).toMatchObject({ path: "img/a%20b.png" });
+    expect(resolve("file:///C:/repo/a%2520b.png")).toMatchObject({ path: "C:/repo/a%20b.png" });
+    expect(resolve("C:%5Crepo%5Ca%2520b.png")).toMatchObject({ path: "C:/repo/a%20b.png" });
+    expect(resolve("https://example.org/a%20b.png")).toEqual({
+      kind: "direct",
+      uri: "https://example.org/a%20b.png",
+    });
+    expect(resolve("%2E%2E%2Fimg%5Ca.png")).toMatchObject({ path: "%2E%2E%2Fimg%5Ca.png" });
+    expect(resolveAssistantImageSource({ source: "img/a%20b.png", workspaceRoot })).toMatchObject({
+      path: "img/a%20b.png",
     });
   });
 
