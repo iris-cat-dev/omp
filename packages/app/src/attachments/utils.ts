@@ -173,6 +173,17 @@ export function fileUriToPath(uri: string): string {
   return normalizeWindowsDrivePath(decodedPath.replace(/^\/([A-Za-z]:[\\/])/, "$1"));
 }
 
+/** Only Markdown image destinations are URL-encoded; tool paths can contain literal escapes. */
+export function decodeMarkdownImageSource(source: string): string {
+  // Leave URIs and encoded drive prefixes to their existing handlers.
+  if (/^[a-z][a-z\d+.-]*:/i.test(source) && !/^[a-z]:[\\/]/i.test(source)) {
+    return source;
+  }
+  // Restore UTF-8, spaces and literal percent signs without introducing path
+  // separators, dot segments or URI schemes from encoded punctuation.
+  return source.replace(/(?:%(?:[89a-f][\da-f]|20|25))+/gi, decodeFilePathSource);
+}
+
 export function localFileSourceToPath(source: string): string {
   let path = source;
   if (source.startsWith("file://")) {

@@ -60,6 +60,8 @@ Complete `File` attachment bodies remain persisted and available for source rere
 
 Click an image attachment or generated image to open a full-window preview. Loaded assistant images, including `generate_image` and `present_image`, also show **View full screen** at the upper-right; loading/failed images do not. Use mouse wheel or **Zoom in / Zoom out**, drag an enlarged image to pan, and choose **Fit to window** or **Actual size (100%)**. Close or **Esc** returns to chat. Desktop's window-close-choice dialog stays above the preview; canceling leaves the image open.
 
+Assistant replies can preview workspace images using relative Markdown paths, including non-ASCII names. For paths with spaces, enclose the destination in angle brackets: `![Preview](<设计/预览 1.png>)`.
+
 Antigravity shows successful `present_image` calls inline, including QR codes for login or verification. Desktop saves a private preview for each publication, including BMP screenshots. If you refresh a QR code by overwriting the same file or delete the screenshot, earlier messages still show the image published at the time. Reading an image with `read` alone does not show it to you.
 
 Chat previews match the image's displayed width and screen pixel density, updating when the pane is resized. Portrait images retain proportional height, and smaller originals are not resampled. Off-screen previews release their decoded resources; fullscreen loads the original image for inspecting fine text and details.
